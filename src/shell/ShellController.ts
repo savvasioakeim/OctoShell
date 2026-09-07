@@ -102,17 +102,57 @@ export interface AgentToolBlock extends BaseBlock {
   isError?: boolean;
 }
 
-/** A pending (or resolved) per-tool approval the agent is waiting on. */
+/** One question the agent put to the user (Claude's AskUserQuestion shape). */
+export interface AgentQuestion {
+  question: string;
+  /** Short chip label, e.g. "Auth method". */
+  header: string;
+  options: { label: string; description: string }[];
+  multiSelect: boolean;
+}
+
+/** A pending (or resolved) per-tool approval the agent is waiting on — or, when
+ *  `questions` is set, a question the agent asked and is blocked on. */
 export interface AgentApprovalBlock extends BaseBlock {
   kind: "agentApproval";
   requestId: string;
   toolName: string;
   /** Human-readable: the command for Bash, else pretty JSON. */
   toolInput: string;
+  /** The tool's original input, echoed back (with answers) on approval. */
+  rawInput: unknown;
+  /** Set for AskUserQuestion: what to render instead of the raw JSON. */
+  questions?: AgentQuestion[];
+  /** The user's answers, keyed by question text, once given. */
+  answers?: Record<string, string>;
   status: "pending" | "approved" | "denied";
 }
 
 export type Block = CommandBlock | AgentTextBlock | AgentToolBlock | AgentApprovalBlock;
+
+/** The AskUserQuestion input, validated just enough to render. Anything
+ *  malformed falls back to the generic approval card (raw JSON + ✓/✕). */
+function parseQuestions(input: unknown): AgentQuestion[] | undefined {
+  const qs = (input as { questions?: unknown } | undefined)?.questions;
+  if (!Array.isArray(qs) || qs.length === 0) return undefined;
+  const out: AgentQuestion[] = [];
+  for (const q of qs) {
+    const r = q as Partial<AgentQuestion> | undefined;
+    if (!r || typeof r.question !== "string") return undefined;
+    const options = Array.isArray(r.options)
+      ? r.options
+          .filter((o): o is { label: string; description: string } => !!o && typeof o.label === "string")
+          .map((o) => ({ label: o.label, description: typeof o.description === "string" ? o.description : "" }))
+      : [];
+    out.push({
+      question: r.question,
+      header: typeof r.header === "string" ? r.header : "",
+      options,
+      multiSelect: r.multiSelect === true,
+    });
+  }
+  return out;
+}
 
 export function isCommandBlock(b: Block): b is CommandBlock {
   return b.kind === "command";
@@ -654,36 +694,63 @@ export class ShellController {
     this.emit();
   }
 
-  /** A pending tool-approval arrived from the agent — show it for a decision. */
+  /** A pending tool-approval (or a question) arrived from the agent — show it. */
   private onApprovalRequest(p: { requestId: string; toolName: string; input: unknown }): void {
     const inp = p.input as { command?: string } | undefined;
     const toolInput =
       p.toolName === "Bash" && typeof inp?.command === "string"
         ? inp.command
         : JSON.stringify(p.input ?? {}, null, 2);
+    const questions = p.toolName === "AskUserQuestion" ? parseQuestions(p.input) : undefined;
     this.blocks.push({
       id: crypto.randomUUID(),
       kind: "agentApproval",
       requestId: p.requestId,
       toolName: p.toolName,
       toolInput,
+      rawInput: p.input,
+      questions,
       status: "pending",
       startedAt: Date.now(),
     });
     this.emit();
     const where = this.displayName || "OctoShell";
-    notify(`🛡 ${where}: the agent needs approval`, `${p.toolName} — waiting for your ✓`);
+    if (questions) {
+      const first = questions[0]?.question ?? "";
+      notify(`❓ ${where}: the agent has a question`, first || "waiting for your answer");
+    } else {
+      notify(`🛡 ${where}: the agent needs approval`, `${p.toolName} — waiting for your ✓`);
+    }
   }
 
-  /** Send the user's approve/deny decision back to the waiting agent. */
-  respondApproval(requestId: string, allow: boolean): void {
+  /** Send the user's decision back to the waiting agent. For a question block,
+   *  `answers` (question text → answer) rides back inside the tool input, which
+   *  is how the CLI delivers them to the model; an "allow" without answers can
+   *  only come from a surface that can't render the questions (the phone), so
+   *  it becomes a decline rather than an empty answer the agent would misread. */
+  respondApproval(requestId: string, allow: boolean, answers?: Record<string, string>): void {
     const block = this.blocks.find(
       (b) => b.kind === "agentApproval" && b.requestId === requestId,
     );
+    const isQuestion = block?.kind === "agentApproval" && !!block.questions;
+    if (isQuestion && allow && !answers) {
+      allow = false;
+    }
     if (block && block.kind === "agentApproval") {
       block.status = allow ? "approved" : "denied";
+      if (allow && answers) block.answers = answers;
     }
-    invoke("approval_respond", { requestId, allow }).catch(console.error);
+    const payload: { requestId: string; allow: boolean; message?: string; updatedInput?: unknown } = {
+      requestId,
+      allow,
+    };
+    if (isQuestion && allow && answers && block?.kind === "agentApproval") {
+      const base = (block.rawInput && typeof block.rawInput === "object" ? block.rawInput : {}) as Record<string, unknown>;
+      payload.updatedInput = { ...base, answers };
+    } else if (isQuestion && !allow) {
+      payload.message = "The user declined to answer. Decide with what you already know, and say which assumption you made.";
+    }
+    invoke("approval_respond", payload).catch(console.error);
     this.emit();
   }
 

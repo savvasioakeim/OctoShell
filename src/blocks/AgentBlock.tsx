@@ -71,8 +71,9 @@ export function AgentApprovalBlockView({
   onRespond,
 }: {
   block: AgentApprovalBlock;
-  onRespond: (requestId: string, allow: boolean) => void;
+  onRespond: (requestId: string, allow: boolean, answers?: Record<string, string>) => void;
 }) {
+  if (block.questions) return <AgentQuestionBlockView block={block} onRespond={onRespond} />;
   const isBash = block.toolName === "Bash";
   const pending = block.status === "pending";
   const border =
@@ -117,6 +118,160 @@ export function AgentApprovalBlockView({
               className="rounded border border-red-400/50 px-3 py-1 text-xs font-medium text-red-300 hover:bg-red-500/20"
             >
               ✕ Deny
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Free-text answer marker: the option list is a suggestion, not a fence. */
+const OTHER = "__other__";
+
+/** The agent asked a question (AskUserQuestion) and is blocked until it is
+ *  answered. One picker per question (radio, or checkboxes for multi-select),
+ *  each with a free-text "Other" line; answers go back as `question → text`,
+ *  multi-select joined with ", " — the shape the CLI hands the model. */
+function AgentQuestionBlockView({
+  block,
+  onRespond,
+}: {
+  block: AgentApprovalBlock;
+  onRespond: (requestId: string, allow: boolean, answers?: Record<string, string>) => void;
+}) {
+  const questions = block.questions ?? [];
+  const pending = block.status === "pending";
+  // Per question: the chosen option labels (OTHER = free text) and the free text.
+  const [picked, setPicked] = useState<Record<number, string[]>>({});
+  const [other, setOther] = useState<Record<number, string>>({});
+
+  const toggle = (qi: number, label: string, multi: boolean) =>
+    setPicked((p) => {
+      const cur = p[qi] ?? [];
+      const next = multi
+        ? cur.includes(label)
+          ? cur.filter((l) => l !== label)
+          : [...cur, label]
+        : [label];
+      return { ...p, [qi]: next };
+    });
+
+  const answerFor = (qi: number): string => {
+    const labels = (picked[qi] ?? []).filter((l) => l !== OTHER);
+    const free = (picked[qi] ?? []).includes(OTHER) ? (other[qi] ?? "").trim() : "";
+    return [...labels, free].filter(Boolean).join(", ");
+  };
+  const complete = questions.every((_, qi) => answerFor(qi).length > 0);
+
+  const submit = () => {
+    const answers: Record<string, string> = {};
+    questions.forEach((q, qi) => {
+      answers[q.question] = answerFor(qi);
+    });
+    onRespond(block.requestId, true, answers);
+  };
+
+  const border =
+    block.status === "approved"
+      ? "border-emerald-500/40"
+      : block.status === "denied"
+      ? "border-red-500/40"
+      : "border-sky-400/60";
+  return (
+    <div className={`rounded-lg border bg-card ${border}`}>
+      <div className="flex items-center gap-2 border-b border-edge/70 px-3 py-1.5 text-xs">
+        <span>{pending ? "❓" : block.status === "approved" ? "✅" : "🚫"}</span>
+        <span className="font-semibold text-sky-300">
+          {pending ? "The agent has a question" : block.status === "approved" ? "Answered" : "Declined"}
+        </span>
+        <span className="text-muted">{fmtTime(block.startedAt)}</span>
+      </div>
+      <div className="space-y-3 px-3 py-2">
+        {questions.map((q, qi) => {
+          const chosen = picked[qi] ?? [];
+          const given = block.answers?.[q.question];
+          return (
+            <div key={qi}>
+              <div className="mb-1 flex items-baseline gap-2">
+                {q.header && (
+                  <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                    {q.header}
+                  </span>
+                )}
+                <span className="text-sm text-gray-100">{q.question}</span>
+              </div>
+              {!pending ? (
+                <div className="text-sm text-gray-300">
+                  → <span className="font-medium text-gray-100">{given ?? "(no answer)"}</span>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {q.options.map((o) => {
+                    const on = chosen.includes(o.label);
+                    return (
+                      <button
+                        key={o.label}
+                        onClick={() => toggle(qi, o.label, q.multiSelect)}
+                        className={`flex w-full items-start gap-2 rounded border px-2 py-1.5 text-left ${
+                          on ? "border-sky-400/70 bg-sky-500/15" : "border-edge/70 hover:border-sky-400/40"
+                        }`}
+                      >
+                        <span className="mt-0.5 select-none text-xs text-sky-300">
+                          {q.multiSelect ? (on ? "☑" : "☐") : on ? "◉" : "○"}
+                        </span>
+                        <span className="flex-1">
+                          <span className="block text-sm text-gray-100">{o.label}</span>
+                          {o.description && <span className="block text-[12px] text-muted">{o.description}</span>}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <div
+                    className={`flex items-center gap-2 rounded border px-2 py-1.5 ${
+                      chosen.includes(OTHER) ? "border-sky-400/70 bg-sky-500/15" : "border-edge/70"
+                    }`}
+                  >
+                    <button
+                      onClick={() => toggle(qi, OTHER, q.multiSelect)}
+                      className="select-none text-xs text-sky-300"
+                      title="Answer in your own words"
+                    >
+                      {q.multiSelect ? (chosen.includes(OTHER) ? "☑" : "☐") : chosen.includes(OTHER) ? "◉" : "○"}
+                    </button>
+                    <input
+                      value={other[qi] ?? ""}
+                      onChange={(e) => setOther((p) => ({ ...p, [qi]: e.target.value }))}
+                      onFocus={() => {
+                        if (!chosen.includes(OTHER)) toggle(qi, OTHER, q.multiSelect);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && complete) submit();
+                      }}
+                      placeholder="Other…"
+                      className="flex-1 bg-transparent text-sm text-gray-100 outline-none placeholder:text-muted"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {pending && (
+          <div className="flex gap-2">
+            <button
+              onClick={submit}
+              disabled={!complete}
+              className="rounded bg-sky-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              ↩ Send answer{questions.length > 1 ? "s" : ""}
+            </button>
+            <button
+              onClick={() => onRespond(block.requestId, false)}
+              className="rounded border border-edge px-3 py-1 text-xs font-medium text-gray-300 hover:bg-edge/60"
+              title="The agent will decide on its own and say what it assumed"
+            >
+              Skip, let it decide
             </button>
           </div>
         )}

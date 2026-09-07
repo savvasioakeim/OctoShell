@@ -108,26 +108,38 @@ impl AgentManager {
                 // task plan via TodoWrite — which drives our trace progress bar.
                 "--tools".into(), "default".into(),
             ]);
-            // Approval mode: route sensitive tools to our permission MCP sidecar
-            // (which asks the user). Otherwise run fully autonomously.
-            if approval && approval_script.is_some() {
-                let script = approval_script.unwrap();
-                let mcp = serde_json::json!({
-                    "mcpServers": { "octo": {
-                        "command": "node",
-                        "args": [script],
-                        "env": { "OCTO_PORT": approval_port.to_string(), "OCTO_SESSION": id.clone(), "OCTO_TOKEN": approval_token.clone() }
-                    } }
-                })
-                .to_string();
-                args.extend([
-                    "--permission-mode".into(), "default".into(),
-                    "--permission-prompt-tool".into(), "mcp__octo__approve".into(),
-                    "--mcp-config".into(), mcp,
-                    "--settings".into(), crate::approval::ASK_TOOLS.into(),
-                ]);
-            } else {
-                args.push("--dangerously-skip-permissions".into());
+            // The permission sidecar is attached in BOTH modes: it is how the
+            // agent's questions (AskUserQuestion) reach the user. Approve mode
+            // additionally routes sensitive tools through it; Auto mode keeps
+            // running everything else unprompted. The sidecar is a host script
+            // talking to a host-loopback bridge, so a sandboxed run has neither.
+            match approval_script.as_deref().filter(|_| !sandboxed) {
+                Some(script) => {
+                    let mcp = serde_json::json!({
+                        "mcpServers": { "octo": {
+                            "command": "node",
+                            "args": [script],
+                            "env": { "OCTO_PORT": approval_port.to_string(), "OCTO_SESSION": id.clone(), "OCTO_TOKEN": approval_token.clone() }
+                        } }
+                    })
+                    .to_string();
+                    args.extend([
+                        "--permission-prompt-tool".into(), "mcp__octo__approve".into(),
+                        "--mcp-config".into(), mcp,
+                    ]);
+                    if approval {
+                        args.extend([
+                            "--permission-mode".into(), "default".into(),
+                            "--settings".into(), crate::approval::ASK_TOOLS.into(),
+                        ]);
+                    } else {
+                        args.extend([
+                            "--dangerously-skip-permissions".into(),
+                            "--settings".into(), crate::approval::ASK_QUESTIONS_ONLY.into(),
+                        ]);
+                    }
+                }
+                None => args.push("--dangerously-skip-permissions".into()),
             }
             if let Some(r) = &resume { args.push("--resume".into()); args.push(r.clone()); }
             if let Some(m) = &model { args.push("--model".into()); args.push(m.clone()); }

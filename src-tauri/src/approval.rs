@@ -1,14 +1,22 @@
-//! Per-tool approval bridge.
+//! Per-tool approval bridge — and the agent's way to ask the user a question.
 //!
-//! When approval is enabled for an agent run, Claude is launched with
-//! `--permission-prompt-tool mcp__octo__approve` pointing at a tiny stdio MCP
-//! server (the *sidecar*, written to disk at startup) plus a `--settings` block
-//! that routes sensitive tools to "ask". Whenever the agent wants to run such a
-//! tool, the sidecar opens a localhost TCP line to this bridge, which surfaces
-//! the request to the UI (`approval://request`) and BLOCKS until the user
-//! approves or denies (`approval_respond`). The decision is written back and the
-//! sidecar returns it to Claude. The sidecar auto-allows nothing — any failure
-//! defaults to deny.
+//! Claude is launched with `--permission-prompt-tool mcp__octo__approve`
+//! pointing at a tiny stdio MCP server (the *sidecar*, written to disk at
+//! startup) plus a `--settings` block that routes some tools to "ask". Whenever
+//! the agent wants to run such a tool, the sidecar opens a localhost TCP line to
+//! this bridge, which surfaces the request to the UI (`approval://request`) and
+//! BLOCKS until the user decides (`approval_respond`). The decision is written
+//! back and the sidecar returns it to Claude. The sidecar auto-allows nothing —
+//! any failure defaults to deny.
+//!
+//! The same wire carries `AskUserQuestion`: in print mode the CLI has no UI for
+//! it, so without a prompt tool the question tool is simply absent and the agent
+//! guesses instead of asking. Routing it through the sidecar in BOTH modes
+//! (Auto keeps `--dangerously-skip-permissions` for everything else) lets the UI
+//! render the questions and hand the answers back as `updatedInput.answers` —
+//! exactly what the Agent SDK's `canUseTool` does. Verified live against Claude
+//! Code 2.1.263: the answers reach the model and `--dangerously-skip-permissions`
+//! does not bypass the prompt tool for a tool listed under `permissions.ask`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -22,10 +30,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
-/// Tools that require approval when approval mode is on (mutating / executing).
-/// Read-only tools (Read/Glob/Grep) stay auto-allowed so review isn't spammed.
+/// Tools that require approval when approval mode is on (mutating / executing),
+/// plus the question tool so the agent can ask instead of guess. Read-only tools
+/// (Read/Glob/Grep) stay auto-allowed so review isn't spammed.
 pub const ASK_TOOLS: &str =
-    r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit","MultiEdit"]}}"#;
+    r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit","MultiEdit","AskUserQuestion"]}}"#;
+
+/// Auto mode: nothing needs approval, but a question still has to reach the user.
+pub const ASK_QUESTIONS_ONLY: &str = r#"{"permissions":{"ask":["AskUserQuestion"]}}"#;
 
 /// The sidecar MCP server (Node, stdio). Forwards every request to the user via
 /// the bridge and defaults to deny on any error — never an auto-allow.

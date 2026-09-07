@@ -106,7 +106,10 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
               b.kind === "agentText" ? (
                 <AgentTextBlockView block={b} />
               ) : b.kind === "agentApproval" ? (
-                <AgentApprovalBlockView block={b} onRespond={(rid, allow) => controller.respondApproval(rid, allow)} />
+                <AgentApprovalBlockView
+                  block={b}
+                  onRespond={(rid, allow, answers) => controller.respondApproval(rid, allow, answers)}
+                />
               ) : b.kind === "agentTool" ? (
                 <AgentToolBlockView block={b} />
               ) : (
