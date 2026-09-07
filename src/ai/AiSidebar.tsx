@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { AiClient, type ChatMessage } from "./AiClient";
+import { AiClient, type ChatMessage, type ChatReply } from "./AiClient";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Markdown } from "../blocks/Markdown";
@@ -39,6 +39,17 @@ interface ChatSession {
   updatedAt: number;
   messages: ChatMessage[];
   actionState: Record<string, ActionState>;
+  /** The native `claude` CLI conversation this chat continues, once it has one.
+   *  Every later turn resumes it and sends only what is new, so the orchestration
+   *  rules and the earlier workspace digests are read from the CLI's own history
+   *  (and its prompt cache) instead of being re-sent and re-billed each turn. */
+  cliSessionId?: string | null;
+  /** What that conversation was last told, keyed by project name, so the next
+   *  turn can send only the digests that changed. */
+  sentDigests?: Record<string, string>;
+  /** The modes/project-list fingerprint the conversation was last told. Any
+   *  change re-sends the full instructions (a mode's rules live there). */
+  sentModes?: string;
 }
 
 /** The OS, as the orchestrator's system prompt names it. */
@@ -62,6 +73,11 @@ function loadSessions(): ChatSession[] {
 }
 
 const client = new AiClient();
+
+/** The `claude` CLI could not find the conversation we asked it to resume. */
+function looksLikeLostSession(err: unknown): boolean {
+  return /no conversation|session/i.test(String(err));
+}
 
 /** Max consecutive auto-continuations in live watch before pausing — a backstop
  *  against an agent/assistant ping-pong that never settles. Reset by any manual
@@ -413,6 +429,19 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     });
   }, [settings.memory.enabled, settings.memory.retentionMonths]);
 
+  /** Record which CLI conversation a chat continues and what it was last told,
+   *  so the next turn can resume it with only the changes. */
+  const rememberCliSession = useCallback(
+    (id: string, cliSessionId: string | null, sentDigests: Record<string, string>, sentModes: string) => {
+      setSessions((prev) => {
+        const next = prev.map((s) => (s.id === id ? { ...s, cliSessionId, sentDigests, sentModes } : s));
+        saveJSON(KEY.assistantSessions, next);
+        return next;
+      });
+    },
+    [],
+  );
+
   /** Start a fresh conversation (the current one stays saved in the list). */
   const newChat = useCallback(() => {
     const s: ChatSession = { id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} };
@@ -501,18 +530,17 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return lines.length ? head + lines.join("") : "";
   }, []);
 
-  const buildSystem = useCallback((recalled: Recalled[] = []): string => {
-    // Only digest projects worth the bytes: the ones the user actually touched this
-    // session (ran a command/agent in) plus the active tab. This began as a fix for
-    // Windows' ~32 KB argv limit (since removed — the context goes over stdin now),
-    // but it stands on its own merit: digesting all 15 open projects is mostly
-    // noise, and noise costs attention as well as tokens.
+  /** One live digest per project worth the bytes: the ones the user actually
+   *  touched this session (ran a command/agent in) plus the active tab. This
+   *  began as a fix for Windows' ~32 KB argv limit (since removed — the context
+   *  goes over stdin now), but it stands on its own merit: digesting all 15 open
+   *  projects is mostly noise, and noise costs attention as well as tokens. */
+  const projectDigests = useCallback((): { name: string; text: string }[] => {
     const relevant = tabs.filter((p) => {
       const snap = snaps.get(p.id);
       return p.id === activeId || !!snap?.touched;
     });
-    const sections = relevant
-      .map((p) => {
+    return relevant.map((p) => {
         const snap = snaps.get(p.id);
         const status = `agent: ${snap?.agentBusy ? "running" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
         const activeMark = p.id === activeId ? " (active)" : "";
@@ -553,8 +581,52 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         }
         const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}\n${body}${reportLine}${reviewLine}`;
         // Cap each project's digest so one chatty project can't dominate the budget.
-        return truncate(digest, PROJECT_DIGEST_CAP);
-      })
+        return { name: p.name, text: truncate(digest, PROJECT_DIGEST_CAP) };
+    });
+  }, [tabs, snaps, activeId]);
+
+  /** Everything whose change means the FULL instructions must be re-sent to a
+   *  resumed conversation: the modes (each has its own rule text) and the
+   *  project list (dispatch targets are matched by exact name). */
+  const modesFingerprint = useCallback((): string => {
+    const names = tabs.map((p) => p.name).join(", ");
+    return [
+      `auto=${autoRun}`,
+      `watch=${liveWatch}`,
+      `readonly=${settings.orchestratorReadonly}`,
+      `worktrees=${settings.workspace.orchestratorWorktrees}`,
+      `review=${settings.reviewAgent.enabled}`,
+      `projects=${names}`,
+    ].join(";");
+  }, [tabs, autoRun, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled]);
+
+  /** The context for a RESUMED turn: only the project digests that changed since
+   *  the conversation last saw them (plus this turn's recalled memory). Unchanged
+   *  projects are named so the model knows they were not forgotten. */
+  const buildUpdate = useCallback(
+    (recalled: Recalled[], sent: Record<string, string>): string => {
+      const now = projectDigests();
+      const changed = now.filter((d) => sent[d.name] !== d.text);
+      const same = now.filter((d) => sent[d.name] === d.text).map((d) => d.name);
+      const parts = [
+        "# Workspace update (what changed since your previous turn — your earlier instructions and context still apply)",
+        ...(recalled.length ? [memorySection(recalled)] : []),
+        changed.length
+          ? `## Changed projects\n${changed.map((d) => d.text).join("\n\n")}`
+          : "## Changed projects\n(none — every digested project is exactly as you last saw it)",
+        ...(same.length ? [`Unchanged since last time: ${same.join(", ")}`] : []),
+      ];
+      const text = parts.join("\n\n");
+      return text.length > SYSTEM_CHAR_CAP
+        ? text.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
+        : text;
+    },
+    [projectDigests, memorySection],
+  );
+
+  const buildSystem = useCallback((recalled: Recalled[] = []): string => {
+    const sections = projectDigests()
+      .map((d) => d.text)
       .join("\n\n");
     // Names list still covers EVERY open project so the orchestrator can dispatch to
     // any of them by exact name, even ones we didn't digest.
@@ -628,7 +700,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return system.length > SYSTEM_CHAR_CAP
       ? system.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
       : system;
-  }, [tabs, snaps, activeId, autoRun, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly]);
+  }, [tabs, projectDigests, autoRun, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly]);
 
   const ask = useCallback(
     async (userText: string) => {
@@ -649,7 +721,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         recalled = await memoryStore.recall(userText, active, settings.memory.topK);
       }
       try {
-        const reply = await client.chat(next, buildSystem(recalled), {
+        const opts = {
           provider: aiProvider,
           model: aiModel,
           // A profile (config/account dir) applies to any provider that has one
@@ -665,9 +737,49 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           modMcp: modStore.mcpServers(),
           // Read-only inspection tools (verify instead of guess; never write code).
           readonly: settings.orchestratorReadonly,
-        });
+        };
+        // The native claude CLI keeps the conversation, so after the first turn we
+        // resume it and send only the new message plus what changed in the
+        // workspace. Everything else the model needs is already in that
+        // conversation — and in the API's prompt cache. The other transports are
+        // stateless: they get the whole chat and the whole context, as before.
+        const session = sessionsRef.current.find((s) => s.id === chatId);
+        const resumable = aiProvider === "claude";
+        const modes = modesFingerprint();
+        const digestsNow = () => Object.fromEntries(projectDigests().map((d) => [d.name, d.text]));
+        const latest = next[next.length - 1];
+        // Full instructions + full digests; `resume` set = inside the existing
+        // conversation (a mode changed, its rules must be restated), unset = a
+        // fresh conversation seeded with the whole chat so far.
+        const sendFull = async (resume: string | null) => {
+          const digests = digestsNow();
+          const r = await client.chatSession(resume ? [latest] : next, buildSystem(recalled), { ...opts, resume });
+          return { r, digests };
+        };
+        const sendDelta = async (resume: string, sent: Record<string, string>) => {
+          const digests = digestsNow();
+          const r = await client.chatSession([latest], buildUpdate(recalled, sent), { ...opts, resume });
+          return { r, digests };
+        };
+        let out: { r: ChatReply; digests: Record<string, string> };
+        if (resumable && session?.cliSessionId && session.sentModes === modes) {
+          try {
+            out = await sendDelta(session.cliSessionId, session.sentDigests ?? {});
+          } catch (err) {
+            if (cancelledReqRef.current.has(reqId)) return;
+            // The CLI no longer has that conversation (cleared history, another
+            // profile, a reinstall): start over with the whole chat, once.
+            if (!looksLikeLostSession(err)) throw err;
+            out = await sendFull(null);
+          }
+        } else if (resumable && session?.cliSessionId) {
+          out = await sendFull(session.cliSessionId);
+        } else {
+          out = await sendFull(null);
+        }
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
-        setMessages([...next, { role: "assistant", content: reply }]);
+        setMessages([...next, { role: "assistant", content: out.r.reply }]);
+        if (resumable) rememberCliSession(chatId, out.r.sessionId ?? null, out.digests, modes);
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
         setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
@@ -679,7 +791,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         }
       }
     },
-    [messages, buildSystem, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
+    [messages, chatId, buildSystem, buildUpdate, projectDigests, modesFingerprint, rememberCliSession, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
   );
 
   // Strategy Mode → orchestrator handoff. Register a receiver; when a plan

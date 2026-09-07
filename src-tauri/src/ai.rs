@@ -36,6 +36,41 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+/// One orchestrator reply. `session_id` is set only by the native `claude` CLI:
+/// it names the conversation the CLI persisted, so the NEXT turn can `--resume`
+/// it and send just what is new instead of the whole chat plus the whole
+/// workspace context again (see `chat_via_cli`). The other transports are
+/// stateless and return `None`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatReply {
+    pub reply: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: Option<String>,
+}
+
+impl ChatReply {
+    fn stateless(reply: String) -> Self {
+        ChatReply { reply, session_id: None }
+    }
+}
+
+/// `claude --print --output-format json` prints one JSON object with the answer
+/// under `result` and the conversation under `session_id`. Anything else (an
+/// older CLI, gemini's plain text) is taken verbatim.
+fn parse_cli_reply(provider: &str, out: &str) -> ChatReply {
+    if provider == "claude" {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) {
+            if let Some(r) = v.get("result").and_then(|r| r.as_str()) {
+                return ChatReply {
+                    reply: r.trim().to_string(),
+                    session_id: v.get("session_id").and_then(|s| s.as_str()).map(String::from),
+                };
+            }
+        }
+    }
+    ChatReply::stateless(out.trim().to_string())
+}
+
 /// Thread-safe registry of in-flight orchestrator CLI turns, keyed by a caller-
 /// chosen request id, so a running turn can be cancelled (its `claude` child
 /// killed) the same way an agent turn can.
@@ -86,22 +121,29 @@ pub async fn ai_chat(
     // a git/gh/ls read-only Bash allowlist) so it can verify state instead of
     // guessing. Never Edit/Write or unrestricted Bash — it must not write code.
     readonly: Option<bool>,
-) -> Result<String, String> {
+    // The `claude` CLI conversation to continue (from a previous reply's
+    // `sessionId`). With it, `messages` should carry only the new turn and
+    // `system` only what changed: the earlier context is already in that
+    // conversation, and cached. None = start a fresh conversation.
+    resume: Option<String>,
+) -> Result<ChatReply, String> {
     let provider = provider.as_deref().unwrap_or("claude").to_string();
     let has_profile = config_dir.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
     // Local models (acp-ollama): the orchestrator is a pure planner (no tools), so
     // it talks straight to Ollama's HTTP chat API — no OpenCode/ACP needed.
     if provider == "acp-ollama" {
-        chat_via_ollama(messages, system, model, base_url, num_ctx, temperature).await
+        chat_via_ollama(messages, system, model, base_url, num_ctx, temperature)
+            .await
+            .map(ChatReply::stateless)
     } else if provider == "claude" && !has_profile && std::env::var("ANTHROPIC_API_KEY").is_ok() {
         // The Anthropic API path is claude-only; gemini always shells out to its CLI.
-        chat_via_api(messages, system, model).await
+        chat_via_api(messages, system, model).await.map(ChatReply::stateless)
     } else {
         // The CLI call is blocking; keep it off the async runtime threads. The
         // child is registered under `request_id` so `ai_cancel` can kill it.
         let runs = manager.runs.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, mod_mcp, readonly)
+            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, mod_mcp, readonly, resume)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -337,7 +379,8 @@ fn chat_via_cli(
     allowed_mcp: Option<Vec<String>>,
     mod_mcp: Option<serde_json::Value>,
     readonly: Option<bool>,
-) -> Result<String, String> {
+    resume: Option<String>,
+) -> Result<ChatReply, String> {
     use std::io::Write;
 
     let transcript = build_transcript(&messages);
@@ -394,6 +437,13 @@ fn chat_via_cli(
     } else {
         if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--model").arg(m);
+        }
+        // JSON output carries the CLI's session id next to the answer, which is
+        // what lets the next turn resume this conversation instead of replaying
+        // it. A resumed turn still gets its prompt over stdin like a fresh one.
+        cmd.arg("--output-format").arg("json");
+        if let Some(r) = resume.as_deref().filter(|s| !s.is_empty()) {
+            cmd.arg("--resume").arg(r);
         }
         // MCP access is opt-in per server (Settings → MCP access). We NEVER load
         // the whole config blindly: one hung remote MCP used to block the reply
@@ -477,6 +527,8 @@ fn chat_via_cli(
         }
     }
 
+    // A fresh CLI, never a nested child of whatever session launched OctoShell.
+    platform::scrub_nested_session_env(&mut cmd);
     // No console window; its own process group so a cancel ends the CLI's MCP
     // servers with it.
     platform::background(&mut cmd);
@@ -519,7 +571,7 @@ fn chat_via_cli(
         None => return Err("cancelled".into()),
     };
     match status {
-        Some(st) if st.success() => Ok(out_s.trim().to_string()),
+        Some(st) if st.success() => Ok(parse_cli_reply(&provider, &out_s)),
         Some(st) => {
             // `claude --print` writes its error to STDOUT (often as text/JSON), not
             // stderr, so a bare exit code with empty stderr told us nothing. Surface

@@ -201,6 +201,8 @@ impl AgentManager {
                 cmd.env_remove("CLAUDE_CONFIG_DIR");
             }
         }
+        // A fresh agent, never a nested child of whatever session launched OctoShell.
+        platform::scrub_nested_session_env(&mut cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

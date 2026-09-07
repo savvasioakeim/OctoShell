@@ -104,6 +104,39 @@ pub fn background(cmd: &mut Command) {
     own_process_group(cmd);
 }
 
+/// Environment variables a Claude Code session plants for ITS children, which a
+/// fresh agent must never inherit. When OctoShell itself is launched from inside
+/// a Claude Code session (a terminal in the IDE, a `open -a` from an agent's
+/// shell), every agent it spawns would otherwise believe it is a nested child of
+/// that session: it picks up the parent's messaging socket, bridge id and
+/// session id, and stalls waiting on plumbing that was never meant for it. Seen
+/// on macOS 2026-09-07: three minutes of "thinking" with an open API connection
+/// and no output; the same prompt answered in 40 s once the variables were gone.
+///
+/// Auth stays: `CLAUDE_CODE_OAUTH_TOKEN` and the `ANTHROPIC_*` keys are how some
+/// users log the CLI in, and `CLAUDE_CONFIG_DIR` is set explicitly per profile.
+pub fn nested_session_vars() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| {
+            k == "CLAUDECODE"
+                || k == "CLAUDE_PID"
+                || k == "CLAUDE_EFFORT"
+                || k.starts_with("ANTHROPIC_CUSTOM_MODEL_OPTION")
+                || (k.starts_with("CLAUDE_CODE_") && k != "CLAUDE_CODE_OAUTH_TOKEN")
+        })
+        .collect()
+}
+
+/// Strip [`nested_session_vars`] from a child's environment. Applied to the
+/// native `claude` agent and the orchestrator CLI; ACP adapters are spawned by
+/// the `AcpAgent` crate type, which owns its own process builder.
+pub fn scrub_nested_session_env(cmd: &mut Command) {
+    for k in nested_session_vars() {
+        cmd.env_remove(k);
+    }
+}
+
 /// Run a short helper and return its stdout, or None if it couldn't be run.
 pub fn capture(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);

@@ -48,22 +48,41 @@ export interface ChatOpts {
   /** Give the orchestrator read-only inspection tools (git/gh/ls + file reads),
    *  never Edit/Write. Applies to the `claude` CLI transport (ai_chat). */
   readonly?: boolean | null;
+  /** Continue the `claude` CLI conversation with this id (from an earlier
+   *  `ChatReply.sessionId`). Then send only the NEW turn in `messages` and only
+   *  what changed in `system`; the rest is already in that conversation. */
+  resume?: string | null;
+}
+
+/** A reply plus, for the native `claude` transport, the CLI conversation id the
+ *  next turn can resume. Stateless transports return `sessionId: null`. */
+export interface ChatReply {
+  reply: string;
+  sessionId: string | null;
 }
 
 export class AiClient {
+  /** One orchestrator turn; the reply text only. */
   async chat(messages: ChatMessage[], system?: string, opts?: ChatOpts): Promise<string> {
+    return (await this.chatSession(messages, system, opts)).reply;
+  }
+
+  /** One orchestrator turn, keeping the CLI conversation id so the caller can
+   *  resume it next time (see `ChatOpts.resume`). */
+  async chatSession(messages: ChatMessage[], system?: string, opts?: ChatOpts): Promise<ChatReply> {
     const provider = (opts?.provider ?? "claude") as AgentProvider;
     // Non-Ollama ACP providers back the orchestrator via a one-shot ACP turn
     // (claude/gemini/acp-ollama keep their dedicated ai_chat transports).
     if (isAcp(provider) && provider !== "acp-ollama") {
-      return await invoke<string>("acp_oneshot", {
+      const reply = await invoke<string>("acp_oneshot", {
         requestId: opts?.requestId ?? crypto.randomUUID(),
         command: acpCommandFor(provider, opts?.model ?? null, { configDir: opts?.configDir }),
         cwd: opts?.cwd ?? ".",
         prompt: flattenTranscript(messages, system),
       });
+      return { reply, sessionId: null };
     }
-    return await invoke<string>("ai_chat", {
+    return await invoke<ChatReply>("ai_chat", {
       requestId: opts?.requestId ?? crypto.randomUUID(),
       provider: opts?.provider ?? "claude",
       messages,
@@ -76,6 +95,7 @@ export class AiClient {
       allowedMcp: opts?.allowedMcp ?? null,
       modMcp: opts?.modMcp ?? null,
       readonly: opts?.readonly ?? null,
+      resume: opts?.resume ?? null,
     });
   }
 

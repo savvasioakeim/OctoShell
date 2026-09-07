@@ -80,6 +80,10 @@ export interface WorkspaceSettings {
    *  a freshly-created worktree, so its dev server / tests run without a reinstall.
    *  A git worktree never inherits these. */
   copyDeps: boolean;
+  /** When a project's port is held by a process OctoShell did not start, start
+   *  the server on the next free port and say so, instead of stopping that
+   *  process. Off = the original "newest start wins" behaviour. */
+  keepForeignServers: boolean;
   /** Ports to always show in the Ports panel (even when free), on top of whatever
    *  is actually listening. The "basic ports we use", editable by the user. */
   trackedPorts: number[];
@@ -188,6 +192,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   baseBranch: "",
   copyEnv: true,
   copyDeps: true,
+  keepForeignServers: false,
   trackedPorts: [3000, 5173, 1420, 8080, 4000],
   defaultShell: "powershell",
 };

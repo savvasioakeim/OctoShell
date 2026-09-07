@@ -1086,6 +1086,12 @@ function WorkspaceTab() {
             checked={workspace.copyDeps}
             onChange={(v) => set({ copyDeps: v })}
           />
+          <ToggleRow
+            label="Never stop a server OctoShell didn't start"
+            desc="If the project's port is already held by a process OctoShell doesn't manage (your own dev server, a worktree's twin), start on the next free port and say so in the log. Off: the newest start wins and the other process is stopped."
+            checked={workspace.keepForeignServers}
+            onChange={(v) => set({ keepForeignServers: v })}
+          />
           <TrackedPortsField ports={workspace.trackedPorts} onChange={(v) => set({ trackedPorts: v })} />
           <Field label="Auto-clean — when a worktree is deleted">
             <Select

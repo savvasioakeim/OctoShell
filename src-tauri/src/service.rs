@@ -277,7 +277,47 @@ fn parse_port(line: &str) -> Option<u16> {
     None
 }
 
+/// How far above the project's own port to look for a free one before giving up
+/// and letting the bind fail loudly. Small on purpose: a server ten ports away
+/// from where its project expects it is a server nobody will find.
+const FOREIGN_SHIFT_MAX: u16 = 10;
+
 impl ServiceManager {
+    /// "Never stop a server OctoShell didn't start": if `port` is held by a
+    /// process we don't manage, return the next free port above it (skipping our
+    /// own reservations) plus the log lines saying so. A free `port` comes back
+    /// unchanged. If nothing is free within [`FOREIGN_SHIFT_MAX`], `port` is
+    /// returned and the child's bind failure will say the rest.
+    fn shift_off_foreign(&self, port: u16) -> (u16, Vec<String>) {
+        let mut notes = Vec::new();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return (port, notes);
+        }
+        let holders = pids_on_port(port);
+        let who = if holders.is_empty() {
+            "an unknown process".to_string()
+        } else {
+            format!("pid {}", holders.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "))
+        };
+        let reserved = self.reserved.lock().unwrap().clone();
+        for candidate in (port + 1)..=(port.saturating_add(FOREIGN_SHIFT_MAX)) {
+            if reserved.contains(&candidate) {
+                continue;
+            }
+            if TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
+                notes.push(format!(
+                    "octoshell: port {port} is held by {who}, which OctoShell did not start — leaving it alone and using port {candidate} instead"
+                ));
+                return (candidate, notes);
+            }
+        }
+        notes.push(format!(
+            "octoshell: port {port} is held by {who} and no free port was found up to {} — the server will likely fail to bind",
+            port.saturating_add(FOREIGN_SHIFT_MAX)
+        ));
+        (port, notes)
+    }
+
     pub fn start(
         &self,
         app: AppHandle,
@@ -285,6 +325,7 @@ impl ServiceManager {
         cwd: String,
         command: String,
         port_hint: Option<u16>,
+        keep_foreign: bool,
     ) -> Result<u16, String> {
         // One service per id: replace any existing run.
         self.stop(&id);
@@ -335,9 +376,24 @@ impl ServiceManager {
             );
             self.stop(&other);
         }
-        for line in free_port(port) {
-            let _ = app.emit("service://log", ServiceLog { id: id.clone(), line });
-        }
+        // Whatever else still holds the port is NOT ours. Two policies, the
+        // user's choice (Settings → Workspace): the original "newest start wins"
+        // (stop it, announced), or "never stop a server OctoShell didn't start"
+        // (move to the next free port, announced) — for people whose own dev
+        // server is deliberately on that port, e.g. under manual testing, while a
+        // worktree that copied the same `.env` asks for it too.
+        let port = if keep_foreign {
+            let (chosen, notes) = self.shift_off_foreign(port);
+            for line in notes {
+                let _ = app.emit("service://log", ServiceLog { id: id.clone(), line });
+            }
+            chosen
+        } else {
+            for line in free_port(port) {
+                let _ = app.emit("service://log", ServiceLog { id: id.clone(), line });
+            }
+            port
+        };
         self.reserved.lock().unwrap().insert(port);
 
         // The command is a shell line ("npm run dev"); npm/next are shims, so run
@@ -540,8 +596,9 @@ pub fn service_start(
     cwd: String,
     command: String,
     port: Option<u16>,
+    keep_foreign: Option<bool>,
 ) -> Result<u16, String> {
-    manager.start(app, id, cwd, command, port)
+    manager.start(app, id, cwd, command, port, keep_foreign.unwrap_or(false))
 }
 
 #[tauri::command]
