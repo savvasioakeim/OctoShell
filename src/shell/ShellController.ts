@@ -180,6 +180,13 @@ export interface ShellSnapshot {
    *  hand, and keeping the last turn's reasoning on screen next to a new one
    *  would be worse than showing none. */
   agentThought: string;
+  /** When the in-flight agent turn started; null when idle. Drives the vitals
+   *  clock and, with `agentLastEventAt`, the quiet / stuck states. */
+  agentStartedAt: number | null;
+  /** When the last stream event of the in-flight turn arrived (any event: text,
+   *  thought, tool call, result). A turn whose last event is far behind `now` is
+   *  quiet, then stuck — the only signal we have that a hung agent is hung. */
+  agentLastEventAt: number | null;
   /** Which agent CLI drives this project. */
   agentProvider: AgentProvider;
   /** Selected Claude Code profile dir for this agent (null = home default). */
@@ -281,6 +288,8 @@ export class ShellController {
   private agentModel: string | null = null;
   private agentEffort: string | null = null;
   private agentThought = "";
+  private agentStartedAt: number | null = null;
+  private agentLastEventAt: number | null = null;
   /** Which agent CLI drives this project (claude / gemini). */
   private agentProvider: AgentProvider = "claude";
   /** Claude Code profile (CLAUDE_CONFIG_DIR) for this project's agent; null = home. */
@@ -356,6 +365,8 @@ export class ShellController {
     agentModel: null,
     agentEffort: null,
     agentThought: "",
+    agentStartedAt: null,
+    agentLastEventAt: null,
     agentProvider: "claude",
     agentConfigDir: null,
     agentApproval: false,
@@ -490,6 +501,8 @@ export class ShellController {
       agentModel: this.agentModel,
       agentEffort: this.agentEffort,
       agentThought: this.agentThought,
+      agentStartedAt: this.agentStartedAt,
+      agentLastEventAt: this.agentLastEventAt,
       agentProvider: this.agentProvider,
       agentConfigDir: this.agentConfigDir,
       agentApproval: this.agentApproval,
@@ -1138,6 +1151,8 @@ export class ShellController {
     this.agentBusy = true;
     // A new turn starts with no reasoning of its own.
     this.agentThought = "";
+    this.agentStartedAt = Date.now();
+    this.agentLastEventAt = null;
     this.agentOrchestrated = !!opts?.orchestrated;
     this.inputValue = "";
     this.lastAgentPrompt = text;
@@ -1239,10 +1254,28 @@ export class ShellController {
     this.cancelAgent();
   }
 
+  /** The agent has produced nothing for a long time. A print-mode turn cannot be
+   *  spoken to while it runs, so: end it, and the moment it is gone send a
+   *  status request into the SAME conversation (resume), so the agent reports
+   *  where it got to and carries on. The orchestrator's live-watch hold stays,
+   *  unlike `stop`. */
+  nudge(): void {
+    if (!this.agentBusy) return;
+    this.pendingUserPrompt =
+      "Your previous turn was interrupted because no output arrived for a long time. " +
+      "In two lines, say exactly where you got to and what you were waiting on. " +
+      "Then continue the same work from there. Keep replies short and prefer commands that return quickly.";
+    this.cancelAgent();
+  }
+
   /** Parse one stream-json line (provider-specific) into normalized events and
    *  append/update blocks. Streaming text deltas (gemini) accumulate into one
    *  assistant block; complete messages (claude) each get their own. */
   private onAgentEvent(data: string): void {
+    // Any line at all is a heartbeat, even one we don't render: the agent is
+    // alive. Recorded before parsing so a quiet-but-streaming turn never reads
+    // as stuck.
+    this.agentLastEventAt = Date.now();
     const events = parseAgentLine(this.agentProvider, data);
     if (!events.length) return;
     const now = Date.now();
@@ -1386,6 +1419,7 @@ export class ShellController {
     // dispatch? (Only those get an automated review pass.)
     const wasOrchestrated = this.agentOrchestrated;
     this.agentBusy = false;
+    this.agentStartedAt = null;
     this.agentOrchestrated = false;
     this.streamingTextId = null;
     // Any tool still "running" — or approval still pending — means the turn ended

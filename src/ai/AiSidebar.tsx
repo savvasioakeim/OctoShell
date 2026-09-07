@@ -4,6 +4,7 @@ import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../she
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
+import { AgentVitals, useNow } from "../blocks/Vitals";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { parseQa } from "../qa/parseQa";
@@ -24,6 +25,7 @@ import {
   STATUS_COLOR,
   STATUS_SHORT,
   STATUS_ORDER,
+  isRunning,
   type AgentStatus,
 } from "../shell/agentStatus";
 
@@ -243,6 +245,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const [messages, setMessages] = useState<ChatMessage[]>(() => sessions[0].messages);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
+  // When the in-flight orchestrator turn started (vitals clock). The CLI answers
+  // in one piece, so "last output" is the start until the reply lands.
+  const [thinkingSince, setThinkingSince] = useState<number | null>(null);
   // Files dropped onto the composer. Every orchestrator transport is text-only
   // (the claude/gemini CLIs and the ACP one-shot all take a single prompt
   // string), so an attachment rides along as its scratch-file PATH — which those
@@ -707,6 +712,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       const next = [...messages, { role: "user" as const, content: userText }];
       setMessages(next);
       setThinking(true);
+      setThinkingSince(Date.now());
       const reqId = crypto.randomUUID();
       currentReqRef.current = reqId;
       // Recall BEFORE the turn: every orchestrator transport takes one flattened
@@ -1492,17 +1498,19 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // Agents panel: tag each project with its status, count per status (for the
   // filter tabs), then filter + float the important ones up (active → error →
   // done → idle). Idle rows render dimmed so the working ones read first.
-  const agentRows = tabs.map((p) => ({ p, status: statusOf(snaps.get(p.id)) }));
+  const rowsNow = useNow(tabs.some((p) => snaps.get(p.id)?.agentBusy), 5000);
+  const agentRows = tabs.map((p) => ({ p, status: statusOf(snaps.get(p.id), rowsNow) }));
   const agentCounts = agentRows.reduce(
     (acc, r) => ((acc[r.status] += 1), acc),
-    { active: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
+    { active: 0, quiet: 0, stuck: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
   );
+  // "Working" covers every running state; quiet and stuck are shades of it.
   const visibleAgents = agentRows
-    .filter((r) => agentFilter === "all" || r.status === agentFilter)
+    .filter((r) => agentFilter === "all" || (agentFilter === "active" ? isRunning(r.status) : r.status === agentFilter))
     .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
   const agentTabs: { id: AgentStatus | "all"; label: string; count: number }[] = [
     { id: "all", label: "All", count: agentRows.length },
-    { id: "active", label: "Working", count: agentCounts.active },
+    { id: "active", label: "Working", count: agentCounts.active + agentCounts.quiet + agentCounts.stuck },
     { id: "error", label: "Error", count: agentCounts.error },
     { id: "done", label: "Done", count: agentCounts.done },
     { id: "idle", label: "Idle", count: agentCounts.idle },
@@ -1520,7 +1528,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       <div className="px-1">
         <div className="flex items-center gap-1.5">
           <span className="text-grad text-sm font-semibold">Orchestrator</span>
-          {thinking && <WorkingNode />}
+          {thinking && (
+            <span className="text-[11px]">
+              <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={90_000} stuckMs={180_000} compact />
+            </span>
+          )}
           {onOpenStrategy && (
             <button
               onClick={onOpenStrategy}
@@ -1690,7 +1702,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             <div className="px-1.5 py-2 text-[11px] text-muted">No agents here.</div>
           )}
           {visibleAgents.map(({ p, status }) => {
-            const running = status === "active";
+            const running = isRunning(status);
             return (
               <div
                 key={p.id}
@@ -1822,8 +1834,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           );
         })}
         {thinking && (
-          <div className="px-0.5">
-            <WorkingNode />
+          <div className="px-0.5 text-xs">
+            {/* The orchestrator turn is one blocking CLI call, so there is no
+                heartbeat: quiet and stuck are wall-clock only, with longer
+                thresholds than an agent (it reads the whole workspace first). */}
+            <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={90_000} stuckMs={180_000} onStop={stopAll} />
           </div>
         )}
       </div>

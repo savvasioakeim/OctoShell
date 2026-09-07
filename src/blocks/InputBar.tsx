@@ -1,3 +1,4 @@
+import { AgentVitals } from "./Vitals";
 import { useEffect, useRef, useState } from "react";
 import type { Mode, ShellController } from "../shell/ShellController";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
@@ -33,6 +34,9 @@ interface Props {
   agentModel: string | null;
   agentEffort: string | null;
   agentThought: string;
+  /** Vitals: when the turn started and when its last output arrived. */
+  agentStartedAt: number | null;
+  agentLastEventAt: number | null;
   /** Which agent CLI drives this project. */
   agentProvider: AgentProvider;
   /** Selected Claude Code profile dir for this agent (null = home default). */
@@ -90,7 +94,7 @@ const INPUT_MAX_PX = 308;
  * inserted inline, otherwise a candidate menu opens. Shift+Enter inserts a newline, Ctrl+C interrupts, ↑/↓
  * navigate history (or the completion menu when open).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -705,7 +709,12 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         {agent ? (
           agentBusy && (
             <span className="flex shrink-0 items-center gap-2">
-              <span className="text-accent">● {prov.label} is thinking…</span>
+              <AgentVitals
+                label={prov.label}
+                startedAt={agentStartedAt ?? Date.now()}
+                lastEventAt={agentLastEventAt}
+                onNudge={() => controller.nudge()}
+              />
               {/* The reasoning itself, when the provider streams it. Folded away
                   by default: it is long, it arrives faster than anyone reads,
                   and it is working-out rather than an answer — useful when you

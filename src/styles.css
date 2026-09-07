@@ -119,6 +119,14 @@ html {
 .octo-cable-pulse {
   animation: octopulse 1.3s ease-in-out infinite;
 }
+/* A running agent that has gone quiet breathes slowly; a stuck one holds still
+   (a steady red is more alarming than any animation, and it is rare). */
+.octo-cable-quiet {
+  animation: octopulse 2.6s ease-in-out infinite;
+}
+.octo-cable-stuck {
+  animation: none;
+}
 
 /* Orchestrator "tentacle reaching": a solid, softly gradient current along the
    route to the driven agent, breathing so it reads as live energy. */

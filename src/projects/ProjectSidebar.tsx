@@ -11,6 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { GitStat, Group, WorktreeRef } from "../App";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
+import { useNow } from "../blocks/Vitals";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { ServicesView } from "../services/ServicesView";
 import { useServices, serviceStore } from "../services/serviceStore";
@@ -670,6 +671,10 @@ function Board({
   onSelect: (id: string) => void;
   openCtx: (e: React.MouseEvent, kind: Ctx["kind"], id?: string) => void;
 }) {
+  // While any agent runs, re-derive statuses on a slow clock so a node can
+  // turn amber (quiet) and red (stuck) with no other state change.
+  const anyAgentBusy = tabs.some((t) => snaps.get(t.id)?.agentBusy);
+  const now = useNow(anyAgentBusy, 5000);
   const traces: { key: string; d: string; stroke: string; w: number }[] = [];
   const nodes: React.ReactNode[] = [];
   const ys: number[] = [];
@@ -712,7 +717,7 @@ function Board({
   };
 
   function node(t: ProjectTab, cy: number, cx: number, r: number, ring: string) {
-    const st = statusOf(snaps.get(t.id));
+    const st = statusOf(snaps.get(t.id), now);
     const isActive = t.id === activeId;
     const orch = orchestrated(t.id);
     const fill = COLOR[st];
@@ -729,7 +734,9 @@ function Board({
         fill={fill}
         stroke={strokeColor}
         strokeWidth={orch ? 2.5 : 2}
-        className={st === "active" ? "octo-cable-pulse" : ""}
+        className={
+          st === "active" ? "octo-cable-pulse" : st === "quiet" ? "octo-cable-quiet" : st === "stuck" ? "octo-cable-stuck" : ""
+        }
         style={{ cursor: "pointer", pointerEvents: "auto" }}
         onClick={() => onSelect(t.id)}
         onContextMenu={(e) => openCtx(e, "project", t.id)}
