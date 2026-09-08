@@ -3,8 +3,12 @@
 // JSON block in its reply; we parse that out, hide it from the rendered text, and
 // surface each action as a confirmation card. Only the user's click runs them.
 
+/** How much model the task deserves; OctoShell maps it to a model + effort from
+ *  Settings → Smart dispatch. Explicit `model` / `effort` override the tier. */
+export type DispatchTier = "cheap" | "standard" | "capable";
+
 export type OrchestratorAction =
-  | { kind: "dispatch"; project: string; prompt: string; branch?: string }
+  | { kind: "dispatch"; project: string; prompt: string; branch?: string; tier?: DispatchTier; model?: string; effort?: string }
   // `branch` disambiguates: one ticket can have same-named worktrees in several
   // repos, so project alone can't say which agent to hit.
   | { kind: "cancel"; project: string; branch?: string }
@@ -53,7 +57,14 @@ function normalize(item: any): OrchestratorAction | null {
   if (verb === "dispatch" || verb === "send" || verb === "run") {
     const prompt = typeof item.prompt === "string" ? item.prompt.trim() : "";
     if (!prompt) return null;
-    return branch ? { kind: "dispatch", project, prompt, branch } : { kind: "dispatch", project, prompt };
+    const out: OrchestratorAction = { kind: "dispatch", project, prompt };
+    if (branch) out.branch = branch;
+    const tier = typeof item.tier === "string" ? item.tier.trim().toLowerCase() : "";
+    if (tier === "cheap" || tier === "standard" || tier === "capable") out.tier = tier;
+    if (typeof item.model === "string" && item.model.trim()) out.model = item.model.trim();
+    const effort = typeof item.effort === "string" ? item.effort.trim().toLowerCase() : "";
+    if (["low", "medium", "high", "xhigh", "max"].includes(effort)) out.effort = effort;
+    return out;
   }
   if (verb === "cancel" || verb === "stop") {
     return branch ? { kind: "cancel", project, branch } : { kind: "cancel", project };

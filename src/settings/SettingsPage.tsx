@@ -131,7 +131,7 @@ export function SettingsPage({
 // Tab 1 — Profiles & AI
 // ---------------------------------------------------------------------------
 function AiTab() {
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, orchestratorReadonly } = useSettings();
+  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, orchestratorReadonly, dispatchTiers } = useSettings();
 
   const addProfile = async () => {
     const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
@@ -198,6 +198,31 @@ function AiTab() {
               <p className="px-1 pt-1.5 text-xs text-muted">No account/profile for this provider.</p>
             )}
           </Field>
+        </div>
+      </Section>
+
+      <Section
+        title="Smart dispatch (auto)"
+        desc="Let the orchestrator choose the model and the effort for every task it dispatches: the best result for the task's difficulty first, the smallest model and effort that reliably delivers it second. The ladder names the three models it may pick from; effort it picks per task. Off: every dispatch uses the project tab's own model and effort."
+      >
+        <div className="space-y-3">
+          <ToggleRow
+            label="Orchestrator picks model and effort per task"
+            desc="Each dispatch card then shows the choice (e.g. capable · high) before you confirm it."
+            checked={dispatchTiers.enabled}
+            onChange={(v) => settingsStore.setDispatchTiers({ enabled: v })}
+          />
+          <div className="grid grid-cols-3 gap-3">
+            {(["cheap", "standard", "capable"] as const).map((tier) => (
+              <Field key={tier} label={tier === "cheap" ? "Cheap (mechanical, well-specified)" : tier === "standard" ? "Standard (ordinary features and fixes)" : "Capable (design, debugging, risk)"}>
+                <ModelSelect
+                  provider={agent.provider}
+                  value={dispatchTiers.ladder[tier]}
+                  onChange={(v) => settingsStore.setDispatchTiers({ ladder: { ...dispatchTiers.ladder, [tier]: v } })}
+                />
+              </Field>
+            ))}
+          </div>
         </div>
       </Section>
 

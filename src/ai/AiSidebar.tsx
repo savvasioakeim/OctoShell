@@ -16,7 +16,7 @@ import { projectConfigStore } from "../projects/projectConfig";
 import { supportsProfile } from "../agents/providers";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl } from "../strategy/orchestratorBridge";
-import { useSettings } from "../settings/settingsStore";
+import { settingsStore, useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
 import { platform, shellLabel } from "../platform/platform";
@@ -75,6 +75,26 @@ function loadSessions(): ChatSession[] {
 }
 
 const client = new AiClient();
+
+/** Effort values the CLI accepts; anything else from the model is dropped. */
+const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+/** Resolve a dispatch's tier/model/effort into the per-turn overrides for
+ *  `runAgent`. Only when Smart dispatch is on; otherwise nothing is overridden. */
+function turnChoiceFor(a: Extract<OrchestratorAction, { kind: "dispatch" }>): { model?: string | null; effort?: string | null } {
+  const tiers = settingsStore.getSnapshot().dispatchTiers;
+  if (!tiers.enabled) return {};
+  const model = a.model ?? (a.tier ? tiers.ladder[a.tier] : null) ?? null;
+  const effort = a.effort && EFFORTS.has(a.effort) ? a.effort : null;
+  return { model, effort };
+}
+
+/** "capable · high" for the card, or "" when the dispatch carries no choice. */
+function turnLabel(a: OrchestratorAction): string {
+  if (a.kind !== "dispatch") return "";
+  const parts = [a.model ?? a.tier, a.effort].filter(Boolean);
+  return parts.join(" · ");
+}
 
 /** The `claude` CLI could not find the conversation we asked it to resume. */
 function looksLikeLostSession(err: unknown): boolean {
@@ -601,9 +621,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       `readonly=${settings.orchestratorReadonly}`,
       `worktrees=${settings.workspace.orchestratorWorktrees}`,
       `review=${settings.reviewAgent.enabled}`,
+      `tiers=${settings.dispatchTiers.enabled}`,
       `projects=${names}`,
     ].join(";");
-  }, [tabs, autoRun, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled]);
+  }, [tabs, autoRun, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.dispatchTiers.enabled]);
 
   /** The context for a RESUMED turn: only the project digests that changed since
    *  the conversation last saw them (plus this turn's recalled memory). Unchanged
@@ -676,6 +697,12 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               "- READ-ONLY TOOLS: you have inspection tools — Read/Grep/Glob for files, and read-only shell commands (git status/log/diff/show/branch/worktree list, gh pr view/list/checks, ls/cat/rg/find). USE them to VERIFY reality before you claim or plan anything — e.g. run `git -C <repo> worktree list` to check a worktree exists, `git log --oneline dev..HEAD` to confirm a fix landed on a branch, `gh pr view <n>` for PR state. Never guess when you can check. You CANNOT write files or run any other command: you have NO Edit/Write and no general Bash — so NEVER try to implement, edit, or commit code yourself; always dispatch that to an agent. If a tool call is denied, it's outside your read-only set — adjust, don't retry.",
             ]
           : []),
+        ...(settings.dispatchTiers.enabled
+          ? [
+              "- SMART DISPATCH (auto) is on: YOU choose the model and the effort for every dispatch, per task. Add to each dispatch object a \"tier\" — \"cheap\" (mechanical, fully specified, 1-2 files: renames, copy edits, a test for known behaviour, running a gate), \"standard\" (multi-file integration, an ordinary feature or fix with tests), or \"capable\" (architecture, design choices, debugging an unknown, security, migrations, anything where a wrong turn is expensive, and any fix round after the second one) — and an \"effort\": \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\". Effort is how hard the agent thinks before acting: low for mechanical work, medium for ordinary implementation, high for design/debugging, xhigh or max only when the task is genuinely hard and the cost is justified. Priorities, in order: (1) the best result for the task's real difficulty and risk, (2) efficiency: the smallest model and effort that reliably delivers it, so tokens and time are not wasted on easy work. Never send a capable model to a cheap task or a cheap model to a capable one. Say the tier and effort in one short clause of your prose.",
+              "- DISPATCH BRIEFS: every prompt you send must be self-contained and finish with these working rules, verbatim: \"Work rules: one task, this one. Run commands in the foreground and keep each under a few minutes; never start a server or a background watcher. Run one test file or suite per command. Keep replies short: what you did, the evidence (test output, file:line), what is left. If you are blocked or the same command fails twice, stop and report instead of retrying. Do not commit or push unless the task says so.\"",
+            ]
+          : []),
         ...(liveWatch
           ? [
               "- LIVE WATCH is on: after an agent finishes a turn you'll automatically be pinged to continue. Drive the whole task to completion across turns — each ping, evaluate the latest result and dispatch the NEXT concrete step (e.g. for a PR flow: make the change & open the PR, then on the next turn review/fix, then verify). When everything is truly complete, say so plainly and emit NO actions block — that ends the loop.",
@@ -705,7 +732,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return system.length > SYSTEM_CHAR_CAP
       ? system.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
       : system;
-  }, [tabs, projectDigests, autoRun, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly]);
+  }, [tabs, projectDigests, autoRun, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly, settings.dispatchTiers.enabled]);
 
   const ask = useCallback(
     async (userText: string) => {
@@ -977,6 +1004,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         fail("session cost limit reached — raise it in Settings, then retry.");
         return;
       }
+      // Smart dispatch: the tier names a rung on the model ladder, the effort is
+      // the orchestrator's own pick; an explicit model wins over the tier. With
+      // the setting off, everything runs on the tab's pills and these are null.
+      const turn = a.kind === "dispatch" ? turnChoiceFor(a) : {};
       // Worktree dispatch: branch a fresh, isolated session off the named project
       // and run the agent THERE — so it shows in the bar and gets its OWN agent,
       // instead of the named project's single agent doing work across worktrees.
@@ -988,7 +1019,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         const open = findWorktreeTab(a.project, a.branch);
         if (open) {
           open.controller.setMode("agent");
-          if (!open.controller.runAgent(a.prompt, { orchestrated: true })) {
+          if (!open.controller.runAgent(a.prompt, { orchestrated: true, ...turn })) {
             fail(`the agent in worktree "${open.name}" is still busy — stop it, then retry.`);
             return;
           }
@@ -1013,7 +1044,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           return;
         }
         wt.controller.setMode("agent");
-        wt.controller.runAgent(a.prompt, { orchestrated: true });
+        wt.controller.runAgent(a.prompt, { orchestrated: true, ...turn });
         watchDispatched(wt.id);
         onSelect(wt.id);
         rememberDispatch(wt.name, wt.controller.getCwd());
@@ -1040,7 +1071,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // runAgent refuses (returns false) when that agent is already busy — an
         // orchestrated dispatch never preempts. Surface it instead of dropping it
         // silently (that's how QA fixes went missing before).
-        const ok = p.controller.runAgent(a.prompt, { orchestrated: true });
+        const ok = p.controller.runAgent(a.prompt, { orchestrated: true, ...turn });
         if (!ok) {
           fail(`the agent in "${p.name}" is still busy — stop it, then retry.`);
           return;
@@ -1958,8 +1989,10 @@ function ActionCard({
   const isDispatch = action.kind === "dispatch";
   const isReview = action.kind === "review";
   // Show the branch alongside the project so the user can see exactly which
-  // worktree an action targets before confirming it.
-  const target = action.branch ? `${action.project} (${action.branch})` : action.project;
+  // worktree an action targets before confirming it — and, with Smart dispatch,
+  // the model/effort the orchestrator chose, so a wrong tier is caught here.
+  const choice = turnLabel(action);
+  const target = `${action.branch ? `${action.project} (${action.branch})` : action.project}${choice ? ` · ${choice}` : ""}`;
   const doneLabel = isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
   const dismissLabel = isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
   const verbLabel = isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";

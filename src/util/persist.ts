@@ -53,6 +53,7 @@ export const KEY = {
   ollamaSettings: "octoshell.settings.ollama",
   orchestratorMcp: "octoshell.settings.orchestratorMcp",
   orchestratorReadonly: "octoshell.settings.orchestratorReadonly",
+  dispatchTiers: "octoshell.settings.dispatchTiers",
   memorySettings: "octoshell.settings.memory",
   mobileSettings: "octoshell.settings.mobile",
   lastTunnelUrl: "octoshell.mobile.lastTunnelUrl",

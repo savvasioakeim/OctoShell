@@ -20,6 +20,19 @@ export interface AgentDefaults {
   model: string | null;
   profileId: string | null;
 }
+/** Smart dispatch ("Auto"): the orchestrator chooses, per task, which model and
+ *  how much effort a dispatched agent gets — result and difficulty first, token
+ *  economy second — instead of every task running with the project tab's own
+ *  pills. The ladder names the three models it may pick from (cheap / standard
+ *  / capable) for the agents' provider; effort it picks freely. Off = the tab's
+ *  pills, as before. */
+export type DispatchTier = "cheap" | "standard" | "capable";
+export interface DispatchTiersSettings {
+  enabled: boolean;
+  /** Model alias per rung; null = the tab's own model for that rung. */
+  ladder: Record<DispatchTier, string | null>;
+}
+
 export interface OrchestratorDefaults {
   /** Which CLI backs the orchestrator (claude / gemini). */
   provider: AgentProvider;
@@ -139,6 +152,8 @@ export interface SettingsState {
   orchestrator: OrchestratorDefaults;
   /** Global rules appended to the orchestrator and every agent's instructions. */
   globalRules: string;
+  /** Per-task model/effort tiers the orchestrator may pick for a dispatch. */
+  dispatchTiers: DispatchTiersSettings;
   /** Session $ spend brake (null = off). Stops everything when exceeded. */
   spendLimitUsd: number | null;
   /** Speech-to-text engine for the mic button (default: free Web Speech API). */
@@ -196,6 +211,11 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   trackedPorts: [3000, 5173, 1420, 8080, 4000],
   defaultShell: "powershell",
 };
+/** Sensible claude aliases; other providers fall back to the tab's own model. */
+const DEFAULT_DISPATCH_TIERS: DispatchTiersSettings = {
+  enabled: false,
+  ladder: { cheap: "haiku", standard: "sonnet", capable: "opus" },
+};
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   fontFamily: "",
   traceSpeed: "normal",
@@ -240,6 +260,7 @@ class SettingsStore {
       ollama: { ...DEFAULT_OLLAMA, ...loadJSON<Partial<OllamaSettings>>(KEY.ollamaSettings, {}) },
       orchestratorMcp: loadJSON<string[]>(KEY.orchestratorMcp, []),
       orchestratorReadonly: loadJSON<boolean>(KEY.orchestratorReadonly, true),
+      dispatchTiers: { ...DEFAULT_DISPATCH_TIERS, ...loadJSON<Partial<DispatchTiersSettings>>(KEY.dispatchTiers, {}) },
       memory: { ...DEFAULT_MEMORY, ...loadJSON<Partial<MemorySettings>>(KEY.memorySettings, {}) },
       mobile: { ...DEFAULT_MOBILE, ...loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {}) },
     };
@@ -275,6 +296,7 @@ class SettingsStore {
     saveJSON(KEY.ollamaSettings, next.ollama);
     saveJSON(KEY.orchestratorMcp, next.orchestratorMcp);
     saveJSON(KEY.orchestratorReadonly, next.orchestratorReadonly);
+    saveJSON(KEY.dispatchTiers, next.dispatchTiers);
     saveJSON(KEY.memorySettings, next.memory);
     saveJSON(KEY.mobileSettings, next.mobile);
     this.listeners.forEach((l) => l());
@@ -282,6 +304,10 @@ class SettingsStore {
 
   setOrchestratorReadonly(on: boolean): void {
     this.commit({ ...this.state, orchestratorReadonly: on });
+  }
+
+  setDispatchTiers(patch: Partial<DispatchTiersSettings>): void {
+    this.commit({ ...this.state, dispatchTiers: { ...this.state.dispatchTiers, ...patch } });
   }
 
   setMobile(patch: Partial<MobileSettings>): void {

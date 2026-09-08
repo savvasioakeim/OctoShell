@@ -290,6 +290,10 @@ export class ShellController {
   private agentThought = "";
   private agentStartedAt: number | null = null;
   private agentLastEventAt: number | null = null;
+  /** Per-turn overrides from an orchestrator tier; null = the tab's own pills.
+   *  Cleared when the turn ends, so a nudge or the next prompt uses the pills. */
+  private turnModel: string | null = null;
+  private turnEffort: string | null = null;
   /** Which agent CLI drives this project (claude / gemini). */
   private agentProvider: AgentProvider = "claude";
   /** Claude Code profile (CLAUDE_CONFIG_DIR) for this project's agent; null = home. */
@@ -1122,7 +1126,16 @@ export class ShellController {
   /** Send a prompt to the local `claude` agent; render its stream as blocks.
    *  `orchestrated` marks turns the assistant dispatched (vs. the user typing),
    *  so the board can light the whole tentacle route to this agent. */
-  runAgent(prompt: string, opts?: { orchestrated?: boolean; via?: "phone" }): boolean {
+  runAgent(
+    prompt: string,
+    opts?: {
+      orchestrated?: boolean;
+      via?: "phone";
+      /** For THIS turn only (an orchestrator tier): null/undefined = the tab's own. */
+      model?: string | null;
+      effort?: string | null;
+    },
+  ): boolean {
     const text = prompt.trim();
     if (!text) return false;
     if (this.agentBusy) {
@@ -1154,6 +1167,8 @@ export class ShellController {
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
     this.agentOrchestrated = !!opts?.orchestrated;
+    this.turnModel = opts?.model ?? null;
+    this.turnEffort = opts?.effort ?? null;
     this.inputValue = "";
     this.lastAgentPrompt = text;
     this.resumeRetried = false;
@@ -1227,11 +1242,11 @@ export class ShellController {
       prompt: full,
       cwd: this.cwd,
       resume,
-      model: this.agentModel,
+      model: this.turnModel ?? this.agentModel,
       provider: this.agentProvider,
       approval: this.agentApproval,
       configDir: this.agentConfigDir,
-      effort: supportsEffort(this.agentProvider) ? this.agentEffort : null,
+      effort: supportsEffort(this.agentProvider) ? (this.turnEffort ?? this.agentEffort) : null,
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
       // with a non-zero code so the error block actually renders.
@@ -1421,6 +1436,8 @@ export class ShellController {
     this.agentBusy = false;
     this.agentStartedAt = null;
     this.agentOrchestrated = false;
+    this.turnModel = null;
+    this.turnEffort = null;
     this.streamingTextId = null;
     // Any tool still "running" — or approval still pending — means the turn ended
     // (or was cancelled) before resolving; settle them so the UI isn't stuck.
