@@ -10,6 +10,7 @@ import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notify } from "../util/notify";
 import { playSfx } from "../util/sfx";
 import { acpCommandFor, acpSandboxCommandFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { describeToolActivity } from "./agentStatus";
 import { settingsStore } from "../settings/settingsStore";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 
@@ -19,6 +20,9 @@ const MAX_PERSISTED_BLOCKS = 80;
 /** The CLI's native task-tracker tools (this build's replacement for TodoWrite).
  *  Their calls drive the trace progress bar and are hidden from the feed. */
 const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
+
+/** How far back `currentActivity` looks for the running tool block. */
+const ACTIVITY_SCAN = 40;
 
 /** Injected on every Claude turn so the app gets a reliable task-step signal: the
  *  agent breaks the task into an ordered task list (TaskCreate) up front and keeps
@@ -187,6 +191,10 @@ export interface ShellSnapshot {
    *  thought, tool call, result). A turn whose last event is far behind `now` is
    *  quiet, then stuck — the only signal we have that a hung agent is hung. */
   agentLastEventAt: number | null;
+  /** What the agent is doing right now — the running tool and its argument
+   *  ("Bash: npm test", "Read src/blocks/InputBar.tsx"). Null while it is
+   *  thinking or writing with no tool open. */
+  agentActivity: string | null;
   /** Which agent CLI drives this project. */
   agentProvider: AgentProvider;
   /** Selected Claude Code profile dir for this agent (null = home default). */
@@ -371,6 +379,7 @@ export class ShellController {
     agentThought: "",
     agentStartedAt: null,
     agentLastEventAt: null,
+    agentActivity: null,
     agentProvider: "claude",
     agentConfigDir: null,
     agentApproval: false,
@@ -483,6 +492,21 @@ export class ShellController {
     this.emit();
   }
 
+  /** What the agent is doing right now, for the vitals strip: the tool block
+   *  that is still running. Scans back over the tail only — the running tool is
+   *  always near the end, and walking a long transcript on every emit would cost
+   *  more than the line is worth. */
+  private currentActivity(): string | null {
+    if (!this.agentBusy) return null;
+    const from = Math.max(0, this.blocks.length - ACTIVITY_SCAN);
+    for (let i = this.blocks.length - 1; i >= from; i--) {
+      const b = this.blocks[i];
+      if (b.kind !== "agentTool") continue;
+      return b.status === "running" ? describeToolActivity(b.toolName, b.toolInput) : null;
+    }
+    return null;
+  }
+
   // ---- store API (for useSyncExternalStore) ----
   subscribe = (cb: () => void): (() => void) => {
     this.listeners.add(cb);
@@ -507,6 +531,7 @@ export class ShellController {
       agentThought: this.agentThought,
       agentStartedAt: this.agentStartedAt,
       agentLastEventAt: this.agentLastEventAt,
+      agentActivity: this.currentActivity(),
       agentProvider: this.agentProvider,
       agentConfigDir: this.agentConfigDir,
       agentApproval: this.agentApproval,

@@ -37,6 +37,7 @@ interface Props {
   /** Vitals: when the turn started and when its last output arrived. */
   agentStartedAt: number | null;
   agentLastEventAt: number | null;
+  agentActivity: string | null;
   /** Which agent CLI drives this project. */
   agentProvider: AgentProvider;
   /** Selected Claude Code profile dir for this agent (null = home default). */
@@ -94,7 +95,7 @@ const INPUT_MAX_PX = 308;
  * inserted inline, otherwise a candidate menu opens. Shift+Enter inserts a newline, Ctrl+C interrupts, ↑/↓
  * navigate history (or the completion menu when open).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -713,6 +714,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 label={prov.label}
                 startedAt={agentStartedAt ?? Date.now()}
                 lastEventAt={agentLastEventAt}
+                activity={agentActivity}
                 onNudge={() => controller.nudge()}
               />
               {/* The reasoning itself, when the provider streams it. Folded away

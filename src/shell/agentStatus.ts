@@ -7,11 +7,13 @@ import type { ShellSnapshot } from "./ShellController";
 export type AgentStatus = "idle" | "active" | "quiet" | "stuck" | "done" | "error";
 
 /** A running agent that has produced nothing for this long is "quiet" (amber):
- *  usually a long tool call or a slow model, worth a glance. */
-export const QUIET_MS = 45_000;
+ *  usually a long tool call or a slow model, worth a glance. Deliberately
+ *  generous — a big build or a large file read is normal work, and a strip that
+ *  goes amber during normal work is a strip nobody reads. */
+export const QUIET_MS = 90_000;
 /** …and for this long it is "stuck" (red): time to Stop or Nudge. A hung agent
  *  used to look exactly like a busy one until someone pressed Stop. */
-export const STUCK_MS = 120_000;
+export const STUCK_MS = 240_000;
 
 export type Vitality = "working" | "quiet" | "stuck";
 
@@ -91,3 +93,49 @@ export const STATUS_ORDER: Record<AgentStatus, number> = {
   done: 4,
   idle: 5,
 };
+
+// ---- what the agent is doing right now ----
+
+/** Longest tool detail we show inline; past this the strip starts pushing the
+ *  buttons off the row. */
+const DETAIL_MAX = 44;
+
+function clip(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > DETAIL_MAX ? `${line.slice(0, DETAIL_MAX - 1)}…` : line;
+}
+
+/** The tail of a path — a full absolute path is all prefix and no information. */
+function tail(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.slice(-2).join("/") || path;
+}
+
+/** The tool's argument in the shape a human scans for: the command for Bash, the
+ *  file for the file tools, the pattern for the search tools. `toolInput` is raw
+ *  text for Bash and pretty-printed JSON otherwise (see AgentToolBlock). */
+function detailOf(toolName: string, toolInput: string): string {
+  if (toolName === "Bash") return clip(toolInput);
+  let args: Record<string, unknown>;
+  try {
+    args = JSON.parse(toolInput) as Record<string, unknown>;
+  } catch {
+    return clip(toolInput);
+  }
+  const path = args.file_path ?? args.path ?? args.notebook_path;
+  if (typeof path === "string") return tail(path);
+  for (const key of ["command", "pattern", "query", "url", "prompt", "description"]) {
+    const v = args[key];
+    if (typeof v === "string" && v.trim()) return clip(v);
+  }
+  return "";
+}
+
+/** A one-line "here is what it is doing" for the vitals strip: the running tool
+ *  and its argument. Replaces the rotating nonsense-verb this used to show —
+ *  a changing word proved liveness and nothing else, and re-reading it every few
+ *  seconds only to learn nothing is worse than silence. */
+export function describeToolActivity(toolName: string, toolInput: string): string {
+  const detail = detailOf(toolName, toolInput);
+  return detail ? `${toolName}: ${detail}` : toolName;
+}

@@ -1,24 +1,21 @@
 // "Is it actually doing something?" — the one question a pulsing dot can't
-// answer. Vitals show a live verb, how long the turn has run, and go amber then
-// red when the agent has produced NOTHING for a while, with a way out (Stop, or
-// Nudge: end the turn and ask the agent, in the same conversation, where it got
-// to). The thresholds live in shell/agentStatus so the circuit board and this
-// strip always agree on what "quiet" and "stuck" mean.
+// answer. Vitals show what the agent is doing right now, how long the turn has
+// run, and go amber then red when it has produced NOTHING for a while, with a
+// way out (Stop, or Nudge: end the turn and ask the agent, in the same
+// conversation, where it got to). The thresholds live in shell/agentStatus so
+// the circuit board and this strip always agree on what "quiet" and "stuck"
+// mean.
+//
+// It used to rotate a random verb every few seconds ("Moonwalking", "Herding
+// cats"). That proved liveness and nothing else: the eye kept going back to a
+// word that never carried information, which is worse than a steady one. Only
+// the real activity, the clock and the colour change now.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { QUIET_MS, STUCK_MS, vitalityOf } from "../shell/agentStatus";
 
-/** Rotating verbs, in the spirit of the CLI's own "Moonwalking…". Playful on
- *  purpose: a changing word is a sign of life you notice from the corner of an
- *  eye, a static "thinking…" is not. */
-const VERBS = [
-  "Moonwalking", "Brewing", "Untangling", "Pondering", "Tinkering", "Sketching",
-  "Spelunking", "Juggling", "Percolating", "Hatching", "Scheming", "Noodling",
-  "Herding cats", "Polishing", "Rummaging", "Whirring", "Composing", "Simmering",
-  "Plotting", "Wrangling", "Kneading", "Orbiting", "Doodling", "Fermenting",
-];
-/** How long one verb stays on screen. */
-const VERB_MS = 4000;
+/** Shown while the agent is thinking or writing with no tool open. */
+const NO_TOOL = "Thinking";
 
 /** A clock that re-renders every `intervalMs` while `on`. */
 export function useNow(on: boolean, intervalMs = 1000): number {
@@ -44,6 +41,7 @@ export function AgentVitals({
   label,
   startedAt,
   lastEventAt,
+  activity,
   quietMs = QUIET_MS,
   stuckMs = STUCK_MS,
   onStop,
@@ -56,24 +54,25 @@ export function AgentVitals({
   startedAt: number | null;
   /** When the last byte of output arrived; null = nothing yet (counts from start). */
   lastEventAt: number | null;
+  /** The running tool and its argument, e.g. "Bash: npm test". Null (or absent,
+   *  as for the orchestrator's single blocking call) falls back to `NO_TOOL`. */
+  activity?: string | null;
   quietMs?: number;
   stuckMs?: number;
   onStop?: () => void;
   /** Offered only once stuck: end the turn and ask for a status in the same conversation. */
   onNudge?: () => void;
-  /** Title-row variant: verb + clock only, no buttons. */
+  /** Title-row variant: status + clock only, no buttons. */
   compact?: boolean;
 }) {
   const running = startedAt != null;
   const now = useNow(running);
-  // A per-mount offset so two agents side by side don't chant the same verb.
-  const seed = useMemo(() => Math.floor(Math.random() * VERBS.length), []);
   if (!running) return null;
 
   const elapsed = now - startedAt;
   const silent = now - (lastEventAt ?? startedAt);
   const vitality = vitalityOf(lastEventAt ?? startedAt, now, quietMs, stuckMs);
-  const verb = VERBS[(seed + Math.floor(elapsed / VERB_MS)) % VERBS.length];
+  const doing = activity || NO_TOOL;
 
   const tone =
     vitality === "stuck" ? "text-rose-300" : vitality === "quiet" ? "text-amber-300" : "text-accent";
@@ -87,8 +86,8 @@ export function AgentVitals({
         {vitality === "stuck"
           ? `No output for ${fmtElapsed(silent)} — stuck?`
           : vitality === "quiet"
-            ? `${verb}… quiet for ${fmtElapsed(silent)}`
-            : `${verb}…`}
+            ? `${doing} — quiet for ${fmtElapsed(silent)}`
+            : doing}
       </span>
       <span className="tabular-nums text-muted">{fmtElapsed(elapsed)}</span>
       {!compact && vitality === "stuck" && onNudge && (
