@@ -30,6 +30,17 @@ const CLAUDE_BIN: &str = "claude.exe";
 #[cfg(not(windows))]
 const CLAUDE_BIN: &str = "claude";
 
+/// Fold one of `approval`'s `--settings` JSON constants into the settings map we
+/// hand the CLI. Both halves are objects and the CLI accepts `--settings` only
+/// once, so the approval allow-list and the skill overrides have to be merged
+/// rather than passed as two flags. A malformed constant is skipped, not fatal:
+/// losing an allow-list entry is better than losing the whole turn.
+fn merge_settings(settings: &mut serde_json::Map<String, serde_json::Value>, json: &str) {
+    if let Ok(serde_json::Value::Object(extra)) = serde_json::from_str::<serde_json::Value>(json) {
+        settings.extend(extra);
+    }
+}
+
 /// Thread-safe registry of in-flight agent runs, keyed by session id, so a run
 /// can be cancelled and a new turn replaces any stale one.
 #[derive(Default, Clone)]
@@ -66,6 +77,7 @@ impl AgentManager {
         approval_token: String,
         config_dir: Option<String>,
         effort: Option<String>,
+        skills_off: Vec<String>,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         if let Some(mut old) = self.runs.lock().unwrap().remove(&id) {
@@ -109,6 +121,20 @@ impl AgentManager {
                 // task plan via TodoWrite — which drives our trace progress bar.
                 "--tools".into(), "default".into(),
             ]);
+            // `--settings` carries two unrelated things, so it is assembled
+            // once here and emitted once below: the skills the user switched off
+            // in Settings (`skillOverrides` is a per-skill listing override, so
+            // "off" keeps the skill installed but stops it being offered to the
+            // model), and the approval allow-list the mode below picks.
+            let mut settings = serde_json::Map::new();
+            if !skills_off.is_empty() {
+                settings.insert(
+                    "skillOverrides".into(),
+                    serde_json::Value::Object(
+                        skills_off.iter().map(|n| (n.clone(), serde_json::json!("off"))).collect(),
+                    ),
+                );
+            }
             // The permission sidecar is attached in BOTH modes: it is how the
             // agent's questions (AskUserQuestion) reach the user. Approve mode
             // additionally routes sensitive tools through it; Auto mode keeps
@@ -118,7 +144,7 @@ impl AgentManager {
             // ancestor-aware way the orchestrator resolves them (ai.rs).
             //
             // The CLI keys project-scoped servers by EXACT cwd, and an agent runs
-            // in a worktree — a directory that has no entry of its own. So it fell
+            // in a worktree, a directory that has no entry of its own. So it fell
             // back to the bare user-level definition and got a DCR 404 from a
             // server that only ever worked because of the Authorization header
             // configured on the workspace folder above it. Passing the resolved
@@ -149,13 +175,13 @@ impl AgentManager {
                     if approval {
                         args.extend([
                             "--permission-mode".into(), "default".into(),
-                            "--settings".into(), crate::approval::ASK_TOOLS.into(),
                         ]);
+                        merge_settings(&mut settings, crate::approval::ASK_TOOLS);
                     } else {
                         args.extend([
                             "--dangerously-skip-permissions".into(),
-                            "--settings".into(), crate::approval::ASK_QUESTIONS_ONLY.into(),
                         ]);
+                        merge_settings(&mut settings, crate::approval::ASK_QUESTIONS_ONLY);
                     }
                 }
                 None => args.push("--dangerously-skip-permissions".into()),
@@ -163,6 +189,10 @@ impl AgentManager {
             if !servers.is_empty() {
                 args.push("--mcp-config".into());
                 args.push(serde_json::json!({ "mcpServers": servers }).to_string());
+            }
+            if !settings.is_empty() {
+                args.push("--settings".into());
+                args.push(serde_json::Value::Object(settings).to_string());
             }
             if let Some(r) = &resume { args.push("--resume".into()); args.push(r.clone()); }
             if let Some(m) = &model { args.push("--model".into()); args.push(m.clone()); }
@@ -325,11 +355,12 @@ pub fn agent_send(
     approval: Option<bool>,
     config_dir: Option<String>,
     effort: Option<String>,
+    skills_off: Option<Vec<String>>,
 ) -> Result<(), String> {
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
         approval.unwrap_or(false), bridge.port(), bridge.script_path(), bridge.token(), config_dir,
-        effort,
+        effort, skills_off.unwrap_or_default(),
     )
 }
 
