@@ -59,8 +59,22 @@ function resolveIdentity() {
   return null;
 }
 
+/** The tauri CLI shells out to cargo, and rustup's bin dir is not always on the
+ *  PATH a script inherits (it is added by an interactive shell's profile). Put it
+ *  back rather than failing with a bare "No such file or directory". */
+function pathWithCargo() {
+  const cargoBin = join(process.env.HOME ?? "", ".cargo", "bin");
+  const parts = (process.env.PATH ?? "").split(":");
+  if (parts.includes(cargoBin) || !existsSync(join(cargoBin, "cargo"))) return process.env.PATH ?? "";
+  return [cargoBin, ...parts].join(":");
+}
+
 function run(cmd, args, env) {
-  const r = spawnSync(cmd, args, { stdio: "inherit", cwd: root, env: { ...process.env, ...env } });
+  const r = spawnSync(cmd, args, {
+    stdio: "inherit",
+    cwd: root,
+    env: { ...process.env, PATH: pathWithCargo(), ...env },
+  });
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 
@@ -75,12 +89,33 @@ if (identity) {
   );
 }
 
-run("npm", ["run", "tauri", "--", "build", "--debug", "--bundles", "app"], {
-  ...(identity ? { APPLE_SIGNING_IDENTITY: identity.name } : {}),
-});
+// `createUpdaterArtifacts` is on for releases, and signing that .tar.gz needs the
+// project's private updater key, which a local install neither has nor wants. Turn
+// it off here rather than failing the build on a key that is not ours to hold.
+run(
+  "npm",
+  [
+    "run", "tauri", "--",
+    "build", "--debug", "--bundles", "app",
+    "--config", JSON.stringify({ bundle: { createUpdaterArtifacts: false } }),
+  ],
+  { ...(identity ? { APPLE_SIGNING_IDENTITY: identity.name } : {}) },
+);
 
 if (!existsSync(BUNDLE)) {
   console.error(`build finished but ${BUNDLE} is missing`);
+  process.exit(1);
+}
+
+// Replacing the bundle under a running app leaves it with half its files swapped
+// and takes any live agent session down with it. Ask, do not surprise.
+const running = spawnSync("pgrep", ["-f", `${APP}/Contents/MacOS/octoshell`], { encoding: "utf8" });
+if (running.status === 0) {
+  console.error(
+    `\n▸ OctoShell is running (pid ${running.stdout.trim().split("\n").join(", ")}).\n` +
+      "  Quit it, then re-run `npm run install:local`.\n" +
+      `  The signed bundle is already built at:\n  ${BUNDLE}\n`,
+  );
   process.exit(1);
 }
 

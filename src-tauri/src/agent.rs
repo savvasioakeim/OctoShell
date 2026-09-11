@@ -389,3 +389,52 @@ pub fn agent_send(
 pub fn agent_cancel(manager: State<'_, AgentManager>, id: String) -> Result<(), String> {
     manager.cancel(&id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The CLI takes `--settings` once, so the skill overrides and the approval
+    /// allow-list have to survive being folded into the same object. A shallow
+    /// insert used to drop whichever `permissions` block arrived first, which lost
+    /// the allow-list silently — the turn ran, just without asking anything.
+    #[test]
+    fn merge_settings_keeps_both_permissions_blocks() {
+        let mut settings = serde_json::Map::new();
+        settings.insert("skillOverrides".into(), serde_json::json!({ "foo": "off" }));
+        merge_settings(&mut settings, r#"{"permissions":{"deny":["Read(~/Music/**)"]}}"#);
+        merge_settings(&mut settings, crate::approval::ASK_TOOLS);
+
+        let perms = settings["permissions"].as_object().expect("permissions object");
+        assert!(perms.contains_key("deny"), "deny list was dropped: {perms:?}");
+        assert!(perms.contains_key("ask"), "ask list was dropped: {perms:?}");
+        assert_eq!(settings["skillOverrides"]["foo"], "off");
+    }
+
+    /// A constant that fails to parse must not take the rest of the settings with
+    /// it: losing one allow-list entry beats losing the whole turn.
+    #[test]
+    fn merge_settings_ignores_malformed_json() {
+        let mut settings = serde_json::Map::new();
+        settings.insert("keep".into(), serde_json::json!(1));
+        merge_settings(&mut settings, "{not json");
+        assert_eq!(settings["keep"], 1);
+    }
+
+    /// The deny rules name the folders macOS actually guards, and must NOT name
+    /// the ones people keep projects in.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tcc_deny_rules_are_valid_and_spare_project_folders() {
+        let v: serde_json::Value =
+            serde_json::from_str(platform::TCC_DENY_RULES).expect("TCC_DENY_RULES is valid JSON");
+        let deny = v["permissions"]["deny"].as_array().expect("deny array");
+        assert!(deny.iter().any(|r| r.as_str().unwrap().contains("Library/Containers")));
+        for folder in ["Desktop", "Documents", "Downloads"] {
+            assert!(
+                !deny.iter().any(|r| r.as_str().unwrap().contains(folder)),
+                "{folder} must stay readable — projects live there"
+            );
+        }
+    }
+}
