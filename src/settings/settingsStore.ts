@@ -97,6 +97,22 @@ export interface WorkspaceSettings {
    *  the server on the next free port and say so, instead of stopping that
    *  process. Off = the original "newest start wins" behaviour. */
   keepForeignServers: boolean;
+  /** Where new worktrees are created, relative to the repository root. `{repo}`
+   *  stands for the repo's folder name, so `../{repo}--wt` puts them in a sibling
+   *  folder instead of inside the working tree. Empty = the built-in default,
+   *  `.octoshell/worktrees`. */
+  worktreeRoot: string;
+  /** A command to run once in a freshly-created worktree, after the .env and
+   *  dependency copies. `{path}` stands for the worktree's directory. Empty =
+   *  nothing runs. Failures are logged, never fatal — the worktree is already
+   *  usable by the time this runs. */
+  postWorktreeCommand: string;
+  /** macOS: tell agents to stay out of the folders the OS guards (other apps'
+   *  containers, Mail, Music, Pictures). OctoShell is the responsible process for
+   *  everything it spawns, so an agent wandering in there makes the OS show a
+   *  permission prompt with OctoShell's name on it, once per folder. Off: the
+   *  agent may go anywhere and you answer the prompts. */
+  guardProtectedFolders: boolean;
   /** Ports to always show in the Ports panel (even when free), on top of whatever
    *  is actually listening. The "basic ports we use", editable by the user. */
   trackedPorts: number[];
@@ -220,6 +236,9 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   copyEnv: true,
   copyDeps: true,
   keepForeignServers: false,
+  worktreeRoot: "",
+  postWorktreeCommand: "",
+  guardProtectedFolders: true,
   trackedPorts: [3000, 5173, 1420, 8080, 4000],
   defaultShell: "powershell",
 };

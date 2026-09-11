@@ -1124,6 +1124,43 @@ function WorkspaceTab() {
             checked={workspace.keepForeignServers}
             onChange={(v) => set({ keepForeignServers: v })}
           />
+          {platform().os === "macos" && (
+            <ToggleRow
+              label="Keep agents out of macOS protected folders"
+              desc="macOS treats OctoShell as responsible for every shell and agent it runs, so an agent that reads another app's data, Mail, Music or Pictures makes the system show a permission prompt with OctoShell's name on it — one per folder. On: agents are told those folders are off limits. Off: they may read anything and you answer the prompts. Your projects in Desktop, Documents and Downloads are never restricted."
+              checked={workspace.guardProtectedFolders}
+              onChange={(v) => set({ guardProtectedFolders: v })}
+            />
+          )}
+          <Field label="Where to put new worktrees">
+            <input
+              value={workspace.worktreeRoot}
+              onChange={(e) => set({ worktreeRoot: e.target.value })}
+              spellCheck={false}
+              placeholder=".octoshell/worktrees"
+              className="w-full rounded border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-none focus:border-accent"
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              Relative to the repository root. <code>{"{repo}"}</code> stands for the repo's folder
+              name, so <code>../{"{repo}"}--wt</code> keeps worktrees out of the working tree
+              entirely, in a sibling folder. Leave empty for the default,{" "}
+              <code>.octoshell/worktrees</code>. Existing worktrees stay where they are.
+            </p>
+          </Field>
+          <Field label="Run in every new worktree">
+            <input
+              value={workspace.postWorktreeCommand}
+              onChange={(e) => set({ postWorktreeCommand: e.target.value })}
+              spellCheck={false}
+              placeholder="(nothing)"
+              className="w-full rounded border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-none focus:border-accent"
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              Runs once in a freshly-created worktree, after the .env and dependency copies.{" "}
+              <code>{"{path}"}</code> stands for the worktree's folder. If it fails, the worktree is
+              still created and the error goes to the console.
+            </p>
+          </Field>
           <TrackedPortsField ports={workspace.trackedPorts} onChange={(v) => set({ trackedPorts: v })} />
           <Field label="Auto-clean — when a worktree is deleted">
             <Select

@@ -54,6 +54,27 @@ export function reviewOverviewScript(): string {
 
 // ───────────────────────────── worktrees ─────────────────────────────
 
+/** Where worktrees go when the user has not chosen somewhere else: a managed
+ *  folder inside the repo, hidden from git via `.git/info/exclude`. */
+const DEFAULT_WORKTREE_ROOT = ".octoshell/worktrees";
+/** The worktree root as a POSIX shell expression. `{repo}` becomes the shell
+ *  variable the script sets from the repo folder's name; a relative root hangs
+ *  off `$main` (the main worktree), an absolute one stands alone. */
+function shRoot(template: string): string {
+  // `${repo}`, not `"$repo"`: the whole path is already inside one pair of double
+  // quotes, so this stays a single word even if the repo folder has a space.
+  const t = template.replace(/\{repo\}/g, "${repo}");
+  return t.startsWith("/") ? t : `$main/${t}`;
+}
+
+/** The same, for PowerShell: `{repo}` becomes `$repo`, and a Windows drive letter
+ *  (`C:/…`) counts as absolute alongside a leading slash. */
+function psRoot(template: string): string {
+  const t = template.replace(/\{repo\}/g, "$repo");
+  return t.startsWith("/") || /^[A-Za-z]:/.test(t) ? t : `$main/${t}`;
+}
+
+
 /** `git worktree list --porcelain` (stderr folded in). Identical in both shells. */
 export function listWorktreesScript(): string {
   return "git worktree list --porcelain 2>&1";
@@ -70,17 +91,36 @@ export function listWorktreesScript(): string {
  *  "already exists" — the branch was fine, the directory was just in the way.
  *  So: registered → reuse it as-is; orphaned → `worktree repair` first (it may
  *  hold uncommitted work), and only if that fails delete it and recreate. */
-export function createWorktreeScript(opts: { dirName: string; branchName: string; baseBranch: string }): string {
+export function createWorktreeScript(opts: {
+  dirName: string;
+  branchName: string;
+  baseBranch: string;
+  /** Settings → Workspace "Where to put new worktrees". Relative to the repo
+   *  root, `{repo}` = the repo's folder name. Empty = the default below. */
+  root?: string;
+}): string {
   const { dirName, branchName, baseBranch } = opts;
+  const template = (opts.root ?? "").trim() || DEFAULT_WORKTREE_ROOT;
+  // Only a root that stays inside the working tree needs hiding from git status;
+  // a sibling folder is outside the repo and git never sees it.
+  const insideRepo = template === DEFAULT_WORKTREE_ROOT;
   if (isWindows()) {
     const baseArg = baseBranch ? ` "${baseBranch}"` : "";
     return (
       "$main=(git worktree list --porcelain|Where-Object{$_ -like 'worktree *'}|Select-Object -First 1);" +
       "if(-not $main){Write-Output 'ERR:not a git repo';return};" +
       "$main=($main.Substring(9).Trim() -replace '\\\\','/');" +
-      `$wt="$main/.octoshell/worktrees/${dirName}";` +
-      "$excl=\"$main/.git/info/exclude\";" +
-      "if((Test-Path $excl) -and -not (Select-String -Path $excl -Pattern 'octoshell' -Quiet)){Add-Content -Path $excl -Value '.octoshell/'};" +
+      "$repo=Split-Path -Leaf $main;" +
+      `$wt="${psRoot(template)}/${dirName}";` +
+      // Collapse any `..` so the path we hand back (and register with git) is the
+      // real one, and create the parent a sibling root needs.
+      "$parent=Split-Path -Parent $wt;" +
+      "New-Item -ItemType Directory -Force -Path $parent | Out-Null;" +
+      `$wt=(Join-Path (Resolve-Path $parent).Path "${dirName}") -replace '\\\\','/';` +
+      (insideRepo
+        ? "$excl=\"$main/.git/info/exclude\";" +
+          "if((Test-Path $excl) -and -not (Select-String -Path $excl -Pattern 'octoshell' -Quiet)){Add-Content -Path $excl -Value '.octoshell/'};"
+        : "") +
       // Pick up commits pushed elsewhere, so a worktree we (re)create starts from
       // the real branch tip rather than a stale local ref. Read-only; never fails
       // the create (offline is fine).
@@ -107,9 +147,18 @@ export function createWorktreeScript(opts: { dirName: string; branchName: string
   return [
     `main=$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -n 1)`,
     `[ -n "$main" ] || { echo 'ERR:not a git repo'; exit 0; }`,
-    `wt="$main/.octoshell/worktrees/${dirName}"`,
-    `excl="$main/.git/info/exclude"`,
-    `if [ -f "$excl" ] && ! grep -q octoshell "$excl"; then echo '.octoshell/' >> "$excl"; fi`,
+    `repo=$(basename "$main")`,
+    `wt="${shRoot(template)}/${dirName}"`,
+    // Collapse any `..` so the path we hand back (and register with git) is the
+    // real one, and create the parent a sibling root needs.
+    `mkdir -p "$(dirname "$wt")" 2>/dev/null`,
+    `wt="$(cd "$(dirname "$wt")" && pwd)/${dirName}"`,
+    ...(insideRepo
+      ? [
+          `excl="$main/.git/info/exclude"`,
+          `if [ -f "$excl" ] && ! grep -q octoshell "$excl"; then echo '.octoshell/' >> "$excl"; fi`,
+        ]
+      : []),
     `git -C "$main" fetch --all --quiet >/dev/null 2>&1`,
     `git -C "$main" worktree prune >/dev/null 2>&1`,
     `reg=$(git -C "$main" worktree list --porcelain)`,

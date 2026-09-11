@@ -36,8 +36,20 @@ const CLAUDE_BIN: &str = "claude";
 /// rather than passed as two flags. A malformed constant is skipped, not fatal:
 /// losing an allow-list entry is better than losing the whole turn.
 fn merge_settings(settings: &mut serde_json::Map<String, serde_json::Value>, json: &str) {
-    if let Ok(serde_json::Value::Object(extra)) = serde_json::from_str::<serde_json::Value>(json) {
-        settings.extend(extra);
+    let Ok(serde_json::Value::Object(extra)) = serde_json::from_str::<serde_json::Value>(json) else {
+        return;
+    };
+    for (key, value) in extra {
+        match (settings.get_mut(&key), value) {
+            // Both halves carry a `permissions` object (an allow-list and a deny
+            // list, say). A plain insert would drop one of them, so nest one level.
+            (Some(serde_json::Value::Object(into)), serde_json::Value::Object(from)) => {
+                into.extend(from);
+            }
+            (_, value) => {
+                settings.insert(key, value);
+            }
+        }
     }
 }
 
@@ -78,6 +90,7 @@ impl AgentManager {
         config_dir: Option<String>,
         effort: Option<String>,
         skills_off: Vec<String>,
+        guard_protected_folders: bool,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         if let Some(mut old) = self.runs.lock().unwrap().remove(&id) {
@@ -134,6 +147,10 @@ impl AgentManager {
                         skills_off.iter().map(|n| (n.clone(), serde_json::json!("off"))).collect(),
                     ),
                 );
+            }
+            #[cfg(target_os = "macos")]
+            if guard_protected_folders {
+                merge_settings(&mut settings, platform::TCC_DENY_RULES);
             }
             // The permission sidecar is attached in BOTH modes: it is how the
             // agent's questions (AskUserQuestion) reach the user. Approve mode
@@ -356,11 +373,15 @@ pub fn agent_send(
     config_dir: Option<String>,
     effort: Option<String>,
     skills_off: Option<Vec<String>>,
+    guard_protected_folders: Option<bool>,
 ) -> Result<(), String> {
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
         approval.unwrap_or(false), bridge.port(), bridge.script_path(), bridge.token(), config_dir,
         effort, skills_off.unwrap_or_default(),
+        // Default ON: a new client that does not send the flag still gets the
+        // protection, which is the safe way round for a permission guard.
+        guard_protected_folders.unwrap_or(true),
     )
 }
 

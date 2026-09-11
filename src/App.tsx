@@ -451,7 +451,12 @@ export function App({ initial }: { initial: ShellController }) {
     // Resolve the MAIN worktree, ignore the managed folder locally, create the
     // worktree + branch, and print its path (or ERR:…). One script round-trip;
     // the script itself lives in shellScripts.ts (PowerShell + sh).
-    const script = createWorktreeScript({ dirName, branchName, baseBranch });
+    const script = createWorktreeScript({
+      dirName,
+      branchName,
+      baseBranch,
+      root: settingsStore.getSnapshot().workspace.worktreeRoot,
+    });
     let res: Captured;
     try {
       res = await capture(src.cwd, script);
@@ -502,6 +507,19 @@ export function App({ initial }: { initial: ShellController }) {
         await capture(repoRoot, copyDependencyDirsScript(wtPath));
       } catch {
         /* missing deps / copy failure is non-fatal — the install guard covers it */
+      }
+    }
+    // Whatever the user wants run in a new worktree (Settings → Workspace).
+    // Ours links the worktree's Claude memory dir at the parent project's, so an
+    // agent dispatched here starts with the project's context instead of a blank
+    // slate. Best-effort by design: the worktree is already usable, and a broken
+    // command must not cost the user the worktree.
+    const post = settingsStore.getSnapshot().workspace.postWorktreeCommand.trim();
+    if (post) {
+      try {
+        await capture(wtPath, post.replaceAll("{path}", wtPath));
+      } catch (e) {
+        console.warn("post-worktree command failed", e);
       }
     }
     return adoptWorktree(wtPath, dirName, repoRoot, src.id);
