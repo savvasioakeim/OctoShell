@@ -708,7 +708,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // --- Orchestration protocol ---
       [
         "# Orchestration",
-        "You can act as an orchestrator: propose tasks for the projects' coding agents to carry out, or cancel a running agent. You DO NOT run anything yourself — every action you propose is shown to the user as a confirmation card and only runs if they click it. So always also explain in prose what you're proposing and why.",
+        // What happens to a proposed action depends on the autonomy pill, so say
+        // it here rather than contradicting it three rules later: the epic ran
+        // with this paragraph promising a confirmation card while a later line
+        // said actions run themselves, and the model believed the paragraph.
+        autonomy === "confirm"
+          ? "You can act as an orchestrator: propose tasks for the projects' coding agents to carry out, or cancel a running agent. You DO NOT run anything yourself — every action you propose is shown to the user as a confirmation card and only runs if they click it. So always also explain in prose what you're proposing and why."
+          : "You can act as an orchestrator: propose tasks for the projects' coding agents to carry out, or cancel a running agent. Every action you propose RUNS BY ITSELF the moment you emit it — there is no confirmation card to wait for. So propose only what you actually mean to happen, and explain in prose what you are doing and why.",
         "When (and only when) the user wants you to make an agent do work, or to coordinate/dispatch tasks, append ONE fenced block to your reply, exactly like:",
         "```octo-actions",
         '[{"action":"dispatch","project":"<exact project name>","prompt":"<clear, self-contained task for that project\'s agent>"}]',
