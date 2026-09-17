@@ -156,13 +156,25 @@ pub fn nested_session_vars() -> Vec<String> {
         .collect()
 }
 
-/// Strip [`nested_session_vars`] from a child's environment. Applied to the
-/// native `claude` agent and the orchestrator CLI; ACP adapters are spawned by
-/// the `AcpAgent` crate type, which owns its own process builder.
+/// Strip [`nested_session_vars`] from a child's environment, and mark the child
+/// as one of ours. Applied to the native `claude` agent and the orchestrator CLI;
+/// ACP adapters are spawned by the `AcpAgent` crate type, which owns its own
+/// process builder, so they get the marker as a command prefix instead (see
+/// `acpCommandFor` on the TypeScript side).
+///
+/// The marker exists because a CLI we launch loads the user's own Claude config
+/// dir, hooks included. A notifier hook there fires for a session that lives in
+/// no terminal and that OctoShell already announces itself, so the user gets the
+/// same event twice. `CLAUDE_NOTIFICATIONS_SKIP` is the generic name such a hook
+/// can watch for; `OCTOSHELL_AGENT` says who set it. Neither is set on the
+/// terminal tabs: a `claude` the user starts there by hand is their own session,
+/// and OctoShell says nothing about it.
 pub fn scrub_nested_session_env(cmd: &mut Command) {
     for k in nested_session_vars() {
         cmd.env_remove(k);
     }
+    cmd.env("OCTOSHELL_AGENT", "1");
+    cmd.env("CLAUDE_NOTIFICATIONS_SKIP", "1");
 }
 
 /// Run a short helper and return its stdout, or None if it couldn't be run.

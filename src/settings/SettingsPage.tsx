@@ -19,6 +19,8 @@ import {
   type TraceSpeed,
 } from "./settingsStore";
 import { PROVIDERS, supportsProfile, type AgentProvider } from "../agents/providers";
+import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
+import { BUNDLED_SOUNDS, playSound, systemSounds, type SystemSound } from "../notifications/sounds";
 import { useOllamaModels, ollamaModelOptions, refreshOllamaModels } from "../agents/ollamaModels";
 import { strategyStore, useStrategy } from "../strategy/strategyStore";
 import type { StrategyRole } from "../strategy/roles";
@@ -28,7 +30,7 @@ import { projectConfigStore, useProjectScripts } from "../projects/projectConfig
 import { effectiveShell, isWindows, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
 
-type TabId = "ai" | "local" | "roles" | "skills" | "projects" | "workspace" | "appearance" | "system";
+type TabId = "ai" | "local" | "roles" | "skills" | "projects" | "workspace" | "appearance" | "notifications" | "system";
 const TABS: { id: TabId; label: string }[] = [
   { id: "ai", label: "Profiles & AI" },
   { id: "local", label: "Local LLM" },
@@ -37,6 +39,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "projects", label: "Project Scripts" },
   { id: "workspace", label: "Workspace & Git" },
   { id: "appearance", label: "Appearance" },
+  { id: "notifications", label: "Notifications" },
   { id: "system", label: "System & Database" },
 ];
 
@@ -122,6 +125,7 @@ export function SettingsPage({
             {tab === "projects" && <ProjectScriptsTab projects={projects} focusCwd={focusProjectCwd} />}
             {tab === "workspace" && <WorkspaceTab />}
             {tab === "appearance" && <AppearanceTab />}
+            {tab === "notifications" && <NotificationsTab />}
             {tab === "system" && <SystemTab onSandboxLogin={onSandboxLogin} onShowOnboarding={onShowOnboarding} />}
           </div>
         </div>
@@ -1208,6 +1212,180 @@ function WorkspaceTab() {
   );
 }
 
+
+// ---------------------------------------------------------------------------
+// Tab 4 — Notifications
+// ---------------------------------------------------------------------------
+const NOTIFY_ACTIONS: { value: NotifyAction; label: string }[] = [
+  { value: "none", label: "Nothing" },
+  { value: "sound", label: "Sound" },
+  { value: "banner", label: "Banner" },
+  { value: "both", label: "Sound + banner" },
+];
+
+function NotificationsTab() {
+  const { notifications } = useSettings();
+  const [sysSounds, setSysSounds] = useState<SystemSound[]>([]);
+  const [previewErr, setPreviewErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    void systemSounds().then(setSysSounds);
+  }, []);
+
+  const soundOptions = useMemo(
+    () => [
+      ...BUNDLED_SOUNDS.map((s) => ({ value: s.id, label: s.label })),
+      ...sysSounds.map((s) => ({ value: `system:${s.label}`, label: `System · ${s.label}` })),
+      { value: "custom", label: "Custom file…" },
+      { value: "none", label: "No sound" },
+    ],
+    [sysSounds],
+  );
+
+  const preview = async (id: NotifyEventId) => {
+    const cfg = notifications.events[id];
+    setPreviewErr(null);
+    try {
+      await playSound(cfg.sound, notifications.volume, cfg.customSoundPath);
+    } catch (e) {
+      setPreviewErr(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  const pickCustom = async (id: NotifyEventId) => {
+    const file = await open({
+      title: "Pick a sound file",
+      filters: [{ name: "Audio", extensions: ["wav", "aiff", "aif", "mp3", "m4a", "ogg", "flac"] }],
+    });
+    if (typeof file !== "string") return;
+    settingsStore.setNotifyEvent(id, { sound: "custom", customSoundPath: file });
+  };
+
+  const groups = ["Needs you", "Progress"] as const;
+
+  return (
+    <>
+      <Section
+        title="Desktop notifications"
+        desc="OctoShell tells you when something actually needs you: a question, an approval, an agent that fell over. Everything here is off while the master switch is muted, and a sound never plays above your system volume."
+      >
+        <ToggleRow
+          label="Mute everything"
+          desc="No banners, no sounds, whatever the rows below say."
+          checked={notifications.muted}
+          onChange={(v) => settingsStore.setNotifications({ muted: v })}
+        />
+        <ToggleRow
+          label="Banners while OctoShell is focused"
+          desc="Off: a focused window only ever gets the sound, because what is being announced is already on screen. Rows with 'even when focused' ticked still play their sound."
+          checked={notifications.bannerWhenFocused}
+          onChange={(v) => settingsStore.setNotifications({ bannerWhenFocused: v })}
+        />
+        <Field label={`Volume — ${notifications.volume}%`}>
+          <div className="flex items-center gap-2">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={notifications.volume}
+              onChange={(e) => settingsStore.setNotifications({ volume: Number(e.target.value) })}
+              className="flex-1 accent-accent"
+            />
+            <button
+              onClick={() => void playSound("bundled:notification", notifications.volume)}
+              className="shrink-0 cursor-pointer rounded border border-edge px-2 py-1 text-xs text-gray-200 hover:bg-edge"
+            >
+              ▶ Test
+            </button>
+          </div>
+        </Field>
+        {previewErr && <p className="mt-2 text-xs text-red-300">{previewErr}</p>}
+      </Section>
+
+      {groups.map((group) => (
+        <Section
+          key={group}
+          title={group === "Needs you" ? "Events that need you" : "Progress events"}
+          desc={
+            group === "Needs you"
+              ? "Nothing moves until you act on these, so they are on by default."
+              : "Things worth knowing that block nobody. Keep these quiet when several agents run at once."
+          }
+        >
+          <div className="space-y-2">
+            {NOTIFY_EVENTS.filter((e) => e.group === group).map((e) => {
+              const cfg = notifications.events[e.id];
+              const silent = cfg.action === "none";
+              return (
+                <div key={e.id} className="rounded-lg border border-edge bg-well/40 p-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-gray-100">{e.label}</div>
+                      <div className="mt-0.5 text-[11px] leading-relaxed text-muted">{e.desc}</div>
+                    </div>
+                    <div className="w-40 shrink-0">
+                      <Select
+                        value={cfg.action}
+                        onChange={(v) => settingsStore.setNotifyEvent(e.id, { action: v as NotifyAction })}
+                        options={NOTIFY_ACTIONS}
+                      />
+                    </div>
+                  </div>
+                  {!silent && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <div className="w-52 shrink-0">
+                        <Select
+                          value={cfg.sound}
+                          onChange={(v) => {
+                            if (v === "custom") void pickCustom(e.id);
+                            else settingsStore.setNotifyEvent(e.id, { sound: v });
+                          }}
+                          options={soundOptions}
+                        />
+                      </div>
+                      {cfg.sound === "custom" && (
+                        <button
+                          onClick={() => void pickCustom(e.id)}
+                          title={cfg.customSoundPath || "No file chosen"}
+                          className="max-w-[220px] cursor-pointer truncate rounded border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
+                        >
+                          {cfg.customSoundPath ? cfg.customSoundPath.split(/[\\/]/).pop() : "Choose a file…"}
+                        </button>
+                      )}
+                      <button
+                        onClick={() => void preview(e.id)}
+                        className="cursor-pointer rounded border border-edge px-2 py-1 text-[11px] text-gray-200 hover:bg-edge"
+                      >
+                        ▶ Preview
+                      </button>
+                      <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
+                        <input
+                          type="checkbox"
+                          checked={!!cfg.whenFocused}
+                          onChange={(ev) => settingsStore.setNotifyEvent(e.id, { whenFocused: ev.target.checked })}
+                          className="accent-accent"
+                        />
+                        even when focused
+                      </label>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+      ))}
+
+      <Section
+        title="Other notifiers"
+        desc="A Claude Code hook that banners on its own (the Claude Notifications VS Code extension, say) would double up on everything above: OctoShell's agents run with your own config dir, hooks included. Every CLI OctoShell starts therefore carries CLAUDE_NOTIFICATIONS_SKIP=1 and OCTOSHELL_AGENT=1, which such a hook can watch for. Claude Notifications 3.8.0 and later do. Terminals you type in yourself are untouched: those sessions are yours, and OctoShell says nothing about them."
+      >
+        <p className="text-[11px] leading-relaxed text-muted">Nothing to configure here — this is how it already behaves.</p>
+      </Section>
+    </>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Tab 3 — Appearance
 // ---------------------------------------------------------------------------
@@ -1236,15 +1414,6 @@ function AppearanceTab() {
             ]}
           />
         </Field>
-      </Section>
-
-      <Section title="Sound effects" desc="Subtle retro sci-fi sounds when a task completes or an error hits.">
-        <ToggleRow
-          label="SFX"
-          desc="A subtle beep on agent completion / error."
-          checked={appearance.sfx}
-          onChange={(v) => set({ sfx: v })}
-        />
       </Section>
 
       <Section

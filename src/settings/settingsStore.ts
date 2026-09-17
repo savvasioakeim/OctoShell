@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { AgentProvider } from "../agents/providers";
+import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 
 /** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
 export interface Profile {
@@ -124,8 +125,30 @@ export interface AppearanceSettings {
   fontFamily: string;
   /** PCB trace animation speed. */
   traceSpeed: TraceSpeed;
-  /** Play subtle sci-fi SFX on task done / error. */
-  sfx: boolean;
+}
+/** One row of Settings → Notifications: what a given event does. */
+export interface NotifyEventSettings {
+  action: NotifyAction;
+  /** `bundled:<name>` · `system:<label>` · `custom` · `none`. */
+  sound: string;
+  /** Used when `sound` is "custom". */
+  customSoundPath?: string;
+  /** Say it even while OctoShell is the focused window. Off for almost
+   *  everything: what is being announced is already on screen. */
+  whenFocused?: boolean;
+}
+/** Desktop notifications: OS banners + sounds, one row per event.
+ *  The shape mirrors the Claude Notifications VS Code extension so the two
+ *  read the same way (and so a host can turn one of them off wholesale). */
+export interface NotificationSettings {
+  /** Master switch. Nothing is announced while this is on. */
+  muted: boolean;
+  /** 0-100, applied to every sound (the OS master volume still applies). */
+  volume: number;
+  /** Allow banners while the window is focused for events that ask for it.
+   *  Off = a focused window only ever gets sounds. */
+  bannerWhenFocused: boolean;
+  events: Record<NotifyEventId, NotifyEventSettings>;
 }
 export interface SystemSettings {
   /** Max terminal output lines kept per command block before trimming. */
@@ -176,6 +199,7 @@ export interface SettingsState {
   sttEngine: SttEngine;
   workspace: WorkspaceSettings;
   appearance: AppearanceSettings;
+  notifications: NotificationSettings;
   system: SystemSettings;
   /** Automated pre-QA review agent (global). */
   reviewAgent: ReviewAgentSettings;
@@ -250,8 +274,26 @@ const DEFAULT_DISPATCH_TIERS: DispatchTiersSettings = {
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   fontFamily: "",
   traceSpeed: "normal",
-  sfx: false,
 };
+/** Defaults come from the event catalogue, so adding an event there is enough. */
+const DEFAULT_NOTIFICATIONS: NotificationSettings = {
+  muted: false,
+  volume: 50,
+  bannerWhenFocused: false,
+  events: Object.fromEntries(
+    NOTIFY_EVENTS.map((e) => [e.id, { action: e.action, sound: e.sound }]),
+  ) as Record<NotifyEventId, NotifyEventSettings>,
+};
+/** Persisted settings over the defaults, per event, so an event added in a later
+ *  version arrives configured instead of undefined. */
+function mergeNotifications(saved: Partial<NotificationSettings>): NotificationSettings {
+  const events = { ...DEFAULT_NOTIFICATIONS.events };
+  for (const e of NOTIFY_EVENTS) {
+    const s = saved.events?.[e.id];
+    if (s) events[e.id] = { ...events[e.id], ...s };
+  }
+  return { ...DEFAULT_NOTIFICATIONS, ...saved, events };
+}
 const DEFAULT_SYSTEM: SystemSettings = { scrollback: 1000, sandboxAgentCommands: false };
 const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, topK: 6 };
 const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { enabled: false, provider: "claude", model: null, profileId: null };
@@ -286,6 +328,7 @@ class SettingsStore {
       // Merge persisted over defaults so a new field added later is filled in.
       workspace: { ...DEFAULT_WORKSPACE, ...loadJSON<Partial<WorkspaceSettings>>(KEY.workspaceSettings, {}) },
       appearance: { ...DEFAULT_APPEARANCE, ...loadJSON<Partial<AppearanceSettings>>(KEY.appearanceSettings, {}) },
+      notifications: mergeNotifications(loadJSON<Partial<NotificationSettings>>(KEY.notifications, {})),
       system: { ...DEFAULT_SYSTEM, ...loadJSON<Partial<SystemSettings>>(KEY.systemSettings, {}) },
       reviewAgent: { ...DEFAULT_REVIEW_AGENT, ...loadJSON<Partial<ReviewAgentSettings>>(KEY.reviewAgent, {}) },
       ollama: { ...DEFAULT_OLLAMA, ...loadJSON<Partial<OllamaSettings>>(KEY.ollamaSettings, {}) },
@@ -335,6 +378,7 @@ class SettingsStore {
     saveJSON(KEY.sttEngine, next.sttEngine);
     saveJSON(KEY.workspaceSettings, next.workspace);
     saveJSON(KEY.appearanceSettings, next.appearance);
+    saveJSON(KEY.notifications, next.notifications);
     saveJSON(KEY.systemSettings, next.system);
     saveJSON(KEY.reviewAgent, next.reviewAgent);
     saveJSON(KEY.ollamaSettings, next.ollama);
@@ -409,6 +453,13 @@ class SettingsStore {
   }
   setAppearance(patch: Partial<AppearanceSettings>): void {
     this.commit({ ...this.state, appearance: { ...this.state.appearance, ...patch } });
+  }
+  setNotifications(patch: Partial<Omit<NotificationSettings, "events">>): void {
+    this.commit({ ...this.state, notifications: { ...this.state.notifications, ...patch } });
+  }
+  setNotifyEvent(id: NotifyEventId, patch: Partial<NotifyEventSettings>): void {
+    const events = { ...this.state.notifications.events, [id]: { ...this.state.notifications.events[id], ...patch } };
+    this.commit({ ...this.state, notifications: { ...this.state.notifications, events } });
   }
   setSystem(patch: Partial<SystemSettings>): void {
     this.commit({ ...this.state, system: { ...this.state.system, ...patch } });

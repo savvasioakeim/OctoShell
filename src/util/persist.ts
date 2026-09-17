@@ -47,6 +47,7 @@ export const KEY = {
   spendLimit: "octoshell.settings.spendLimit",
   workspaceSettings: "octoshell.settings.workspace",
   appearanceSettings: "octoshell.settings.appearance",
+  notifications: "octoshell.settings.notifications",
   systemSettings: "octoshell.settings.system",
   sttEngine: "octoshell.settings.sttEngine",
   reviewAgent: "octoshell.settings.reviewAgent",

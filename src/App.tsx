@@ -21,6 +21,7 @@ import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
 import { settingsStore, useSettings } from "./settings/settingsStore";
 import { KEY, loadJSON, saveJSON } from "./util/persist";
+import { primeNotifications } from "./notifications/notify";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
 import { hasModKey } from "./platform/platform";
 import {
@@ -230,6 +231,12 @@ export function App({ initial }: { initial: ShellController }) {
 
   useEffect(() => { saveJSON(KEY.layout, layout); }, [layout]);
 
+  // Ask for notification permission while the window is in front. macOS shows
+  // that sheet on the app that asks and only once; asking later, from inside a
+  // "you have tabbed away" notification path, means asking from the background,
+  // which is how the mac build ended up never notifying at all.
+  useEffect(() => { primeNotifications(); }, []);
+
   // Keep all three columns shrinking together: when the window gets too narrow
   // for the saved side widths + a usable center, scale the side columns down
   // proportionally (display only — the saved layout is untouched, so widening the
@@ -292,6 +299,12 @@ export function App({ initial }: { initial: ShellController }) {
   }, [tabs]);
 
   const gitStats = useGitStats(tabs, activeId);
+
+  // ...and its branch, from the same poll the sidebar badges use, so a banner
+  // can say WHICH worktree wants something.
+  useEffect(() => {
+    tabs.forEach((t) => { t.controller.branchName = gitStats.get(t.id)?.branch ?? ""; });
+  }, [tabs, gitStats]);
 
   // Project groups (workspace-global), persisted.
   const [groupsState, setGroupsState] = useState<GroupsState>(() =>

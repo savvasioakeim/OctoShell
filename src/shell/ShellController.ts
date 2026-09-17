@@ -7,8 +7,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
-import { notify } from "../util/notify";
-import { playSfx } from "../util/sfx";
+import { notifyEvent, type NotifyContext } from "../notifications/notify";
 import { acpCommandFor, acpSandboxCommandFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
 import { settingsStore } from "../settings/settingsStore";
@@ -260,6 +259,26 @@ export class ShellController {
 
   /** Human-readable project name, set by the host (used in notifications). */
   displayName = "";
+
+  /** Worktree branch, set by the host from its git poll. Notifications name it,
+   *  because "an agent has a question" is useless when six are running. */
+  branchName = "";
+
+  /** What a notification should say this agent is working on: the first line of
+   *  its current task, short enough for a banner body. */
+  private taskLine(): string {
+    const first = (this.lastAgentPrompt ?? "").split("\n").map((l) => l.trim()).find((l) => l !== "");
+    return first ?? "";
+  }
+
+  /** Project / branch / task for a notification raised by this session. */
+  private notifyContext(): NotifyContext {
+    return {
+      project: this.displayName || undefined,
+      branch: this.branchName || undefined,
+      task: this.taskLine() || undefined,
+    };
+  }
 
   private liveTerm: Terminal;
   private fit: FitAddon;
@@ -793,12 +812,11 @@ export class ShellController {
       startedAt: Date.now(),
     });
     this.emit();
-    const where = this.displayName || "OctoShell";
     if (questions) {
       const first = questions[0]?.question ?? "";
-      notify(`❓ ${where}: the agent has a question`, first || "waiting for your answer");
+      notifyEvent("agentQuestion", "❓", "The agent has a question", first, this.notifyContext());
     } else {
-      notify(`🛡 ${where}: the agent needs approval`, `${p.toolName} — waiting for your ✓`);
+      notifyEvent("agentApproval", "🛡", "The agent needs approval", `${p.toolName} is waiting for your ✓`, this.notifyContext());
     }
   }
 
@@ -1529,7 +1547,11 @@ export class ShellController {
     // Ping the user if they've tabbed away — "fan out & walk away".
     const where = this.displayName || "OctoShell";
     const title = failed ? `🐙 ${where}: the agent stopped` : `🐙 ${where}: the agent finished`;
-    notify(title, failed && error ? error : "The turn completed.");
+    if (failed) {
+      notifyEvent("agentFailed", "🛑", "The agent stopped early", error ?? "", this.notifyContext());
+    } else {
+      notifyEvent("agentDone", "🐙", "The agent finished its turn", "", this.notifyContext());
+    }
     // ...and their phone, if one is subscribed. The desktop notification only
     // reaches someone at the desk, which is the one place this event is already
     // visible. Says WHAT happened and WHERE, never the report: the payload is
@@ -1541,7 +1563,6 @@ export class ShellController {
     }).catch(() => {
       /* nothing subscribed, or no network — never worth interrupting the turn */
     });
-    playSfx(failed ? "error" : "done");
   }
 
   /** Assemble and launch a review pass for the work just completed: the

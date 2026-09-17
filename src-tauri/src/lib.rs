@@ -17,6 +17,7 @@ mod push;
 mod pty;
 mod service;
 mod shells;
+mod sound;
 mod skills;
 mod sysstats;
 mod timezone;
@@ -210,6 +211,8 @@ pub fn run() {
             ai::list_mcp_servers,
             skills::list_skills,
             sysstats::system_stats,
+            sound::system_sounds,
+            sound::play_sound_file,
             agent::agent_send,
             agent::agent_cancel,
             approval::approval_respond,

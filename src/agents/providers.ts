@@ -300,6 +300,12 @@ export function acpCommandFor(
     cmd = `${cfgEnv}=${opts.configDir.replace(/\\/g, "/")} ${cmd}`;
   }
   if (opts?.opencodeConfig) cmd = `OPENCODE_CONFIG=${opts.opencodeConfig} ${cmd}`;
+  // Mark the adapter as OctoShell's, the same way platform::scrub_nested_session_env
+  // marks a native run: an adapter that wraps Claude Code loads the user's config
+  // dir and its hooks, and a notifier hook there would banner events OctoShell
+  // already reports. A leading assignment is how the ACP tokeniser takes env vars,
+  // and the sandbox path turns the same prefix into `docker -e`.
+  cmd = `OCTOSHELL_AGENT=1 CLAUDE_NOTIFICATIONS_SKIP=1 ${cmd}`;
   return cmd;
 }
 
