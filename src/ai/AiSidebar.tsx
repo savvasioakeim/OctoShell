@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AiClient, type ChatMessage, type ChatReply } from "./AiClient";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
@@ -9,6 +9,9 @@ import { AgentVitals, useNow } from "../blocks/Vitals";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { parseQa } from "../qa/parseQa";
+import { HoverHint, HintRow } from "./HoverHint";
+import { PendingStrip, type PendingItem } from "./PendingStrip";
+import { notifyEvent } from "../notifications/notify";
 import { openQaWindow } from "../qa/qaHost";
 import type { QaItem, QaResult } from "../qa/qaTypes";
 import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
@@ -38,6 +41,7 @@ import {
  *  dispatch. It is deliberately NOT persisted (see the session-sync effect): a
  *  reload must never resurrect a card stuck mid-flight. */
 type ActionState = "running" | "done" | "dismissed" | "error";
+type Autonomy = "confirm" | "auto" | "autonomous";
 
 /** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
 /** One saved assistant conversation. The active session's content is the live
@@ -154,6 +158,16 @@ interface Props {
   onOpenStrategy?: () => void;
   /** Width in px (user-resizable). */
   width: number;
+}
+
+/** The first line with something on it, for a notification body: headings,
+ *  list bullets and bold markers stripped so a banner reads as a sentence. */
+function firstLine(text: string, n = 160): string {
+  const line = text
+    .split("\n")
+    .map((l) => l.replace(/^[#>\s*-]+/, "").replace(/\*\*/g, "").trim())
+    .find((l) => l !== "" && !l.startsWith("```")) ?? "";
+  return line.length > n ? `${line.slice(0, n - 1)}…` : line;
 }
 
 function truncate(s: string, n = 400): string {
@@ -312,11 +326,17 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // Why an action failed, keyed like actionState. Session-local (not persisted):
   // a reason is only meaningful next to the run that produced it.
   const [actionErr, setActionErr] = useState<Record<string, string>>({});
-  // Autonomy toggles (persisted). `autoRun`: proposed actions run without a click.
+  // Autonomy (persisted), three steps. `confirm`: every proposed action waits
+  // for a click. `auto`: proposed actions run on their own, but the orchestrator
+  // may still ask in prose before proposing. `autonomous`: it also stops asking
+  // whether to start, stop or re-dispatch agents — it decides and emits.
   // `liveWatch`: after a dispatch, keep driving the plan — each time a watched
   // agent finishes a turn, the assistant is auto-pinged to take the next step.
-  const flags0 = loadJSON<{ autoRun?: boolean; liveWatch?: boolean }>(KEY.orchestrator, {});
-  const [autoRun, setAutoRun] = useState(!!flags0.autoRun);
+  const flags0 = loadJSON<{ autoRun?: boolean; autonomy?: Autonomy; liveWatch?: boolean }>(KEY.orchestrator, {});
+  const [autonomy, setAutonomy] = useState<Autonomy>(
+    flags0.autonomy ?? (flags0.autoRun ? "auto" : "confirm"), // pre-three-state flag
+  );
+  const autoRun = autonomy !== "confirm";
   const [liveWatch, setLiveWatch] = useState(!!flags0.liveWatch);
   // Orchestrator model + Claude Code profile come from the shared settings store
   // (so the Settings page and this picker stay in sync).
@@ -381,7 +401,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   }, []);
 
   useEffect(() => {
-    saveJSON(KEY.orchestrator, { autoRun, liveWatch });
+    saveJSON(KEY.orchestrator, { autonomy, liveWatch });
     if (!liveWatch) {
       watchedRef.current.clear();
       prevBusyRef.current.clear();
@@ -398,7 +418,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     }
     saveWatch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRun, liveWatch]);
+  }, [autonomy, liveWatch]);
 
   // Reconcile after a reload/crash: the busy→idle edge the watcher relies on can
   // be lost if the component remounts while a watched agent runs (or finishes
@@ -638,7 +658,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const modesFingerprint = useCallback((): string => {
     const names = tabs.map((p) => p.name).join(", ");
     return [
-      `auto=${autoRun}`,
+      `auto=${autonomy}`,
       `watch=${liveWatch}`,
       `readonly=${settings.orchestratorReadonly}`,
       `worktrees=${settings.workspace.orchestratorWorktrees}`,
@@ -646,7 +666,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       `tiers=${settings.dispatchTiers.enabled}`,
       `projects=${names}`,
     ].join(";");
-  }, [tabs, autoRun, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.dispatchTiers.enabled]);
+  }, [tabs, autonomy, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.dispatchTiers.enabled]);
 
   /** The context for a RESUMED turn: only the project digests that changed since
    *  the conversation last saw them (plus this turn's recalled memory). Unchanged
@@ -711,8 +731,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         "- QA MODE: when the tasks you dispatched are DONE and there's something the user should manually verify, ask in prose if they want to QA, and append a separate ```octo-qa fenced block — a JSON array, one object per feature: {\"title\":\"…\",\"branch\":\"<worktree branch>\",\"project\":\"<repo>\",\"startCommand\":\"<command that starts its dev server, e.g. npm run dev>\",\"whatToCheck\":\"<what the user should look at / how to test>\"}. OctoShell shows an \"Open QA Mode\" button that walks the user feature-by-feature (approve/decline + notes) and can start each server for them. You learned the ticket and what changed — put the concrete check steps in whatToCheck. Emit this block ONLY when there's real, finished work to QA.",
         "- QA BACKEND: if a feature can't be tested without a backend running (e.g. a frontend feature that calls an API), add a \"backend\" field to that item: {\"backend\":{\"project\":\"<backend repo name>\",\"command\":\"<command that starts the backend, e.g. npm run dev>\"}}. The QA window then shows a second \"backend\" start button. OctoShell runs it from the worktree on the SAME branch if one exists, otherwise from the backend repo's base branch — so you only need to name the backend repo and its start command, not a path.",
         "- QA BACKEND BRANCH: CRITICAL when one ticket spans repos on DIFFERENT branch names (e.g. a fe_be ticket where the BE branch is `feat/rental-booking-notes` but the FE branch is `feat/rental-notes`). The backend must run from ITS OWN worktree, not the feature's. Add the backend's real branch: {\"backend\":{\"project\":\"<repo>\",\"command\":\"…\",\"branch\":\"<the BACKEND's branch>\"}}. Without it, OctoShell matches the feature branch, finds no backend worktree, and silently runs the backend from base (dev) — which LACKS the new API, so the QA tests stale code. Always set backend.branch when the backend's branch name differs from the item's branch.",
-        ...(autoRun
-          ? ["- AUTONOMOUS MODE: your actions run automatically (no user click). Don't ask for confirmation — just propose them and they execute."]
+        ...(autonomy === "auto"
+          ? ["- AUTO-RUN MODE: your actions run automatically (no user click). Don't ask for confirmation — just propose them and they execute."]
+          : []),
+        ...(autonomy === "autonomous"
+          ? [
+              "- AUTONOMOUS MODE: your actions run automatically (no user click), AND you decide on your own whether to start, stop or re-dispatch agents. NEVER ask the user \"shall I dispatch…?\", \"want me to stop…?\" or \"should I continue?\": decide, say what you are doing in one line, and emit the block. Pause for the user ONLY on a product or business ruling you genuinely cannot infer from the context, the ticket or the rules; then ask ONE concrete question with the options spelled out, and emit no actions until it is answered.",
+            ]
           : []),
         ...(settings.orchestratorReadonly
           ? [
@@ -754,7 +779,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return system.length > SYSTEM_CHAR_CAP
       ? system.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
       : system;
-  }, [tabs, projectDigests, autoRun, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly, settings.dispatchTiers.enabled]);
+  }, [tabs, projectDigests, autonomy, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly, settings.dispatchTiers.enabled]);
 
   const ask = useCallback(
     async (userText: string) => {
@@ -840,9 +865,23 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
         setMessages([...next, { role: "assistant", content: out.r.reply }]);
         if (resumable) rememberCliSession(chatId, out.r.sessionId ?? null, out.digests, modes);
+        // A turn that proposed nothing is the orchestrator saying "your move":
+        // either the plan is done or it is asking you something. The pending
+        // strip announces the cards, so this only covers the quiet ending.
+        if (parseActions(out.r.reply).actions.length === 0) {
+          const asksYou = /\?\s*$|\?["')\]]?\s*$/m.test(out.r.reply.trim());
+          notifyEvent(
+            asksYou ? "orchestratorQuestion" : "orchestratorDone",
+            asksYou ? "❓" : "✅",
+            asksYou ? "The orchestrator is asking you something" : "The orchestrator has nothing left to dispatch",
+            firstLine(out.r.reply),
+            { project: "Orchestrator" },
+          );
+        }
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
         setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
+        notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" });
       } finally {
         cancelledReqRef.current.delete(reqId);
         if (currentReqRef.current === reqId) {
@@ -1173,6 +1212,18 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     setActionState((s) => ({ ...s, [key]: "dismissed" }));
   }, []);
 
+  // QA offers the user has opened or waved away, by message index. Session-local:
+  // an offer is only live while this chat is on screen.
+  const [qaSeen, setQaSeen] = useState<Set<number>>(() => new Set());
+  const jumpTo = useCallback((i: number) => {
+    const el = logRef.current?.querySelector<HTMLElement>(`[data-msg="${i}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("octo-flash");
+    void el.offsetWidth; // restart the animation
+    el.classList.add("octo-flash");
+  }, []);
+
   /** Resolve the open worktree/project a QA item refers to (by branch, then
    *  project name). Worktree tabs are named after the sanitized branch. */
   const resolveByBranch = useCallback(
@@ -1377,6 +1428,81 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     [resolveByBranch, resolveBackend, finishQa],
   );
 
+  /** Everything the orchestrator is waiting on you for: unanswered action
+   *  cards, actions that failed, and a QA offer not yet opened. Recomputed from
+   *  the chat, nothing extra is stored. */
+  // What the strip showed last render, so a newly-arrived item announces itself
+  // once. Keyed, not counted: dismissing one and gaining another is not "new".
+  const announcedRef = useRef<Set<string>>(new Set());
+
+  const pendingItems = useMemo<PendingItem[]>(() => {
+    const out: PendingItem[] = [];
+    const qaOffers: { msg: number; items: QaItem[] }[] = [];
+    messages.forEach((m, i) => {
+      if (m.role !== "assistant") return;
+      const parsed = parseActions(m.content);
+      parsed.actions.forEach((a, j) => {
+        const key = `${i}:${j}`;
+        const st = actionState[key];
+        if (st && st !== "error") return;
+        const verb = a.kind === "dispatch" ? "dispatch" : a.kind === "review" ? "review" : "stop";
+        const target = a.branch ? `${a.project} (${a.branch})` : a.project;
+        out.push({
+          key,
+          icon: st === "error" ? "❌" : a.kind === "dispatch" ? "🚀" : a.kind === "review" ? "🔍" : "🛑",
+          label: st === "error" ? `${verb} ${target} failed${actionErr[key] ? `: ${actionErr[key]}` : ""}` : `${verb} ${target}`,
+          state: st === "error" ? "error" : "pending",
+          batchable: true,
+          onJump: () => jumpTo(i),
+          onConfirm: st === "error" ? undefined : () => runAction(key, a),
+          onDismiss: () => dismissAction(key),
+        });
+      });
+      const qa = parseQa(parsed.clean);
+      if (qa.items.length > 0 && !qaSeen.has(i)) qaOffers.push({ msg: i, items: qa.items });
+    });
+    // Every unopened QA offer becomes ONE row and ONE pass: QA is a walk through
+    // finished work, and two windows (or two rows) for one epic is just two
+    // places to lose track of. Jumping goes to the newest offer's card.
+    if (qaOffers.length > 0) {
+      const items = qaOffers.flatMap((o) => o.items);
+      const msgs = qaOffers.map((o) => o.msg);
+      const newest = msgs[msgs.length - 1];
+      out.push({
+        key: `qa:${msgs.join("-")}`,
+        icon: "🔍",
+        label: `QA ${items.length} feature${items.length > 1 ? "s" : ""}: ${items.map((q) => q.title).join(", ")}`,
+        state: "pending",
+        onJump: () => jumpTo(newest),
+        onConfirm: () => {
+          setQaSeen((q) => new Set([...q, ...msgs]));
+          startQa(items);
+        },
+        onDismiss: () => setQaSeen((q) => new Set([...q, ...msgs])),
+      });
+    }
+    return out;
+  }, [messages, actionState, actionErr, qaSeen, jumpTo, runAction, dismissAction, startQa]);
+
+  // Announce a new thing to answer. Only in Confirm mode for action cards: in
+  // Auto or Autonomous they run themselves, and a banner for something that
+  // needs no click is exactly the noise that trains people to ignore banners.
+  useEffect(() => {
+    const seen = announcedRef.current;
+    for (const item of pendingItems) {
+      if (seen.has(item.key) || item.state === "error") continue;
+      seen.add(item.key);
+      if (item.key.startsWith("qa:")) {
+        notifyEvent("qaReady", "🔍", "QA is ready", item.label, { project: "Orchestrator" });
+      } else if (autonomy === "confirm") {
+        notifyEvent("orchestratorAction", "🚀", "An action is waiting for your Confirm", item.label, { project: "Orchestrator" });
+      }
+    }
+    for (const key of [...seen]) {
+      if (!pendingItems.some((i) => i.key === key)) seen.delete(key);
+    }
+  }, [pendingItems, autonomy]);
+
   /** A watched agent finished a turn — ping the assistant to continue the plan. */
   const continueAfterAgent = useCallback(
     (name: string) => {
@@ -1537,6 +1663,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // user resolves it in the project's Review view first. No dep array: it reads the
   // freshest review snapshots (the review store re-renders us on every change).
   const reviewReadyRef = useRef(false);
+  const blockingSeenRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!settings.reviewAgent.enabled) return;
     const agg = aggregateReviews([...reviews.values()]);
@@ -1547,6 +1674,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       );
     } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
       reviewReadyRef.current = false; // re-arm once reviews are running/gone/blocking
+    }
+    // A blocking verdict stops the lane until someone reads it, so say so once
+    // per project rather than on every re-render of the same verdict.
+    for (const summary of agg.blocking) {
+      if (blockingSeenRef.current.has(summary)) continue;
+      blockingSeenRef.current.add(summary);
+      notifyEvent("reviewBlocking", "🔎", "A review found a blocking issue", summary);
     }
   });
 
@@ -1692,36 +1826,55 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             </svg>
             {sessions.length}
           </button>
-          <button
-            onClick={() => setAutoRun((v) => !v)}
-            title={autoRun ? "Auto-run: actions run without confirmation" : "Confirm: every action needs a click"}
-            className={`inline-flex h-6 items-center gap-1 rounded border border-transparent px-1.5 text-[10px] font-medium ${
-              autoRun ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
-            }`}
-          >
-            <span className="text-sm leading-none">{autoRun ? "🔓" : "🔒"}</span> {autoRun ? "Auto" : "Confirm"}
-          </button>
-          <button
-            onClick={() => setLiveWatch((v) => !v)}
-            title={
-              liveWatch
-                ? "Live watch: continues on its own when an agent finishes"
-                : "Live watch off"
+          <HoverHint
+            hint={
+              <>
+                <span className="mb-1 block text-muted">Click to cycle. How much the orchestrator does on its own:</span>
+                <HintRow icon="🔒" label="Confirm" active={autonomy === "confirm"}>Every proposed action waits for your click.</HintRow>
+                <HintRow icon="🔓" label="Auto" active={autonomy === "auto"}>Proposed actions run without a click. It may still ask you in prose before proposing.</HintRow>
+                <HintRow icon="🤖" label="Autonomous" active={autonomy === "autonomous"}>Also decides on its own when to start, stop or re-dispatch agents. Asks you only for a product ruling it can't infer.</HintRow>
+              </>
             }
-            className={`inline-flex h-6 items-center gap-1 rounded border border-transparent px-1.5 text-[10px] font-medium ${
-              liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
-            }`}
           >
-            {liveWatch && watchingNow > 0 && <WorkingNode />}
-            <span className="text-sm leading-none">👁</span>{" "}
-            <span className="truncate">
-              {liveWatch
-                ? watchingNow > 0
-                  ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}`
-                  : "Watch"
-                : "Watch"}
-            </span>
-          </button>
+            <button
+              onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : v === "auto" ? "autonomous" : "confirm"))}
+              className={`inline-flex h-6 items-center gap-1 rounded border border-transparent px-1.5 text-[10px] font-medium ${
+                autonomy === "autonomous"
+                  ? "bg-fuchsia-500/20 text-fuchsia-300"
+                  : autonomy === "auto"
+                    ? "bg-amber-500/20 text-amber-300"
+                    : "text-muted hover:bg-edge/50 hover:text-gray-200"
+              }`}
+            >
+              <span className="text-sm leading-none">{autonomy === "autonomous" ? "🤖" : autonomy === "auto" ? "🔓" : "🔒"}</span>{" "}
+              {autonomy === "autonomous" ? "Autonomous" : autonomy === "auto" ? "Auto" : "Confirm"}
+            </button>
+          </HoverHint>
+          <HoverHint
+            hint={
+              <>
+                <HintRow icon="👁" label="Watch" active={liveWatch}>Live watch: each time an agent it dispatched finishes a turn, the orchestrator is pinged to take the next step, until it says the plan is done. Shows how many agents it is following and the step count.</HintRow>
+                <HintRow icon="👁" label="Watch off" active={!liveWatch}>Agents finish into silence; you bring the results back yourself.</HintRow>
+              </>
+            }
+          >
+            <button
+              onClick={() => setLiveWatch((v) => !v)}
+              className={`inline-flex h-6 items-center gap-1 rounded border border-transparent px-1.5 text-[10px] font-medium ${
+                liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+              }`}
+            >
+              {liveWatch && watchingNow > 0 && <WorkingNode />}
+              <span className="text-sm leading-none">👁</span>{" "}
+              <span className="truncate">
+                {liveWatch
+                  ? watchingNow > 0
+                    ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}`
+                    : "Watch"
+                  : "Watch"}
+              </span>
+            </button>
+          </HoverHint>
           </div>
         </div>
       </div>
@@ -1890,7 +2043,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         </div>
       </div>
 
-      {/* Chat pane — log (scrolls) with the prompt pinned as its footer. */}
+      {/* Chat pane — log (scrolls), what's waiting on you pinned under it, then
+          the prompt as its footer. */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-edge bg-card">
       <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
         {messages.length === 0 && (
@@ -1920,11 +2074,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           const actions = parsed.actions;
           const pending = actions.filter((_, j) => !actionState[`${i}:${j}`]);
           return (
-            <div key={i} className="px-0.5 leading-relaxed">
+            <div key={i} data-msg={i} className="rounded px-0.5 leading-relaxed">
               {clean && <Markdown text={clean} />}
               {qa.items.length > 0 && (
                 <button
-                  onClick={() => startQa(qa.items)}
+                  onClick={() => { setQaSeen((q) => new Set(q).add(i)); startQa(qa.items); }}
                   className="mt-2 w-full rounded bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
                 >
                   🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
@@ -1972,6 +2126,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           </div>
         )}
       </div>
+
+      <PendingStrip items={pendingItems} onRunAll={(rows) => rows.forEach((it) => it.onConfirm?.())} />
 
       <div
         className="border-t border-edge p-2"

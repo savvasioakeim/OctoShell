@@ -181,3 +181,10 @@ html {
   scrollbar-width: thin;
   scrollbar-color: #2c3142 transparent;
 }
+
+/* A message the pending strip jumped to: one soft pulse so the eye lands on it. */
+@keyframes octoflash {
+  0% { background-color: rgba(124, 92, 255, 0.35); }
+  100% { background-color: transparent; }
+}
+.octo-flash { animation: octoflash 1.4s ease-out 1; }

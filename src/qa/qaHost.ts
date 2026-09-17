@@ -28,9 +28,38 @@ export interface QaHandlers {
 
 // One QA session at a time; tear down the previous wiring before a new open.
 let active: (() => void) | null = null;
+// The open in flight, so two calls in one tick (two QA offers confirmed at once,
+// say) cannot both decide the window does not exist yet and both create the
+// label "qa". The second call waits, then takes the reuse path below.
+let opening: Promise<void> | null = null;
+// Items the live window is showing, so a second offer ADDS to the session
+// instead of replacing it: the point of QA is to walk everything in one pass.
+let liveItems: QaItem[] = [];
 
-export async function openQaWindow(items: QaItem[], handlers: QaHandlers): Promise<void> {
+export function openQaWindow(items: QaItem[], handlers: QaHandlers): Promise<void> {
+  const next = (opening ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => openQaWindowInner(items, handlers));
+  // The chain, never the caller's rejection: one failed open must not wedge the
+  // queue for the next one.
+  opening = next.catch(() => {});
+  return next;
+}
+
+async function openQaWindowInner(items: QaItem[], handlers: QaHandlers): Promise<void> {
+  // Already showing a session: fold these features into it rather than opening a
+  // second window (two windows with the same label is a hard error, and two QA
+  // passes at once is not a thing a person can do anyway).
+  const open = await WebviewWindow.getByLabel("qa");
+  if (open && active) {
+    const known = new Set(liveItems.map((i) => i.id));
+    liveItems = [...liveItems, ...items.filter((i) => !known.has(i.id))];
+    await open.setFocus();
+    void emitTo("qa", QA.load, { items: liveItems });
+    return;
+  }
   active?.();
+  liveItems = items;
   const unsubs: Array<() => void> = [];
   const cleanup = () => {
     unsubs.forEach((u) => u());
@@ -38,14 +67,15 @@ export async function openQaWindow(items: QaItem[], handlers: QaHandlers): Promi
   };
   active = cleanup;
 
-  // The window asks for its items on mount.
-  unsubs.push(await listen(QA.ready, () => void emitTo("qa", QA.load, { items })));
+  // The window asks for its items on mount. `liveItems`, not `items`: a second
+  // offer folded in while the window was still booting must not be dropped.
+  unsubs.push(await listen(QA.ready, () => void emitTo("qa", QA.load, { items: liveItems })));
 
   // Relay a "start server" click to the managed-service layer, echoing status.
   unsubs.push(
     await listen<QaStartServerPayload>(QA.startServer, async (e) => {
       const { id, role } = e.payload;
-      const item = items.find((it) => it.id === id);
+      const item = liveItems.find((it) => it.id === id);
       if (!item) return;
       const starting: QaServerPayload = { id, role, status: "starting" };
       void emitTo("qa", QA.server, starting);
@@ -76,15 +106,17 @@ export async function openQaWindow(items: QaItem[], handlers: QaHandlers): Promi
   unsubs.push(
     await listen<{ results: QaResult[] }>(QA.closed, (e) => {
       handlers.onClosed(e.payload.results ?? []);
+      liveItems = [];
       cleanup();
     }),
   );
 
-  // Re-use an open QA window if there is one; else create it (≈ 1/3 × 1/2 screen).
+  // Re-use an open QA window whose session we no longer own (a leftover from a
+  // previous chat); else create it (≈ 1/3 × 1/2 screen).
   const existing = await WebviewWindow.getByLabel("qa");
   if (existing) {
     await existing.setFocus();
-    void emitTo("qa", QA.load, { items });
+    void emitTo("qa", QA.load, { items: liveItems });
     return;
   }
   const w = Math.max(320, Math.round((window.screen.availWidth || 1280) / 3));
