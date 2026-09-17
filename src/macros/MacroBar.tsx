@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useDismiss } from "../util/useDismiss";
 import { modStore, useMods } from "../mods/modStore";
 import { buildProbe, parseProbe, testCommandFor, testableStackLabels } from "../projects/stacks";
 import { invoke } from "@tauri-apps/api/core";
@@ -83,6 +84,8 @@ const MACROS: Macro[] = [
 export function MacroBar({ controller, active = true }: { controller: ShellController; active?: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useDismiss(moreOpen, moreRef, () => setMoreOpen(false));
   // Mod-contributed buttons, appended after the built-ins so a mod extends the
   // menu without reordering what the user already knows. useMods() is the
   // subscription; the store applies the enabled/disabled filter.
@@ -117,7 +120,7 @@ export function MacroBar({ controller, active = true }: { controller: ShellContr
   // All macros live in the "⋯" menu — keeps the toolbar uncluttered.
   return (
     <div className="flex shrink-0 items-center justify-end gap-1">
-      <div className="relative">
+      <div ref={moreRef} className="relative">
         <button
           title="Macros"
           disabled={busy !== null}
@@ -137,7 +140,7 @@ export function MacroBar({ controller, active = true }: { controller: ShellContr
                 <button
                   title={m.title}
                   disabled={busy !== null}
-                  onClick={() => run(m)}
+                  onClick={() => { setMoreOpen(false); run(m); }}
                   className="block w-full whitespace-nowrap px-3 py-1.5 text-left text-xs text-gray-200 hover:bg-edge disabled:opacity-70"
                 >
                   <span className="inline-flex items-center gap-1.5">

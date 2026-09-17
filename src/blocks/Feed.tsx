@@ -47,9 +47,17 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
   }, []);
 
+  // Until when scroll events are ours, not the user's. A jump to the bottom
+  // mounts the virtualized blocks it lands on, their real heights replace the
+  // placeholders' and the scroll height moves under us: the events that fire
+  // meanwhile are not the user scrolling away, and must not un-pin us.
+  const settlingUntil = useRef(0);
+  const SETTLE_MS = 800;
+
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
     if (!el) return;
+    settlingUntil.current = Date.now() + SETTLE_MS;
     el.scrollTo({ top: el.scrollHeight, behavior });
     stickRef.current = true;
     setAtBottom(true);
@@ -58,6 +66,14 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
 
   // The user's own scrolling decides whether we keep following the bottom.
   const onScroll = useCallback(() => {
+    if (Date.now() < settlingUntil.current) {
+      // Still ours: keep following until the content below has settled. The
+      // window is NOT extended here, so a user who scrolls up during streaming
+      // output is let go after it closes.
+      const el = scrollRef.current;
+      if (el && !isNearBottom()) el.scrollTo({ top: el.scrollHeight });
+      return;
+    }
     const near = isNearBottom();
     stickRef.current = near;
     setAtBottom(near);
@@ -137,7 +153,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
 
       {!atBottom && (
         <button
-          onClick={() => scrollToBottom("smooth")}
+          onClick={() => scrollToBottom()}
           title="Jump to bottom"
           className="absolute bottom-3 right-4 z-10 flex items-center gap-1.5 rounded-full border border-edge bg-panel/90 px-3 py-1.5 text-xs text-muted shadow-lg backdrop-blur hover:bg-accent/30 hover:text-white"
         >

@@ -1,5 +1,6 @@
 import { AgentVitals } from "./Vitals";
 import { useEffect, useRef, useState } from "react";
+import { useDismiss } from "../util/useDismiss";
 import type { Mode, ShellController } from "../shell/ShellController";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
@@ -95,6 +96,23 @@ const INPUT_MAX_PX = 308;
  * inserted inline, otherwise a candidate menu opens. Shift+Enter inserts a newline, Ctrl+C interrupts, ↑/↓
  * navigate history (or the completion menu when open).
  */
+/** Does a Shell-mode line read like a sentence for the agent rather than a
+ *  command? Conservative on purpose: a real command is never held up.
+ *  - an unbalanced quote: the shell would sit waiting for the rest, silently;
+ *  - otherwise a capitalised first word, five or more words, and none of the
+ *    shapes a command has (a path, a flag, a pipe, an assignment, `&&`, `;`). */
+export function looksLikeProse(line: string): boolean {
+  const v = line.trim();
+  const quotes = (v.match(/'/g) ?? []).length;
+  const dquotes = (v.match(/"/g) ?? []).length;
+  if (quotes % 2 === 1 || dquotes % 2 === 1) return true;
+  const words = v.split(/\s+/);
+  if (words.length < 5) return false;
+  if (!/^[A-Z][a-z]+[,.?!:]?$/.test(words[0])) return false;
+  if (/[|;&$=<>`]|\s--?[a-z]|^\.?\.?\//.test(v)) return false;
+  return true;
+}
+
 export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
@@ -102,15 +120,21 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const [history, setHistory] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState<number>(-1);
   const [menu, setMenu] = useState<MenuState | null>(null);
-  const [modelMenu, setModelMenu] = useState(false);
-  const [effortMenu, setEffortMenu] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
   const [thoughtOpen, setThoughtOpen] = useState(false);
-  const [providerMenu, setProviderMenu] = useState(false);
-  const [profileMenu, setProfileMenu] = useState(false);
+  // The pill menus (provider / model / effort / profile) share one slot: opening
+  // one closes the others, and a click anywhere else or Escape closes them all.
+  type PillMenu = "provider" | "model" | "effort" | "profile";
+  const [pillMenu, setPillMenu] = useState<PillMenu | null>(null);
+  const togglePill = (m: PillMenu) => setPillMenu((o) => (o === m ? null : m));
+  const providerMenu = pillMenu === "provider";
+  const modelMenu = pillMenu === "model";
+  const effortMenu = pillMenu === "effort";
+  const profileMenu = pillMenu === "profile";
+  useDismiss(pillMenu !== null, barRef, () => setPillMenu(null));
   const settings = useSettings();
   const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? "Default";
 
-  const barRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const copyPath = () => {
     if (!cwd) return;
@@ -201,11 +225,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     const name = dir.split(/[\\/]/).filter(Boolean).pop() || "profile";
     const p = settingsStore.addProfile(name, dir);
     controller.setAgentConfigDir(p.configDir);
-    setProfileMenu(false);
+    setPillMenu(null);
   };
   // A submitted command that looks like a server: we pause to offer running it as
   // a managed service (own port, non-blocking) instead of in the blocking shell.
   const [serverOffer, setServerOffer] = useState<string | null>(null);
+  // Prose typed with the pill on Shell. zsh took "Is the PR approved? If not,
+  // please don't merge it…" as a command once: the apostrophe
+  // in "don't" left it waiting for a closing quote, with nothing on screen and
+  // the block "running" for good. So a message-shaped line pauses for a choice
+  // instead of going to the shell.
+  const [proseOffer, setProseOffer] = useState<string | null>(null);
 
   const agent = mode === "agent";
   // The agent chat is never locked: you can always type. Sending while a turn is
@@ -304,6 +334,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     setHistory((h) => [...h, v]);
     setHistIdx(-1);
     setServerOffer(null);
+    setProseOffer(null);
     controller.submit(v);
   };
 
@@ -342,7 +373,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       setServerOffer(v);
       return;
     }
+    if (looksLikeProse(v)) {
+      setProseOffer(v);
+      return;
+    }
     runShell(v);
+    setAttachments([]);
+  };
+  const sendProseToAgent = (v: string) => {
+    setProseOffer(null);
+    controller.setMode("agent");
+    controller.runAgent(v);
     setAttachments([]);
   };
 
@@ -480,7 +521,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         {agent && (
           <div className="relative">
             <button
-              onClick={() => setProviderMenu((o) => !o)}
+              onClick={() => togglePill("provider")}
               title="Agent provider (CLI)"
               className="flex items-center gap-1 rounded border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             >
@@ -505,7 +546,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                       {sec.items.map((p) => (
                         <li key={p.value}>
                           <button
-                            onClick={() => { controller.setAgentProvider(p.value); setProviderMenu(false); }}
+                            onClick={() => { controller.setAgentProvider(p.value); setPillMenu(null); }}
                             className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
                               p.value === agentProvider
                                 ? "bg-accent/15 font-medium text-accent"
@@ -528,7 +569,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         {agent && (
           <div className="relative">
             <button
-              onClick={() => setModelMenu((o) => !o)}
+              onClick={() => togglePill("model")}
               title="Agent model (applies from the next turn)"
               className="flex items-center gap-1 rounded border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             >
@@ -542,7 +583,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 {models.map((m) => (
                   <li key={m.label}>
                     <button
-                      onClick={() => { controller.setAgentModel(m.value); setModelMenu(false); }}
+                      onClick={() => { controller.setAgentModel(m.value); setPillMenu(null); }}
                       className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
                         m.value === agentModel ? "text-accent" : "text-gray-200"
                       }`}
@@ -560,7 +601,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         {agent && supportsEffort(agentProvider) && (
           <div className="relative">
             <button
-              onClick={() => setEffortMenu((o) => !o)}
+              onClick={() => togglePill("effort")}
               title="How hard the agent thinks (applies from the next turn)"
               className="flex items-center gap-1 rounded border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             >
@@ -574,7 +615,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 {EFFORT_LEVELS.map((e) => (
                   <li key={e.label}>
                     <button
-                      onClick={() => { controller.setAgentEffort(e.value); setEffortMenu(false); }}
+                      onClick={() => { controller.setAgentEffort(e.value); setPillMenu(null); }}
                       className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
                         e.value === agentEffort ? "text-accent" : "text-gray-200"
                       }`}
@@ -592,7 +633,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         {agent && supportsProfile(agentProvider) && (
           <div className="relative">
             <button
-              onClick={() => setProfileMenu((o) => !o)}
+              onClick={() => togglePill("profile")}
               title="Profile (account/config dir) — applies from the next turn"
               className="flex items-center gap-1 rounded border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             >
@@ -605,7 +646,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               >
                 <li>
                   <button
-                    onClick={() => { controller.setAgentConfigDir(null); setProfileMenu(false); }}
+                    onClick={() => { controller.setAgentConfigDir(null); setPillMenu(null); }}
                     className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
                       !agentConfigDir ? "text-accent" : "text-gray-200"
                     }`}
@@ -617,7 +658,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 {settings.profiles.map((p) => (
                   <li key={p.id}>
                     <button
-                      onClick={() => { controller.setAgentConfigDir(p.configDir); setProfileMenu(false); }}
+                      onClick={() => { controller.setAgentConfigDir(p.configDir); setPillMenu(null); }}
                       title={p.configDir}
                       className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
                         p.configDir === agentConfigDir ? "text-accent" : "text-gray-200"
@@ -785,6 +826,31 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </button>
           <button
             onClick={() => setServerOffer(null)}
+            title="Cancel"
+            className="ml-auto text-muted hover:text-gray-200"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {proseOffer && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded border border-accent/40 bg-accent/10 px-2 py-1 text-[11px]">
+          <span className="text-gray-200">💬 This reads like a message, and the pill is on Shell. Send it to the agent?</span>
+          <button
+            onClick={() => sendProseToAgent(proseOffer)}
+            className="rounded bg-accent/30 px-1.5 py-0.5 text-gray-100 hover:bg-accent/40"
+          >
+            Send to agent
+          </button>
+          <button
+            onClick={() => runShell(proseOffer)}
+            className="rounded border border-edge px-1.5 py-0.5 text-muted hover:bg-edge hover:text-gray-200"
+          >
+            Run in shell anyway
+          </button>
+          <button
+            onClick={() => setProseOffer(null)}
             title="Cancel"
             className="ml-auto text-muted hover:text-gray-200"
           >

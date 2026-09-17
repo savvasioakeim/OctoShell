@@ -88,7 +88,7 @@ export function TerminalBlock({
       <div className="absolute right-2 top-9 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
         <ActionBtn label="Copy output" onClick={() => copy(block.outputText)}>⧉ out</ActionBtn>
         <ActionBtn label="Copy command" onClick={() => copy(block.command)}>⧉ cmd</ActionBtn>
-        <ActionBtn label="Ask AI about this" onClick={() => onAskAi(block)}>✨ AI</ActionBtn>
+        <ActionBtn label="Ask the orchestrator about this output (it answers in the right panel)" onClick={() => onAskAi(block)}>✨ Orchestrator</ActionBtn>
       </div>
 
       {/* Content */}
