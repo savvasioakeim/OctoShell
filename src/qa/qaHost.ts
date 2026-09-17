@@ -35,18 +35,39 @@ let opening: Promise<void> | null = null;
 // Items the live window is showing, so a second offer ADDS to the session
 // instead of replacing it: the point of QA is to walk everything in one pass.
 let liveItems: QaItem[] = [];
+// Verdicts the window was opened with (reopened history), extended when another
+// session is folded in. Later entries win, so reopening a session twice does not
+// resurrect its older verdicts.
+let liveResults: QaResult[] | undefined;
 
-export function openQaWindow(items: QaItem[], handlers: QaHandlers): Promise<void> {
+function mergeResults(a: QaResult[] | undefined, b: QaResult[] | undefined): QaResult[] | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const byId = new Map(a.map((r) => [r.id, r]));
+  for (const r of b) byId.set(r.id, r);
+  return [...byId.values()];
+}
+
+export function openQaWindow(
+  items: QaItem[],
+  handlers: QaHandlers,
+  /** Earlier verdicts to restore (reopening from QA history). */
+  results?: QaResult[],
+): Promise<void> {
   const next = (opening ?? Promise.resolve())
     .catch(() => {})
-    .then(() => openQaWindowInner(items, handlers));
+    .then(() => openQaWindowInner(items, handlers, results));
   // The chain, never the caller's rejection: one failed open must not wedge the
   // queue for the next one.
   opening = next.catch(() => {});
   return next;
 }
 
-async function openQaWindowInner(items: QaItem[], handlers: QaHandlers): Promise<void> {
+async function openQaWindowInner(
+  items: QaItem[],
+  handlers: QaHandlers,
+  results?: QaResult[],
+): Promise<void> {
   // Already showing a session: fold these features into it rather than opening a
   // second window (two windows with the same label is a hard error, and two QA
   // passes at once is not a thing a person can do anyway).
@@ -54,12 +75,14 @@ async function openQaWindowInner(items: QaItem[], handlers: QaHandlers): Promise
   if (open && active) {
     const known = new Set(liveItems.map((i) => i.id));
     liveItems = [...liveItems, ...items.filter((i) => !known.has(i.id))];
+    liveResults = mergeResults(liveResults, results);
     await open.setFocus();
-    void emitTo("qa", QA.load, { items: liveItems });
+    void emitTo("qa", QA.load, { items: liveItems, results: liveResults });
     return;
   }
   active?.();
   liveItems = items;
+  liveResults = results;
   const unsubs: Array<() => void> = [];
   const cleanup = () => {
     unsubs.forEach((u) => u());
@@ -69,7 +92,9 @@ async function openQaWindowInner(items: QaItem[], handlers: QaHandlers): Promise
 
   // The window asks for its items on mount. `liveItems`, not `items`: a second
   // offer folded in while the window was still booting must not be dropped.
-  unsubs.push(await listen(QA.ready, () => void emitTo("qa", QA.load, { items: liveItems })));
+  unsubs.push(
+    await listen(QA.ready, () => void emitTo("qa", QA.load, { items: liveItems, results: liveResults })),
+  );
 
   // Relay a "start server" click to the managed-service layer, echoing status.
   unsubs.push(
@@ -107,6 +132,7 @@ async function openQaWindowInner(items: QaItem[], handlers: QaHandlers): Promise
     await listen<{ results: QaResult[] }>(QA.closed, (e) => {
       handlers.onClosed(e.payload.results ?? []);
       liveItems = [];
+      liveResults = undefined;
       cleanup();
     }),
   );
@@ -116,7 +142,7 @@ async function openQaWindowInner(items: QaItem[], handlers: QaHandlers): Promise
   const existing = await WebviewWindow.getByLabel("qa");
   if (existing) {
     await existing.setFocus();
-    void emitTo("qa", QA.load, { items: liveItems });
+    void emitTo("qa", QA.load, { items: liveItems, results: liveResults });
     return;
   }
   const w = Math.max(320, Math.round((window.screen.availWidth || 1280) / 3));
@@ -131,6 +157,9 @@ async function openQaWindowInner(items: QaItem[], handlers: QaHandlers): Promise
     resizable: true,
     alwaysOnTop: true,
     decorations: false,
+    // Like the main window: without this Tauri claims every file drop natively
+    // and the page never sees it, so a dropped screenshot would silently vanish.
+    dragDropEnabled: false,
   });
   void win.once("tauri://error", (e) => {
     console.error("QA window failed:", e);
