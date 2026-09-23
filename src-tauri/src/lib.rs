@@ -22,6 +22,7 @@ mod skills;
 mod sysstats;
 mod timezone;
 mod tunnel;
+mod usage;
 
 use acp::AcpManager;
 use agent::AgentManager;
@@ -213,6 +214,9 @@ pub fn run() {
             sysstats::system_stats,
             sound::system_sounds,
             sound::play_sound_file,
+            usage::claude_usage,
+            usage::codex_usage,
+            usage::list_codex_homes,
             agent::agent_send,
             agent::agent_cancel,
             approval::approval_respond,

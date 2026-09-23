@@ -7,7 +7,7 @@ import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, i
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
 import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
-import { settingsStore, useSettings } from "../settings/settingsStore";
+import { accountKindFor, profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
 import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
 import shellIcon from "../assets/shell.png";
@@ -220,10 +220,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   };
 
   const addAgentProfile = async () => {
-    const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
+    const kind = accountKindFor(agentProvider) ?? "claude";
+    const dir = await open({
+      directory: true,
+      title: kind === "codex" ? "Pick a Codex home (CODEX_HOME)" : "Pick a Claude profile folder (CLAUDE_CONFIG_DIR)",
+    });
     if (typeof dir !== "string") return;
     const name = dir.split(/[\\/]/).filter(Boolean).pop() || "profile";
-    const p = settingsStore.addProfile(name, dir);
+    const p = settingsStore.addProfile(name, dir, kind);
     controller.setAgentConfigDir(p.configDir);
     setPillMenu(null);
   };
@@ -655,7 +659,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     {!agentConfigDir && <span>✓</span>}
                   </button>
                 </li>
-                {settings.profiles.map((p) => (
+                {profilesFor(settings.profiles, agentProvider).map((p) => (
                   <li key={p.id}>
                     <button
                       onClick={() => { controller.setAgentConfigDir(p.configDir); setPillMenu(null); }}
@@ -674,7 +678,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     onClick={() => void addAgentProfile()}
                     className="w-full px-2 py-1 text-left text-xs text-accent hover:bg-edge"
                   >
-                    + Add profile…
+                    + Add {accountKindFor(agentProvider) === "codex" ? "Codex" : "Claude"} account…
                   </button>
                 </li>
               </ul>

@@ -48,6 +48,7 @@ export const KEY = {
   workspaceSettings: "octoshell.settings.workspace",
   appearanceSettings: "octoshell.settings.appearance",
   notifications: "octoshell.settings.notifications",
+  codexSeeded: "octoshell.accounts.codexSeeded",
   systemSettings: "octoshell.settings.system",
   sttEngine: "octoshell.settings.sttEngine",
   reviewAgent: "octoshell.settings.reviewAgent",

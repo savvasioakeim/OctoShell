@@ -9,11 +9,38 @@ import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { AgentProvider } from "../agents/providers";
 import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 
-/** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
+/** Which CLI an account belongs to. A Claude account is a `CLAUDE_CONFIG_DIR`,
+ *  a Codex account a `CODEX_HOME`; each holds its own login. */
+export type AccountKind = "claude" | "codex";
+
+/** An account = a named config dir with its own login (a profile). */
 export interface Profile {
   id: string;
   name: string;
   configDir: string;
+  /** Absent on profiles saved before Codex accounts existed: those are Claude. */
+  provider?: AccountKind;
+  /** May automatic dispatch pick this account? Absent = yes. Off keeps the
+   *  account for when you choose it yourself (a shared one you want to spare). */
+  autoAllowed?: boolean;
+}
+
+export function accountKind(p: Profile): AccountKind {
+  return p.provider ?? "claude";
+}
+
+/** The account kind a provider logs in with, or null when its profiles are not
+ *  tied to one CLI (OpenCode, Cursor, Copilot: offered every profile, as before). */
+export function accountKindFor(provider: AgentProvider): AccountKind | null {
+  if (provider === "claude" || provider === "acp-claude") return "claude";
+  if (provider === "acp-codex") return "codex";
+  return null;
+}
+
+/** The profiles a provider can actually use. */
+export function profilesFor(profiles: Profile[], provider: AgentProvider): Profile[] {
+  const kind = accountKindFor(provider);
+  return kind ? profiles.filter((p) => accountKind(p) === kind) : profiles;
 }
 
 export interface AgentDefaults {
@@ -417,10 +444,32 @@ class SettingsStore {
     this.commit({ ...this.state, memory: { ...this.state.memory, ...patch } });
   }
 
-  addProfile(name: string, configDir: string): Profile {
-    const p: Profile = { id: crypto.randomUUID(), name, configDir };
+  addProfile(name: string, configDir: string, provider: AccountKind = "claude"): Profile {
+    const p: Profile = { id: crypto.randomUUID(), name, configDir, provider };
     this.commit({ ...this.state, profiles: [...this.state.profiles, p] });
     return p;
+  }
+
+  setProfile(id: string, patch: Partial<Omit<Profile, "id">>): void {
+    this.commit({ ...this.state, profiles: this.state.profiles.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
+  }
+
+  /** First run with Codex support: offer the Codex homes this machine already has
+   *  (`~/.codex-*` and `~/.codex`), once. Deleting one afterwards sticks. */
+  async seedCodexAccounts(home: string): Promise<void> {
+    if (!home || loadJSON<boolean>(KEY.codexSeeded, false)) return;
+    saveJSON(KEY.codexSeeded, true);
+    if (this.state.profiles.some((p) => accountKind(p) === "codex")) return;
+    let names: string[] = [];
+    try {
+      names = await invoke<string[]>("list_codex_homes", { home });
+    } catch {
+      return;
+    }
+    for (const dir of names) {
+      const name = dir.split(/[\\/]/).filter(Boolean).pop() || "codex";
+      this.addProfile(name, dir, "codex");
+    }
   }
 
   removeProfile(id: string): void {

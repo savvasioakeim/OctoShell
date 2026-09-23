@@ -19,6 +19,7 @@ import {
   type TraceSpeed,
 } from "./settingsStore";
 import { PROVIDERS, supportsProfile, type AgentProvider } from "../agents/providers";
+import { accountKind, profilesFor, type AccountKind } from "./settingsStore";
 import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { BUNDLED_SOUNDS, playSound, systemSounds, type SystemSound } from "../notifications/sounds";
 import { useOllamaModels, ollamaModelOptions, refreshOllamaModels } from "../agents/ollamaModels";
@@ -140,40 +141,68 @@ export function SettingsPage({
 function AiTab({ projects }: { projects: SettingsProject[] }) {
   const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, orchestratorReadonly, dispatchTiers } = useSettings();
 
-  const addProfile = async () => {
-    const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
+  const addProfile = async (kind: AccountKind) => {
+    const dir = await open({
+      directory: true,
+      title: kind === "codex" ? "Pick a Codex home (CODEX_HOME)" : "Pick a Claude profile folder (CLAUDE_CONFIG_DIR)",
+    });
     if (typeof dir !== "string") return;
     const name = dir.split(/[\\/]/).filter(Boolean).pop() || "profile";
-    settingsStore.addProfile(name, dir);
+    settingsStore.addProfile(name, dir, kind);
   };
 
   return (
     <>
-      <Section title="Claude Code Profiles" desc="Accounts (CLAUDE_CONFIG_DIR) — shared by agents and the orchestrator.">
-        <div className="space-y-1.5">
-          {profiles.length === 0 && (
-            <p className="text-xs text-muted">No profiles yet — add an account's folder.</p>
-          )}
-          {profiles.map((p) => (
-            <div key={p.id} className="flex items-center gap-2 rounded border border-edge px-2 py-1.5 text-sm">
-              <span className="font-medium">{p.name}</span>
-              <span className="flex-1 truncate text-xs text-muted">{p.configDir}</span>
-              <button
-                onClick={() => settingsStore.removeProfile(p.id)}
-                title="Delete"
-                className="text-muted hover:text-red-300"
-              >
-                ✕
-              </button>
+      <Section
+        title="Accounts"
+        desc="Each account is a config folder with its own login. Agents, the orchestrator and the review agent pick one per provider: Claude runs with CLAUDE_CONFIG_DIR, Codex with CODEX_HOME. 'Auto may use' decides whether automatic dispatch can choose that account; switch it off for one you want to save."
+      >
+        {(["claude", "codex"] as const).map((kind) => {
+          const list = profiles.filter((p) => accountKind(p) === kind);
+          return (
+            <div key={kind} className="mb-3 last:mb-0">
+              <div className="mb-1.5 flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted">
+                <span>{kind === "claude" ? "Claude" : "Codex"}</span>
+                <span className="normal-case tracking-normal text-muted/70">
+                  {kind === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {list.length === 0 && (
+                  <p className="text-xs text-muted">None yet. Add the account's folder.</p>
+                )}
+                {list.map((p) => (
+                  <div key={p.id} className="flex items-center gap-2 rounded border border-edge px-2 py-1.5 text-sm">
+                    <span className="font-medium">{p.name}</span>
+                    <span className="flex-1 truncate text-xs text-muted" title={p.configDir}>{p.configDir}</span>
+                    <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-muted" title="Automatic dispatch may pick this account">
+                      <input
+                        type="checkbox"
+                        checked={p.autoAllowed !== false}
+                        onChange={(e) => settingsStore.setProfile(p.id, { autoAllowed: e.target.checked })}
+                        className="accent-accent"
+                      />
+                      Auto may use
+                    </label>
+                    <button
+                      onClick={() => settingsStore.removeProfile(p.id)}
+                      title="Remove this account from OctoShell (the folder is not touched)"
+                      className="text-muted hover:text-red-300"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <button
+                  onClick={() => void addProfile(kind)}
+                  className="rounded border border-edge px-3 py-1 text-xs text-gray-200 hover:bg-edge"
+                >
+                  + Add {kind === "claude" ? "Claude" : "Codex"} account…
+                </button>
+              </div>
             </div>
-          ))}
-          <button
-            onClick={() => void addProfile()}
-            className="btn-grad rounded px-3 py-1.5 text-sm font-medium"
-          >
-            + Add profile…
-          </button>
-        </div>
+          );
+        })}
       </Section>
 
       <Section title="Agents — default" desc="What new agents start with (applies to new sessions).">
@@ -197,7 +226,7 @@ function AiTab({ projects }: { projects: SettingsProject[] }) {
           <Field label="Profile">
             {supportsProfile(agent.provider) ? (
               <ProfileSelect
-                profiles={profiles}
+                profiles={profilesFor(profiles, agent.provider)}
                 value={agent.profileId}
                 onChange={(v) => settingsStore.setAgentDefaults({ profileId: v })}
               />
@@ -260,7 +289,7 @@ function AiTab({ projects }: { projects: SettingsProject[] }) {
           {supportsProfile(orchestrator.provider) ? (
             <Field label="Profile">
               <ProfileSelect
-                profiles={profiles}
+                profiles={profilesFor(profiles, orchestrator.provider)}
                 value={orchestrator.profileId}
                 onChange={(v) => settingsStore.setOrchestratorDefaults({ profileId: v })}
               />
@@ -316,7 +345,7 @@ function AiTab({ projects }: { projects: SettingsProject[] }) {
             {supportsProfile(reviewAgent.provider) && (
               <Field label="Profile">
                 <ProfileSelect
-                  profiles={profiles}
+                  profiles={profilesFor(profiles, reviewAgent.provider)}
                   value={reviewAgent.profileId}
                   onChange={(v) => settingsStore.setReviewAgent({ profileId: v })}
                 />

@@ -23,7 +23,7 @@ import { settingsStore, useSettings } from "./settings/settingsStore";
 import { KEY, loadJSON, saveJSON } from "./util/persist";
 import { primeNotifications } from "./notifications/notify";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
-import { hasModKey } from "./platform/platform";
+import { hasModKey, platform } from "./platform/platform";
 import {
   copyDependencyDirsScript,
   copyEnvFilesScript,
@@ -236,6 +236,10 @@ export function App({ initial }: { initial: ShellController }) {
   // "you have tabbed away" notification path, means asking from the background,
   // which is how the mac build ended up never notifying at all.
   useEffect(() => { primeNotifications(); }, []);
+
+  // First run with Codex support: add the Codex accounts this machine already
+  // has (~/.codex-a, ~/.codex-b, …) to Settings → Accounts, once.
+  useEffect(() => { void settingsStore.seedCodexAccounts(platform().home); }, []);
 
   // Keep all three columns shrinking together: when the window gets too narrow
   // for the saved side widths + a usable center, scale the side columns down

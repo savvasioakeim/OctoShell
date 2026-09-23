@@ -13,6 +13,7 @@ import { isOpen as isQaOpen, qaHistory, qaKey, tally as qaTally, useQaHistory } 
 import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { HoverHint, HintRow } from "./HoverHint";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
+import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
 import { openQaWindow } from "../qa/qaHost";
 import type { QaItem, QaResult } from "../qa/qaTypes";
@@ -354,7 +355,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // The agents pane doubles as a machine monitor: same box, two views. Agents
   // are heavy neighbours, and the question "why is everything crawling?" is
   // answered a few pixels from the list of what is running.
-  const [pane, setPane] = useState<"agents" | "system">("agents");
+  const [pane, setPane] = useState<"agents" | "system" | "usage">("agents");
   // Status filter for the Agents panel ("all" = no filter).
   const [agentFilter, setAgentFilter] = useState<AgentStatus | "all">("all");
   useEffect(() => { saveJSON(KEY.agentsPanelH, agentsPanelH); }, [agentsPanelH]);
@@ -2026,18 +2027,29 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               </button>
             );
           })}
-          <button
-            onClick={() => setPane((p) => (p === "agents" ? "system" : "agents"))}
-            title={pane === "agents" ? "Show this machine's CPU, memory and disk" : "Back to the agent list"}
-            className={`ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-              pane === "system" ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-            }`}
-          >
-            {pane === "agents" ? "⌗ System" : "☰ Agents"}
-          </button>
+          <div className="ml-auto flex items-center gap-0.5">
+            {([
+              ["agents", "☰ Agents", "The agent list"],
+              ["usage", "◔ Usage", "Session and weekly usage for every account"],
+              ["system", "⌗ System", "This machine's CPU, memory and disk"],
+            ] as const).map(([id, label, title]) => (
+              <button
+                key={id}
+                onClick={() => setPane(id)}
+                title={title}
+                className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  pane === id ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         {pane === "system" ? (
           <SystemPane height={agentsPanelH} />
+        ) : pane === "usage" ? (
+          <UsagePane height={agentsPanelH} />
         ) : (
         <div className="space-y-0.5 overflow-y-auto pr-0.5" style={{ height: agentsPanelH }}>
           {visibleAgents.length === 0 && (

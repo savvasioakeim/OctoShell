@@ -10,7 +10,7 @@ import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext } from "../notifications/notify";
 import { acpCommandFor, acpSandboxCommandFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
-import { settingsStore } from "../settings/settingsStore";
+import { profilesFor, settingsStore } from "../settings/settingsStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { projectConfigStore } from "../projects/projectConfig";
@@ -1050,6 +1050,13 @@ export class ShellController {
     this.agentModel = null; // model names are provider-specific
     this.agentTokens = null; // usage resets with the session
     this.agentContext = null;
+    // An account belongs to one CLI: a Claude profile handed to Codex would be
+    // CODEX_HOME=~/.claude-a, a folder Codex has no login in. Fall back to the
+    // provider's default account instead.
+    if (this.agentConfigDir) {
+      const usable = profilesFor(settingsStore.getSnapshot().profiles, provider);
+      if (!usable.some((p) => p.configDir === this.agentConfigDir)) this.setAgentConfigDir(null);
+    }
     saveJSON(KEY.provider(this.sessionId), provider);
     saveJSON(KEY.agent(this.sessionId), null);
     saveJSON(KEY.model(this.sessionId), null);
