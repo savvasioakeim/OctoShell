@@ -57,6 +57,22 @@ const DEV_SERVER_RULE = [
   "<</DEV SERVERS>>",
 ].join("\n");
 
+/** How an agent keeps its own context small, sent once per session. From the
+ *  a large epic: the largest single tool results were whole-file reads
+ *  (50-67k chars), full test-suite logs and Slack dumps, and every one of them is
+ *  re-read on every later request until the session compacts. Agents also burned
+ *  hours in sleep/poll loops waiting on reviews and CI. */
+const WORK_RULES = [
+  "<<WORK RULES>>",
+  "Keep tool output small; everything you read stays in your context for the rest of the session.",
+  "- Test, build and lint output: pipe through `tail -n 60` (or grep the failures). Run the one test file or suite the change touches, not the whole project, unless asked.",
+  "- Files over ~300 lines: read the part you need (offset/limit, or grep for it first). Don't re-read a file you already have unless it changed.",
+  "- Logs and lists: cap them (`git log -n 20`, `head`, a `limit` on API/MCP calls).",
+  "- Don't wait in a loop. No sleep/poll loops and no re-armed monitors for reviews, CI or other people. If you are waiting on something outside your control, end the turn and say what you are waiting for.",
+  "- End every turn with one status line: `STATUS: DONE`, `STATUS: BLOCKED (why)` or `STATUS: WAITING (on what)`.",
+  "<</WORK RULES>>",
+].join("\n");
+
 const ACP_STEP_PROTOCOL = [
   "<<OCTOSHELL TASK STEPS — MANDATORY>>",
   "This applies to EVERY task you are given (typed directly or dispatched by the orchestrator), including ones already phrased as \"do these steps\".",
@@ -1428,7 +1444,9 @@ export class ShellController {
     // The dev-server rule only reaches agents that actually get the tools (native
     // claude and ACP), and only once per session like the global rules.
     const devRule = resume === null && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";
-    const preamble = [rulesBlock, stepRule, devRule].filter(Boolean).join("\n\n");
+    // Once per session, like the global rules, for every agent that runs tools.
+    const workRules = resume === null && this.agentProvider !== "gemini" ? WORK_RULES : "";
+    const preamble = [rulesBlock, stepRule, devRule, workRules].filter(Boolean).join("\n\n");
     const full = preamble ? `${preamble}\n\n${prompt}` : prompt;
 
     // ACP path: one long-lived session drives the chosen ACP agent over the

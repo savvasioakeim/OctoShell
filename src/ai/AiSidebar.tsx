@@ -1397,6 +1397,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       const sid = sessionId ?? qaHistory.add({ items: passed });
       const session = qaHistory.get(sid);
       const items = session?.items ?? passed;
+      // Servers this pass started, stopped when it closes. One you already had
+      // running is reused and left alone.
+      const qaServers = new Set<string>();
       void openQaWindow(items, {
         onStartServer: async (item, role) => {
           if (role === "backend") {
@@ -1413,7 +1416,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             const cwd = tab.controller.getCwd();
             // A user-pinned dev command wins over the orchestrator's guess.
             const command = projectConfigStore.get(cwd).dev || item.backend.command;
-            const { url } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command });
+            const { id: svc, url, reused } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command, startedBy: "QA" });
+            if (!reused) qaServers.add(svc);
             // LOUD fallback: a branch was expected but we resolved to a base checkout.
             const warning =
               wantBranch && !isWorktreeCwd(cwd)
@@ -1436,7 +1440,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               `No start command for "${item.title}". Set a dev script (right-click the project → Project scripts) or add startCommand to the QA block.`,
             );
           }
-          const { url } = await serviceStore.start({ name: tab.name, cwd, command });
+          const { id: svc, url, reused } = await serviceStore.start({ name: tab.name, cwd, command, startedBy: "QA" });
+          if (!reused) qaServers.add(svc);
           const warning =
             item.branch && !isWorktreeCwd(cwd)
               ? `⚠️ Started from the BASE checkout (${tab.name}), not a worktree for "${item.branch}". You may be testing stale code — open the feature's worktree, then restart this server.`
@@ -1444,6 +1449,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           return { url, warning };
         },
         onClosed: (results) => {
+          for (const svc of qaServers) void serviceStore.stop(svc);
           qaHistory.setResults(sid, results);
           finishQa(results, items);
         },

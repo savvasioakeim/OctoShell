@@ -232,6 +232,44 @@ pub fn kill_trees(pids: &[u32]) {
     }
 }
 
+/// End whatever is still running in a process group whose leader has exited.
+///
+/// An agent runs in its own group (see [`background`]), and anything its Bash
+/// tool backgrounded (`npm run dev &`, a watcher) stays in that group. When the
+/// turn ends normally the leader is gone, so [`kill_tree`] can no longer find
+/// the group through it and those processes outlive the turn, and the app. This
+/// takes the group id directly (it equals the leader's pid, which we recorded at
+/// spawn) and ends the stragglers. Servers an agent should keep go through
+/// OctoShell's managed services, which live in their own groups.
+///
+/// No-op on Windows, where the job object already ties children to the app.
+pub fn kill_group(pgid: u32) {
+    #[cfg(unix)]
+    {
+        let g = pgid as i32;
+        if g <= 1 || g == unsafe { libc::getpgrp() } {
+            return; // never init, never our own group
+        }
+        if unsafe { libc::kill(-g, 0) } != 0 {
+            return; // group already empty
+        }
+        unsafe {
+            libc::kill(-g, libc::SIGTERM);
+        }
+        for _ in 0..25 {
+            if unsafe { libc::kill(-g, 0) } != 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unsafe {
+            libc::kill(-g, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pgid;
+}
+
 /// Force-kill ONE process (no descendants) — for a foreign process we merely
 /// found holding a port, which is not ours to tree-kill.
 pub fn kill_pid(pid: u32) -> bool {
@@ -671,5 +709,33 @@ mod tests {
         // A name the login shell does not define is reported as not applied,
         // rather than silently succeeding.
         assert!(adopt_env_vars(vec!["OCTOSHELL_DEFINITELY_NOT_SET_XYZ".into()]).is_empty());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod group_tests {
+    use super::*;
+
+    /// A turn that backgrounds a process and exits leaves that process behind in
+    /// its group; `kill_group` ends it without touching anything outside.
+    #[test]
+    fn kill_group_ends_what_the_leader_left_behind() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & exit 0"]);
+        own_process_group(&mut cmd);
+        let mut leader = cmd.spawn().expect("spawn sh");
+        let pgid = leader.id();
+        leader.wait().expect("leader exits");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(unsafe { libc::kill(-(pgid as i32), 0) }, 0, "the backgrounded sleep should still be alive");
+        kill_group(pgid);
+        assert_ne!(unsafe { libc::kill(-(pgid as i32), 0) }, 0, "the group should be empty");
+    }
+
+    #[test]
+    fn kill_group_refuses_our_own_group() {
+        let ours = unsafe { libc::getpgrp() } as u32;
+        kill_group(ours); // must return without signalling us
+        kill_group(1);
     }
 }

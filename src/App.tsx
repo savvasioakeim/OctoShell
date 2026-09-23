@@ -13,6 +13,7 @@ import { TraceProgress } from "./blocks/TraceProgress";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { serviceStore } from "./services/serviceStore";
+import { taskJournal } from "./tasks/taskJournal";
 import { SettingsPage } from "./settings/SettingsPage";
 import { UpdatePrompt } from "./updates/UpdatePrompt";
 import { StrategyPanel } from "./strategy/StrategyPanel";
@@ -498,7 +499,11 @@ export function App({ initial }: { initial: ShellController }) {
       };
     }
     const wtPath = last;
-    const repoRoot = wtPath.split("/.octoshell/")[0];
+    // The checkout the new worktree hangs off. Not derived from the new path:
+    // with a sibling root (Settings → Workspace, e.g. `../{repo}--wt`) there is no
+    // "/.octoshell/" in it, and the split handed back the worktree itself, so the
+    // .env and dependency copies below copied a folder onto itself.
+    const repoRoot = (src.worktree?.repoRoot ?? src.cwd).replace(/\\/g, "/");
     // Copy untracked/gitignored root-level .env* from the base checkout into the
     // new worktree. `git worktree add` only materialises TRACKED files, so secrets
     // (Maps key, NEXT_PUBLIC_API_URL, …) are missing and a dev server here would
@@ -603,11 +608,13 @@ export function App({ initial }: { initial: ShellController }) {
         }
         const list: WorktreeRef[] = [];
         // Porcelain: blank-line separated records, "worktree <path>" + "branch <ref>".
-        for (const rec of out.split(/\r?\n\r?\n/)) {
+        // The first record is always the main checkout; every other one is a
+        // worktree, wherever it lives. Matching on "/.octoshell/worktrees/" missed
+        // sibling roots (`<repo>--wt/…`) and the ones agents make with plain git.
+        const records = out.split(/\r?\n\r?\n/);
+        for (const rec of records.slice(1)) {
           const path = rec.match(/^worktree (.+)$/m)?.[1]?.trim().replace(/\\/g, "/");
           if (!path) continue;
-          // Only nested worktrees; the first record is the main checkout itself.
-          if (!/\/\.octoshell\/worktrees\//i.test(path)) continue;
           const open = tabs.some((t) => t.cwd.replace(/\\/g, "/").toLowerCase() === path.toLowerCase());
           if (open) continue;
           list.push({
@@ -674,8 +681,17 @@ export function App({ initial }: { initial: ShellController }) {
     // made before that fix are restored from storage, so the check has to stay.
     const sharedByOther =
       !!tab && tabs.some((t) => t.id !== tab.id && t.cwd.toLowerCase() === tab.cwd.toLowerCase());
+    // Its servers go with it. A worktree's folder is about to be deleted, so
+    // anything still serving from it is broken anyway and only holds RAM and a
+    // port. A plain project keeps the servers you started yourself (the Services
+    // panel still lists them) and drops the ones an agent or QA started for it.
+    if (tab?.cwd && !sharedByOther) {
+      void serviceStore.stopUnder(tab.cwd, { onlyStartedFor: !tab.worktree });
+    }
     if (tab?.worktree && !sharedByOther) {
       capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});
+      // The folder is gone, so is the journal of what was done in it.
+      taskJournal.clear(tab.cwd);
     }
     setTabs((prev) => {
       if (prev.length <= 1) return prev;

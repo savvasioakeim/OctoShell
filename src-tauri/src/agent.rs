@@ -94,7 +94,10 @@ impl AgentManager {
         services_script: Option<String>,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
+        // The whole tree: `kill()` alone ended the CLI and left its MCP sidecar and
+        // any shell it had started running, one set per replaced turn.
         if let Some(mut old) = self.runs.lock().unwrap().remove(&id) {
+            kill_tree(&old);
             let _ = old.kill();
         }
 
@@ -125,8 +128,12 @@ impl AgentManager {
             // gemini --resume takes "latest"/index (per project dir), not an id.
             if resumed { args.push("--resume".into()); args.push("latest".into()); }
         } else {
+            // The prompt goes in on stdin, not argv (see `prompt_on_stdin` below).
+            args.push("--print".into());
+            if sandboxed {
+                args.push(prompt.clone());
+            }
             args.extend([
-                "--print".into(), prompt.clone(),
                 "--output-format".into(), "stream-json".into(),
                 "--verbose".into(),
                 "--include-partial-messages".into(), // token-by-token streaming
@@ -289,7 +296,13 @@ impl AgentManager {
         }
         // A fresh agent, never a nested child of whatever session launched OctoShell.
         platform::scrub_nested_session_env(&mut cmd);
-        cmd.stdin(Stdio::null())
+        // Native claude on the host reads its prompt from stdin. On argv a 9k-char
+        // brief showed up in every `ps` and `pgrep -fl jest` an agent ran (278
+        // calls in one epic, each returning the whole brief as tool output) and was
+        // readable by any local process. The sandbox keeps argv: `docker run`
+        // would need -i to forward stdin, and the container sees no host `ps`.
+        let prompt_on_stdin = provider != "gemini" && !sandboxed;
+        cmd.stdin(if prompt_on_stdin { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // No console window; its own process group so `cancel` can end the
@@ -302,6 +315,20 @@ impl AgentManager {
         // Tie the agent (and its MCP sidecar / sub-processes, which inherit job
         // membership) to OctoShell's lifetime so it can't outlive a crash.
         crate::jobctl::add(child.id());
+        let pgid = child.id();
+        if prompt_on_stdin {
+            // Write and close: EOF is what tells the CLI the prompt is complete.
+            // A write error means the CLI already died; its exit code reports that.
+            // On its own thread: a brief larger than the pipe buffer must not block
+            // this call while nothing is draining the CLI's stdout yet.
+            if let Some(mut stdin) = child.stdin.take() {
+                let text = prompt.clone();
+                thread::spawn(move || {
+                    use std::io::Write;
+                    let _ = stdin.write_all(text.as_bytes());
+                });
+            }
+        }
         let stdout = child.stdout.take().ok_or("no stdout pipe")?;
         let stderr = child.stderr.take().ok_or("no stderr pipe")?;
         self.runs.lock().unwrap().insert(id.clone(), child);
@@ -341,6 +368,8 @@ impl AgentManager {
                 Some(mut c) => c.wait().ok().and_then(|s| s.code()).unwrap_or(-1),
                 None => -1,
             };
+            // The turn is over; nothing it started in the background may outlive it.
+            platform::kill_group(pgid);
             let error = {
                 let e = err_buf.lock().unwrap().clone();
                 let e = e.trim().to_string();

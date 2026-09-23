@@ -14,6 +14,15 @@ import {
 
 export type ServiceStatus = "starting" | "running" | "exited";
 
+/** Paths compare case-insensitively with forward slashes and no trailing slash,
+ *  so a Windows path and the same path as git prints it are one folder. */
+function norm(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+function samePath(a: string, b: string): boolean {
+  return norm(a) === norm(b);
+}
+
 export interface ServiceEntry {
   id: string;
   /** Project/worktree label this server belongs to. */
@@ -73,7 +82,14 @@ class ServiceStore {
 
   /** Start a managed service and track it. Returns its id and (once the backend
    *  assigns one) the base URL. */
-  async start(meta: { name: string; cwd: string; command: string; portHint?: number; startedBy?: string }): Promise<{ id: string; url?: string }> {
+  async start(meta: { name: string; cwd: string; command: string; portHint?: number; startedBy?: string }): Promise<{ id: string; url?: string; reused?: boolean }> {
+    // The same command already running in the same folder: hand that one back.
+    // Starting it again only killed the running copy (same port) and paid a cold
+    // compile for nothing; QA and the sidebar did exactly that on every click.
+    const live = [...this.map.values()].find(
+      (s) => s.status !== "exited" && samePath(s.cwd, meta.cwd) && s.command.trim() === meta.command.trim(),
+    );
+    if (live) return { id: live.id, url: live.url, reused: true };
     const id = crypto.randomUUID();
     this.map.set(id, {
       id,
@@ -102,6 +118,22 @@ class ServiceStore {
       });
       return { id };
     }
+  }
+
+  /** Stop every live service running in `cwd` or a folder under it. `onlyStartedFor`
+   *  narrows it to the ones OctoShell started on someone's behalf (an agent, QA),
+   *  leaving servers you started yourself alone. Returns how many were stopped. */
+  async stopUnder(cwd: string, opts?: { onlyStartedFor?: boolean }): Promise<number> {
+    const root = norm(cwd);
+    if (!root) return 0;
+    const hit = [...this.map.values()].filter(
+      (s) =>
+        s.status !== "exited" &&
+        (norm(s.cwd) === root || norm(s.cwd).startsWith(`${root}/`)) &&
+        (!opts?.onlyStartedFor || !!s.startedBy),
+    );
+    await Promise.all(hit.map((s) => this.stop(s.id)));
+    return hit.length;
   }
 
   /** Stop a running service (the exit event flips it to "exited"). */
