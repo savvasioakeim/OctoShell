@@ -13,6 +13,7 @@ import { describeToolActivity } from "./agentStatus";
 import { profilesFor, settingsStore } from "../settings/settingsStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
+import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
 import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 
@@ -99,6 +100,18 @@ interface BaseBlock {
   id: string;
   startedAt: number;
 }
+
+/** Why an agent is paused. `until` is epoch seconds, null when unknown. */
+export interface AgentHalt {
+  kind: HaltKind;
+  until: number | null;
+  since: number;
+}
+
+/** What a limit-paused agent is told when its turn resumes in the same session. */
+const RESUME_AFTER_LIMIT =
+  "Your previous turn was cut off by a usage limit, which has now reset. Continue the same task from where you stopped. " +
+  "Don't redo steps that already finished; check the state (git status, the last command's result) if unsure.";
 
 /** A shell command and its output, delimited by OSC 133 markers. */
 export interface CommandBlock extends BaseBlock {
@@ -251,6 +264,11 @@ export interface ShellSnapshot {
   agentApiKey: boolean;
   /** Epoch seconds when the subscription rate-limit (5h) window resets, or null. */
   agentRateReset: number | null;
+  /** The last turn stopped on a usage limit or a lost login, not on a real
+   *  failure. Null otherwise. While set, the orchestrator must not re-dispatch
+   *  here: a limit pause resumes itself (`until`, or an account switch), a login
+   *  one waits for someone to log in. */
+  agentHalt: AgentHalt | null;
   /** True while the running command is in the terminal's alternate screen
    *  buffer (vim, htop, less, a REPL, `git rebase -i`…). The running block then
    *  becomes a full interactive terminal. */
@@ -383,6 +401,18 @@ export class ShellController {
   private agentApiKey = false;
   /** Epoch seconds of the next subscription rate-limit reset (account-wide). */
   private agentRateReset: number | null = null;
+  /** When the window that REJECTED this turn resets (a rejected rate_limit_event). */
+  private rateRejectedReset: number | null = null;
+  /** See {@link ShellSnapshot.agentHalt}. */
+  private agentHalt: AgentHalt | null = null;
+  /** The auto-resume for a limit pause. Not persisted: after a restart the
+   *  pause shows in the feed and the next prompt carries on. */
+  private haltTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The per-turn model/effort of the turn that just ended (a pause re-uses them). */
+  private lastTurnModel: string | null = null;
+  private lastTurnEffort: string | null = null;
+  /** How the paused turn was run, so its resume runs the same way. */
+  private haltTurn: { orchestrated: boolean; model: string | null; effort: string | null } | null = null;
   /** Maps a tool_use id to the AgentToolBlock id, so its result can update it. */
   private agentTools = new Map<string, string>();
   /** The currently-open assistant text block id, so streaming deltas (gemini)
@@ -444,6 +474,7 @@ export class ShellController {
     agentProgress: null,
     agentApiKey: false,
     agentRateReset: null,
+    agentHalt: null,
   };
 
   /** This session's automated review agent (own conversation; see option β). Idle
@@ -596,6 +627,7 @@ export class ShellController {
       agentProgress: this.agentProgress,
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
+      agentHalt: this.agentHalt,
     };
     this.listeners.forEach((l) => l());
     this.scheduleSave();
@@ -1052,6 +1084,9 @@ export class ShellController {
     saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
     saveJSON(KEY.agent(this.sessionId), null);
     this.emit();
+    // Paused on the old account's limit or login: the new account is the fix,
+    // so go now instead of waiting for the old one's reset.
+    if (this.agentHalt) this.resumeHalted();
   }
 
   /** Switch the agent CLI (claude ↔ gemini). Resets the session id since a
@@ -1387,6 +1422,10 @@ export class ShellController {
       return true;
     }
     this.touched = true;
+    // Any new turn ends a pause: it is either the resume itself or someone
+    // deciding what happens next.
+    this.clearHalt();
+    this.rateRejectedReset = null;
 
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -1605,6 +1644,7 @@ export class ShellController {
         this.agentApiKey = e.apiKey;
       } else if (e.rateReset !== undefined) {
         this.agentRateReset = e.rateReset;
+        if (e.rateRejected) this.rateRejectedReset = e.rateReset;
       }
     }
     this.emit();
@@ -1680,6 +1720,8 @@ export class ShellController {
     // Capture before the reset below: was the turn we just finished an orchestrated
     // dispatch? (Only those get an automated review pass.)
     const wasOrchestrated = this.agentOrchestrated;
+    this.lastTurnModel = this.turnModel;
+    this.lastTurnEffort = this.turnEffort;
     this.agentBusy = false;
     this.agentStartedAt = null;
     this.agentOrchestrated = false;
@@ -1717,6 +1759,19 @@ export class ShellController {
       return;
     }
 
+    // A usage limit or a lost login: pause, never fail into a retry. The CLI
+    // reports both as a synthetic "⚠️ …" message, sometimes with exit 0.
+    // Only when the turn actually ended on it: an agent's own report can mention
+    // a rate limit it found in the code.
+    const warnings = this.turnWarnings();
+    const endedOnWarning = warnings.length > 0 && this.lastAssistantText()?.startsWith("⚠️");
+    const haltText = [error ?? "", ...warnings].join("\n");
+    const halt = failed || endedOnWarning ? haltKind(haltText) : null;
+    if (halt) {
+      this.startHalt(halt, haltText, wasOrchestrated);
+      return;
+    }
+
     // A dispatched task just finished cleanly — kick off the automated review pass
     // (when enabled). The review agent vets the diff before QA is ever offered.
     if (!failed && wasOrchestrated && this.cwd && settingsStore.getSnapshot().reviewAgent.enabled) {
@@ -1742,6 +1797,91 @@ export class ShellController {
     }).catch(() => {
       /* nothing subscribed, or no network — never worth interrupting the turn */
     });
+  }
+
+  /** The newest assistant text in the feed. */
+  private lastAssistantText(): string | undefined {
+    for (let i = this.blocks.length - 1; i >= 0; i--) {
+      const b = this.blocks[i];
+      if (b.kind === "agentText") return b.role === "assistant" ? b.text : undefined;
+    }
+    return undefined;
+  }
+
+  /** The CLI's own "⚠️ …" messages from the turn that just ended. */
+  private turnWarnings(): string[] {
+    const out: string[] = [];
+    for (let i = this.blocks.length - 1; i >= 0; i--) {
+      const b = this.blocks[i];
+      if (b.kind !== "agentText") continue;
+      if (b.role === "user") break;
+      if (b.text.startsWith("⚠️")) out.push(b.text);
+    }
+    return out;
+  }
+
+  /** Pause after a limit or login stop, say so in the feed, and for a limit
+   *  schedule the resume at the reset time when one can be found. */
+  private startHalt(kind: HaltKind, text: string, orchestrated: boolean): void {
+    this.haltTurn = { orchestrated, model: this.lastTurnModel, effort: this.lastTurnEffort };
+    this.agentHalt = { kind, until: null, since: Date.now() };
+    const where = this.displayName || "OctoShell";
+    if (kind === "login") {
+      this.pushNote("⏸ Paused: this agent's account is not logged in. Log in (run `/login` in a terminal with this profile) or switch the tab to another account; switching resumes the task.");
+      notifyEvent("agentFailed", "🔑", `${where}: the agent needs a login`, "Switch the account or log in, then it carries on.", this.notifyContext());
+      this.emit();
+      return;
+    }
+    const kindOf = this.agentProvider === "acp-codex" ? "codex" : "claude";
+    const now = Date.now() / 1000;
+    const known = [resetFromText(text), this.rateRejectedReset].find((t): t is number => !!t && t > now) ?? null;
+    void (known !== null ? Promise.resolve(known) : limitResetFor(kindOf, this.agentConfigDir)).then((until) => {
+      if (!this.agentHalt || this.agentHalt.kind !== "limit") return; // resumed or cleared meanwhile
+      this.agentHalt = { ...this.agentHalt, until };
+      if (until) {
+        // A minute past the reset, so the first request isn't the one that
+        // races the window rolling over.
+        const ms = Math.max(0, until * 1000 - Date.now()) + 60_000;
+        this.haltTimer = setTimeout(() => this.resumeHalted(), ms);
+        this.pushNote(`⏸ Paused on a usage limit. OctoShell resumes this task at ${fmtResume(until)}, or as soon as you switch this tab to another account.`);
+      } else {
+        this.pushNote("⏸ Paused on a usage limit (reset time unknown). Switch this tab to another account to resume now, or send any message once the limit resets.");
+      }
+      notifyEvent("agentFailed", "⏸", `${where}: paused on a usage limit`, until ? `Resumes at ${fmtResume(until)}.` : "Switch the account to resume.", this.notifyContext());
+      this.emit();
+    });
+    this.emit();
+  }
+
+  /** A system line in the agent feed (not something the agent said). */
+  private pushNote(text: string): void {
+    this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role: "assistant", text, startedAt: Date.now(), provider: this.agentProvider });
+  }
+
+  /** End a pause without resuming (a new turn, or the emergency stop). */
+  clearHalt(): void {
+    if (this.haltTimer) clearTimeout(this.haltTimer);
+    this.haltTimer = null;
+    if (!this.agentHalt) return;
+    this.agentHalt = null;
+    this.haltTurn = null;
+    this.emit();
+  }
+
+  /** Carry the paused task on: into the same conversation when it still exists,
+   *  otherwise (an account switch starts a new one) by re-sending the task. */
+  resumeHalted(): void {
+    if (!this.agentHalt || this.agentBusy) return;
+    const turn = this.haltTurn;
+    const task = this.lastAgentPrompt;
+    const prompt = this.agentSessionId ? RESUME_AFTER_LIMIT : task;
+    this.clearHalt();
+    if (!prompt) return;
+    this.runAgent(prompt, { orchestrated: turn?.orchestrated, model: turn?.model, effort: turn?.effort });
+    // Keep the TASK as the turn's prompt: a stale-resume retry re-sends it into
+    // a fresh session (where "continue" would mean nothing), and the review pass
+    // reads it as what the work was.
+    if (task) this.lastAgentPrompt = task;
   }
 
   /** Assemble and launch a review pass for the work just completed: the
@@ -1778,6 +1918,8 @@ export class ShellController {
   }
 
   dispose(): void {
+    // A pause's resume timer must not fire into a closed tab.
+    this.clearHalt();
     this.disposed = true;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());

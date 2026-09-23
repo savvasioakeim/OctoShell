@@ -65,6 +65,8 @@ export interface ChatOpts {
 export interface ChatReply {
   reply: string;
   sessionId: string | null;
+  /** The conversation's context size on the turn's last request (claude only). */
+  contextTokens?: number | null;
 }
 
 export class AiClient {

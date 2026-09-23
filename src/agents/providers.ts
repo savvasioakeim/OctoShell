@@ -425,6 +425,10 @@ export interface NormEvent {
    *  rate_limit_event). The headless stream exposes the reset time but not a
    *  used-percentage. */
   rateReset?: number;
+  /** Set with `rateReset` when that window turned this request away
+   *  (`rate_limit_info.status == "rejected"`): then `rateReset` is when the
+   *  paused turn can go again. */
+  rateRejected?: boolean;
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -567,7 +571,7 @@ function parseClaude(ev: any): NormEvent[] {
     out.push({ apiKey: typeof ev.apiKeySource === "string" && ev.apiKeySource !== "none" });
   } else if (ev?.type === "rate_limit_event") {
     const r = ev.rate_limit_info?.resetsAt;
-    if (typeof r === "number") out.push({ rateReset: r });
+    if (typeof r === "number") out.push({ rateReset: r, rateRejected: ev.rate_limit_info?.status === "rejected" });
   } else if (ev?.type === "stream_event") {
     const se = ev.event;
     if (se?.type === "content_block_delta" && se.delta?.type === "text_delta" && se.delta.text) {

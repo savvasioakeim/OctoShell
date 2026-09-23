@@ -26,6 +26,8 @@ import { registerOrchestrator, registerOrchestratorControl, registerQaRequester 
 import { settingsStore, useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
+import { fmtResume, haltKind, limitResetFor } from "./limits";
+import { taskJournal } from "../tasks/taskJournal";
 import { platform, shellLabel } from "../platform/platform";
 import {
   statusOf,
@@ -63,10 +65,21 @@ interface ChatSession {
   /** What that conversation was last told, keyed by project name, so the next
    *  turn can send only the digests that changed. */
   sentDigests?: Record<string, string>;
-  /** The modes/project-list fingerprint the conversation was last told. Any
-   *  change re-sends the full instructions (a mode's rules live there). */
+  /** The modes fingerprint the conversation was last told. Any change re-sends
+   *  the full instructions (a mode's rules live there). */
   sentModes?: string;
+  /** The project names it was last told. A change goes out as a one-line
+   *  delta; it used to re-send the whole 10k-char instruction block. */
+  sentProjects?: string[];
+  /** Recalled memories already shown to it, so a resumed turn never repeats one. */
+  sentMemory?: string[];
+  /** Its context size on the last turn, in tokens (the CLI's last request).
+   *  Past HANDOFF_TOKENS the next turn starts a fresh conversation. */
+  cliContext?: number;
 }
+
+/** What `rememberCliSession` records after a resumable turn. */
+type CliState = Pick<ChatSession, "cliSessionId" | "sentDigests" | "sentModes" | "sentProjects" | "sentMemory" | "cliContext">;
 
 /** The OS, as the orchestrator's system prompt names it. */
 function osName(): string {
@@ -110,9 +123,12 @@ function turnLabel(a: OrchestratorAction): string {
   return parts.join(" · ");
 }
 
-/** The `claude` CLI could not find the conversation we asked it to resume. */
+/** The `claude` CLI could not find the conversation we asked it to resume.
+ *  Narrow on purpose: it used to match any error with "session" in it, which
+ *  includes "session limit" and the JSON's own `session_id`, so a usage limit
+ *  replayed the whole chat into a fresh conversation that hit the same limit. */
 function looksLikeLostSession(err: unknown): boolean {
-  return /no conversation|session/i.test(String(err));
+  return /no conversation found/i.test(String(err));
 }
 
 /** Max consecutive auto-continuations in live watch before pausing — a backstop
@@ -120,8 +136,25 @@ function looksLikeLostSession(err: unknown): boolean {
  *  message. */
 const MAX_AUTO_STEPS = 15;
 
-/** Per-project digest cap (chars) so one busy project can't eat the whole budget. */
-const PROJECT_DIGEST_CAP = 12000;
+/** Per-project digest cap (chars) so one busy project can't eat the whole budget.
+ *  Sized for status + a few recent lines + the agent's last report; the tool-call
+ *  log that used to fill it is no longer sent. */
+const PROJECT_DIGEST_CAP = 3500;
+/** The agent's last report, the part of a digest the orchestrator acts on. Big
+ *  enough that a test summary isn't cut mid-list. */
+const REPORT_CAP = 2000;
+/** Ceiling for a resumed turn's update: only what changed goes in it. */
+const DELTA_CHAR_CAP = 24000;
+/** Past this context size (tokens) the orchestrator's next turn starts a fresh
+ *  conversation from a hand-off instead of resuming. Every turn re-reads the
+ *  whole context, so a 800k conversation costs 800k per live-watch ping. */
+const HANDOFF_TOKENS = 250_000;
+/** Chat messages carried into a fresh conversation, newest last. */
+const HANDOFF_MESSAGES = 8;
+const HANDOFF_MESSAGE_CAP = 2500;
+/** An identical brief to the same target inside this window is refused unless
+ *  the earlier one failed. The epic sent one brief four times around a limit. */
+const DUPLICATE_DISPATCH_MS = 30 * 60_000;
 /** Hard ceiling on the assembled `system` string (~22K tokens).
  *
  *  These caps were originally sized against Windows' ~32 KB command-line limit,
@@ -191,20 +224,29 @@ function isWorktreeCwd(cwd: string): boolean {
   return /\.octoshell[\\/]worktrees[\\/]/i.test(cwd);
 }
 
-/** A compact, model-readable digest of a project's recent activity. */
-function summarizeBlocks(blocks: Block[], max = 8): string {
-  const recent = blocks.slice(-max).map((b) => {
+/** A compact, model-readable digest of a project's recent activity.
+ *
+ *  What it leaves out is the point. The agent's tool calls (`🔧 Bash: grep …`)
+ *  were 40% of everything the epic's orchestrator was sent and it never acted on
+ *  one. A prompt the agent received is shown by its first line only: when the
+ *  orchestrator wrote it, the full text is already in its own conversation.
+ *  The last report is left out here because the caller shows it in full. */
+function summarizeBlocks(blocks: Block[], max = 5, skipId?: string): string {
+  const kept = blocks.filter(
+    (b) =>
+      b.id !== skipId &&
+      (b.kind === "command" || b.kind === "agentText" || (b.kind === "agentApproval" && b.status === "pending")),
+  );
+  const recent = kept.slice(-max).map((b) => {
     if (b.kind === "command") {
       return `$ ${b.command}  [${b.status}${b.exitCode ? ` ${b.exitCode}` : ""}]\n${truncate(b.outputText, 300)}`;
     }
     if (b.kind === "agentText") {
-      const who = b.role === "user" ? "🧑 user" : `🤖 ${b.provider ?? "agent"}`;
-      return `${who}: ${truncate(b.text, 500)}`;
+      if (b.role === "user") return `🧑 brief: ${firstLine(b.text, 140)}`;
+      return `🤖 ${b.provider ?? "agent"}: ${truncate(b.text, 300)}`;
     }
-    if (b.kind === "agentApproval") {
-      return `🛡 approval (${b.status}) ${b.toolName}: ${truncate(b.toolInput, 160)}`;
-    }
-    return `🔧 ${b.toolName}: ${truncate(b.toolInput, 160)}${b.result ? `\n→ ${truncate(b.result, 300)}` : ""}`;
+    if (b.kind === "agentApproval") return `🛡 waiting for approval: ${b.toolName}: ${truncate(b.toolInput, 160)}`;
+    return "";
   });
   return recent.join("\n");
 }
@@ -214,10 +256,10 @@ function summarizeBlocks(blocks: Block[], max = 8): string {
  *  timestamp lets the caller tell a fresh result from one left over from a
  *  PREVIOUS task (the report is "the last assistant message", which stays the old
  *  one until a freshly-dispatched turn writes its own). */
-function lastAgentReport(blocks: Block[], max = 1500): { text: string; at: number } | null {
+function lastAgentReport(blocks: Block[], max = 1500): { id: string; text: string; at: number } | null {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "assistant") return { text: truncate(b.text, max), at: b.startedAt };
+    if (b.kind === "agentText" && b.role === "assistant") return { id: b.id, text: truncate(b.text, max), at: b.startedAt };
   }
   return null;
 }
@@ -289,6 +331,17 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const [messages, setMessages] = useState<ChatMessage[]>(() => sessions[0].messages);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
+  // A turn stopped by a usage limit or a lost login, waiting to go out again
+  // (see ask's catch). `profileId` is the orchestrator account it failed on.
+  const [parked, setParked] = useState<{
+    text: string;
+    kind: "limit" | "login";
+    until: number | null;
+    profileId: string | null;
+    reason: string;
+  } | null>(null);
+  const parkedRef = useRef(parked);
+  parkedRef.current = parked;
   // When the in-flight orchestrator turn started (vitals clock). The CLI answers
   // in one piece, so "last output" is the start until the reply lands.
   const [thinkingSince, setThinkingSince] = useState<number | null>(null);
@@ -369,6 +422,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const watchedRef = useRef<Set<string>>(new Set());
   // Last-seen agentBusy per project, to detect a busy→idle (turn finished) edge.
   const prevBusyRef = useRef<Map<string, boolean>>(new Map());
+  // The report text each watched agent's last live-watch ping delivered, so the
+  // same report never pings twice.
+  const pingedReportRef = useRef<Map<string, string>>(new Map());
   // Action keys already auto-run, so the auto-run effect fires each once.
   const autoRanRef = useRef<Set<string>>(new Set());
   // Action keys currently executing. This ref, not the `running` state, is the
@@ -377,6 +433,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // stale map and both pass. A ref is written and read synchronously, so the
   // second caller sees the first immediately.
   const inFlightRef = useRef<Set<string>>(new Set());
+  // Briefs already sent, by target + text: when, and to which tab.
+  const sentBriefsRef = useRef<Map<string, { at: number; tabId: string }>>(new Map());
   // Auto-continuation steps since the last manual message — a runaway backstop.
   const autoStepsRef = useRef(0);
   // True between firing a watch continuation and consuming its reply (so a reply
@@ -503,9 +561,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   /** Record which CLI conversation a chat continues and what it was last told,
    *  so the next turn can resume it with only the changes. */
   const rememberCliSession = useCallback(
-    (id: string, cliSessionId: string | null, sentDigests: Record<string, string>, sentModes: string) => {
+    (id: string, state: CliState) => {
       setSessions((prev) => {
-        const next = prev.map((s) => (s.id === id ? { ...s, cliSessionId, sentDigests, sentModes } : s));
+        const next = prev.map((s) => (s.id === id ? { ...s, ...state } : s));
         saveJSON(KEY.assistantSessions, next);
         return next;
       });
@@ -611,18 +669,41 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       const snap = snaps.get(p.id);
       return p.id === activeId || !!snap?.touched;
     });
-    return relevant.map((p) => {
+    // One section per FOLDER. Several tabs on one worktree each got their own
+    // section, so the epic's 23 agents on 3 worktrees read as 22 projects. Now
+    // the folder appears once, and the duplicate tabs are named as a problem.
+    const byCwd = new Map<string, ProjectRef[]>();
+    for (const p of relevant) {
+      const k = (snaps.get(p.id)?.cwd || `(home:${p.id})`).toLowerCase();
+      byCwd.set(k, [...(byCwd.get(k) ?? []), p]);
+    }
+    return [...byCwd.values()].map((group) => {
+        // The tab that matters: a running one, else the active one, else the first.
+        const p =
+          group.find((t) => snaps.get(t.id)?.agentBusy) ?? group.find((t) => t.id === activeId) ?? group[0];
         const snap = snaps.get(p.id);
-        const status = `agent: ${snap?.agentBusy ? "running" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
-        const activeMark = p.id === activeId ? " (active)" : "";
-        const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
+        const halt = snap?.agentHalt;
+        const agentState = snap?.agentBusy
+          ? "running"
+          : halt?.kind === "limit"
+            ? `PAUSED on a usage limit${halt.until ? `, OctoShell resumes it at ${fmtResume(halt.until)}` : ", resumes on an account switch"}; do not re-dispatch`
+            : halt?.kind === "login"
+              ? "PAUSED, its account is not logged in; tell the user, do not re-dispatch"
+              : "idle";
+        const status = `agent: ${agentState}, shell: ${snap?.busy ? "busy" : "idle"}`;
+        const activeMark = group.some((t) => t.id === activeId) ? " (active)" : "";
+        const dupes =
+          group.length > 1
+            ? `\n⚠️ ${group.length} tabs are open on this one folder (${group.map((t) => t.name).join(", ")}); only one agent should work here.`
+            : "";
         // The agent's last written report in full — the authoritative outcome the
         // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
         // actually from the latest turn. Stamp it with its age and flag it when a
         // newer task was dispatched after it (then the report is from the PREVIOUS
         // task, not the running one) so the orchestrator never reads a stale report
         // as the current result and re-dispatches or "completes" wrongly.
-        const report = snap?.blocks.length ? lastAgentReport(snap.blocks, 1000) : null;
+        const report = snap?.blocks.length ? lastAgentReport(snap.blocks, REPORT_CAP) : null;
+        const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks, 5, report?.id) : "(no activity yet)";
         let reportLine = "";
         if (report) {
           const stale = report.at < lastDispatchAt(snap!.blocks);
@@ -650,17 +731,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               : "pending";
           reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
         }
-        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}\n${body}${reportLine}${reviewLine}`;
+        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}${dupes}\n${body}${reportLine}${reviewLine}`;
         // Cap each project's digest so one chatty project can't dominate the budget.
         return { name: p.name, text: truncate(digest, PROJECT_DIGEST_CAP) };
     });
   }, [tabs, snaps, activeId]);
 
   /** Everything whose change means the FULL instructions must be re-sent to a
-   *  resumed conversation: the modes (each has its own rule text) and the
-   *  project list (dispatch targets are matched by exact name). */
+   *  resumed conversation: the modes, each of which has its own rule text. The
+   *  project list is not in here: a new worktree goes out as a one-line delta. */
   const modesFingerprint = useCallback((): string => {
-    const names = tabs.map((p) => p.name).join(", ");
     return [
       `auto=${autonomy}`,
       `watch=${liveWatch}`,
@@ -668,20 +748,27 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       `worktrees=${settings.workspace.orchestratorWorktrees}`,
       `review=${settings.reviewAgent.enabled}`,
       `tiers=${settings.dispatchTiers.enabled}`,
-      `projects=${names}`,
     ].join(";");
-  }, [tabs, autonomy, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.dispatchTiers.enabled]);
+  }, [autonomy, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.dispatchTiers.enabled]);
 
   /** The context for a RESUMED turn: only the project digests that changed since
    *  the conversation last saw them (plus this turn's recalled memory). Unchanged
    *  projects are named so the model knows they were not forgotten. */
   const buildUpdate = useCallback(
-    (recalled: Recalled[], sent: Record<string, string>): string => {
+    (recalled: Recalled[], sent: Record<string, string>, sentProjects: string[] | undefined): string => {
       const now = projectDigests();
       const changed = now.filter((d) => sent[d.name] !== d.text);
       const same = now.filter((d) => sent[d.name] === d.text).map((d) => d.name);
+      const names = tabs.map((p) => p.name);
+      const added = sentProjects ? names.filter((n) => !sentProjects.includes(n)) : [];
+      const removed = sentProjects ? sentProjects.filter((n) => !names.includes(n)) : [];
+      const projectsLine =
+        added.length || removed.length
+          ? `## Projects changed\n${added.length ? `Opened: ${added.join(", ")}. ` : ""}${removed.length ? `Closed: ${removed.join(", ")}. ` : ""}Available projects now: ${names.join(", ") || "(none)"}.`
+          : "";
       const parts = [
         "# Workspace update (what changed since your previous turn — your earlier instructions and context still apply)",
+        ...(projectsLine ? [projectsLine] : []),
         ...(recalled.length ? [memorySection(recalled)] : []),
         changed.length
           ? `## Changed projects\n${changed.map((d) => d.text).join("\n\n")}`
@@ -689,11 +776,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         ...(same.length ? [`Unchanged since last time: ${same.join(", ")}`] : []),
       ];
       const text = parts.join("\n\n");
-      return text.length > SYSTEM_CHAR_CAP
-        ? text.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
+      return text.length > DELTA_CHAR_CAP
+        ? text.slice(0, DELTA_CHAR_CAP) + "\n\n…(update truncated to fit limit)…"
         : text;
     },
-    [projectDigests, memorySection],
+    [tabs, projectDigests, memorySection],
   );
 
   const buildSystem = useCallback((recalled: Recalled[] = []): string => {
@@ -788,10 +875,56 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       : system;
   }, [tabs, projectDigests, autonomy, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly, settings.dispatchTiers.enabled]);
 
+  /** The first message of a fresh orchestrator conversation that replaces an
+   *  old one: the last few chat messages, each worktree's task journal tail, and
+   *  the newest message. The live project state comes with the full context. */
+  const handoffMessage = useCallback(
+    (chat: ChatMessage[]): ChatMessage => {
+      const newest = chat[chat.length - 1];
+      const recent = chat
+        .slice(-HANDOFF_MESSAGES - 1, -1)
+        .map((m) => `${m.role === "user" ? "User" : "You"}: ${truncate(m.content, HANDOFF_MESSAGE_CAP)}`)
+        .join("\n\n");
+      const journals = tabs
+        .map((p) => {
+          const j = taskJournal.get(p.controller.getCwd());
+          if (!j?.entries.length) return "";
+          const tail = j.entries.slice(-4).map((e) =>
+            e.kind === "prompt"
+              ? `- asked (${e.from ?? "user"}): ${firstLine(e.text, 160)}`
+              : `- reported (${e.status ?? "in_progress"}): ${firstLine(e.text, 200)}`,
+          );
+          return `### ${p.name}\n${tail.join("\n")}`;
+        })
+        .filter(Boolean)
+        .join("\n");
+      const content = [
+        "# Hand-off",
+        `This continues an orchestration chat of ${chat.length} messages. Its earlier conversation was closed to keep each turn cheap, so you only have what is below. The live state of every project is in the workspace context above; trust it over anything remembered.`,
+        ...(journals ? [`## What each worktree's agent was asked and last reported\n${journals}`] : []),
+        `## The last messages before this one\n${recent || "(none)"}`,
+        `## The user's newest message\n${newest.content}`,
+      ].join("\n\n");
+      return { role: "user", content };
+    },
+    [tabs],
+  );
+
   const ask = useCallback(
-    async (userText: string) => {
-      const next = [...messages, { role: "user" as const, content: userText }];
+    async (userText: string, opts0?: { resend?: boolean }) => {
+      // A resend is a parked turn going out again: its user message is already
+      // the last one in the chat, so it must not be added twice.
+      const last = messages[messages.length - 1];
+      const resend = !!opts0?.resend && last?.role === "user" && last.content === userText;
+      // Something newer went out since it parked: that turn replaced it, and
+      // sending the old one now would be the duplicate this guards against.
+      if (opts0?.resend && !resend) {
+        setParked(null);
+        return;
+      }
+      const next = resend ? messages : [...messages, { role: "user" as const, content: userText }];
       setMessages(next);
+      setParked(null);
       setThinking(true);
       setThinkingSince(Date.now());
       const reqId = crypto.randomUUID();
@@ -838,29 +971,42 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         const session = sessionsRef.current.find((s) => s.id === chatId);
         const resumable = aiProvider === "claude";
         const modes = modesFingerprint();
+        const projectNames = tabs.map((p) => p.name);
         const digestsNow = () => Object.fromEntries(projectDigests().map((d) => [d.name, d.text]));
         const latest = next[next.length - 1];
+        // A conversation past the hand-off size is closed, not resumed: the next
+        // turn opens a fresh one from a short hand-off. Stateless transports have
+        // no conversation to close.
+        const tooBig = resumable && !!session?.cliSessionId && (session.cliContext ?? 0) > HANDOFF_TOKENS;
         // Full instructions + full digests; `resume` set = inside the existing
         // conversation (a mode changed, its rules must be restated), unset = a
-        // fresh conversation seeded with the whole chat so far.
+        // fresh conversation. A fresh claude conversation gets a hand-off, never
+        // the whole chat: replaying 155k chars is what the epic did on a limit.
+        // Stateless transports still need the chat itself, every turn.
         const sendFull = async (resume: string | null) => {
           const digests = digestsNow();
-          const r = await client.chatSession(resume ? [latest] : next, buildSystem(recalled), { ...opts, resume });
-          return { r, digests };
+          const msgs = resume ? [latest] : resumable && next.length > HANDOFF_MESSAGES ? [handoffMessage(next)] : next;
+          const r = await client.chatSession(msgs, buildSystem(recalled), { ...opts, resume });
+          return { r, digests, memory: recalled.map((m) => m.id) };
         };
-        const sendDelta = async (resume: string, sent: Record<string, string>) => {
+        const sendDelta = async (resume: string, s0: ChatSession) => {
           const digests = digestsNow();
-          const r = await client.chatSession([latest], buildUpdate(recalled, sent), { ...opts, resume });
-          return { r, digests };
+          // A memory already shown in this conversation is still in it.
+          const seen = new Set(s0.sentMemory ?? []);
+          const fresh = recalled.filter((m) => !seen.has(m.id));
+          const r = await client.chatSession([latest], buildUpdate(fresh, s0.sentDigests ?? {}, s0.sentProjects), { ...opts, resume });
+          return { r, digests, memory: [...seen, ...fresh.map((m) => m.id)] };
         };
-        let out: { r: ChatReply; digests: Record<string, string> };
-        if (resumable && session?.cliSessionId && session.sentModes === modes) {
+        let out: { r: ChatReply; digests: Record<string, string>; memory: string[] };
+        if (tooBig) {
+          out = await sendFull(null);
+        } else if (resumable && session?.cliSessionId && session.sentModes === modes) {
           try {
-            out = await sendDelta(session.cliSessionId, session.sentDigests ?? {});
+            out = await sendDelta(session.cliSessionId, session);
           } catch (err) {
             if (cancelledReqRef.current.has(reqId)) return;
             // The CLI no longer has that conversation (cleared history, another
-            // profile, a reinstall): start over with the whole chat, once.
+            // profile, a reinstall): start a fresh one from a hand-off, once.
             if (!looksLikeLostSession(err)) throw err;
             out = await sendFull(null);
           }
@@ -870,8 +1016,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           out = await sendFull(null);
         }
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
-        setMessages([...next, { role: "assistant", content: out.r.reply }]);
-        if (resumable) rememberCliSession(chatId, out.r.sessionId ?? null, out.digests, modes);
+        const handoffNote: ChatMessage[] = tooBig
+          ? [{ role: "assistant", content: `🔁 _(automated system note — not an orchestrator reply)_ The orchestrator's conversation passed ${Math.round((session?.cliContext ?? 0) / 1000)}k tokens, so this turn started a fresh one from a hand-off (recent messages, task journals, live project state).` }]
+          : [];
+        setMessages([...next, { role: "assistant", content: out.r.reply }, ...handoffNote]);
+        if (resumable) {
+          rememberCliSession(chatId, {
+            cliSessionId: out.r.sessionId ?? null,
+            sentDigests: out.digests,
+            sentModes: modes,
+            sentProjects: projectNames,
+            sentMemory: out.memory,
+            cliContext: out.r.contextTokens ?? undefined,
+          });
+        }
         // A turn that proposed nothing is the orchestrator saying "your move":
         // either the plan is done or it is asking you something. The pending
         // strip announces the cards, so this only covers the quiet ending.
@@ -887,6 +1045,27 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         }
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
+        // A usage limit or a lost login is not a failed turn to retry: park it.
+        // It goes out again, once, at the reset time or when the orchestrator's
+        // account changes. The user message stays as the chat's last line.
+        const halt = haltKind(String(err));
+        if (halt) {
+          const until =
+            halt === "limit"
+              ? await limitResetFor(aiProvider === "acp-codex" ? "codex" : "claude", activeProfile?.configDir ?? null)
+              : null;
+          setParked({ text: userText, kind: halt, until, profileId, reason: String(err) });
+          notifyEvent(
+            "orchestratorFailed",
+            "⏸",
+            halt === "limit" ? "The orchestrator is paused on a usage limit" : "The orchestrator's account is not logged in",
+            halt === "limit"
+              ? until ? `It resends its turn at ${fmtResume(until)}, or when you switch its account.` : "Switch its account to carry on."
+              : "Log in or switch its account; the turn goes out again then.",
+            { project: "Orchestrator" },
+          );
+          return;
+        }
         setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
         notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" });
       } finally {
@@ -897,7 +1076,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         }
       }
     },
-    [messages, chatId, buildSystem, buildUpdate, projectDigests, modesFingerprint, rememberCliSession, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
+    [messages, chatId, buildSystem, buildUpdate, projectDigests, modesFingerprint, rememberCliSession, handoffMessage, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
   );
 
   // Strategy Mode → orchestrator handoff. Register a receiver; when a plan
@@ -995,10 +1174,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     autoStepsRef.current = 0;
     consumedContinuationRef.current = false;
     saveWatch();
-    // Stop every agent that's currently working.
+    // Stop every agent that's currently working, and every pause waiting to
+    // resume: stop means nothing starts again on its own.
     for (const p of tabs) {
       if (p.controller.getSnapshot().agentBusy) p.controller.cancelAgent();
+      p.controller.clearHalt();
     }
+    setParked(null);
   }, [tabs, saveWatch]);
 
 
@@ -1099,6 +1281,38 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         fail("session cost limit reached — raise it in Settings, then retry.");
         return;
       }
+      // Idempotency: the same brief to the same target again is refused while
+      // the first one is running or has reported, unless that report was a
+      // failure. A re-emitted plan (after a limit, a reload, a repeated reply)
+      // then costs nothing instead of a second agent run.
+      const briefKey = a.kind === "dispatch" ? `${norm(a.project)}|${norm(a.branch ?? "")}|${a.prompt.trim()}` : "";
+      if (a.kind === "dispatch") {
+        const prior = sentBriefsRef.current.get(briefKey);
+        const priorTab = prior && Date.now() - prior.at < DUPLICATE_DISPATCH_MS ? tabs.find((t) => t.id === prior.tabId) : undefined;
+        if (prior && priorTab) {
+          const snap = priorTab.controller.getSnapshot();
+          const rep = lastAgentReport(snap.blocks, 200);
+          const failed = !snap.agentBusy && !snap.agentHalt && !!rep && rep.at >= prior.at && rep.text.startsWith("⚠️");
+          if (!failed) {
+            fail(
+              `this exact task went to "${priorTab.name}" ${fmtAge(prior.at)} and ${snap.agentBusy ? "is still running" : snap.agentHalt ? "is paused; it resumes by itself" : "has reported (see its report)"}. Send a different brief if more is needed.`,
+            );
+            return;
+          }
+        }
+      }
+      /** A paused agent resumes by itself (limit) or needs a person (login);
+       *  sending it a new task would throw the paused one away. */
+      const haltReason = (t: ProjectRef): string | null => {
+        const h = t.controller.getSnapshot().agentHalt;
+        if (!h) return null;
+        return h.kind === "login"
+          ? `the agent in "${t.name}" is paused because its account is not logged in. Log in or switch the tab's account first.`
+          : `the agent in "${t.name}" is paused on a usage limit${h.until ? ` and resumes by itself at ${fmtResume(h.until)}` : ""}. Switch its account to resume it now.`;
+      };
+      const noteSent = (t: ProjectRef) => {
+        if (a.kind === "dispatch") sentBriefsRef.current.set(briefKey, { at: Date.now(), tabId: t.id });
+      };
       // Smart dispatch: the tier names a rung on the model ladder, the effort is
       // the orchestrator's own pick; an explicit model wins over the tier. With
       // the setting off, everything runs on the tab's pills and these are null.
@@ -1113,11 +1327,17 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // (post-review fixes landed nowhere and the card lied about the reason).
         const open = findWorktreeTab(a.project, a.branch);
         if (open) {
+          const why = haltReason(open);
+          if (why) {
+            fail(why);
+            return;
+          }
           open.controller.setMode("agent");
           if (!open.controller.runAgent(a.prompt, { orchestrated: true, ...turn })) {
             fail(`the agent in worktree "${open.name}" is still busy — stop it, then retry.`);
             return;
           }
+          noteSent(open);
           watchDispatched(open.id);
           onSelect(open.id);
           rememberDispatch(open.name, open.controller.getCwd());
@@ -1140,6 +1360,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         }
         wt.controller.setMode("agent");
         wt.controller.runAgent(a.prompt, { orchestrated: true, ...turn });
+        noteSent(wt);
         watchDispatched(wt.id);
         onSelect(wt.id);
         rememberDispatch(wt.name, wt.controller.getCwd());
@@ -1162,6 +1383,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         return;
       }
       if (a.kind === "dispatch") {
+        const why = haltReason(p);
+        if (why) {
+          fail(why);
+          return;
+        }
         p.controller.setMode("agent");
         // runAgent refuses (returns false) when that agent is already busy — an
         // orchestrated dispatch never preempts. Surface it instead of dropping it
@@ -1171,6 +1397,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           fail(`the agent in "${p.name}" is still busy — stop it, then retry.`);
           return;
         }
+        noteSent(p);
         watchDispatched(p.id);
         rememberDispatch(p.name, p.controller.getCwd());
       } else if (a.kind === "review") {
@@ -1186,7 +1413,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       onSelect(p.id);
       setActionState((s) => ({ ...s, [key]: "done" }));
     },
-    [resolveProject, findWorktreeTab, findAllTabs, onSelect, onCreateWorktree, watchDispatched],
+    [tabs, resolveProject, findWorktreeTab, findAllTabs, onSelect, onCreateWorktree, watchDispatched],
   );
 
   /** Run a confirmed action exactly once. The guard is the whole point: worktree
@@ -1512,8 +1739,37 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         onDismiss: () => setQaHidden((h) => new Set(h).add(sess.id)),
       });
     }
+    if (parked) {
+      out.push({
+        key: `parked:${parked.text.slice(0, 40)}`,
+        icon: "⏸",
+        label:
+          parked.kind === "limit"
+            ? `Orchestrator paused on a usage limit: ${parked.until ? `resends at ${fmtResume(parked.until)}` : "switch its account"} (Confirm resends now)`
+            : "Orchestrator's account is not logged in: log in or switch its account (Confirm resends now)",
+        state: "pending",
+        onJump: () => jumpTo(messages.length - 1),
+        onConfirm: () => void ask(parked.text, { resend: true }),
+        onDismiss: () => setParked(null),
+      });
+    }
     return out;
-  }, [messages, actionState, actionErr, qaSessions, qaHidden, jumpTo, runAction, dismissAction, startQa]);
+  }, [messages, actionState, actionErr, qaSessions, qaHidden, jumpTo, runAction, dismissAction, startQa, parked, ask]);
+
+  // A parked turn goes out again by itself: at the reset time, or as soon as
+  // the orchestrator is moved to another account. Once; if that fails the same
+  // way it parks again with the new reset time.
+  useEffect(() => {
+    if (!parked || thinking) return;
+    if (parked.profileId !== profileId) {
+      void ask(parked.text, { resend: true });
+      return;
+    }
+    if (!parked.until) return;
+    const ms = Math.max(0, parked.until * 1000 - Date.now()) + 60_000;
+    const t = setTimeout(() => void ask(parked.text, { resend: true }), ms);
+    return () => clearTimeout(t);
+  }, [parked, profileId, thinking, ask]);
 
   // Announce a new thing to answer. Only in Confirm mode for action cards: in
   // Auto they run themselves, and a banner for something that
@@ -1537,6 +1793,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   /** A watched agent finished a turn — ping the assistant to continue the plan. */
   const continueAfterAgent = useCallback(
     (name: string) => {
+      // While the orchestrator is parked a ping would hit the same limit and
+      // push the parked message out; the resend reads fresh digests anyway.
+      if (parkedRef.current) return;
       if (autoStepsRef.current >= MAX_AUTO_STEPS) {
         watchedRef.current.clear();
         saveWatch();
@@ -1628,9 +1887,12 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (consumedContinuationRef.current) {
       consumedContinuationRef.current = false;
       if (actions.length === 0) {
-        const stillRunning = [...watchedRef.current].some(
-          (id) => !!tabs.find((t) => t.id === id)?.controller.getSnapshot().agentBusy,
-        );
+        // A paused agent is still in flight: it resumes on its own, and its
+        // report must still ping when it lands.
+        const stillRunning = [...watchedRef.current].some((id) => {
+          const snap = tabs.find((t) => t.id === id)?.controller.getSnapshot();
+          return !!snap?.agentBusy || !!snap?.agentHalt;
+        });
         if (!stillRunning) {
           watchedRef.current.clear();
           autoStepsRef.current = 0;
@@ -1663,6 +1925,18 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       if (prev && !busy && thinking) continue;
       prevBusyRef.current.set(p.id, busy);
       if (prev && !busy && liveWatch && !thinking) {
+        // Ping only when the turn left a NEW report. A pause (usage limit, lost
+        // login) resumes on its own and a ping would only invite a re-dispatch;
+        // a turn that ended without a report, or with the same text as the one
+        // already delivered, gives the orchestrator nothing to act on. Each of
+        // those pings re-read its whole context: 46 of 121 in the epic ended
+        // with no action.
+        const snap = p.controller.getSnapshot();
+        if (snap.agentHalt) continue;
+        const report = lastAgentReport(snap.blocks, REPORT_CAP);
+        if (!report || report.at < lastDispatchAt(snap.blocks)) continue;
+        if (pingedReportRef.current.get(p.id) === report.text) continue;
+        pingedReportRef.current.set(p.id, report.text);
         continueAfterAgent(p.name);
         break; // one continuation per settle
       }

@@ -46,29 +46,84 @@ pub struct ChatReply {
     pub reply: String,
     #[serde(rename = "sessionId")]
     pub session_id: Option<String>,
+    /// How big that conversation's context was on the turn's LAST request
+    /// (input + cache read + cache write). The `usage` totals are a sum over
+    /// every request in the turn, so a turn with five tool calls would read five
+    /// times too large; the last entry of `usage.iterations` is the one request
+    /// that says how full the window is. Lets the caller hand off to a fresh
+    /// conversation before it gets expensive.
+    #[serde(rename = "contextTokens")]
+    pub context_tokens: Option<u64>,
 }
 
 impl ChatReply {
     fn stateless(reply: String) -> Self {
-        ChatReply { reply, session_id: None }
+        ChatReply { reply, session_id: None, context_tokens: None }
     }
+}
+
+/// Prompt size of the last request in a `claude --print --output-format json`
+/// result, from `usage.iterations`. None when the CLI doesn't report it.
+fn last_request_tokens(v: &serde_json::Value) -> Option<u64> {
+    let last = v.get("usage")?.get("iterations")?.as_array()?.last()?;
+    let n = |k: &str| last.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+    let total = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+    (total > 0).then_some(total)
 }
 
 /// `claude --print --output-format json` prints one JSON object with the answer
 /// under `result` and the conversation under `session_id`. Anything else (an
 /// older CLI, gemini's plain text) is taken verbatim.
-fn parse_cli_reply(provider: &str, out: &str) -> ChatReply {
+///
+/// A result flagged `is_error` (a usage limit, "Not logged in") is an error even
+/// when the CLI exits 0: returned as a reply it would read as the orchestrator's
+/// answer, and the caller could not tell it needs to pause rather than go on.
+fn parse_cli_reply(provider: &str, out: &str) -> Result<ChatReply, String> {
     if provider == "claude" {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) {
             if let Some(r) = v.get("result").and_then(|r| r.as_str()) {
-                return ChatReply {
+                if v.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false) {
+                    return Err(format!("claude CLI: {}", r.trim()));
+                }
+                return Ok(ChatReply {
                     reply: r.trim().to_string(),
                     session_id: v.get("session_id").and_then(|s| s.as_str()).map(String::from),
-                };
+                    context_tokens: last_request_tokens(&v),
+                });
             }
         }
     }
-    ChatReply::stateless(out.trim().to_string())
+    Ok(ChatReply::stateless(out.trim().to_string()))
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::parse_cli_reply;
+
+    #[test]
+    fn context_is_the_last_request_not_the_turn_sum() {
+        let out = r#"{"result":"hi","session_id":"s1","is_error":false,
+            "usage":{"input_tokens":17,"cache_read_input_tokens":40948,"cache_creation_input_tokens":14103,
+            "iterations":[{"input_tokens":8,"cache_read_input_tokens":27259,"cache_creation_input_tokens":533}]}}"#;
+        let r = parse_cli_reply("claude", out).unwrap();
+        assert_eq!(r.reply, "hi");
+        assert_eq!(r.session_id.as_deref(), Some("s1"));
+        assert_eq!(r.context_tokens, Some(27800));
+    }
+
+    #[test]
+    fn an_error_result_is_an_error_even_on_exit_zero() {
+        let out = r#"{"result":"You've hit your limit · resets 3pm","session_id":"s1","is_error":true}"#;
+        let e = parse_cli_reply("claude", out).unwrap_err();
+        assert!(e.contains("hit your limit"));
+    }
+
+    #[test]
+    fn plain_text_is_taken_verbatim() {
+        let r = parse_cli_reply("gemini", " hello \n").unwrap();
+        assert_eq!(r.reply, "hello");
+        assert!(r.context_tokens.is_none());
+    }
 }
 
 /// Thread-safe registry of in-flight orchestrator CLI turns, keyed by a caller-
@@ -712,7 +767,7 @@ fn chat_via_cli(
         None => return Err("cancelled".into()),
     };
     match status {
-        Some(st) if st.success() => Ok(parse_cli_reply(&provider, &out_s)),
+        Some(st) if st.success() => parse_cli_reply(&provider, &out_s),
         Some(st) => {
             // `claude --print` writes its error to STDOUT (often as text/JSON), not
             // stderr, so a bare exit code with empty stderr told us nothing. Surface
