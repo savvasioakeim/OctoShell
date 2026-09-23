@@ -43,7 +43,7 @@ import {
  *  dispatch. It is deliberately NOT persisted (see the session-sync effect): a
  *  reload must never resurrect a card stuck mid-flight. */
 type ActionState = "running" | "done" | "dismissed" | "error";
-type Autonomy = "confirm" | "auto" | "autonomous";
+type Autonomy = "confirm" | "auto";
 
 /** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
 /** One saved assistant conversation. The active session's content is the live
@@ -328,15 +328,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // Why an action failed, keyed like actionState. Session-local (not persisted):
   // a reason is only meaningful next to the run that produced it.
   const [actionErr, setActionErr] = useState<Record<string, string>>({});
-  // Autonomy (persisted), three steps. `confirm`: every proposed action waits
-  // for a click. `auto`: proposed actions run on their own, but the orchestrator
-  // may still ask in prose before proposing. `autonomous`: it also stops asking
-  // whether to start, stop or re-dispatch agents — it decides and emits.
+  // Autonomy (persisted). `confirm`: every proposed action waits for a click.
+  // `auto`: proposed actions run on their own, and the orchestrator decides
+  // for itself when to start, stop or re-dispatch agents instead of asking.
   // `liveWatch`: after a dispatch, keep driving the plan — each time a watched
   // agent finishes a turn, the assistant is auto-pinged to take the next step.
-  const flags0 = loadJSON<{ autoRun?: boolean; autonomy?: Autonomy; liveWatch?: boolean }>(KEY.orchestrator, {});
+  const flags0 = loadJSON<{ autoRun?: boolean; autonomy?: string; liveWatch?: boolean }>(KEY.orchestrator, {});
   const [autonomy, setAutonomy] = useState<Autonomy>(
-    flags0.autonomy ?? (flags0.autoRun ? "auto" : "confirm"), // pre-three-state flag
+    // `autoRun` is the old boolean; "autonomous" was a short-lived third state
+    // that is now what Auto means.
+    flags0.autonomy === "confirm" || (!flags0.autonomy && !flags0.autoRun) ? "confirm" : "auto",
   );
   const autoRun = autonomy !== "confirm";
   const [liveWatch, setLiveWatch] = useState(!!flags0.liveWatch);
@@ -740,11 +741,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         "- QA BACKEND: if a feature can't be tested without a backend running (e.g. a frontend feature that calls an API), add a \"backend\" field to that item: {\"backend\":{\"project\":\"<backend repo name>\",\"command\":\"<command that starts the backend, e.g. npm run dev>\"}}. The QA window then shows a second \"backend\" start button. OctoShell runs it from the worktree on the SAME branch if one exists, otherwise from the backend repo's base branch — so you only need to name the backend repo and its start command, not a path.",
         "- QA BACKEND BRANCH: CRITICAL when one ticket spans repos on DIFFERENT branch names (e.g. a fe_be ticket where the BE branch is `feat/rental-booking-notes` but the FE branch is `feat/rental-notes`). The backend must run from ITS OWN worktree, not the feature's. Add the backend's real branch: {\"backend\":{\"project\":\"<repo>\",\"command\":\"…\",\"branch\":\"<the BACKEND's branch>\"}}. Without it, OctoShell matches the feature branch, finds no backend worktree, and silently runs the backend from base (dev) — which LACKS the new API, so the QA tests stale code. Always set backend.branch when the backend's branch name differs from the item's branch.",
         ...(autonomy === "auto"
-          ? ["- AUTO-RUN MODE: your actions run automatically (no user click). Don't ask for confirmation — just propose them and they execute."]
-          : []),
-        ...(autonomy === "autonomous"
           ? [
-              "- AUTONOMOUS MODE: your actions run automatically (no user click), AND you decide on your own whether to start, stop or re-dispatch agents. NEVER ask the user \"shall I dispatch…?\", \"want me to stop…?\" or \"should I continue?\": decide, say what you are doing in one line, and emit the block. Pause for the user ONLY on a product or business ruling you genuinely cannot infer from the context, the ticket or the rules; then ask ONE concrete question with the options spelled out, and emit no actions until it is answered.",
+              "- AUTO MODE: your actions run automatically (no user click), and you decide on your own whether to start, stop or re-dispatch agents. NEVER ask the user \"shall I dispatch…?\", \"want me to stop…?\" or \"should I continue?\": decide, say what you are doing in one line, and emit the block. Pause for the user ONLY on a product or business ruling you genuinely cannot infer from the context, the ticket or the rules; then ask ONE concrete question with the options spelled out, and emit no actions until it is answered.",
             ]
           : []),
         ...(settings.orchestratorReadonly
@@ -1513,7 +1511,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   }, [messages, actionState, actionErr, qaSeen, jumpTo, runAction, dismissAction, startQa]);
 
   // Announce a new thing to answer. Only in Confirm mode for action cards: in
-  // Auto or Autonomous they run themselves, and a banner for something that
+  // Auto they run themselves, and a banner for something that
   // needs no click is exactly the noise that trains people to ignore banners.
   useEffect(() => {
     const seen = announcedRef.current;
@@ -1898,25 +1896,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           <HoverHint
             hint={
               <>
-                <span className="mb-1 block text-muted">Click to cycle. How much the orchestrator does on its own:</span>
+                <span className="mb-1 block text-muted">Click to switch. How much the orchestrator does on its own:</span>
                 <HintRow icon="🔒" label="Confirm" active={autonomy === "confirm"}>Every proposed action waits for your click.</HintRow>
-                <HintRow icon="🔓" label="Auto" active={autonomy === "auto"}>Proposed actions run without a click. It may still ask you in prose before proposing.</HintRow>
-                <HintRow icon="🤖" label="Autonomous" active={autonomy === "autonomous"}>Also decides on its own when to start, stop or re-dispatch agents. Asks you only for a product ruling it can't infer.</HintRow>
+                <HintRow icon="🔓" label="Auto" active={autonomy === "auto"}>Proposed actions run without a click, and it decides by itself when to start, stop or re-dispatch agents. It stops to ask only for a product decision it can't work out.</HintRow>
               </>
             }
           >
             <button
-              onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : v === "auto" ? "autonomous" : "confirm"))}
+              onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : "confirm"))}
               className={`inline-flex h-6 items-center gap-1 rounded border border-transparent px-1.5 text-[10px] font-medium ${
-                autonomy === "autonomous"
-                  ? "bg-fuchsia-500/20 text-fuchsia-300"
-                  : autonomy === "auto"
-                    ? "bg-amber-500/20 text-amber-300"
-                    : "text-muted hover:bg-edge/50 hover:text-gray-200"
+                autonomy === "auto" ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
-              <span className="text-sm leading-none">{autonomy === "autonomous" ? "🤖" : autonomy === "auto" ? "🔓" : "🔒"}</span>{" "}
-              {autonomy === "autonomous" ? "Autonomous" : autonomy === "auto" ? "Auto" : "Confirm"}
+              <span className="text-sm leading-none">{autonomy === "auto" ? "🔓" : "🔒"}</span>{" "}
+              {autonomy === "auto" ? "Auto" : "Confirm"}
             </button>
           </HoverHint>
           <HoverHint
