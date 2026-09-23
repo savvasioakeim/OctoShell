@@ -9,7 +9,7 @@ import { AgentVitals, useNow } from "../blocks/Vitals";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { parseQa, stepsOf } from "../qa/parseQa";
-import { qaHistory, qaKey } from "../qa/qaHistory";
+import { isOpen as isQaOpen, qaHistory, qaKey, tally as qaTally, useQaHistory } from "../qa/qaHistory";
 import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { HoverHint, HintRow } from "./HoverHint";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
@@ -1218,9 +1218,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     setActionState((s) => ({ ...s, [key]: "dismissed" }));
   }, []);
 
-  // QA offers the user has opened or waved away, by message index. Session-local:
-  // an offer is only live while this chat is on screen.
-  const [qaSeen, setQaSeen] = useState<Set<number>>(() => new Set());
+  // QA sessions waved out of the strip for this run. They stay in QA history
+  // (the header button); this only stops them asking again until restart.
+  const [qaHidden, setQaHidden] = useState<Set<string>>(() => new Set());
+  const qaSessions = useQaHistory();
   const jumpTo = useCallback((i: number) => {
     const el = logRef.current?.querySelector<HTMLElement>(`[data-msg="${i}"]`);
     if (!el) return;
@@ -1459,7 +1460,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   const pendingItems = useMemo<PendingItem[]>(() => {
     const out: PendingItem[] = [];
-    const qaOffers: { msg: number; items: QaItem[] }[] = [];
     messages.forEach((m, i) => {
       if (m.role !== "assistant") return;
       const parsed = parseActions(m.content);
@@ -1480,35 +1480,33 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           onDismiss: () => dismissAction(key),
         });
       });
-      const qa = parseQa(parsed.clean);
-      if (qa.items.length > 0 && !qaSeen.has(i)) qaOffers.push({ msg: i, items: qa.items });
     });
-    // Every unopened QA offer becomes ONE row and ONE pass: QA is a walk through
-    // finished work, and two windows (or two rows) for one epic is just two
-    // places to lose track of. Jumping goes to the newest offer's card.
-    if (qaOffers.length > 0) {
-      const items = qaOffers.flatMap((o) => o.items);
-      const msgs = qaOffers.map((o) => o.msg);
-      const newest = msgs[msgs.length - 1];
-      // One history session for the union, keyed by the messages it came from, so
-      // opening the same backlog twice reopens the session instead of stacking a
-      // second copy of it.
-      const key = msgs.map((i) => qaKey(messages[i].content)).join("+");
+    // QA comes from history, not from messages: history already stacks every
+    // proposal for the same projects into one session, so this is one row per
+    // project group with something left to decide, and the row stays until every
+    // feature in it has a verdict. Jumping goes to the newest message that fed it.
+    const keyAt = new Map(messages.map((m, i) => [qaKey(m.content), i]));
+    for (const sess of qaSessions) {
+      if (!isQaOpen(sess) || qaHidden.has(sess.id)) continue;
+      const msgIdx = [sess.key, ...(sess.keys ?? [])]
+        .map((k) => (k ? keyAt.get(k) : undefined))
+        .filter((i): i is number => i !== undefined);
+      const newest = msgIdx.length ? Math.max(...msgIdx) : undefined;
+      const left = qaTally(sess).pending;
+      const n = sess.items.length;
       out.push({
-        key: `qa:${msgs.join("-")}`,
+        // The count is part of the key so a session that grows announces itself again.
+        key: `qa:${sess.id}:${n}`,
         icon: "🔍",
-        label: `QA ${items.length} feature${items.length > 1 ? "s" : ""}: ${items.map((q) => q.title).join(", ")}`,
+        label: `QA ${n} feature${n > 1 ? "s" : ""}${sess.results && left < n ? ` (${left} left)` : ""}: ${sess.items.map((q) => q.title).join(", ")}`,
         state: "pending",
-        onJump: () => jumpTo(newest),
-        onConfirm: () => {
-          setQaSeen((q) => new Set([...q, ...msgs]));
-          startQa(items, qaHistory.add({ items, key }));
-        },
-        onDismiss: () => setQaSeen((q) => new Set([...q, ...msgs])),
+        onJump: () => (newest !== undefined ? jumpTo(newest) : startQa(sess.items, sess.id)),
+        onConfirm: () => startQa(sess.items, sess.id),
+        onDismiss: () => setQaHidden((h) => new Set(h).add(sess.id)),
       });
     }
     return out;
-  }, [messages, actionState, actionErr, qaSeen, jumpTo, runAction, dismissAction, startQa]);
+  }, [messages, actionState, actionErr, qaSessions, qaHidden, jumpTo, runAction, dismissAction, startQa]);
 
   // Announce a new thing to answer. Only in Confirm mode for action cards: in
   // Auto they run themselves, and a banner for something that
@@ -2140,10 +2138,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               {clean && <Markdown text={clean} />}
               {qa.items.length > 0 && (
                 <button
-                  onClick={() => {
-                    setQaSeen((q) => new Set(q).add(i));
-                    startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }));
-                  }}
+                  onClick={() => startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }))}
                   className="mt-2 w-full rounded bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
                 >
                   🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})

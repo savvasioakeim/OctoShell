@@ -39,6 +39,14 @@ let liveItems: QaItem[] = [];
 // session is folded in. Later entries win, so reopening a session twice does not
 // resurrect its older verdicts.
 let liveResults: QaResult[] | undefined;
+// Who asked for which items. Folding a second session into the open window must
+// not lose its verdicts: on close each caller gets back the results for the
+// items it brought, and a server start goes to the caller that owns the item.
+let liveOwners: { ids: Set<string>; handlers: QaHandlers }[] = [];
+
+function ownerOf(id: string): QaHandlers | undefined {
+  return liveOwners.find((o) => o.ids.has(id))?.handlers;
+}
 
 function mergeResults(a: QaResult[] | undefined, b: QaResult[] | undefined): QaResult[] | undefined {
   if (!a) return b;
@@ -74,7 +82,9 @@ async function openQaWindowInner(
   const open = await WebviewWindow.getByLabel("qa");
   if (open && active) {
     const known = new Set(liveItems.map((i) => i.id));
-    liveItems = [...liveItems, ...items.filter((i) => !known.has(i.id))];
+    const added = items.filter((i) => !known.has(i.id));
+    liveItems = [...liveItems, ...added];
+    if (added.length) liveOwners.push({ ids: new Set(added.map((i) => i.id)), handlers });
     liveResults = mergeResults(liveResults, results);
     await open.setFocus();
     void emitTo("qa", QA.load, { items: liveItems, results: liveResults });
@@ -83,6 +93,7 @@ async function openQaWindowInner(
   active?.();
   liveItems = items;
   liveResults = results;
+  liveOwners = [{ ids: new Set(items.map((i) => i.id)), handlers }];
   const unsubs: Array<() => void> = [];
   const cleanup = () => {
     unsubs.forEach((u) => u());
@@ -109,7 +120,7 @@ async function openQaWindowInner(
       let res: { url?: string; warning?: string } | undefined;
       let errMsg: string | undefined;
       try {
-        res = await handlers.onStartServer(item, role);
+        res = await (ownerOf(item.id) ?? handlers).onStartServer(item, role);
       } catch (err) {
         errMsg = err instanceof Error ? err.message : String(err);
       }
@@ -130,9 +141,11 @@ async function openQaWindowInner(
   // Final verdicts on close.
   unsubs.push(
     await listen<{ results: QaResult[] }>(QA.closed, (e) => {
-      handlers.onClosed(e.payload.results ?? []);
+      const all = e.payload.results ?? [];
+      for (const o of liveOwners) o.handlers.onClosed(all.filter((r) => o.ids.has(r.id)));
       liveItems = [];
       liveResults = undefined;
+      liveOwners = [];
       cleanup();
     }),
   );
