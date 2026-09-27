@@ -97,14 +97,23 @@ class QaHistoryStore {
     const open = this.sessions.find((s) => isOpen(s) && overlaps(projectsOf(s.items), projects));
     if (open) {
       const items = [...open.items];
+      // A declined feature proposed again has had a fix sent to it, so it needs
+      // a fresh look: drop the decline (the notes stay) so it counts as pending.
+      const reopened = new Set<string>();
       for (const it of p.items) {
         const at = items.findIndex((x) => sameFeature(x, it));
-        if (at >= 0) items[at] = { ...it, id: items[at].id };
-        else items.push(it);
+        if (at >= 0) {
+          items[at] = { ...it, id: items[at].id };
+          reopened.add(items[at].id);
+        } else items.push(it);
       }
+      const results =
+        open.results?.map((r) => (reopened.has(r.id) && r.verdict === "decline" ? { ...r, verdict: null } : r)) ??
+        open.results;
       const merged: QaSession = {
         ...open,
         items,
+        results,
         title: titleFor(items),
         updatedAt: Date.now(),
         keys: p.key ? [...(open.keys ?? []), p.key] : open.keys,

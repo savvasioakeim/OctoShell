@@ -1824,7 +1824,8 @@ export class ShellController {
    *  schedule the resume at the reset time when one can be found. */
   private startHalt(kind: HaltKind, text: string, orchestrated: boolean): void {
     this.haltTurn = { orchestrated, model: this.lastTurnModel, effort: this.lastTurnEffort };
-    this.agentHalt = { kind, until: null, since: Date.now() };
+    const halt = { kind, until: null, since: Date.now() };
+    this.agentHalt = halt;
     const where = this.displayName || "OctoShell";
     if (kind === "login") {
       this.pushNote("⏸ Paused: this agent's account is not logged in. Log in (run `/login` in a terminal with this profile) or switch the tab to another account; switching resumes the task.");
@@ -1836,9 +1837,12 @@ export class ShellController {
     const now = Date.now() / 1000;
     const known = [resetFromText(text), this.rateRejectedReset].find((t): t is number => !!t && t > now) ?? null;
     void (known !== null ? Promise.resolve(known) : limitResetFor(kindOf, this.agentConfigDir)).then((until) => {
-      if (!this.agentHalt || this.agentHalt.kind !== "limit") return; // resumed or cleared meanwhile
-      this.agentHalt = { ...this.agentHalt, until };
+      // Resumed, cleared, or replaced by a newer pause while the lookup ran (it
+      // can take seconds); only the pause that asked may schedule the resume.
+      if (this.agentHalt !== halt) return;
+      this.agentHalt = { ...halt, until };
       if (until) {
+        if (this.haltTimer) clearTimeout(this.haltTimer);
         // A minute past the reset, so the first request isn't the one that
         // races the window rolling over.
         const ms = Math.max(0, until * 1000 - Date.now()) + 60_000;
