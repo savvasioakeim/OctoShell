@@ -48,16 +48,27 @@ export interface AgentDefaults {
   model: string | null;
   profileId: string | null;
 }
-/** Smart dispatch ("Auto"): the orchestrator chooses, per task, which model and
- *  how much effort a dispatched agent gets — result and difficulty first, token
- *  economy second — instead of every task running with the project tab's own
- *  pills. The ladder names the three models it may pick from (cheap / standard
- *  / capable) for the agents' provider; effort it picks freely. Off = the tab's
- *  pills, as before. */
+/** Smart dispatch: the orchestrator chooses, per NEW agent, which provider,
+ *  account, model and effort it gets, from the model guide (src/ai/modelGuide.ts)
+ *  and each account's live usage. An agent that already has a conversation
+ *  keeps what it has; switching would throw its context away. Off = every
+ *  agent runs with its tab's own pills, as before. */
 export type DispatchTier = "cheap" | "standard" | "capable";
+export type DispatchPreference = "cheapest" | "balanced" | "best";
 export interface DispatchTiersSettings {
   enabled: boolean;
-  /** Model alias per rung; null = the tab's own model for that rung. */
+  /** How to weigh quality against usage when the guide leaves room. */
+  preference: DispatchPreference;
+  /** An account whose 5-hour or weekly window is past this (percent) is not
+   *  picked for new work. */
+  maxUsedPercent: number;
+  /** When an agent hits a usage limit, carry the task over to another allowed
+   *  account of the same provider that has room, instead of waiting. */
+  moveOnLimit: boolean;
+  /** Your edited or re-researched guide; null = the built-in one. */
+  guide: string | null;
+  /** Model per rung, for an older reply that names a tier instead of a model.
+   *  Claude aliases; kept from the first version of Smart dispatch. */
   ladder: Record<DispatchTier, string | null>;
 }
 
@@ -299,6 +310,10 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
 /** Sensible claude aliases; other providers fall back to the tab's own model. */
 const DEFAULT_DISPATCH_TIERS: DispatchTiersSettings = {
   enabled: false,
+  preference: "balanced",
+  maxUsedPercent: 85,
+  moveOnLimit: true,
+  guide: null,
   ladder: { cheap: "haiku", standard: "sonnet", capable: "opus" },
 };
 const DEFAULT_APPEARANCE: AppearanceSettings = {

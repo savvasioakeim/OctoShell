@@ -220,6 +220,15 @@ fn codex_rate_limits(codex_home: &str) -> Result<serde_json::Value, String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
+    // npm installs `codex` as a `.cmd` shim on Windows, which Command can't
+    // start by name; `cmd /c` resolves it the way a terminal would.
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/c", "codex"]);
+        c
+    };
+    #[cfg(not(windows))]
     let mut cmd = Command::new("codex");
     cmd.arg("app-server")
         .env("CODEX_HOME", codex_home)
@@ -272,7 +281,15 @@ fn codex_rate_limits(codex_home: &str) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-pub async fn codex_usage(codex_home: String) -> Usage {
+pub async fn codex_usage(codex_home: Option<String>) -> Usage {
+    // No folder = the default account, which lives where Codex itself looks.
+    let codex_home = match codex_home.filter(|h| !h.is_empty()) {
+        Some(h) => h,
+        None => match crate::platform::home_dir() {
+            Some(h) => h.join(".codex").to_string_lossy().into_owned(),
+            None => return fail("no home directory to find the default Codex account in"),
+        },
+    };
     if !Path::new(&codex_home).is_dir() {
         return fail(format!("no Codex home at {codex_home}"));
     }
@@ -388,7 +405,7 @@ mod live {
         let home = std::env::var("HOME").unwrap();
         println!("codex homes: {:?}", list_codex_homes(home.clone()));
         for h in list_codex_homes(home) {
-            println!("{h}: {:?}", tauri::async_runtime::block_on(codex_usage(h.clone())));
+            println!("{h}: {:?}", tauri::async_runtime::block_on(codex_usage(Some(h.clone()))));
         }
     }
 }

@@ -58,6 +58,8 @@ export interface ChatOpts {
    *  `ChatReply.sessionId`). Then send only the NEW turn in `messages` and only
    *  what changed in `system`; the rest is already in that conversation. */
   resume?: string | null;
+  /** Let this call search and fetch the web (the model-guide research run). */
+  web?: boolean;
 }
 
 /** A reply plus, for the native `claude` transport, the CLI conversation id the
@@ -105,6 +107,7 @@ export class AiClient {
       modMcp: opts?.modMcp ?? null,
       readonly: opts?.readonly ?? null,
       resume: opts?.resume ?? null,
+      web: opts?.web ?? null,
     });
   }
 

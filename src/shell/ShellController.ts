@@ -8,9 +8,11 @@ import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext } from "../notifications/notify";
-import { acpCommandFor, acpSandboxCommandFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
-import { profilesFor, settingsStore } from "../settings/settingsStore";
+import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
+import { rankAccounts } from "../ai/dispatchChoice";
+import { usageStore } from "../ai/usageStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
@@ -109,6 +111,19 @@ export interface AgentHalt {
 }
 
 /** What a limit-paused agent is told when its turn resumes in the same session. */
+/** The brief for an agent that takes over a task on another account. The last
+ *  part of the journal says what was asked and reported; the folder says what
+ *  was actually done. */
+function handoffBrief(task: string, journal: string): string {
+  const tail = journal.length > 3000 ? `…${journal.slice(-3000)}` : journal;
+  return [
+    task,
+    "Context: another agent started this task in this folder on a different account and stopped on that account's usage limit. " +
+      "Check `git status`, `git diff` and the recent commits to see what it already did, then carry on from there. Don't redo finished steps.",
+    ...(tail ? [`Its task journal (oldest first):\n${tail}`] : []),
+  ].join("\n\n");
+}
+
 const RESUME_AFTER_LIMIT =
   "Your previous turn was cut off by a usage limit, which has now reset. Continue the same task from where you stopped. " +
   "Don't redo steps that already finished; check the state (git status, the last command's result) if unsure.";
@@ -405,6 +420,9 @@ export class ShellController {
   private rateRejectedReset: number | null = null;
   /** See {@link ShellSnapshot.agentHalt}. */
   private agentHalt: AgentHalt | null = null;
+  /** Set when a limit moved the task to another account: the next resume sends
+   *  a hand-off brief instead of the bare task. */
+  private movedAccount = false;
   /** The auto-resume for a limit pause. Not persisted: after a restart the
    *  pause shows in the feed and the next prompt carries on. */
   private haltTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1057,13 +1075,14 @@ export class ShellController {
     this.emit();
   }
 
-  /** How hard this project's agent should think (null = don't pass --effort).
-   *
-   *  Unlike the model, this needs no ACP teardown: it is only ever sent on the
-   *  native path, where every turn spawns a fresh process anyway. */
+  /** How hard this project's agent should think (null = don't pass one).
+   *  Native claude takes it per turn; an ACP adapter (Codex) takes it at launch,
+   *  so a running one is torn down like on a model change. */
   setAgentEffort(effort: string | null): void {
     this.agentEffort = effort;
     saveJSON(KEY.effort(this.sessionId), effort);
+    // An ACP adapter (Codex) takes its effort at launch, like its model.
+    if (isAcp(this.agentProvider)) this.resetAcpSession();
     this.emit();
   }
 
@@ -1518,6 +1537,7 @@ export class ShellController {
             opencodeConfig: cfg,
             configDir: this.agentConfigDir,
           }),
+          sessionConfig: acpSessionConfigFor(this.agentProvider, this.agentModel, this.agentEffort),
           sandboxImage: sandbox?.image ?? null,
           sandboxCommand: sandbox?.command ?? null,
           // 🛡 Approve = prompt per tool; ⚡ Auto = approve without prompting.
@@ -1844,6 +1864,38 @@ export class ShellController {
       return;
     }
     const kindOf = this.agentProvider === "acp-codex" ? "codex" : "claude";
+    // Smart dispatch with "move on limit": an orchestrated task carries on in a
+    // fresh session on another allowed account with room, instead of waiting.
+    // The orchestrator itself is never moved; that one stays yours to switch.
+    const dispatch = settingsStore.getSnapshot().dispatchTiers;
+    if (orchestrated && dispatch.enabled && dispatch.moveOnLimit && accountKindFor(this.agentProvider)) {
+      void this.moveOnLimit(halt, kindOf, text);
+      this.emit();
+      return;
+    }
+    this.scheduleLimitResume(halt, kindOf, text);
+    this.emit();
+  }
+
+  /** Try another account; if none has room, fall back to waiting for the reset. */
+  private async moveOnLimit(halt: AgentHalt, kind: "claude" | "codex", text: string): Promise<void> {
+    const from = this.agentConfigDir;
+    await usageStore.ensureFresh(60_000);
+    if (this.agentHalt !== halt) return; // resumed or replaced meanwhile
+    const next = rankAccounts(settingsStore.getSnapshot(), kind, from)[0];
+    if (!next) {
+      this.scheduleLimitResume(halt, kind, text);
+      return;
+    }
+    this.pushNote(`⏸ Usage limit on this account. Moving the task to "${next.name}", in a fresh session with a hand-off.`);
+    this.movedAccount = true;
+    // Switching the account resumes a paused turn (see setAgentConfigDir).
+    this.setAgentConfigDir(next.configDir);
+  }
+
+  /** Wait out a limit: resume at the reset time when one can be found. */
+  private scheduleLimitResume(halt: AgentHalt, kindOf: "claude" | "codex", text: string): void {
+    const where = this.displayName || "OctoShell";
     const now = Date.now() / 1000;
     const known = [resetFromText(text), this.rateRejectedReset].find((t): t is number => !!t && t > now) ?? null;
     void (known !== null ? Promise.resolve(known) : limitResetFor(kindOf, this.agentConfigDir)).then((until) => {
@@ -1888,7 +1940,12 @@ export class ShellController {
     if (!this.agentHalt || this.agentBusy) return;
     const turn = this.haltTurn;
     const task = this.lastAgentPrompt;
-    const prompt = this.agentSessionId ? RESUME_AFTER_LIMIT : task;
+    const prompt = this.agentSessionId
+      ? RESUME_AFTER_LIMIT
+      : this.movedAccount && task
+        ? handoffBrief(task, taskJournal.textFor(this.cwd))
+        : task;
+    this.movedAccount = false;
     this.clearHalt();
     if (!prompt) return;
     this.runAgent(prompt, { orchestrated: turn?.orchestrated, model: turn?.model, effort: turn?.effort });

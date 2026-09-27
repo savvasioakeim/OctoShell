@@ -8,7 +8,19 @@
 export type DispatchTier = "cheap" | "standard" | "capable";
 
 export type OrchestratorAction =
-  | { kind: "dispatch"; project: string; prompt: string; branch?: string; tier?: DispatchTier; model?: string; effort?: string }
+  | {
+      kind: "dispatch";
+      project: string;
+      prompt: string;
+      branch?: string;
+      tier?: DispatchTier;
+      /** Smart dispatch, for a new agent only: "claude" | "codex" | "gemini". */
+      provider?: string;
+      /** Smart dispatch: the account's name as listed to the orchestrator. */
+      account?: string;
+      model?: string;
+      effort?: string;
+    }
   // `branch` disambiguates: one ticket can have same-named worktrees in several
   // repos, so project alone can't say which agent to hit.
   | { kind: "cancel"; project: string; branch?: string }
@@ -62,6 +74,8 @@ function normalize(item: any): OrchestratorAction | null {
     const tier = typeof item.tier === "string" ? item.tier.trim().toLowerCase() : "";
     if (tier === "cheap" || tier === "standard" || tier === "capable") out.tier = tier;
     if (typeof item.model === "string" && item.model.trim()) out.model = item.model.trim();
+    if (typeof item.provider === "string" && item.provider.trim()) out.provider = item.provider.trim().toLowerCase();
+    if (typeof item.account === "string" && item.account.trim()) out.account = item.account.trim();
     const effort = typeof item.effort === "string" ? item.effort.trim().toLowerCase() : "";
     if (["low", "medium", "high", "xhigh", "max"].includes(effort)) out.effort = effort;
     return out;

@@ -9,21 +9,8 @@
  *  second-by-second accuracy. The countdowns tick locally in between. */
 
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { accountKind, useSettings, type Profile } from "../settings/settingsStore";
-
-interface UsageWindow {
-  usedPercent: number;
-  resetsAt: number | null;
-}
-interface Usage {
-  session: UsageWindow | null;
-  week: UsageWindow | null;
-  observedAt: number | null;
-  error: string | null;
-  plan: string | null;
-  freeResets: number | null;
-}
+import { accountKind, useSettings } from "../settings/settingsStore";
+import { usageStore, useUsage, type UsageWindow } from "./usageStore";
 
 /** How often to ask again. Claude's endpoint answers 429 when hammered, and each
  *  Codex read starts a short-lived `codex app-server`. */
@@ -77,36 +64,26 @@ function Bar({ label, w, now, missing }: { label: string; w: UsageWindow | null;
   );
 }
 
-function fetchUsage(p: Profile): Promise<Usage> {
-  return accountKind(p) === "codex"
-    ? invoke<Usage>("codex_usage", { codexHome: p.configDir })
-    : invoke<Usage>("claude_usage", { configDir: p.configDir });
-}
-
 export function UsagePane({ height }: { height: number }) {
   const { profiles } = useSettings();
-  const [usage, setUsage] = useState<Record<string, Usage>>({});
+  const entries = useUsage();
   const [now, setNow] = useState(() => Date.now());
 
   // The accounts' identity, so adding or removing one refetches straight away.
   const key = profiles.map((p) => `${p.id}:${p.configDir}:${p.provider ?? ""}`).join("|");
 
   useEffect(() => {
-    let live = true;
     const load = () => {
-      if (!document.hasFocus()) return;
-      for (const p of profiles) {
-        void fetchUsage(p)
-          .catch((e): Usage => ({ session: null, week: null, observedAt: null, error: String(e), plan: null, freeResets: null }))
-          .then((u) => live && setUsage((prev) => ({ ...prev, [p.id]: u })));
-      }
+      if (document.hasFocus()) void usageStore.ensureFresh(POLL_MS - 5_000);
     };
-    load();
+    const loadAll = () => {
+      if (document.hasFocus()) for (const p of profiles) void usageStore.refresh(p);
+    };
+    // Opening the pane is when you look: read everything now.
+    loadAll();
     const poll = setInterval(load, POLL_MS);
-    // Coming back to the window is when you look: refresh then too.
     window.addEventListener("focus", load);
     return () => {
-      live = false;
       clearInterval(poll);
       window.removeEventListener("focus", load);
     };
@@ -128,7 +105,7 @@ export function UsagePane({ height }: { height: number }) {
         </div>
       )}
       {ordered.map((p) => {
-        const u = usage[p.id];
+        const u = entries[p.id]?.usage;
         const kind = accountKind(p);
         return (
           <div key={p.id} className="rounded border border-edge/70 px-1.5 py-1.5">

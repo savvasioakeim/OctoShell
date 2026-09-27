@@ -185,7 +185,11 @@ pub async fn ai_chat(
     // `system` only what changed: the earlier context is already in that
     // conversation, and cached. None = start a fresh conversation.
     resume: Option<String>,
+    // Allow WebSearch/WebFetch for this call (the model-guide research run).
+    // Everything else stays as `readonly` and the MCP selection say.
+    web: Option<bool>,
 ) -> Result<ChatReply, String> {
+    let web = web.unwrap_or(false);
     let provider = provider.as_deref().unwrap_or("claude").to_string();
     let has_profile = config_dir.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
     // Local models (acp-ollama): the orchestrator is a pure planner (no tools), so
@@ -194,7 +198,7 @@ pub async fn ai_chat(
         chat_via_ollama(messages, system, model, base_url, num_ctx, temperature)
             .await
             .map(ChatReply::stateless)
-    } else if provider == "claude" && !has_profile && std::env::var("ANTHROPIC_API_KEY").is_ok() {
+    } else if provider == "claude" && !has_profile && !web && std::env::var("ANTHROPIC_API_KEY").is_ok() {
         // The Anthropic API path is claude-only; gemini always shells out to its CLI.
         chat_via_api(messages, system, model).await.map(ChatReply::stateless)
     } else {
@@ -202,7 +206,7 @@ pub async fn ai_chat(
         // child is registered under `request_id` so `ai_cancel` can kill it.
         let runs = manager.runs.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume)
+            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, web)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -569,6 +573,7 @@ fn chat_via_cli(
     mod_mcp: Option<serde_json::Value>,
     readonly: Option<bool>,
     resume: Option<String>,
+    web: bool,
 ) -> Result<ChatReply, String> {
     use std::io::Write;
 
@@ -672,6 +677,10 @@ fn chat_via_cli(
             ] {
                 allowed_tools.push(t.to_string());
             }
+        }
+        if web {
+            allowed_tools.push("WebSearch".into());
+            allowed_tools.push("WebFetch".into());
         }
         if !selected.is_empty() {
             let mut all = mcp_servers_map(config_dir.as_deref(), &cwds);

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SmartDispatchSection } from "./SmartDispatchSection";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -139,7 +140,7 @@ export function SettingsPage({
 // Tab 1 — Profiles & AI
 // ---------------------------------------------------------------------------
 function AiTab({ projects }: { projects: SettingsProject[] }) {
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, orchestratorReadonly, dispatchTiers } = useSettings();
+  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, orchestratorReadonly } = useSettings();
 
   const addProfile = async (kind: AccountKind) => {
     const dir = await open({
@@ -237,30 +238,7 @@ function AiTab({ projects }: { projects: SettingsProject[] }) {
         </div>
       </Section>
 
-      <Section
-        title="Smart dispatch (auto)"
-        desc="Let the orchestrator choose the model and the effort for every task it dispatches: the best result for the task's difficulty first, the smallest model and effort that reliably delivers it second. The ladder names the three models it may pick from; effort it picks per task. Off: every dispatch uses the project tab's own model and effort."
-      >
-        <div className="space-y-3">
-          <ToggleRow
-            label="Orchestrator picks model and effort per task"
-            desc="Each dispatch card then shows the choice (e.g. capable · high) before you confirm it."
-            checked={dispatchTiers.enabled}
-            onChange={(v) => settingsStore.setDispatchTiers({ enabled: v })}
-          />
-          <div className="grid grid-cols-3 gap-3">
-            {(["cheap", "standard", "capable"] as const).map((tier) => (
-              <Field key={tier} label={tier === "cheap" ? "Cheap (mechanical, well-specified)" : tier === "standard" ? "Standard (ordinary features and fixes)" : "Capable (design, debugging, risk)"}>
-                <ModelSelect
-                  provider={agent.provider}
-                  value={dispatchTiers.ladder[tier]}
-                  onChange={(v) => settingsStore.setDispatchTiers({ ladder: { ...dispatchTiers.ladder, [tier]: v } })}
-                />
-              </Field>
-            ))}
-          </div>
-        </div>
-      </Section>
+      <SmartDispatchSection />
 
       <Section title="Orchestrator — default" desc="What the Workspace Assistant runs with.">
         <div className="grid grid-cols-3 gap-3">
@@ -2533,7 +2511,7 @@ function MemorySection() {
   );
 }
 
-function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
+export function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
   return (
     <section className="overflow-hidden rounded-xl border border-edge bg-card transition-colors hover:border-edge/80">
       <div className="border-b border-edge/60 bg-gradient-to-r from-accent/[0.07] to-transparent px-4 py-2.5">
@@ -2548,7 +2526,7 @@ function Section({ title, desc, children }: { title: string; desc: string; child
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
       <span className="text-[11px] uppercase tracking-wider text-muted">{label}</span>
@@ -2557,7 +2535,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Select({
+export function Select({
   value,
   onChange,
   options,
@@ -2650,7 +2628,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
 }
 
 /** A labelled toggle row with a description. */
-function ToggleRow({
+export function ToggleRow({
   label,
   desc,
   checked,

@@ -21,6 +21,9 @@ import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentCont
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
 import { supportsProfile } from "../agents/providers";
+import { accountsForPrompt, resolveChoice } from "./dispatchChoice";
+import { guideDate, guideForPrompt, guideText } from "./modelGuide";
+import { usageStore } from "./usageStore";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
 import { settingsStore, useSettings } from "../settings/settingsStore";
@@ -103,23 +106,37 @@ function loadSessions(): ChatSession[] {
 
 const client = new AiClient();
 
-/** Effort values the CLI accepts; anything else from the model is dropped. */
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-
-/** Resolve a dispatch's tier/model/effort into the per-turn overrides for
- *  `runAgent`. Only when Smart dispatch is on; otherwise nothing is overridden. */
-function turnChoiceFor(a: Extract<OrchestratorAction, { kind: "dispatch" }>): { model?: string | null; effort?: string | null } {
-  const tiers = settingsStore.getSnapshot().dispatchTiers;
-  if (!tiers.enabled) return {};
-  const model = a.model ?? (a.tier ? tiers.ladder[a.tier] : null) ?? null;
-  const effort = a.effort && EFFORTS.has(a.effort) ? a.effort : null;
-  return { model, effort };
+/** An agent that has not started a conversation yet. Smart dispatch sets up
+ *  only these: switching one mid-conversation would throw its context away. */
+function isNewAgent(c: ShellController): boolean {
+  const s = c.getSnapshot();
+  return !s.agentBusy && !s.agentSessionId && !s.blocks.some((b) => b.kind === "agentText" && b.role === "user");
 }
 
-/** "capable · high" for the card, or "" when the dispatch carries no choice. */
+/** Smart dispatch: set a NEW agent up with the provider, account, model and
+ *  effort the orchestrator proposed, after OctoShell has checked them (see
+ *  dispatchChoice.ts). An agent already in a conversation keeps its own. */
+async function applyChoice(a: Extract<OrchestratorAction, { kind: "dispatch" }>, c: ShellController): Promise<void> {
+  const s = settingsStore.getSnapshot();
+  if (!s.dispatchTiers.enabled || !isNewAgent(c)) return;
+  // Numbers a few minutes old are fine; hours old would pick a full account.
+  await usageStore.ensureFresh(5 * 60_000);
+  const snap = c.getSnapshot();
+  const ch = resolveChoice(a, { provider: snap.agentProvider, configDir: snap.agentConfigDir }, settingsStore.getSnapshot());
+  if (ch.provider !== snap.agentProvider) c.setAgentProvider(ch.provider);
+  if (ch.configDir !== c.getSnapshot().agentConfigDir) c.setAgentConfigDir(ch.configDir);
+  // Nothing named (or nothing valid): keep the tab's own model and effort,
+  // unless the provider changed, where the old model means nothing.
+  if (ch.model || ch.provider !== snap.agentProvider) c.setAgentModel(ch.model);
+  if (ch.effort) c.setAgentEffort(ch.effort);
+}
+
+/** What the orchestrator asked for, for the card ("codex · work · gpt-6-sol ·
+ *  medium"); OctoShell may adjust it when it runs, and the tab's pills show the
+ *  result. "" when the dispatch carries no choice. */
 function turnLabel(a: OrchestratorAction): string {
   if (a.kind !== "dispatch") return "";
-  const parts = [a.model ?? a.tier, a.effort].filter(Boolean);
+  const parts = [a.provider, a.account, a.model ?? a.tier, a.effort].filter(Boolean);
   return parts.join(" · ");
 }
 
@@ -748,8 +765,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       `worktrees=${settings.workspace.orchestratorWorktrees}`,
       `review=${settings.reviewAgent.enabled}`,
       `tiers=${settings.dispatchTiers.enabled}`,
+      // A new guide or preference is new rule text: re-send it.
+      `pref=${settings.dispatchTiers.preference}`,
+      `guide=${guideDate(guideText(settings))?.toISOString() ?? ""}:${guideText(settings).length}`,
     ].join(";");
-  }, [autonomy, liveWatch, settings.orchestratorReadonly, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.dispatchTiers.enabled]);
+  }, [autonomy, liveWatch, settings]);
 
   /** The context for a RESUMED turn: only the project digests that changed since
    *  the conversation last saw them (plus this turn's recalled memory). Unchanged
@@ -770,6 +790,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         "# Workspace update (what changed since your previous turn — your earlier instructions and context still apply)",
         ...(projectsLine ? [projectsLine] : []),
         ...(recalled.length ? [memorySection(recalled)] : []),
+        ...(settings.dispatchTiers.enabled ? [`## Accounts now (for new agents)\n${accountsForPrompt(settings)}`] : []),
         changed.length
           ? `## Changed projects\n${changed.map((d) => d.text).join("\n\n")}`
           : "## Changed projects\n(none — every digested project is exactly as you last saw it)",
@@ -780,7 +801,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         ? text.slice(0, DELTA_CHAR_CAP) + "\n\n…(update truncated to fit limit)…"
         : text;
     },
-    [tabs, projectDigests, memorySection],
+    [tabs, projectDigests, memorySection, settings],
   );
 
   const buildSystem = useCallback((recalled: Recalled[] = []): string => {
@@ -840,7 +861,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           : []),
         ...(settings.dispatchTiers.enabled
           ? [
-              "- SMART DISPATCH (auto) is on: YOU choose the model and the effort for every dispatch, per task. Add to each dispatch object a \"tier\" — \"cheap\" (mechanical, fully specified, 1-2 files: renames, copy edits, a test for known behaviour, running a gate), \"standard\" (multi-file integration, an ordinary feature or fix with tests), or \"capable\" (architecture, design choices, debugging an unknown, security, migrations, anything where a wrong turn is expensive, and any fix round after the second one) — and an \"effort\": \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\". Effort is how hard the agent thinks before acting: low for mechanical work, medium for ordinary implementation, high for design/debugging, xhigh or max only when the task is genuinely hard and the cost is justified. Priorities, in order: (1) the best result for the task's real difficulty and risk, (2) efficiency: the smallest model and effort that reliably delivers it, so tokens and time are not wasted on easy work. Never send a capable model to a cheap task or a cheap model to a capable one. Say the tier and effort in one short clause of your prose.",
+              `- SMART DISPATCH is on: for every dispatch that starts a NEW agent (a new worktree, or a project whose agent has not started yet) YOU choose who does it: add "provider" (claude, codex or gemini; only those listed under # Accounts), "account" (the account's name exactly as listed under # Accounts), "model" (exactly as the guide below writes it) and "effort" ("low" | "medium" | "high" | "xhigh" | "max"). An agent that is already in a conversation keeps its own account and model: leave these fields off for it. Choose from the MODEL GUIDE below by the task's real difficulty and risk, then by usage: never pick an account marked over its cap, and prefer the account with the most room. The user's preference: ${settings.dispatchTiers.preference === "cheapest" ? "CHEAPEST: the smallest model and effort that can still do the task properly" : settings.dispatchTiers.preference === "best" ? "BEST QUALITY: the strongest sensible model and effort for the task, usage second" : "BALANCED: the guide's recommendation for the task, no stronger"}. Say the choice in one short clause of your prose. OctoShell checks every choice against the real accounts and adjusts one that doesn't fit.\n\n# MODEL GUIDE\n${guideForPrompt(settings)}`,
               "- DISPATCH BRIEFS: every prompt you send must be self-contained and finish with these working rules, verbatim: \"Work rules: one task, this one. Run commands in the foreground and keep each under a few minutes; never start a server or a background watcher. Run one test file or suite per command. Keep replies short: what you did, the evidence (test output, file:line), what is left. If you are blocked or the same command fails twice, stop and report instead of retrying. Do not commit or push unless the task says so.\"",
             ]
           : []),
@@ -865,6 +886,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // and digests are the cheaper thing to lose (they describe live state the
       // orchestrator can re-inspect; recalled history it cannot).
       ...(recalled.length ? [memorySection(recalled)] : []),
+      ...(settings.dispatchTiers.enabled ? [`# Accounts (for new agents)\n${accountsForPrompt(settings)}`] : []),
       `# Open projects\n${sections}`,
     ].join("\n\n");
     // Final safeguard: never let the context blow past the cap, no matter how many
@@ -873,7 +895,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return system.length > SYSTEM_CHAR_CAP
       ? system.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
       : system;
-  }, [tabs, projectDigests, autonomy, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly, settings.dispatchTiers.enabled]);
+  }, [tabs, projectDigests, autonomy, liveWatch, memorySection, settings]);
 
   /** The first message of a fresh orchestrator conversation that replaces an
    *  old one: the last few chat messages, each worktree's task journal tail, and
@@ -968,6 +990,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // workspace. Everything else the model needs is already in that
         // conversation — and in the API's prompt cache. The other transports are
         // stateless: they get the whole chat and the whole context, as before.
+        // Smart dispatch plans with the accounts' usage: read it if it's old.
+        if (settings.dispatchTiers.enabled) await usageStore.ensureFresh(5 * 60_000);
         const session = sessionsRef.current.find((s) => s.id === chatId);
         const resumable = aiProvider === "claude";
         const modes = modesFingerprint();
@@ -1313,10 +1337,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       const noteSent = (t: ProjectRef) => {
         if (a.kind === "dispatch") sentBriefsRef.current.set(briefKey, { at: Date.now(), tabId: t.id });
       };
-      // Smart dispatch: the tier names a rung on the model ladder, the effort is
-      // the orchestrator's own pick; an explicit model wins over the tier. With
-      // the setting off, everything runs on the tab's pills and these are null.
-      const turn = a.kind === "dispatch" ? turnChoiceFor(a) : {};
       // Worktree dispatch: branch a fresh, isolated session off the named project
       // and run the agent THERE — so it shows in the bar and gets its OWN agent,
       // instead of the named project's single agent doing work across worktrees.
@@ -1333,7 +1353,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             return;
           }
           open.controller.setMode("agent");
-          if (!open.controller.runAgent(a.prompt, { orchestrated: true, ...turn })) {
+          await applyChoice(a, open.controller);
+          if (!open.controller.runAgent(a.prompt, { orchestrated: true })) {
             fail(`the agent in worktree "${open.name}" is still busy — stop it, then retry.`);
             return;
           }
@@ -1359,7 +1380,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           return;
         }
         wt.controller.setMode("agent");
-        wt.controller.runAgent(a.prompt, { orchestrated: true, ...turn });
+        await applyChoice(a, wt.controller);
+        wt.controller.runAgent(a.prompt, { orchestrated: true });
         noteSent(wt);
         watchDispatched(wt.id);
         onSelect(wt.id);
@@ -1392,7 +1414,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // runAgent refuses (returns false) when that agent is already busy — an
         // orchestrated dispatch never preempts. Surface it instead of dropping it
         // silently (that's how QA fixes went missing before).
-        const ok = p.controller.runAgent(a.prompt, { orchestrated: true, ...turn });
+        await applyChoice(a, p.controller);
+        const ok = p.controller.runAgent(a.prompt, { orchestrated: true });
         if (!ok) {
           fail(`the agent in "${p.name}" is still busy — stop it, then retry.`);
           return;
