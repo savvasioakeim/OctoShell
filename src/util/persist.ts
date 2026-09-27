@@ -45,6 +45,7 @@ export const KEY = {
   orchestratorDefaults: "octoshell.defaults.orchestrator",
   globalRules: "octoshell.settings.globalRules",
   spendLimit: "octoshell.settings.spendLimit",
+  questionTimeout: "octoshell.settings.questionTimeout",
   workspaceSettings: "octoshell.settings.workspace",
   appearanceSettings: "octoshell.settings.appearance",
   notifications: "octoshell.settings.notifications",

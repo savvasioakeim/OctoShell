@@ -298,7 +298,61 @@
     return { text: "Access ends in " + Math.round(mins / 60) + "h", soon: false };
   }
 
+  // A question the agent asked: one row of options per question, a free-text
+  // "Other" line, and Send. Answers go back as question → text, multi-select
+  // joined with ", ", the same shape the desktop card sends. What you picked is
+  // kept per request, so a poll that redraws the list doesn't wipe it.
+  const questionDrafts = new Map();
+  function questionCard(a) {
+    const card = el("div", { className: "card urgent" },
+      el("div", { className: "row" }, el("strong", {}, "Question"), el("span", { className: "muted", style: "margin-left:auto" }, a.projectName)));
+    if (!questionDrafts.has(a.requestId)) {
+      questionDrafts.set(a.requestId, { picks: a.questions.map(() => new Set()), text: a.questions.map(() => "") });
+    }
+    const { picks, text } = questionDrafts.get(a.requestId);
+    const others = [];
+    a.questions.forEach((q, qi) => {
+      card.append(el("p", { style: "margin:10px 0 6px" }, q.header ? el("span", { className: "tiny" }, q.header + " · ") : "", q.question));
+      const bar = el("div", { className: "bar" });
+      for (const label of q.options) {
+        const chip = el("button", { className: "chip" + (picks[qi].has(label) ? " on" : "") }, label);
+        chip.onclick = () => {
+          const set = picks[qi];
+          if (set.has(label)) set.delete(label);
+          else { if (!q.multiSelect) set.clear(); set.add(label); }
+          for (const c of bar.children) c.className = "chip" + (set.has(c.textContent) ? " on" : "");
+        };
+        bar.append(chip);
+      }
+      const other = el("input", { placeholder: "Other…", style: "margin-top:6px", value: text[qi] });
+      other.oninput = () => { text[qi] = other.value; };
+      others.push(other);
+      card.append(bar, other);
+    });
+    const skip = el("button", { className: "bad", style: "flex:1" }, "Skip");
+    const send = el("button", { className: "ok", style: "flex:1" }, "Send");
+    const decide = async (allow, btn) => {
+      const answers = {};
+      a.questions.forEach((q, qi) => {
+        answers[q.question] = [...picks[qi], others[qi].value.trim()].filter(Boolean).join(", ");
+      });
+      if (allow && Object.values(answers).some((v) => !v)) {
+        return void card.append(el("p", { className: "err" }, "Answer every question, or Skip."));
+      }
+      skip.disabled = send.disabled = true;
+      btn.textContent = "…";
+      const body = { requestId: a.requestId, allow, ...(allow ? { answers } : {}) };
+      try { await api("/api/approve", { method: "POST", body: JSON.stringify(body) }); questionDrafts.delete(a.requestId); render(); }
+      catch (e) { card.append(el("p", { className: "err" }, String(e.message || e))); skip.disabled = send.disabled = false; }
+    };
+    skip.onclick = () => decide(false, skip);
+    send.onclick = () => decide(true, send);
+    card.append(el("div", { className: "row", style: "margin-top:10px" }, skip, send));
+    return card;
+  }
+
   function approvalCard(a) {
+    if (a.questions?.length) return questionCard(a);
     const card = el("div", { className: "card urgent" },
       el("div", { className: "row" }, el("strong", {}, a.tool), el("span", { className: "muted", style: "margin-left:auto" }, a.projectName)),
       el("pre", {}, a.input || ""));

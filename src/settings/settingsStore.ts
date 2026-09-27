@@ -222,6 +222,9 @@ export interface SettingsState {
   dispatchTiers: DispatchTiersSettings;
   /** Session $ spend brake (null = off). Stops everything when exceeded. */
   spendLimitUsd: number | null;
+  /** Minutes an agent's question waits before the agent goes with its best
+   *  guess (null = wait until you answer, however long that takes). */
+  questionTimeoutMin: number | null;
   /** Speech-to-text engine for the mic button (default: free Web Speech API). */
   sttEngine: SttEngine;
   workspace: WorkspaceSettings;
@@ -351,6 +354,7 @@ class SettingsStore {
       },
       globalRules: loadJSON<string>(KEY.globalRules, ""),
       spendLimitUsd: loadJSON<number | null>(KEY.spendLimit, null),
+      questionTimeoutMin: loadJSON<number | null>(KEY.questionTimeout, null),
       sttEngine: loadJSON<SttEngine>(KEY.sttEngine, "web"),
       // Merge persisted over defaults so a new field added later is filled in.
       workspace: { ...DEFAULT_WORKSPACE, ...loadJSON<Partial<WorkspaceSettings>>(KEY.workspaceSettings, {}) },
@@ -402,6 +406,7 @@ class SettingsStore {
     saveJSON(KEY.orchestratorDefaults, next.orchestrator);
     saveJSON(KEY.globalRules, next.globalRules);
     saveJSON(KEY.spendLimit, next.spendLimitUsd);
+    saveJSON(KEY.questionTimeout, next.questionTimeoutMin);
     saveJSON(KEY.sttEngine, next.sttEngine);
     saveJSON(KEY.workspaceSettings, next.workspace);
     saveJSON(KEY.appearanceSettings, next.appearance);
@@ -493,6 +498,9 @@ class SettingsStore {
   }
   setSpendLimit(usd: number | null): void {
     this.commit({ ...this.state, spendLimitUsd: usd });
+  }
+  setQuestionTimeout(min: number | null): void {
+    this.commit({ ...this.state, questionTimeoutMin: min });
   }
   setSttEngine(engine: SttEngine): void {
     this.commit({ ...this.state, sttEngine: engine });

@@ -176,6 +176,14 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
                 projectName: p.name,
                 tool: b.toolName,
                 input: truncate(b.toolInput ?? "", TEXT_CAP),
+                // A question the agent asked: the phone renders the options
+                // instead of an Approve/Deny over raw JSON.
+                questions: b.questions?.map((q) => ({
+                  question: q.question, // whole: it is the key the answer goes back under
+                  header: q.header,
+                  options: q.options.map((o) => o.label),
+                  multiSelect: q.multiSelect,
+                })),
                 at: b.startedAt,
               });
             }
@@ -188,6 +196,13 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
       if (e.kind === "approve") {
         const requestId = String(e.params.requestId ?? "");
         const allow = e.params.allow === true;
+        const raw = e.params.answers;
+        const answers =
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? Object.fromEntries(
+                Object.entries(raw as Record<string, unknown>).filter((kv): kv is [string, string] => typeof kv[1] === "string"),
+              )
+            : undefined;
         // Route the decision through the SAME path the desktop uses. Two
         // consequences worth having: the block's status updates in the UI as if
         // you had clicked it, and whoever answers first wins — approval_respond
@@ -202,7 +217,7 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
           answer(e.id, { error: "that request is no longer waiting" });
           return;
         }
-        owner.controller.respondApproval(requestId, allow);
+        owner.controller.respondApproval(requestId, allow, answers);
         answer(e.id, { ok: true, requestId, allow });
         return;
       }

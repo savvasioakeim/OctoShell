@@ -123,13 +123,20 @@ class ServiceStore {
   /** Stop every live service running in `cwd` or a folder under it. `onlyStartedFor`
    *  narrows it to the ones OctoShell started on someone's behalf (an agent, QA),
    *  leaving servers you started yourself alone. Returns how many were stopped. */
-  async stopUnder(cwd: string, opts?: { onlyStartedFor?: boolean }): Promise<number> {
+  async stopUnder(cwd: string, opts?: { onlyStartedFor?: boolean; keepUnder?: string[] }): Promise<number> {
     const root = norm(cwd);
     if (!root) return 0;
+    const under = (dir: string, r: string) => dir === r || dir.startsWith(`${r}/`);
+    // Folders other open tabs still work in (a worktree lives inside its repo, so
+    // closing the repo's tab must not take the worktree agent's server with it).
+    // Only folders strictly inside this one count: the repo tab is a parent of
+    // every worktree tab, and must not shield the worktree being closed.
+    const keep = (opts?.keepUnder ?? []).map(norm).filter((k) => k.startsWith(`${root}/`));
     const hit = [...this.map.values()].filter(
       (s) =>
         s.status !== "exited" &&
-        (norm(s.cwd) === root || norm(s.cwd).startsWith(`${root}/`)) &&
+        under(norm(s.cwd), root) &&
+        !keep.some((k) => under(norm(s.cwd), k)) &&
         (!opts?.onlyStartedFor || !!s.startedBy),
     );
     await Promise.all(hit.map((s) => this.stop(s.id)));

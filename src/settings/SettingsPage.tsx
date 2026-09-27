@@ -139,7 +139,7 @@ export function SettingsPage({
 // Tab 1 — Profiles & AI
 // ---------------------------------------------------------------------------
 function AiTab({ projects }: { projects: SettingsProject[] }) {
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, orchestratorReadonly, dispatchTiers } = useSettings();
+  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, orchestratorReadonly, dispatchTiers } = useSettings();
 
   const addProfile = async (kind: AccountKind) => {
     const dir = await open({
@@ -365,6 +365,35 @@ function AiTab({ projects }: { projects: SettingsProject[] }) {
           placeholder={"- Follow the project's linting rules\n- Don't add dependencies without a reason"}
           className="min-h-[120px] w-full resize-y rounded border border-edge bg-well px-2 py-1.5 text-sm leading-relaxed text-gray-100 outline-none focus:border-accent"
         />
+      </Section>
+
+      <Section
+        title="When an agent asks and nobody answers"
+        desc="An agent that asks you something pauses until you answer, and costs nothing while it waits. Leave it waiting so you find the question when you're back, or let the agent go with its best guess after a while (it says what it assumed)."
+      >
+        <div className="flex items-center gap-3">
+          <select
+            value={questionTimeoutMin == null ? "wait" : "guess"}
+            onChange={(e) => settingsStore.setQuestionTimeout(e.target.value === "wait" ? null : 30)}
+            className="rounded border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-none focus:border-accent"
+          >
+            <option value="wait">Wait for me</option>
+            <option value="guess">Go with its best guess after…</option>
+          </select>
+          {questionTimeoutMin != null && (
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                min={1}
+                step={5}
+                value={questionTimeoutMin}
+                onChange={(e) => settingsStore.setQuestionTimeout(Math.max(1, Number(e.target.value) || 1))}
+                className="w-20 rounded border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-none focus:border-accent"
+              />
+              <span className="text-sm text-muted">minutes</span>
+            </div>
+          )}
+        </div>
       </Section>
 
       <Section

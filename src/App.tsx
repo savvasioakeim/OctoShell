@@ -686,7 +686,10 @@ export function App({ initial }: { initial: ShellController }) {
     // port. A plain project keeps the servers you started yourself (the Services
     // panel still lists them) and drops the ones an agent or QA started for it.
     if (tab?.cwd && !sharedByOther) {
-      void serviceStore.stopUnder(tab.cwd, { onlyStartedFor: !tab.worktree });
+      void serviceStore.stopUnder(tab.cwd, {
+        onlyStartedFor: !tab.worktree,
+        keepUnder: tabs.filter((t) => t.id !== tab.id).map((t) => t.cwd),
+      });
     }
     if (tab?.worktree && !sharedByOther) {
       capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});

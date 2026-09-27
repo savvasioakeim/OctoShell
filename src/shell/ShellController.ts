@@ -1009,6 +1009,16 @@ export class ShellController {
     });
     this.emit();
     if (questions) {
+      // Only when you opted in: by default a question waits for you, however long.
+      const mins = settingsStore.getSnapshot().questionTimeoutMin;
+      if (mins != null) {
+        setTimeout(() => {
+          const b = this.blocks.find((x) => x.kind === "agentApproval" && x.requestId === p.requestId);
+          if (b?.kind === "agentApproval" && b.status === "pending") {
+            this.respondApproval(p.requestId, false, undefined, `No answer within ${mins} min. `);
+          }
+        }, mins * 60_000);
+      }
       const first = questions[0]?.question ?? "";
       notifyEvent("agentQuestion", "❓", "The agent has a question", first, this.notifyContext());
     } else {
@@ -1021,7 +1031,7 @@ export class ShellController {
    *  is how the CLI delivers them to the model; an "allow" without answers can
    *  only come from a surface that can't render the questions (the phone), so
    *  it becomes a decline rather than an empty answer the agent would misread. */
-  respondApproval(requestId: string, allow: boolean, answers?: Record<string, string>): void {
+  respondApproval(requestId: string, allow: boolean, answers?: Record<string, string>, why?: string): void {
     const block = this.blocks.find(
       (b) => b.kind === "agentApproval" && b.requestId === requestId,
     );
@@ -1041,7 +1051,7 @@ export class ShellController {
       const base = (block.rawInput && typeof block.rawInput === "object" ? block.rawInput : {}) as Record<string, unknown>;
       payload.updatedInput = { ...base, answers };
     } else if (isQuestion && !allow) {
-      payload.message = "The user declined to answer. Decide with what you already know, and say which assumption you made.";
+      payload.message = `${why ?? "The user declined to answer. "}Decide with what you already know, and say which assumption you made.`;
     }
     invoke("approval_respond", payload).catch(console.error);
     this.emit();
