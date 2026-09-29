@@ -101,6 +101,11 @@ impl AgentManager {
             let _ = old.kill();
         }
 
+        // Only the macOS build consults this (the TCC deny rules below); saying so
+        // keeps the Windows build warning-free without renaming the parameter.
+        #[cfg(not(target_os = "macos"))]
+        let _ = guard_protected_folders;
+
         let provider = provider.as_deref().unwrap_or("claude").to_string();
         let resumed = resume.as_deref().map(|r| !r.is_empty()).unwrap_or(false);
 
@@ -196,7 +201,7 @@ impl AgentManager {
             if let Some(script) = services_script.as_ref().filter(|_| !sandboxed) {
                 servers.insert(
                     "octo_services".into(),
-                    serde_json::json!({ "command": "node", "args": [script], "env": octo_env }),
+                    serde_json::json!({ "command": "node", "args": [script], "env": octo_env.clone() }),
                 );
             }
             match approval_script.as_deref().filter(|_| !sandboxed) {
@@ -279,6 +284,8 @@ impl AgentManager {
 
         if !cwd.is_empty() {
             cmd.current_dir(&cwd);
+        } else if let Some(dir) = platform::neutral_dir() {
+            cmd.current_dir(dir);
         }
         // Profile selection (claude): point this agent at the chosen account's
         // config dir. With none, CLEAR the var so we don't inherit whatever account

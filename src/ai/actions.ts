@@ -7,12 +7,21 @@
  *  Settings → Smart dispatch. Explicit `model` / `effort` override the tier. */
 export type DispatchTier = "cheap" | "standard" | "capable";
 
+/** A worktree (or base checkout) whose work this task depends on, or which
+ *  depends on it. Several, because one backend can feed many frontends. */
+export interface PeerRef {
+  project: string;
+  /** The peer's branch. Absent means its base checkout. */
+  branch?: string;
+}
+
 export type OrchestratorAction =
   | {
       kind: "dispatch";
       project: string;
       prompt: string;
       branch?: string;
+      peers?: PeerRef[];
       tier?: DispatchTier;
       /** Smart dispatch, for a new agent only: "claude" | "codex" | "gemini". */
       provider?: string;
@@ -55,6 +64,30 @@ export function parseActions(text: string): { clean: string; actions: Orchestrat
   return { clean, actions };
 }
 
+/** The related worktrees on a dispatch. Objects ({project, branch}) are the
+ *  documented shape; the "project#branch" shorthand a model sometimes reaches for
+ *  is accepted too, because a dropped link is worse than a sloppily written one. */
+function normalizePeers(raw: any): PeerRef[] {
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const out: PeerRef[] = [];
+  for (const it of list) {
+    if (typeof it === "string") {
+      const [project, branch] = it.split("#");
+      if (project?.trim()) {
+        out.push(branch?.trim() ? { project: project.trim(), branch: branch.trim() } : { project: project.trim() });
+      }
+      continue;
+    }
+    if (!it || typeof it !== "object") continue;
+    const project = typeof it.project === "string" ? it.project.trim() : "";
+    if (!project) continue;
+    const b = it.branch ?? it.worktree;
+    const branch = typeof b === "string" && b.trim() ? b.trim() : undefined;
+    out.push(branch ? { project, branch } : { project });
+  }
+  return out;
+}
+
 /** Validate one parsed item into a typed action (or null if it's malformed). */
 function normalize(item: any): OrchestratorAction | null {
   if (!item || typeof item !== "object") return null;
@@ -71,6 +104,8 @@ function normalize(item: any): OrchestratorAction | null {
     if (!prompt) return null;
     const out: OrchestratorAction = { kind: "dispatch", project, prompt };
     if (branch) out.branch = branch;
+    const peers = normalizePeers(item.peers ?? item.related);
+    if (peers.length) out.peers = peers;
     const tier = typeof item.tier === "string" ? item.tier.trim().toLowerCase() : "";
     if (tier === "cheap" || tier === "standard" || tier === "capable") out.tier = tier;
     if (typeof item.model === "string" && item.model.trim()) out.model = item.model.trim();

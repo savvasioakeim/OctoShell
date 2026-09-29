@@ -75,6 +75,10 @@ function global:prompt {
 /// OSC 7 expects, and `parse_cwd` decodes it.
 const ZSH_INTEGRATION: &str = r#"
 # --- OctoShell shell integration (OSC 133 command markers + OSC 7 cwd) ---
+# zsh marks output that didn't end in a newline with a reverse "%" and relies on
+# the next prompt overwriting it. OctoShell freezes each command's output as its
+# own block, so nothing overwrites it and the "%" stayed in the block.
+unsetopt PROMPT_SP
 __octo_precmd() {
   local __octo_code=$?
   local __octo_pwd=${PWD//\%/%25}
@@ -136,6 +140,21 @@ fn powershell_command(shell: &str) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(shell);
     cmd.args(["-NoLogo", "-NoExit", "-EncodedCommand", &encode_ps(POWERSHELL_INTEGRATION)]);
     cmd
+}
+
+/// The per-user execution alias for a Store-installed app, when there is one.
+/// These live in `%LOCALAPPDATA%\Microsoft\WindowsApps` as zero-byte reparse
+/// points and are how such apps are meant to be launched.
+///
+/// Compiled on every platform on purpose: the caller sits behind `cfg!(windows)`,
+/// which is a runtime test, so both arms still have to compile. Off Windows there
+/// is no LOCALAPPDATA and this simply answers None.
+fn store_alias(exe: &str) -> Option<String> {
+    let p = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join("Microsoft")
+        .join("WindowsApps")
+        .join(exe);
+    p.exists().then(|| p.to_string_lossy().into_owned())
 }
 
 /// Every shell this platform offers, in picker order.
@@ -213,7 +232,19 @@ pub fn commands(id: &str, start_dir: &str) -> Result<Vec<CommandBuilder>, String
         // "powershell": prefer pwsh 7, fall back to Windows PowerShell.
         _ => {
             if cfg!(windows) {
-                vec![powershell_command("pwsh.exe"), powershell_command("powershell.exe")]
+                let mut v = Vec::new();
+                // The Store build of PowerShell 7 puts the packaged binary itself
+                // on PATH, ahead of the execution alias. Launching that binary
+                // directly hands the work to a NEWLY activated process and the one
+                // we spawned exits at once — so the PTY sees EOF immediately, the
+                // terminal stays empty, and an orphaned pwsh is left behind. The
+                // alias is the supported entry point, so try it first.
+                if let Some(alias) = store_alias("pwsh.exe") {
+                    v.push(powershell_command(&alias));
+                }
+                v.push(powershell_command("pwsh.exe"));
+                v.push(powershell_command("powershell.exe"));
+                v
             } else {
                 vec![powershell_command("pwsh")]
             }

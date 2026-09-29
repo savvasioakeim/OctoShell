@@ -154,9 +154,10 @@ export const PROVIDER_DEFS = {
     configDirEnv: "CODEX_HOME",
     acp: {
       // OpenAI Codex via the ACP adapter. The old @zed-industries package is
-      // deprecated and its bundled Codex rejects the GPT-6 models on a ChatGPT
-      // login; this one takes model and effort as session options (verified
-      // 2026-09-27: `model`, `reasoning_effort`).
+      // deprecated, and its bundled Codex rejects the GPT-6 models on a ChatGPT
+      // login ("model is not supported when using Codex with a ChatGPT
+      // account"). This one takes model and effort as session options
+      // (verified 2026-09-27: `model`, `reasoning_effort`).
       command: "npx -y @agentclientprotocol/codex-acp@latest",
       modelEnv: null,
       sessionOptions: { model: "model", effort: "reasoning_effort" },
@@ -209,10 +210,13 @@ export const PROVIDER_DEFS = {
       // and the Antigravity *IDE* is a GUI Electron app with no headless entry
       // point — so neither can be added as an adapter here yet. Revisit once
       // `agy` ships either --acp or a stream-json headless mode.
-      command: "npx -y -- @google/gemini-cli@latest --experimental-acp",
+      // `--acp`, not `--experimental-acp`: the CLI's own help marks the
+      // latter "deprecated, use --acp instead" (verified against 0.61.0,
+      // which answers `initialize` on the new flag).
+      command: "npx -y -- @google/gemini-cli@latest --acp",
       modelEnv: null,
       dockerImage: "node:22",
-      dockerCommand: "npx -y -- @google/gemini-cli@latest --experimental-acp",
+      dockerCommand: "npx -y -- @google/gemini-cli@latest --acp",
       loginCommand: "npx -y -- @google/gemini-cli@latest",
     },
   },
@@ -276,9 +280,9 @@ export const EFFORT_LEVELS: { value: string | null; label: string }[] = [
 
 /** True if an effort picker means anything for this provider.
  *
- *  Only native `claude`: `--effort` is a claude-code CLI flag, and the ACP
- *  adapters take their own arguments that we do not control. Showing the picker
- *  anywhere else would be a control that quietly does nothing. */
+ *  Native `claude` takes `--effort`; an ACP adapter only when it takes effort as
+ *  a session option (Codex). Showing the picker anywhere else would be a control
+ *  that quietly does nothing. */
 export function supportsEffort(provider: AgentProvider): boolean {
   return provider === "claude" || !!providerDef(provider).acp?.sessionOptions;
 }

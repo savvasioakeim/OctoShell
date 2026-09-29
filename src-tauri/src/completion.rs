@@ -487,7 +487,9 @@ mod tests {
         let mut c = NativeCompleter::default();
         let r = c.complete("", "ls | gr", 7);
         assert_eq!(r.ri, 5);
-        assert!(r.m.iter().any(|m| m.t == "grep"));
+        // The completer is only USED off Windows, but its tests run everywhere,
+        // and on Windows the file on PATH is `grep.exe`.
+        assert!(r.m.iter().any(|m| m.t == "grep" || m.t == "grep.exe"));
     }
 
     #[test]

@@ -8,7 +8,7 @@ import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext } from "../notifications/notify";
-import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
 import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
 import { rankAccounts } from "../ai/dispatchChoice";
@@ -16,6 +16,7 @@ import { usageStore } from "../ai/usageStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
+import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 
@@ -29,16 +30,26 @@ const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
 /** How far back `currentActivity` looks for the running tool block. */
 const ACTIVITY_SCAN = 40;
 
-/** Injected on every Claude turn so the app gets a reliable task-step signal: the
- *  agent breaks the task into an ordered task list (TaskCreate) up front and keeps
- *  it updated (TaskUpdate) as it goes. OctoShell renders that as the trace bar. */
+/** Our own progress tool (octo_services). The call itself is noise in the feed --
+ *  the trace bar above it IS the result -- so it is consumed and not rendered. */
+const PROGRESS_TOOL = "mcp__octo_services__set_task_steps";
+
+/** Injected on every Claude turn so the app gets a reliable task-step signal.
+ *
+ *  This used to ask for the CLI's own task list (TaskCreate/TaskUpdate). Those
+ *  tools turned out not to be offered in the sessions we launch -- across the
+ *  whole stored history not one call to them exists -- so the trace bar simply
+ *  never filled. It now asks for OUR tool, which comes from the MCP server we
+ *  attach ourselves and is therefore always there. */
 const STEP_PROTOCOL = [
   "<<OCTOSHELL TASK STEPS — MANDATORY>>",
   "This applies to EVERY task you are given (typed directly or dispatched by the orchestrator), including ones already phrased as \"do these steps\".",
-  "1. Before doing anything else, use the TaskCreate tool to lay out the task as a short ordered list of concrete, user-meaningful steps (aim for 3–7) — one TaskCreate call per step. Do this even if the task looks simple or sequential — do NOT just describe the steps in prose.",
-  "2. Use TaskUpdate to mark EXACTLY ONE step `in_progress` at a time. The moment a step is finished, immediately call TaskUpdate to set it `completed` and the next one `in_progress`.",
-  "3. Phrase each step's subject as a short outcome (e.g. \"Create todo.txt\", \"Write the tests\"), not internal chatter.",
-  "This task list is the ONLY thing that drives the user's live progress bar, so it must exist and stay accurate from the first action to the last.",
+  "1. Before doing anything else, call the set_task_steps tool (from the octo_services MCP server) with an ordered list of 3–7 concrete, user-meaningful steps, and current = 1. Do this even if the task looks simple or sequential — do NOT just describe the steps in prose.",
+  "2. Each time you finish a step, call set_task_steps again with the SAME steps array and current set to the step you have just moved on to.",
+  "3. When everything is done, call it once more with current set to steps.length + 1.",
+  "4. Phrase each step as a short outcome (e.g. \"Create todo.txt\", \"Write the tests\"), not internal chatter.",
+  "This is the ONLY thing that drives the user's live progress bar, so it must exist and stay accurate from the first action to the last.",
+  "If set_task_steps is genuinely not available to you, fall back to the CLI's own task list (TaskCreate/TaskUpdate) if you have it.",
   "<</OCTOSHELL TASK STEPS>>",
 ].join("\n");
 
@@ -47,6 +58,19 @@ const STEP_PROTOCOL = [
 // us as ACP `plan` session updates (parseAcp → e.steps → the trace bar). So we ask
 // for a plan in tool-agnostic terms; the agent's native plan tool then lights the
 // same trace bar / nodes / percentage the native path drives.
+/** One worktree this session's work is tied to. Resolved when the orchestrator
+ *  dispatches, so the agent gets a real path rather than a name to guess at. */
+export interface PeerLink {
+  /** Label shown to the agent (the worktree/project name). */
+  name: string;
+  /** Its working directory, when that worktree is open in OctoShell. */
+  cwd?: string;
+  branch?: string;
+  /** The repo the orchestrator named, kept so a link to a worktree that did not
+   *  exist yet at dispatch time can be filled in once it does. */
+  project?: string;
+}
+
 /** Dev servers go through OctoShell, never a background shell job: a server an
  *  agent starts in Bash is invisible, unstoppable from the UI, and its port a
  *  guess for everyone else. The octo_services tool descriptions carry the details. */
@@ -369,6 +393,10 @@ export class ShellController {
    *  and run this one once it ends (so the user can always take over the agent,
    *  without two concurrent turns racing the backend). */
   private pendingUserPrompt: string | null = null;
+  /** Worktrees this task is tied to (from the orchestrator's dispatch). */
+  private peers: PeerLink[] = [];
+  /** The newest contract change already shown to this session. */
+  private declSeen = 0;
   /** claude session id, for `--resume` across turns. */
   private agentSessionId: string | null = null;
   /** The last prompt sent to the agent — replayed if a `--resume` turns out stale. */
@@ -685,6 +713,16 @@ export class ShellController {
       await listen<{ id: string }>("pty://exit", (e) => {
         if (e.payload.id === this.sessionId) void this.onShellExit();
       }),
+      await listen<{ id: string; requestId: string; op: string; args: Record<string, unknown> }>(
+        "services://request",
+        (e) => {
+          if (e.payload.id !== this.sessionId) return;
+          const { requestId, op, args } = e.payload;
+          void this.answerServices(op, args ?? {}).then((result) =>
+            invoke("services_respond", { requestId, result }).catch(() => {}),
+          );
+        },
+      ),
     );
     await this.spawnShell(cwd);
     this.hydrate();
@@ -724,6 +762,7 @@ export class ShellController {
           break;
       }
     };
+
     await invoke("open_new_tab", {
       id: this.sessionId,
       cwd,
@@ -794,6 +833,8 @@ export class ShellController {
    *  agent defaults (Settings), so new agents start on the configured account. */
   private hydrate(): void {
     const d = settingsStore.getSnapshot().agent;
+    this.peers = loadJSON<PeerLink[]>(KEY.peers(this.sessionId), []);
+    this.declSeen = loadJSON<number>(KEY.declSeen(this.sessionId), 0);
     this.agentSessionId = loadJSON<string | null>(KEY.agent(this.sessionId), null);
     this.agentModel = loadJSON<string | null>(KEY.model(this.sessionId), d.model);
     this.agentEffort = loadJSON<string | null>(KEY.effort(this.sessionId), null);
@@ -801,7 +842,9 @@ export class ShellController {
     // stale/unknown persisted value (which would otherwise crash the picker).
     this.agentProvider = normalizeProvider(loadJSON(KEY.provider(this.sessionId), d.provider));
     this.agentConfigDir = loadJSON<string | null>(KEY.agentCfgDir(this.sessionId), settingsStore.configDirFor(d.profileId));
-    this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), false);
+    // No stored choice means this project has never been toggled, so it takes
+    // the workspace default, which asks. Turning approvals off is deliberate.
+    this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
     if (this.agentSessionId || this.agentModel || this.agentConfigDir) this.emit();
     void this.hydrateBlocks();
   }
@@ -882,6 +925,44 @@ export class ShellController {
     this.agentApproval = on;
     saveJSON(KEY.approval(this.sessionId), on);
     this.emit();
+  }
+
+  /** A pending tool-approval arrived from the agent — show it for a decision. */
+  /** The related worktrees, with real paths so the agent can check an assumption
+   *  by reading the other side's file instead of guessing what it does. */
+  private peerRoster(): string {
+    const lines = this.peers.map((p) => {
+      const where = p.cwd ?? "(not open in OctoShell — ask the orchestrator if you need it)";
+      return `- ${p.name}${p.branch ? ` (branch ${p.branch})` : ""}: ${where}`;
+    });
+    return [
+      "<<RELATED WORK>>",
+      "You are not working alone. These worktrees are part of the same effort:",
+      ...lines,
+      "You may READ their files to check an assumption (an API route, a field name, a shared type) instead of guessing.",
+      "NEVER edit, commit or run commands inside another worktree — its own agent owns it. Adapt your own side instead.",
+      "If YOU change anything they could depend on (an endpoint, a GraphQL field, a shared type, a DB column, a config key),",
+      "call declare_contract_change immediately, so their next turn is told before they build on the old shape.",
+      "list_related_work shows what they have been doing.",
+      "<</RELATED WORK>>",
+    ].join("\n");
+  }
+
+  /** Contract changes from related worktrees that this session hasn't been told
+   *  about yet. Marked as seen once handed over, so they are never repeated. */
+  private contractNews(): string {
+    const peerCwds = this.peers.map((p) => p.cwd ?? "").filter(Boolean);
+    const list = contractStore.since(this.cwd, this.declSeen, peerCwds);
+    if (!list.length) return "";
+    this.declSeen = Math.max(...list.map((c) => c.at));
+    saveJSON(KEY.declSeen(this.sessionId), this.declSeen);
+    return [
+      "<<CHANGES FROM RELATED WORK — READ BEFORE CONTINUING>>",
+      "Another agent changed something your side may depend on:",
+      formatChanges(list),
+      "Check your code against these before writing anything that uses them. If one breaks work you have already done, fix that first.",
+      "<</CHANGES FROM RELATED WORK>>",
+    ].join("\n");
   }
 
   /** This project's label for services it starts: the folder name, which for a
@@ -972,6 +1053,60 @@ export class ShellController {
         if (!e) return { ok: false, error: "no managed server with that id -- call list_dev_servers" };
         const n = Math.min(300, Math.max(1, typeof args.lines === "number" ? Math.floor(args.lines) : 60));
         return { ok: true, id: e.id, status: e.status, lines: e.logs.slice(-n) };
+      }
+
+      if (op === "declare") {
+        const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+        const summary = str(args.summary);
+        if (!summary) return { ok: false, error: "summary is required" };
+        const entry = contractStore.add({
+          project: this.serviceLabel(),
+          cwd: this.cwd,
+          peers: this.peers.map((p) => p.cwd ?? "").filter(Boolean),
+          summary,
+          surface: str(args.surface),
+          breaking: args.breaking === true,
+          migration: str(args.migration),
+        });
+        if (!entry) return { ok: false, error: "nothing to record" };
+        // A declaration with no links reaches nobody. Say so, rather than letting
+        // the agent believe it has warned someone.
+        const told = this.peers.filter((p) => p.cwd).length;
+        return {
+          ok: true,
+          declared: entry.id,
+          delivering_to: told,
+          ...(told === 0
+            ? { note: "No related worktrees are linked to this one, so nobody will be told. Put it in your final report instead." }
+            : {}),
+        };
+      }
+
+      if (op === "related") {
+        const peers = this.peers.map((p) => ({
+          project: p.name,
+          branch: p.branch ?? null,
+          cwd: p.cwd ?? null,
+          journal: p.cwd ? taskJournal.textFor(p.cwd).slice(-1500) : "",
+          declared: p.cwd ? contractStore.byCwd(p.cwd).map((c) => c.summary) : [],
+        }));
+        return { ok: true, peers, ...(peers.length ? {} : { note: "Nothing is linked to this worktree." }) };
+      }
+
+      if (op === "steps") {
+        const steps = (Array.isArray(args.steps) ? args.steps : [])
+          .filter((s): s is string => typeof s === "string" && !!s.trim())
+          .map((s) => s.trim());
+        if (!steps.length) return { ok: false, error: "steps must be a non-empty array of strings" };
+        // `current` is 1-based and may point past the end, which means "all done".
+        const raw = typeof args.current === "number" ? Math.floor(args.current) : 1;
+        const current = Math.min(Math.max(raw, 1), steps.length + 1);
+        this.agentProgress = steps.map((text, i) => ({
+          text,
+          status: i < current - 1 ? "completed" : i === current - 1 ? "in_progress" : "pending",
+        }));
+        this.emit();
+        return { ok: true, showing: steps.length, current };
       }
 
       if (op === "task") {
@@ -1076,12 +1211,13 @@ export class ShellController {
   }
 
   /** How hard this project's agent should think (null = don't pass one).
-   *  Native claude takes it per turn; an ACP adapter (Codex) takes it at launch,
-   *  so a running one is torn down like on a model change. */
+   *  Native claude takes it per turn; an ACP adapter (Codex) takes it when its
+   *  session starts, so a running one is torn down like on a model change. */
   setAgentEffort(effort: string | null): void {
     this.agentEffort = effort;
     saveJSON(KEY.effort(this.sessionId), effort);
-    // An ACP adapter (Codex) takes its effort at launch, like its model.
+    // An ACP adapter (Codex) takes its effort when the session starts, like its
+    // model, so a running one is torn down.
     if (isAcp(this.agentProvider)) this.resetAcpSession();
     this.emit();
   }
@@ -1125,6 +1261,14 @@ export class ShellController {
     // Tear down a running ACP adapter before switching, or the next prompt would
     // hit the OLD agent (backend keys sessions by id, not provider).
     if (isAcp(this.agentProvider)) this.resetAcpSession();
+    // A profile is a folder handed to the CLI through ITS env var, so a Claude
+    // profile (CLAUDE_CONFIG_DIR) means nothing to Codex (CODEX_HOME): carried
+    // over, Codex looked for its login inside the Claude folder and failed with
+    // "Authentication required". Keep it only when the variable is the same.
+    if (configDirEnvFor(provider) !== configDirEnvFor(this.agentProvider) && this.agentConfigDir) {
+      this.agentConfigDir = null;
+      saveJSON(KEY.agentCfgDir(this.sessionId), null);
+    }
     this.agentProvider = provider;
     this.agentSessionId = null;
     this.agentModel = null; // model names are provider-specific
@@ -1243,8 +1387,14 @@ export class ShellController {
   }
 
   private onOutput(bytes: Uint8Array): void {
-    if (!this.current) return; // stray output between commands
+    // Feed the emulator even between commands. xterm is what ANSWERS terminal
+    // queries, and ConPTY asks for the cursor position the moment the shell
+    // starts — before any command exists. Dropping that byte range left the
+    // shell waiting for a reply that never came, so it never printed its first
+    // prompt and the tab looked dead. `clear()` at the start of each command
+    // keeps anything that arrives between commands out of the block.
     this.liveTerm.write(bytes);
+    if (!this.current) return; // stray output between commands
     this.scheduleResize();
   }
 
@@ -1425,6 +1575,31 @@ export class ShellController {
   /** Send a prompt to the local `claude` agent; render its stream as blocks.
    *  `orchestrated` marks turns the assistant dispatched (vs. the user typing),
    *  so the board can light the whole tentacle route to this agent. */
+  /** Tell this session which worktrees its work is tied to. Replaces any previous
+   *  set: the newest dispatch describes the current task, not the last one. */
+  setPeers(peers: PeerLink[]): void {
+    this.peers = peers.filter((p) => p.name);
+    saveJSON(KEY.peers(this.sessionId), this.peers);
+    this.emit();
+  }
+
+  getPeers(): PeerLink[] {
+    return this.peers;
+  }
+
+  /** Link one more worktree without dropping the rest. `pending` picks out a link
+   *  that was named before its worktree existed (so it has no path yet): that one
+   *  is filled in rather than listed twice. */
+  addPeer(link: PeerLink, pending?: (p: PeerLink) => boolean): void {
+    if (!link.cwd) return;
+    const key = normCwd(link.cwd);
+    if (this.peers.some((p) => p.cwd && normCwd(p.cwd) === key)) return;
+    const i = pending ? this.peers.findIndex((p) => !p.cwd && pending(p)) : -1;
+    this.peers = i >= 0 ? this.peers.map((p, j) => (j === i ? { ...p, ...link } : p)) : [...this.peers, link];
+    saveJSON(KEY.peers(this.sessionId), this.peers);
+    this.emit();
+  }
+
   runAgent(
     prompt: string,
     opts?: {
@@ -1514,7 +1689,12 @@ export class ShellController {
     const devRule = resume === null && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";
     // Once per session, like the global rules, for every agent that runs tools.
     const workRules = resume === null && this.agentProvider !== "gemini" ? WORK_RULES : "";
-    const preamble = [rulesBlock, stepRule, devRule, workRules].filter(Boolean).join("\n\n");
+    // Who else is working on this, and what they changed since our last turn. The
+    // roster goes in once per session; the changes go in on EVERY turn, because a
+    // change that lands mid-task is exactly the one that breaks an assumption.
+    const peerBlock = resume === null && this.peers.length ? this.peerRoster() : "";
+    const newsBlock = this.contractNews();
+    const preamble = [rulesBlock, stepRule, devRule, workRules, peerBlock, newsBlock].filter(Boolean).join("\n\n");
     const full = preamble ? `${preamble}\n\n${prompt}` : prompt;
 
     // ACP path: one long-lived session drives the chosen ACP agent over the
@@ -1636,6 +1816,9 @@ export class ShellController {
         // and DON'T render them as feed blocks — the trace represents them.
         if (TASK_TOOLS.has(e.tool.name)) {
           this.applyTaskOp(e.tool.name, e.tool.input);
+        } else if (e.tool.name === PROGRESS_TOOL) {
+          // Handled over the services bridge (answerServices), which has the
+          // parsed arguments; nothing to render here.
         } else {
           const id = crypto.randomUUID();
           this.agentTools.set(e.tool.id, id);

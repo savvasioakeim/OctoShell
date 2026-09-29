@@ -47,6 +47,15 @@ fn db_migrations() -> Vec<Migration> {
                 updated_at INTEGER NOT NULL);",
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 3,
+            description: "create chats table",
+            sql: "CREATE TABLE IF NOT EXISTS chats (\
+                id TEXT PRIMARY KEY, \
+                data TEXT NOT NULL, \
+                updated_at INTEGER NOT NULL);",
+            kind: MigrationKind::Up,
+        },
         // Workspace memory: what happened, across sessions. Deliberately separate
         // from `blocks` — that table is the live conversation and is DELETED when a
         // project closes (see deleteBlocksDb), which is exactly the history we need
@@ -173,6 +182,15 @@ pub fn run() {
             // spawned, so every shell/agent we launch can be tied to our lifetime
             // and can't be orphaned on a crash or hot-reload.
             jobctl::init();
+            // SIGTERM (logout, shutdown, `kill`) and SIGINT would otherwise end
+            // the process on the spot and skip RunEvent::Exit below, leaving
+            // every dev server and agent we started running. Turn them into a
+            // normal exit instead.
+            #[cfg(unix)]
+            {
+                let handle = app.handle().clone();
+                platform::on_terminate(move || handle.exit(0));
+            }
             // Tell every child what timezone we are in, BEFORE any of them
             // spawn. Without TZ, `gh` shells out to tzutil.exe, and tzutil
             // occasionally ends up allocating its own console -- which, with
@@ -205,6 +223,7 @@ pub fn run() {
             pty::shell_complete,
             pty::open_editor,
             pty::open_in_file_manager,
+            pty::open_editor,
             pty::health_check,
             pty::platform_info,
             ai::ai_chat,
