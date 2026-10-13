@@ -16,6 +16,7 @@ import {
 } from "@tauri-apps/plugin-notification";
 
 import { settingsStore } from "../settings/settingsStore";
+import { notifyAllowed } from "../util/notify";
 import type { NotifyEventId } from "./events";
 import { playSound } from "./sounds";
 
@@ -88,6 +89,10 @@ export function notifyEvent(
   void (async () => {
     const s = settingsStore.getSnapshot().notifications;
     if (s.muted) return;
+    // The scope setting: which side may interrupt at all. Agent events are the
+    // dispatched agents; the rest (questions, actions, QA, reviews) come from
+    // the orchestrator's sidebar.
+    if (!notifyAllowed(id.startsWith("agent") ? "agent" : "orchestrator")) return;
     const cfg = s.events[id];
     if (!cfg || cfg.action === "none") return;
 

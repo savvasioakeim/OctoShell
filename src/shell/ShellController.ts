@@ -8,9 +8,11 @@ import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext } from "../notifications/notify";
+import { notifyAllowed } from "../util/notify";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
 import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
+import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { rankAccounts } from "../ai/dispatchChoice";
 import { usageStore } from "../ai/usageStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
@@ -381,6 +383,8 @@ export class ShellController {
   private fit: FitAddon;
   private serializer: SerializeAddon;
   private liveHost: HTMLDivElement;
+  /** Unsubscribe from palette changes, called on dispose. */
+  private offPalette: () => void;
 
   private blocks: Block[] = [];
   private current: CommandBlock | null = null;
@@ -559,13 +563,20 @@ export class ShellController {
         this.liveTerm.options.fontFamily = next;
       }
     });
+    // Same for the colours. xterm takes them as values rather than through CSS,
+    // and this terminal outlives any number of theme changes, so it is told
+    // about each one instead of being rebuilt.
+    this.offPalette = onPalette((p) => {
+      if (this.liveTerm) this.liveTerm.options.theme = xtermTheme(p);
+    });
     this.liveTerm = new Terminal({
       fontFamily: font,
       fontSize: 15,
       scrollback: settingsStore.getSnapshot().system.scrollback,
       cursorBlink: false, // enabled only while focused/alt-screen (saves idle repaints)
       allowProposedApi: true,
-      theme: { background: "#15181F", foreground: "#A6ACCD" }, // matches `card`
+      // The colours of whatever theme is in force, ANSI set included.
+      theme: xtermTheme(currentPalette()),
     });
     this.fit = new FitAddon();
     this.serializer = new SerializeAddon();
@@ -716,16 +727,6 @@ export class ShellController {
         "approval://request",
         (e) => {
           if (e.payload.id === this.sessionId) this.onApprovalRequest(e.payload);
-        },
-      ),
-      await listen<{ id: string; requestId: string; op: string; args: Record<string, unknown> }>(
-        "services://request",
-        (e) => {
-          if (e.payload.id !== this.sessionId) return;
-          const { requestId, op, args } = e.payload;
-          void this.answerServices(op, args ?? {}).then((result) =>
-            invoke("services_respond", { requestId, result }).catch(() => {}),
-          );
         },
       ),
       await listen<{ id: string }>("pty://exit", (e) => {
@@ -2106,12 +2107,16 @@ export class ShellController {
     // visible. Says WHAT happened and WHERE, never the report: the payload is
     // encrypted, but it still lands on a lock screen, and the detail is one tap
     // away in the app.
-    void invoke("push_notify", {
-      title,
-      body: failed ? "It stopped early — open OctoShell to see why." : "Open OctoShell to read the report.",
-    }).catch(() => {
-      /* nothing subscribed, or no network — never worth interrupting the turn */
-    });
+    // The scope setting is about being interrupted, and a phone is the most
+    // interrupting of the two, so it answers to the same switch.
+    if (notifyAllowed("agent")) {
+      void invoke("push_notify", {
+        title,
+        body: failed ? "It stopped early — open OctoShell to see why." : "Open OctoShell to read the report.",
+      }).catch(() => {
+        /* nothing subscribed, or no network — never worth interrupting the turn */
+      });
+    }
   }
 
   /** The newest assistant text in the feed. */
@@ -2283,6 +2288,7 @@ export class ShellController {
     this.cancelAgent();
     invoke("agent_close", { id: this.sessionId }).catch(() => {});
     this.review.dispose();
+    this.offPalette();
     this.liveTerm.dispose();
     this.liveHost.remove();
   }

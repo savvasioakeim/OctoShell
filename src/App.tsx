@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { ShellController } from "./shell/ShellController";
@@ -15,13 +15,20 @@ import { serviceStore } from "./services/serviceStore";
 import { taskJournal } from "./tasks/taskJournal";
 import { SettingsPage } from "./settings/SettingsPage";
 import { UpdatePrompt } from "./updates/UpdatePrompt";
+import { ConfirmRemove } from "./ui/ConfirmRemove";
 import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
-import { settingsStore, useSettings } from "./settings/settingsStore";
+import {
+  settingsStore,
+  useSettings,
+  type ColumnId,
+} from "./settings/settingsStore";
 import { KEY, loadJSON, saveJSON } from "./util/persist";
 import { primeNotifications } from "./notifications/notify";
+import { applyTheme } from "./util/theme";
+import { setHighlightTheme } from "./util/highlight";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
 import { hasModKey, platform } from "./platform/platform";
 import {
@@ -159,6 +166,31 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 /** A draggable vertical divider that resizes the panel beside it. */
+/** The two resizable panels' widths in px. The work panel has none: it takes
+ *  whatever is left, which is why it is the one that should be widest. */
+interface PanelWidths {
+  projects: number;
+  orchestrator: number;
+}
+
+const DEFAULT_WIDTHS: PanelWidths = { projects: 216, orchestrator: 344 };
+
+/** Drag bounds per panel: narrow enough to get out of the way, and wide enough
+ *  that a sidebar can become the main panel. The upper bounds are generous on
+ *  purpose: the work panel takes whatever is left, so a sidebar's maximum is
+ *  what decides how small the work panel can be made, and its feed is often
+ *  the one part the user wants out of the way. CENTER_MIN below is the real
+ *  floor and keeps the work panel from vanishing on a narrow window. */
+const WIDTH_BOUNDS: Record<keyof PanelWidths, [number, number]> = {
+  projects: [160, 720],
+  orchestrator: [232, 1200],
+};
+
+/** The gap a ResizeHandle occupies (w-2), and the workspace's own padding (p-2).
+ *  Both are needed to place the Strategy overlay against a column edge. */
+const HANDLE_PX = 8;
+const EDGE_PX = 8;
+
 function ResizeHandle({ onDrag, onReset }: { onDrag: (dx: number) => void; onReset: () => void }) {
   // Pointer capture (not document mouse listeners): the move/up events are bound
   // to the handle element and captured to it, so an alt-tab or a mouse-up outside
@@ -224,10 +256,20 @@ export function App({ initial }: { initial: ShellController }) {
   const [preloading, setPreloading] = useState(false);
   const [preloadProgress, setPreloadProgress] = useState(0);
   const [onboarding, setOnboarding] = useState(() => !loadJSON<boolean>(KEY.onboardingDone, false));
-  // User-resizable panel widths (px), persisted across restarts.
-  // Left default fits the three sidebar tabs at the 17px root font; the
-  // user can still drag it down to 160 (labels then truncate).
-  const [layout, setLayout] = useState(() => loadJSON(KEY.layout, { left: 216, right: 344 }));
+  // User-resizable panel widths (px), persisted across restarts. Keyed by PANEL
+  // rather than by side, because either sidebar can now be on either side (see
+  // the column order below) and a width belongs to the panel, not to the place
+  // it happens to sit. The older {left,right} shape is read once and carried
+  // over so an existing workspace keeps the widths it was dragged to.
+  // The projects default fits its three tabs at the 17px root font; it can still
+  // be dragged down to 160, where the labels truncate.
+  const [layout, setLayout] = useState<PanelWidths>(() => {
+    const saved = loadJSON<Partial<PanelWidths & { left: number; right: number }>>(KEY.layout, {});
+    return {
+      projects: saved.projects ?? saved.left ?? DEFAULT_WIDTHS.projects,
+      orchestrator: saved.orchestrator ?? saved.right ?? DEFAULT_WIDTHS.orchestrator,
+    };
+  });
 
   useEffect(() => { saveJSON(KEY.layout, layout); }, [layout]);
 
@@ -251,20 +293,27 @@ export function App({ initial }: { initial: ShellController }) {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  const { effLeft, effRight } = useMemo(() => {
-    const CENTER_MIN = 300; // keep the center usable before the sides give way
+  // The column order is a user setting; the widths above are per panel, so the
+  // two compose without either knowing about the other.
+  const columns = useSettings().appearance.columns;
+
+  const eff = useMemo<PanelWidths>(() => {
+    // The work panel keeps a readable column of text and nothing more; below
+    // this the sides start giving way instead. It is deliberately small so a
+    // user who wants the feed narrow can drag the sides over it.
+    const CENTER_MIN = 180;
     const CHROME = 40; // outer p-2 padding + the two resize handles
     const avail = winW - CHROME;
-    let l = layout.left;
-    let r = layout.right;
+    let l = layout.projects;
+    let r = layout.orchestrator;
     const over = l + r + CENTER_MIN - avail;
     if (over > 0) {
       const side = l + r;
       l = Math.max(150, l - (over * l) / side);
       r = Math.max(220, r - (over * r) / side);
     }
-    return { effLeft: Math.round(l), effRight: Math.round(r) };
-  }, [winW, layout.left, layout.right]);
+    return { projects: Math.round(l), orchestrator: Math.round(r) };
+  }, [winW, layout.projects, layout.orchestrator]);
 
   // Drive the preload: turbo the mount budget while the overlay covers the UI,
   // watch the scheduler's queue drain, then reveal the app. A frame cap is a
@@ -673,7 +722,27 @@ export function App({ initial }: { initial: ShellController }) {
     return { id: result.id, name: result.name, controller: result.controller };
   };
 
+  /** What the removal dialog is currently asking about (null = closed). */
+  const [pendingRemove, setPendingRemove] = useState<
+    | { kind: "tab"; id: string; name: string }
+    | { kind: "unopened"; path: string; name: string; repoRoot: string; parentId: string }
+    | null
+  >(null);
+
+  /** Close a project tab. A worktree tab asks first, because saying yes deletes
+   *  the checkout: `git worktree remove --force` plus a recursive delete take
+   *  uncommitted work with them. Everything else closes straight away. */
   const closeProject = (id: string) => {
+    if (tabs.length <= 1) return;
+    const tab = tabs.find((t) => t.id === id);
+    if (tab?.worktree) {
+      setPendingRemove({ kind: "tab", id, name: tab.name });
+      return;
+    }
+    closeProjectNow(id, false);
+  };
+
+  const closeProjectNow = (id: string, deleteFromDisk: boolean) => {
     if (tabs.length <= 1) return; // never close the last project
     const tab = tabs.find((t) => t.id === id);
     // Tear the shell down FIRST: on Windows a running pty holds the worktree dir
@@ -689,17 +758,18 @@ export function App({ initial }: { initial: ShellController }) {
     // made before that fix are restored from storage, so the check has to stay.
     const sharedByOther =
       !!tab && tabs.some((t) => t.id !== tab.id && t.cwd.toLowerCase() === tab.cwd.toLowerCase());
-    // Its servers go with it. A worktree's folder is about to be deleted, so
-    // anything still serving from it is broken anyway and only holds RAM and a
-    // port. A plain project keeps the servers you started yourself (the Services
-    // panel still lists them) and drops the ones an agent or QA started for it.
+    // Its servers go with it. A worktree whose folder is about to be deleted
+    // loses all of them: anything still serving from it is broken anyway and only
+    // holds RAM and a port. A plain project, or a worktree whose folder is kept,
+    // keeps the servers you started yourself (the Services panel still lists
+    // them) and drops the ones an agent or QA started for it.
     if (tab?.cwd && !sharedByOther) {
       void serviceStore.stopUnder(tab.cwd, {
-        onlyStartedFor: !tab.worktree,
+        onlyStartedFor: !(tab.worktree && deleteFromDisk),
         keepUnder: tabs.filter((t) => t.id !== tab.id).map((t) => t.cwd),
       });
     }
-    if (tab?.worktree && !sharedByOther) {
+    if (tab?.worktree && !sharedByOther && deleteFromDisk) {
       capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});
       // The folder is gone, so is the journal of what was done in it.
       taskJournal.clear(tab.cwd);
@@ -719,8 +789,11 @@ export function App({ initial }: { initial: ShellController }) {
   // refs so the long-lived interval always sees the latest tabs/close handler.
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
-  const closeProjectRef = useRef(closeProject);
-  closeProjectRef.current = closeProject;
+  // The auto-clean poll calls the immediate form: those worktrees are already
+  // merged and the user opted into having them swept, so a dialog per repository
+  // every five minutes would be the opposite of what they asked for.
+  const closeProjectRef = useRef(closeProjectNow);
+  closeProjectRef.current = closeProjectNow;
   useEffect(() => {
     const tick = async () => {
       if (settingsStore.getSnapshot().workspace.autoClean !== "onMerge") return;
@@ -765,7 +838,7 @@ export function App({ initial }: { initial: ShellController }) {
         const finished = new Set(parseMergedWorktrees(out));
         if (!finished.size) continue;
         for (const t of group) {
-          if (finished.has(normPath(t.cwd))) closeProjectRef.current(t.id);
+          if (finished.has(normPath(t.cwd))) closeProjectRef.current(t.id, true);
         }
       }
     };
@@ -804,6 +877,111 @@ export function App({ initial }: { initial: ShellController }) {
   useEffect(() => startMobileBridge(() => tabsRef.current), []);
 
 
+  // Each column's content, by id. Built here rather than inline in the loop so
+  // the JSX below is the layout and nothing else.
+  const panels: Record<ColumnId, React.ReactNode> = {
+    projects: (
+      <ProjectSidebar
+        tabs={projects.map((t) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller }))}
+        activeId={active.id}
+        onSelect={setActiveId}
+        onClose={closeProject}
+        onNew={newProject}
+        onNewWorktree={newWorktree}
+        onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
+        onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
+        unopened={unopened}
+        onOpenWorktree={async (w) => {
+          const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
+          setActiveId(tab.id);
+        }}
+        onRemoveWorktree={(w) =>
+          setPendingRemove({
+            kind: "unopened",
+            path: w.path,
+            name: w.name,
+            repoRoot: w.repoRoot,
+            parentId: w.parentId,
+          })
+        }
+        stats={gitStats}
+        groups={groupsState.groups}
+        assign={groupsState.assign}
+        onAssign={assignGroup}
+        onCreateGroup={createGroup}
+        onReorder={reorderProject}
+        onReorderGroup={reorderGroup}
+        onSetGroupColor={setGroupColor}
+        onRenameGroup={renameGroup}
+        onDeleteGroup={deleteGroup}
+        palette={GROUP_COLORS}
+        width={eff.projects}
+      />
+    ),
+    // Every project's center panel stays mounted (so switching back doesn't
+    // rebuild it), but inactive ones use display:none so they're excluded from
+    // layout — otherwise the browser reflows every project's blocks on any DOM
+    // change, which froze the UI. Each panel virtualizes its own feed, so the
+    // live laid-out DOM stays ≈ one viewport.
+    work: (
+      <div className="relative flex-1 overflow-hidden rounded-xl border border-edge bg-panel">
+        {projects.length === 0 ? (
+          <EmptyWorkspace onNew={newProject} />
+        ) : (
+          projects.map((t) => (
+            <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
+          ))
+        )}
+      </div>
+    ),
+    orchestrator: (
+      <AiSidebar
+        tabs={projects.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+        activeId={active.id}
+        onSelect={setActiveId}
+        onCreateWorktree={createWorktreeForAgent}
+        onCloseProject={closeProject}
+        onOpenStrategy={() => setStrategyOpen(true)}
+        width={eff.orchestrator}
+      />
+    ),
+  };
+
+  /** Which panel a handle resizes, and in which direction. `i` is the index of
+   *  the column to the handle's right. */
+  const handleTarget = (i: number): { panel: keyof PanelWidths; sign: 1 | -1 } | null => {
+    const before = columns[i - 1];
+    if (before !== "work") return { panel: before, sign: 1 };
+    const after = columns[i];
+    if (after !== "work") return { panel: after, sign: -1 };
+    return null; // cannot happen: only one column is the work panel
+  };
+
+  const resizeAt = (i: number, dx: number) => {
+    const t = handleTarget(i);
+    if (!t) return;
+    const [min, max] = WIDTH_BOUNDS[t.panel];
+    setLayout((l) => ({ ...l, [t.panel]: clamp(l[t.panel] + t.sign * dx, min, max) }));
+  };
+
+  const resetAt = (i: number) => {
+    const t = handleTarget(i);
+    if (t) setLayout((l) => ({ ...l, [t.panel]: DEFAULT_WIDTHS[t.panel] }));
+  };
+
+  // Strategy Mode covers the side the work panel is on and leaves the
+  // orchestrator column visible beside it, whichever side that now is. Each
+  // column counted here is preceded by a handle, and the workspace has its own
+  // padding, which is what the two constants add up.
+  const strategyInset = (() => {
+    const orchAt = columns.indexOf("orchestrator");
+    const px = (ids: ColumnId[]) =>
+      EDGE_PX + ids.reduce((n, id) => n + (id === "work" ? 0 : eff[id]) + HANDLE_PX, 0);
+    return columns.indexOf("work") < orchAt
+      ? { left: EDGE_PX, right: px(columns.slice(orchAt)) }
+      : { left: px(columns.slice(0, orchAt + 1)), right: EDGE_PX };
+  })();
+
   return (
     <div className="flex h-full flex-col">
       <ThemeApplier />
@@ -812,79 +990,22 @@ export function App({ initial }: { initial: ShellController }) {
       <Titlebar />
       <div className="relative flex flex-1 flex-col overflow-hidden bg-well">
         <div className="relative flex flex-1 overflow-hidden p-2">
-        <ProjectSidebar
-          tabs={projects.map((t) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller }))}
-          activeId={active.id}
-          onSelect={setActiveId}
-          onClose={closeProject}
-          onNew={newProject}
-          onNewWorktree={newWorktree}
-          onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
-          onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
-          unopened={unopened}
-          onOpenWorktree={async (w) => {
-            const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
-            setActiveId(tab.id);
-          }}
-          onRemoveWorktree={(w) => {
-            void capture(w.repoRoot, removeWorktreeScript(w.path)).catch(() => {});
-            setUnopened((u) => ({
-              ...u,
-              [w.parentId]: (u[w.parentId] ?? []).filter((x) => x.path !== w.path),
-            }));
-          }}
-          stats={gitStats}
-          groups={groupsState.groups}
-          assign={groupsState.assign}
-          onAssign={assignGroup}
-          onCreateGroup={createGroup}
-          onReorder={reorderProject}
-          onReorderGroup={reorderGroup}
-          onSetGroupColor={setGroupColor}
-          onRenameGroup={renameGroup}
-          onDeleteGroup={deleteGroup}
-          palette={GROUP_COLORS}
-          width={effLeft}
-        />
-        <ResizeHandle
-          onDrag={(dx) => setLayout((l) => ({ ...l, left: clamp(l.left + dx, 160, 460) }))}
-          onReset={() => setLayout((l) => ({ ...l, left: 216 }))}
-        />
-
-        {/* Every project's center panel stays mounted (so switching back doesn't
-            rebuild it), but inactive ones use display:none so they're excluded
-            from layout — otherwise the browser reflows every project's blocks on
-            any DOM change, which froze the UI. Each panel virtualizes its own
-            feed, so the live laid-out DOM stays ≈ one viewport. */}
-        <div className="relative flex-1 overflow-hidden rounded-xl border border-edge bg-panel">
-          {projects.length === 0 ? (
-            <EmptyWorkspace onNew={newProject} />
-          ) : (
-            projects.map((t) => (
-              <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
-            ))
-          )}
-        </div>
-
-        <ResizeHandle
-          onDrag={(dx) => setLayout((l) => ({ ...l, right: clamp(l.right - dx, 232, 760) }))}
-          onReset={() => setLayout((l) => ({ ...l, right: 344 }))}
-        />
-        <AiSidebar
-          tabs={projects.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
-          activeId={active.id}
-          onSelect={setActiveId}
-          onCreateWorktree={createWorktreeForAgent}
-          onCloseProject={closeProject}
-          onOpenStrategy={() => setStrategyOpen(true)}
-          width={effRight}
-        />
+          {columns.map((id, i) => (
+            <Fragment key={id}>
+              {/* A handle sits between two columns and resizes whichever of them is
+                  a sidebar: the one on its left grows with the drag, the one on its
+                  right shrinks. With two sidebars side by side the left one wins,
+                  which keeps the direction of a drag predictable. */}
+              {i > 0 && <ResizeHandle onDrag={(dx) => resizeAt(i, dx)} onReset={() => resetAt(i)} />}
+              {panels[id]}
+            </Fragment>
+          ))}
         {strategyOpen && (
           <StrategyPanel
             projects={tabs
               .filter((t) => t.id !== initial.sessionId)
               .map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
-            rightWidth={effRight}
+            inset={strategyInset}
             onClose={() => setStrategyOpen(false)}
           />
         )}
@@ -895,6 +1016,10 @@ export function App({ initial }: { initial: ShellController }) {
               initialTab={settingsInit?.tab}
               focusProjectCwd={settingsInit?.focusCwd}
               projects={tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId }))}
+            onApplyProfileToAll={(profileId) => {
+              const dir = settingsStore.configDirFor(profileId);
+              for (const t of tabs) t.controller.setAgentConfigDir(dir);
+            }}
               onClose={() => setSettingsOpen(false)}
               onShowOnboarding={() => {
                 setSettingsOpen(false);
@@ -917,6 +1042,40 @@ export function App({ initial }: { initial: ShellController }) {
           </div>
         )}
         <UpdatePrompt />
+        {pendingRemove?.kind === "tab" && (
+          <ConfirmRemove
+            title={`Remove the worktree "${pendingRemove.name}"?`}
+            message="The project closes either way. What happens to the checkout is up to you."
+            diskOption={{
+              label: "Delete the worktree from disk too",
+              hint: "Runs git worktree remove --force and deletes the folder. Anything in there that is not committed is gone. Unticked, the worktree stays on disk and you can open it again later.",
+            }}
+            confirmLabel="Remove"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={(fromDisk) => {
+              const { id } = pendingRemove;
+              setPendingRemove(null);
+              closeProjectNow(id, fromDisk);
+            }}
+          />
+        )}
+        {pendingRemove?.kind === "unopened" && (
+          <ConfirmRemove
+            title={`Delete the worktree "${pendingRemove.name}"?`}
+            message="This worktree is not open anywhere, so removing it means deleting it: git worktree remove --force, then the folder itself. Anything in there that is not committed is gone."
+            confirmLabel="Delete"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={() => {
+              const w = pendingRemove;
+              setPendingRemove(null);
+              void capture(w.repoRoot, removeWorktreeScript(w.path)).catch(() => {});
+              setUnopened((u) => ({
+                ...u,
+                [w.parentId]: (u[w.parentId] ?? []).filter((x) => x.path !== w.path),
+              }));
+            }}
+          />
+        )}
       </div>
     </div>
   );
@@ -943,21 +1102,43 @@ function StartupOverlay({ progress, count }: { progress: number; count: number }
   );
 }
 
-/** Applies the Appearance settings to the document root: the monospace font CSS
- *  variable (terminal/feed pick it up) and the PCB trace-speed class. */
+/** Applies the Appearance settings to the document root: the colour theme, the
+ *  root font size everything else scales from, the monospace font CSS variable
+ *  (terminal/feed pick it up) and the PCB trace-speed class. */
 function ThemeApplier() {
   const { appearance } = useSettings();
   useEffect(() => {
     const root = document.documentElement;
-    root.style.setProperty(
-      "--octo-mono",
-      appearance.fontFamily
-        ? `"${appearance.fontFamily}", "JetBrains Mono", "Cascadia Code", Consolas, monospace`
-        : "",
-    );
+    // `--font-mono` is the Tailwind theme key behind the `font-mono` class on
+    // <body>, so overriding it here is what actually changes the whole UI.
+    // Setting it on the root element beats the @theme declaration (same
+    // property, higher specificity), and removing it falls back to that.
+    if (appearance.fontFamily) {
+      root.style.setProperty(
+        "--font-mono",
+        `"${appearance.fontFamily}", "JetBrains Mono", "Cascadia Code", Consolas, monospace`,
+      );
+    } else {
+      root.style.removeProperty("--font-mono");
+    }
     root.classList.remove("trace-fast", "trace-normal", "trace-stealth", "trace-static");
     if (appearance.traceSpeed !== "normal") root.classList.add(`trace-${appearance.traceSpeed}`);
   }, [appearance.fontFamily, appearance.traceSpeed]);
+
+  // The root font size: every rem in the app (and so nearly every size and gap
+  // in it) is relative to this, which is why one number can resize the whole UI.
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${appearance.fontSize}px`;
+  }, [appearance.fontSize]);
+
+  // The palette, and the code highlighting that came from the same theme file.
+  // Both are async (a theme is a lazy chunk) and both are best-effort: a theme
+  // that fails to load leaves the current colours alone rather than clearing
+  // them, so a bad load is a no-op instead of an unstyled window.
+  useEffect(() => {
+    void applyTheme(appearance.theme);
+    void setHighlightTheme(appearance.theme);
+  }, [appearance.theme]);
   return null;
 }
 

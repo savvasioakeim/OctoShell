@@ -65,6 +65,7 @@ export const KEY = {
   dispatchTiers: "octoshell.settings.dispatchTiers",
   memorySettings: "octoshell.settings.memory",
   mobileSettings: "octoshell.settings.mobile",
+  notifySettings: "octoshell.settings.notifications",
   envVars: "octoshell.settings.envVars",
   lastTunnelUrl: "octoshell.mobile.lastTunnelUrl",
   modsDisabled: "octoshell.mods.disabled",
