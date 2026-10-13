@@ -26,7 +26,7 @@ import {
 } from "./settingsStore";
 import { PROVIDERS, supportsProfile, type AgentProvider } from "../agents/providers";
 import { accountKind, defaultPhonePort, profilesFor, type AccountKind } from "./settingsStore";
-import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
+import { DONE_EVENTS, NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { BUNDLED_SOUNDS, playSound, systemSounds, type SystemSound } from "../notifications/sounds";
 import { useOllamaModels, ollamaModelOptions, refreshOllamaModels } from "../agents/ollamaModels";
 import { strategyStore, useStrategy } from "../strategy/strategyStore";
@@ -1399,119 +1399,159 @@ function NotificationsTab() {
   };
 
   const groups = ["Needs you", "Progress"] as const;
+  const [advanced, setAdvanced] = useState(false);
 
   return (
     <>
       <Section
         title="Desktop notifications"
-        desc="OctoShell tells you when something actually needs you: a question, an approval, an agent that fell over. Everything here is off while the master switch is muted, and a sound never plays above your system volume."
+        desc="OctoShell tells you when something needs you: a question, an approval, an agent that fell over, a tab that finished while you were looking elsewhere. Each one fires once per turn per tab, and clicking the banner opens that tab."
       >
-        <ToggleRow
-          label="Mute everything"
-          desc="No banners, no sounds, whatever the rows below say."
-          checked={notifications.muted}
-          onChange={(v) => settingsStore.setNotifications({ muted: v })}
-        />
-        <ToggleRow
-          label="Banners while OctoShell is focused"
-          desc="Off: a focused window only ever gets the sound, because what is being announced is already on screen. Rows with 'even when focused' ticked still play their sound."
-          checked={notifications.bannerWhenFocused}
-          onChange={(v) => settingsStore.setNotifications({ bannerWhenFocused: v })}
-        />
-        <Field label={`Volume — ${notifications.volume}%`}>
-          <div className="flex items-center gap-2">
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={notifications.volume}
-              onChange={(e) => settingsStore.setNotifications({ volume: Number(e.target.value) })}
-              className="flex-1 accent-accent"
+        <div className="space-y-3">
+          <Field label="Notify me about">
+            <Select
+              value={notifications.scope}
+              onChange={(v) => settingsStore.setNotifyScope(v as NotifyScope)}
+              options={[
+                { label: "Everything", value: "all" },
+                { label: "Agents only", value: "agents" },
+                { label: "Orchestrator only", value: "orchestrator" },
+                { label: "Nothing", value: "off" },
+              ]}
             />
-            <button
-              onClick={() => void playSound("bundled:notification", notifications.volume)}
-              className="shrink-0 cursor-pointer rounded-sm border border-edge px-2 py-1 text-xs text-gray-200 hover:bg-edge"
-            >
-              ▶ Test
-            </button>
-          </div>
-        </Field>
+          </Field>
+          <p className="text-[11px] leading-relaxed text-muted">
+            Agents means every dispatched agent, each one finishing and each approval it waits on. Orchestrator means
+            the turn in the sidebar landing, which on a fanned-out run is one ping instead of five, and it is also what
+            the dot on the taskbar icon follows.
+          </p>
+          <ToggleRow
+            label="Mute everything"
+            desc="No banners and no sounds, whatever the scope and the rows under Advanced say."
+            checked={notifications.muted}
+            onChange={(v) => settingsStore.setNotifications({ muted: v })}
+          />
+          <Field label={`Volume: ${notifications.volume}%`}>
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={notifications.volume}
+                onChange={(e) => settingsStore.setNotifications({ volume: Number(e.target.value) })}
+                className="flex-1 accent-accent"
+              />
+              <button
+                onClick={() => void playSound("bundled:notification", notifications.volume)}
+                className="shrink-0 cursor-pointer rounded-sm border border-edge px-2 py-1 text-xs text-gray-200 hover:bg-edge"
+              >
+                ▶ Test
+              </button>
+            </div>
+          </Field>
+        </div>
         {previewErr && <p className="mt-2 text-xs text-red-300">{previewErr}</p>}
       </Section>
 
-      {groups.map((group) => (
-        <Section
-          key={group}
-          title={group === "Needs you" ? "Events that need you" : "Progress events"}
-          desc={
-            group === "Needs you"
-              ? "Nothing moves until you act on these, so they are on by default."
-              : "Things worth knowing that block nobody. Keep these quiet when several agents run at once."
-          }
+      <section className="overflow-hidden rounded-xl border border-edge bg-card">
+        <button
+          onClick={() => setAdvanced((o) => !o)}
+          aria-expanded={advanced}
+          className="flex w-full items-center justify-between px-4 py-2.5 text-left transition-colors hover:bg-edge/30"
         >
-          <div className="space-y-2">
-            {NOTIFY_EVENTS.filter((e) => e.group === group).map((e) => {
-              const cfg = notifications.events[e.id];
-              const silent = cfg.action === "none";
-              return (
-                <div key={e.id} className="rounded-lg border border-edge bg-well/40 p-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-gray-100">{e.label}</div>
-                      <div className="mt-0.5 text-[11px] leading-relaxed text-muted">{e.desc}</div>
-                    </div>
-                    <div className="w-40 shrink-0">
-                      <Select
-                        value={cfg.action}
-                        onChange={(v) => settingsStore.setNotifyEvent(e.id, { action: v as NotifyAction })}
-                        options={NOTIFY_ACTIONS}
-                      />
-                    </div>
-                  </div>
-                  {!silent && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <div className="w-52 shrink-0">
-                        <Select
-                          value={cfg.sound}
-                          onChange={(v) => {
-                            if (v === "custom") void pickCustom(e.id);
-                            else settingsStore.setNotifyEvent(e.id, { sound: v });
-                          }}
-                          options={soundOptions}
-                        />
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-100">
+            <span className="h-3.5 w-0.5 rounded-full bg-accent/70" />
+            Advanced: each event
+          </h2>
+          <span className={`text-muted transition-transform ${advanced ? "rotate-180" : ""}`}>⌄</span>
+        </button>
+        {advanced && (
+          <div className="space-y-5 border-t border-edge/60 p-4">
+            <ToggleRow
+              label="Banners for what is on screen"
+              desc="Applies to rows with 'even when on screen' ticked. Off: while you are looking at the tab an event is about, it only plays its sound."
+              checked={notifications.bannerWhenFocused}
+              onChange={(v) => settingsStore.setNotifications({ bannerWhenFocused: v })}
+            />
+            {groups.map((group) => (
+              <div key={group}>
+                <h3 className="text-[11px] uppercase tracking-wider text-muted">
+                  {group === "Needs you" ? "Events that need you" : "Progress events"}
+                </h3>
+                <p className="mt-0.5 mb-2 text-[11px] leading-relaxed text-muted">
+                  {group === "Needs you"
+                    ? "Nothing moves until you act on these, so they get a banner and a sound by default."
+                    : "Things worth knowing that block nobody. A finished turn only shows when its tab is out of sight."}
+                </p>
+                <div className="space-y-2">
+                  {NOTIFY_EVENTS.filter((e) => e.group === group).map((e) => {
+                    const cfg = notifications.events[e.id];
+                    const silent = cfg.action === "none";
+                    const done = DONE_EVENTS.includes(e.id);
+                    return (
+                      <div key={e.id} className="rounded-lg border border-edge bg-well/40 p-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-gray-100">{e.label}</div>
+                            <div className="mt-0.5 text-[11px] leading-relaxed text-muted">{e.desc}</div>
+                          </div>
+                          <div className="w-40 shrink-0">
+                            <Select
+                              value={cfg.action}
+                              onChange={(v) => settingsStore.setNotifyEvent(e.id, { action: v as NotifyAction })}
+                              options={NOTIFY_ACTIONS}
+                            />
+                          </div>
+                        </div>
+                        {!silent && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <div className="w-52 shrink-0">
+                              <Select
+                                value={cfg.sound}
+                                onChange={(v) => {
+                                  if (v === "custom") void pickCustom(e.id);
+                                  else settingsStore.setNotifyEvent(e.id, { sound: v });
+                                }}
+                                options={soundOptions}
+                              />
+                            </div>
+                            {cfg.sound === "custom" && (
+                              <button
+                                onClick={() => void pickCustom(e.id)}
+                                title={cfg.customSoundPath || "No file chosen"}
+                                className="max-w-[220px] cursor-pointer truncate rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
+                              >
+                                {cfg.customSoundPath ? cfg.customSoundPath.split(/[\\/]/).pop() : "Choose a file…"}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => void preview(e.id)}
+                              className="cursor-pointer rounded-sm border border-edge px-2 py-1 text-[11px] text-gray-200 hover:bg-edge"
+                            >
+                              ▶ Preview
+                            </button>
+                            {!done && (
+                              <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
+                                <input
+                                  type="checkbox"
+                                  checked={!!cfg.whenFocused}
+                                  onChange={(ev) => settingsStore.setNotifyEvent(e.id, { whenFocused: ev.target.checked })}
+                                  className="accent-accent"
+                                />
+                                even when on screen
+                              </label>
+                            )}
+                          </div>
+                        )}
                       </div>
-                      {cfg.sound === "custom" && (
-                        <button
-                          onClick={() => void pickCustom(e.id)}
-                          title={cfg.customSoundPath || "No file chosen"}
-                          className="max-w-[220px] cursor-pointer truncate rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-                        >
-                          {cfg.customSoundPath ? cfg.customSoundPath.split(/[\\/]/).pop() : "Choose a file…"}
-                        </button>
-                      )}
-                      <button
-                        onClick={() => void preview(e.id)}
-                        className="cursor-pointer rounded-sm border border-edge px-2 py-1 text-[11px] text-gray-200 hover:bg-edge"
-                      >
-                        ▶ Preview
-                      </button>
-                      <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
-                        <input
-                          type="checkbox"
-                          checked={!!cfg.whenFocused}
-                          onChange={(ev) => settingsStore.setNotifyEvent(e.id, { whenFocused: ev.target.checked })}
-                          className="accent-accent"
-                        />
-                        even when focused
-                      </label>
-                    </div>
-                  )}
+                    );
+                  })}
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
-        </Section>
-      ))}
+        )}
+      </section>
 
       <Section
         title="Other notifiers"
@@ -1527,7 +1567,7 @@ function NotificationsTab() {
 // Tab 3 — Appearance
 // ---------------------------------------------------------------------------
 function AppearanceTab() {
-  const { appearance, sttEngine, notifications } = useSettings();
+  const { appearance, sttEngine } = useSettings();
   const set = (patch: Parameters<typeof settingsStore.setAppearance>[0]) => settingsStore.setAppearance(patch);
   // Probed once per visit to this tab: a font installed while the app is open
   // is rare, and probing on every render would run the check two dozen times a
@@ -1625,24 +1665,6 @@ function AppearanceTab() {
               { label: "Normal", value: "normal" },
               { label: "Stealth (slow)", value: "stealth" },
               { label: "Static (none)", value: "static" },
-            ]}
-          />
-        </Field>
-      </Section>
-
-      <Section
-        title="Notifications"
-        desc="Which side may interrupt you while the window is not in front. Agents means every dispatched agent, each one finishing and each approval it waits on. Orchestrator means the turn in the sidebar landing, which on a fanned-out run is one ping instead of five, and it is also what the dot on the taskbar icon follows."
-      >
-        <Field label="Notify me about">
-          <Select
-            value={notifications.scope}
-            onChange={(v) => settingsStore.setNotifyScope(v as NotifyScope)}
-            options={[
-              { label: "Everything", value: "all" },
-              { label: "Agents only", value: "agents" },
-              { label: "Orchestrator only", value: "orchestrator" },
-              { label: "Nothing", value: "off" },
             ]}
           />
         </Field>

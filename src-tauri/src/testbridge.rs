@@ -51,7 +51,8 @@ struct Bridge {
 static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 static SEQ: AtomicU64 = AtomicU64::new(1);
 /// Set once the webview listens (`testbridge://ready`). Before that a request
-/// is turned away at once instead of waiting out [`ANSWER_TIMEOUT`].
+/// is turned away at once instead of waiting out [`ANSWER_TIMEOUT`]. Cleared
+/// again (`testbridge://unready`) while the page reloads for `load_storage`.
 static READY: AtomicBool = AtomicBool::new(false);
 
 /// Where the endpoint is written: this build's own cache dir (see
@@ -109,6 +110,7 @@ pub fn start(app: &AppHandle) {
     }
 
     app.listen_any("testbridge://ready", |_| READY.store(true, Ordering::Relaxed));
+    app.listen_any("testbridge://unready", |_| READY.store(false, Ordering::Relaxed));
     app.listen_any("testbridge://response", |event| {
         let Ok(r) = serde_json::from_str::<ResponseEvent>(event.payload()) else { return };
         if let Some(tx) = BRIDGE.get().and_then(|b| b.pending.lock().unwrap().remove(&r.id)) {

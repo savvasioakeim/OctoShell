@@ -11,6 +11,7 @@ import type { Block, ShellController } from "../shell/ShellController";
 import { statusOf } from "../shell/agentStatus";
 import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
 import { settingsStore, type SettingsState } from "../settings/settingsStore";
+import { notifyLog, openNotifiedTab } from "../notifications/notify";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -551,6 +552,30 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       if (!set) throw new BridgeError(`settings_set section must be one of: ${Object.keys(SETTERS).join(", ")}`);
       const result = set(a.value as never);
       return { ok: true, ...(result !== undefined ? { result } : {}), value: settingsAt(section) };
+    }
+    case "notify_log": {
+      const since = typeof a.since_seq === "number" ? a.since_seq : 0;
+      return { ok: true, entries: notifyLog.filter((n) => n.seq > since) };
+    }
+    case "click_notification": {
+      const entry = notifyLog.find((n) => n.seq === a.seq);
+      if (!entry) throw new BridgeError(`no notification with seq ${String(a.seq)}; see notify_log`);
+      if (!entry.banner) throw new BridgeError(`notification ${entry.seq} showed no banner, so there is nothing to click`);
+      if (!entry.tab) throw new BridgeError(`notification ${entry.seq} is not about a tab`);
+      openNotifiedTab(entry.tab);
+      await tick();
+      return { ok: true, activeTab: host.activeId() };
+    }
+    case "load_storage": {
+      const key = str(a.key);
+      if (!key) throw new BridgeError("load_storage needs key");
+      localStorage.setItem(key, typeof a.value === "string" ? a.value : JSON.stringify(a.value));
+      // Reload so the stores read it the way a launch does, once this answer
+      // has gone out. From here until the new page listens, the backend turns
+      // requests away as "not ready", which mcp.mjs retries.
+      await emit("testbridge://unready");
+      setTimeout(() => location.reload(), 100);
+      return { ok: true, key, reloading: true };
     }
     default:
       throw new BridgeError(`unknown op "${op}"`);

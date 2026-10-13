@@ -26,7 +26,7 @@ import {
   type ColumnId,
 } from "./settings/settingsStore";
 import { KEY, loadJSON, saveJSON } from "./util/persist";
-import { primeNotifications } from "./notifications/notify";
+import { primeNotifications, routeNotificationClicks, setVisibleTab } from "./notifications/notify";
 import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
@@ -345,6 +345,14 @@ export function App({ initial }: { initial: ShellController }) {
   }, [hydrated, preloading]);
 
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
+  // Notifications ask which tab is showing (a background tab is out of view
+  // even in a focused window), and a clicked banner opens the tab it is about,
+  // unless that tab has been closed since.
+  useEffect(() => { setVisibleTab(active.id); }, [active.id]);
+  useEffect(
+    () => routeNotificationClicks((id) => { if (tabsRef.current.some((t) => t.id === id)) setActiveId(id); }),
+    [],
+  );
   // Everything except the scratch session that exists before any project is
   // opened. It points at the home folder and leads nowhere, so it is not a
   // project and is never shown as one.

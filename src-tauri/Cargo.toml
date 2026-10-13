@@ -78,6 +78,11 @@ tauri-plugin-process = "2.3.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Banners whose click opens the tab they are about (see banner.rs). Already in
+# the tree through the notification plugin's notify-rust, at the same version.
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = "0.6"
+
 # Win32 Job Object: tie every spawned shell/agent to OctoShell's lifetime so a
 # crash or hot-reload can't orphan pwsh/claude/gemini processes (see jobctl.rs).
 [target.'cfg(windows)'.dependencies]

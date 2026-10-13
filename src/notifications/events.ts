@@ -2,8 +2,8 @@
  *
  *  The list is deliberately short: a notification you get for something you
  *  would not have acted on trains you to ignore the next one. So the default
- *  set is "the app needs you, or something it was doing for you fell over" —
- *  a subagent finishing normally is NOT in it. */
+ *  set is "the app needs you, or something it was doing for you fell over",
+ *  plus a quiet banner when a turn finishes somewhere you are not looking. */
 
 /** What happens when an event fires. Mirrors the per-event choice in the
  *  Claude Notifications VS Code extension, so the two feel like one system. */
@@ -109,11 +109,15 @@ export const NOTIFY_EVENTS: NotifyEventDef[] = [
   {
     id: "agentDone",
     label: "An agent finished a turn",
-    desc: "Off by default: with several agents running this fires constantly, and the orchestrator already picks the work up.",
+    desc: "Only when its tab is out of sight. With several agents running this fires often, so it is a banner without a sound.",
     group: "Progress",
-    action: "none",
+    action: "banner",
     sound: "bundled:task-complete",
   },
 ];
 
 export const NOTIFY_EVENT_IDS = NOTIFY_EVENTS.map((e) => e.id);
+
+/** The "finished" events. They only say something when the place they finished
+ *  in is out of sight: a turn ending on screen is already news to you. */
+export const DONE_EVENTS: NotifyEventId[] = ["agentDone", "orchestratorDone"];

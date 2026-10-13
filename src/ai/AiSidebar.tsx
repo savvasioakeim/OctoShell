@@ -1170,6 +1170,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // A turn that proposed nothing is the orchestrator saying "your move":
         // either the plan is done or it is asking you something. The pending
         // strip announces the cards, so this only covers the quiet ending.
+        // Either way the turn landed, so the taskbar dot goes green through the
+        // same call; a turn that dispatched work only paints the dot.
         if (parseActions(out.r.reply).actions.length === 0) {
           const asksYou = /\?\s*$|\?["')\]]?\s*$/m.test(out.r.reply.trim());
           notifyEvent(
@@ -1178,7 +1180,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             asksYou ? "The orchestrator is asking you something" : "The orchestrator has nothing left to dispatch",
             firstLine(out.r.reply),
             { project: "Orchestrator" },
+            { dot: "done" },
           );
+        } else {
+          notifyEvent("orchestratorDone", "✅", "The orchestrator dispatched work", "", { project: "Orchestrator" }, { dot: "done", announce: false });
         }
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
@@ -1200,11 +1205,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               ? until ? `It resends its turn at ${fmtResume(until)}, or when you switch its account.` : "Switch its account to carry on."
               : "Log in or switch its account; the turn goes out again then.",
             { project: "Orchestrator" },
+            // Green, as before this went through here: whether a parked turn
+            // should be red is an open question.
+            { dot: "done" },
           );
           return;
         }
         setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
-        notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" });
+        notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" }, { dot: "error" });
       } finally {
         cancelledReqRef.current.delete(reqId);
         if (currentReqRef.current === reqId) {
@@ -1258,27 +1266,22 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // The taskbar dot. The agents finishing one by one is not the event worth
   // leaving the window for; the orchestrator landing is, so that is what the
   // app icon reports: pulsing blue while it thinks, a green dot when the turn
-  // lands, red when it failed. Stopping a turn yourself is not a result, so it
-  // clears instead (the flag is a ref because `stopTurn` runs before the
-  // effect below sees `thinking` go false, and would otherwise be overwritten).
+  // lands, red when it failed. The settled colours are painted by `ask` through
+  // `notifyEvent`, in the same call as the banner for that turn, so the two
+  // can't disagree or fire twice. Here: the pulse, and stopping a turn
+  // yourself, which is not a result, so it clears instead (the flag is a ref
+  // because `stopTurn` runs before the effect below sees `thinking` go false).
   const turnCancelledRef = useRef(false);
   const wasThinkingRef = useRef(false);
   useEffect(() => {
     if (thinking) {
       setTaskbarDot("working");
-    } else if (wasThinkingRef.current) {
-      const last = messages[messages.length - 1];
-      // The turn reports its own failure as an assistant message (see `ask`).
-      const failed = last?.role === "assistant" && last.content.startsWith("⚠️");
-      setTaskbarDot(turnCancelledRef.current ? "none" : failed ? "error" : "done");
-      // The notification for the turn landing is sent from `ask` itself, through
-      // the events table (orchestratorDone / orchestratorQuestion /
-      // orchestratorFailed), which knows which of those it was. Sending one here
-      // as well would announce every turn twice.
+    } else if (wasThinkingRef.current && turnCancelledRef.current) {
+      setTaskbarDot("none");
     }
     turnCancelledRef.current = false;
     wasThinkingRef.current = thinking;
-  }, [thinking, messages]);
+  }, [thinking]);
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const chatIdRef = useRef(chatId);

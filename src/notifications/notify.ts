@@ -3,12 +3,14 @@
  *  Every notification goes through `notifyEvent`, which decides from Settings →
  *  Notifications whether this event gets a banner, a sound, both, or nothing,
  *  and whether it should say anything at all while the user is looking at the
- *  window. The context (project, branch, task) is carried here rather than
+ *  tab it is about. The context (project, branch, task) is carried here rather than
  *  baked into the title, so a banner on a lock screen still says which worktree
  *  it is about.
  *
  *  Nothing in here throws: a notification is a nicety, never part of a turn. */
 
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   isPermissionGranted,
   requestPermission,
@@ -17,8 +19,9 @@ import {
 
 import { settingsStore } from "../settings/settingsStore";
 import { notifyAllowed } from "../util/notify";
-import type { NotifyEventId } from "./events";
+import { DONE_EVENTS, type NotifyEventId } from "./events";
 import { playSound } from "./sounds";
+import { setTaskbarDot } from "../util/taskbarDot";
 
 /** Permission state for this run. `null` = not asked yet. Re-asked after a
  *  failure rather than cached as "denied" for the life of the process: the old
@@ -54,6 +57,67 @@ export interface NotifyContext {
   branch?: string;
   /** What the agent is working on: the first line of its task. */
   task?: string;
+  /** The tab this is about: a click on the banner opens it, and the event
+   *  counts as on screen only while that tab is the one showing. */
+  tab?: string;
+}
+
+/** The tab showing in the window, set by App as the selection changes. */
+let visibleTab: string | null = null;
+
+export function setVisibleTab(id: string): void {
+  visibleTab = id;
+}
+
+/** What a banner click does, set by App: select the tab. */
+let openTab: (tab: string) => void = () => {};
+
+/** Open the tab a clicked banner was about. The Rust side (`banner.rs`) raises
+ *  the window and emits `notify://clicked`; the test bridge calls this directly. */
+export function openNotifiedTab(tab: string): void {
+  openTab(tab);
+}
+
+/** Route banner clicks to `open`. Returns the unlisten function. */
+export function routeNotificationClicks(open: (tab: string) => void): () => void {
+  openTab = open;
+  const off = listen<string | null>("notify://clicked", (e) => {
+    if (e.payload) openNotifiedTab(e.payload);
+  });
+  return () => void off.then((f) => f());
+}
+
+/** One `notifyEvent` call as the test bridge sees it, written once the call
+ *  is over. `fired` says the settings let it through (else `reason` says what
+ *  stopped it). `wantSound` and `wantBanner` are what the event's row asked
+ *  for; `sound` and `banner` are what actually went out, and `error` says why
+ *  one that was wanted didn't. */
+export interface NotifyLogEntry {
+  seq: number;
+  at: number;
+  id: NotifyEventId;
+  tab: string | null;
+  fired: boolean;
+  wantSound: boolean;
+  wantBanner: boolean;
+  sound: boolean;
+  banner: boolean;
+  reason?: string;
+  error?: string;
+  /** The taskbar dot this call painted, if any. */
+  dot: "done" | "error" | null;
+  title: string;
+  body: string;
+}
+
+/** Filled only in a test-bridge build, for the verifier to count. */
+export const notifyLog: NotifyLogEntry[] = [];
+let notifySeq = 0;
+
+function record(entry: Omit<NotifyLogEntry, "seq" | "at">): void {
+  if (!__TEST_BRIDGE__) return;
+  notifyLog.push({ ...entry, seq: ++notifySeq, at: Date.now() });
+  if (notifyLog.length > 200) notifyLog.shift();
 }
 
 /** Title suffix: `shop-api · fix/vat-check`, trimmed of the empties. */
@@ -71,6 +135,15 @@ function body(detail: string, ctx: NotifyContext | undefined): string {
   return lead ? `${lead}\n↳ ${short}` : short;
 }
 
+export interface NotifyOptions {
+  /** The orchestrator's turn landed: paint the taskbar dot. Its own rules
+   *  (scope, cleared while the window is focused) live in `setTaskbarDot`. */
+  dot?: "done" | "error";
+  /** False: only the dot, no banner or sound. For a turn that landed with
+   *  nothing to tell you, such as one that dispatched agents. */
+  announce?: boolean;
+}
+
 /**
  * Announce one event, as configured.
  *
@@ -85,40 +158,73 @@ export function notifyEvent(
   what: string,
   detail: string,
   ctx?: NotifyContext,
+  opts?: NotifyOptions,
 ): void {
+  // The dot first and outside the settings below: it answers to the scope
+  // alone, as it did before it came through here.
+  if (opts?.dot) setTaskbarDot(opts.dot);
   void (async () => {
+    const w = where(ctx);
+    const title = w ? `${icon} ${w}` : `${icon} OctoShell`;
+    const text = body(`${what}${detail ? `: ${detail}` : ""}`, ctx);
+    const tab = ctx?.tab ?? null;
+    const dot = opts?.dot ?? null;
+    const none = { wantSound: false, wantBanner: false, sound: false, banner: false, dot };
+    const skip = (reason: string) => record({ id, tab, fired: false, ...none, reason, title, body: text });
+
+    if (opts?.announce === false) return skip("dot only");
     const s = settingsStore.getSnapshot().notifications;
-    if (s.muted) return;
+    if (s.muted) return skip("muted");
     // The scope setting: which side may interrupt at all. Agent events are the
     // dispatched agents; the rest (questions, actions, QA, reviews) come from
     // the orchestrator's sidebar.
-    if (!notifyAllowed(id.startsWith("agent") ? "agent" : "orchestrator")) return;
+    if (!notifyAllowed(id.startsWith("agent") ? "agent" : "orchestrator")) return skip("scope");
     const cfg = s.events[id];
-    if (!cfg || cfg.action === "none") return;
+    if (!cfg || cfg.action === "none") return skip("off");
 
-    // Looking at the window: by default this is a sound at most, because the
-    // thing being announced is already on screen. Per-event override for the
-    // ones worth interrupting anyway.
+    // In view: the window is focused and, for a tab's event, that tab is the
+    // one showing. Then it is a sound at most, because the thing being
+    // announced is already on screen; a per-event override covers the ones
+    // worth interrupting anyway. A background tab is out of view even in a
+    // focused window.
     const focused = typeof document !== "undefined" && document.hasFocus();
-    if (focused && !cfg.whenFocused) return;
+    const inView = focused && (tab === null || tab === visibleTab);
+    if (inView && DONE_EVENTS.includes(id)) return skip("in view");
+    if (inView && !cfg.whenFocused) return skip("in view");
 
-    const wantsSound = cfg.action === "sound" || cfg.action === "both";
-    const wantsBanner = (cfg.action === "banner" || cfg.action === "both") && !(focused && !s.bannerWhenFocused);
+    // A row set to a sound, with no sound picked or the volume at zero, plays
+    // nothing, so it doesn't count as wanting one.
+    const wantSound = (cfg.action === "sound" || cfg.action === "both") && cfg.sound !== "none" && s.volume > 0;
+    const wantBanner = (cfg.action === "banner" || cfg.action === "both") && !(inView && !s.bannerWhenFocused);
+    let sound = false;
+    let banner = false;
+    const errors: string[] = [];
 
-    if (wantsSound) {
+    if (wantSound) {
       try {
         await playSound(cfg.sound, s.volume, cfg.customSoundPath);
-      } catch {
-        /* a missing sound file must not cost the banner */
+        sound = true;
+      } catch (e) {
+        // A missing sound file must not cost the banner.
+        errors.push(`sound: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    if (!wantsBanner) return;
-    if (!(await ensurePermission())) return;
-    try {
-      const w = where(ctx);
-      sendNotification({ title: w ? `${icon} ${w}` : `${icon} OctoShell`, body: body(`${what}${detail ? `: ${detail}` : ""}`, ctx) });
-    } catch {
-      /* ignore — notifications are a nicety, never critical */
+    if (wantBanner) {
+      if (!(await ensurePermission())) {
+        errors.push("banner: notification permission not granted");
+      } else {
+        try {
+          // macOS sends it from Rust so a click can open the tab; elsewhere
+          // the plugin shows it and a click only brings the app forward.
+          const sent = await invoke<boolean>("notify_banner", { title, body: text, tab });
+          if (!sent) sendNotification({ title, body: text });
+          banner = true;
+        } catch (e) {
+          // Never part of a turn: the failure is only recorded.
+          errors.push(`banner: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
     }
+    record({ id, tab, fired: true, wantSound, wantBanner, sound, banner, dot, ...(errors.length ? { error: errors.join("; ") } : {}), title, body: text });
   })();
 }

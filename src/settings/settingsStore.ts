@@ -383,15 +383,23 @@ const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   // it keeps the behaviour it already had.
   scope: "all",
 };
+const NOTIFY_SCOPES: NotifyScope[] = ["all", "agents", "orchestrator", "off"];
+
 /** Persisted settings over the defaults, per event, so an event added in a later
- *  version arrives configured instead of undefined. */
+ *  version arrives configured instead of undefined.
+ *
+ *  Two shapes live under this key: the scope-only `{ scope }` the scope setting
+ *  first shipped with, and the per-event table (`muted`, `volume`, `events`, ...)
+ *  without a scope. Either one, or both merged, reads back with every stored
+ *  value kept as it was. Only what was never stored takes today's default. */
 function mergeNotifications(saved: Partial<NotificationSettings>): NotificationSettings {
   const events = { ...DEFAULT_NOTIFICATIONS.events };
   for (const e of NOTIFY_EVENTS) {
     const s = saved.events?.[e.id];
     if (s) events[e.id] = { ...events[e.id], ...s };
   }
-  return { ...DEFAULT_NOTIFICATIONS, ...saved, events };
+  const scope = NOTIFY_SCOPES.includes(saved.scope as NotifyScope) ? (saved.scope as NotifyScope) : DEFAULT_NOTIFICATIONS.scope;
+  return { ...DEFAULT_NOTIFICATIONS, ...saved, events, scope };
 }
 
 /** Repair a persisted column order. A dropped, duplicated or unknown id would

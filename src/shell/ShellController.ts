@@ -8,6 +8,7 @@ import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext } from "../notifications/notify";
+import type { NotifyEventId } from "../notifications/events";
 import { notifyAllowed } from "../util/notify";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
@@ -400,13 +401,27 @@ export class ShellController {
     return first ?? "";
   }
 
-  /** Project / branch / task for a notification raised by this session. */
+  /** Project / branch / task for a notification raised by this session, and
+   *  the tab a click on its banner opens. */
   private notifyContext(): NotifyContext {
     return {
       project: this.displayName || undefined,
       branch: this.branchName || undefined,
       task: this.taskLine() || undefined,
+      tab: this.sessionId,
     };
+  }
+
+  /** Events already announced in the current turn. Cleared when a turn starts. */
+  private notifiedThisTurn = new Set<NotifyEventId>();
+
+  /** Announce an event for this tab at most once per turn: three approvals in
+   *  one turn are one banner, and a failure is told once however many paths
+   *  see it. */
+  private notify(id: NotifyEventId, icon: string, what: string, detail: string): void {
+    if (this.notifiedThisTurn.has(id)) return;
+    this.notifiedThisTurn.add(id);
+    notifyEvent(id, icon, what, detail, this.notifyContext());
   }
 
   private liveTerm: Terminal;
@@ -1228,9 +1243,9 @@ export class ShellController {
         }, mins * 60_000);
       }
       const first = questions[0]?.question ?? "";
-      notifyEvent("agentQuestion", "❓", "The agent has a question", first, this.notifyContext());
+      this.notify("agentQuestion", "❓", "The agent has a question", first);
     } else {
-      notifyEvent("agentApproval", "🛡", "The agent needs approval", `${p.toolName} is waiting for your ✓`, this.notifyContext());
+      this.notify("agentApproval", "🛡", "The agent needs approval", `${p.toolName} is waiting for your ✓`);
     }
   }
 
@@ -1694,6 +1709,7 @@ export class ShellController {
     // deciding what happens next.
     this.clearHalt();
     this.rateRejectedReset = null;
+    this.notifiedThisTurn.clear();
 
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -1896,6 +1912,7 @@ export class ShellController {
   private onAgentTurnStarted(): void {
     if (this.agentBusy) return;
     this.agentBusy = true;
+    this.notifiedThisTurn.clear();
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
     this.agentThought = "";
@@ -2169,9 +2186,9 @@ export class ShellController {
     const where = this.displayName || "OctoShell";
     const title = failed ? `🐙 ${where}: the agent stopped` : `🐙 ${where}: the agent finished`;
     if (failed) {
-      notifyEvent("agentFailed", "🛑", "The agent stopped early", error ?? "", this.notifyContext());
+      this.notify("agentFailed", "🛑", "The agent stopped early", error ?? "");
     } else {
-      notifyEvent("agentDone", "🐙", "The agent finished its turn", "", this.notifyContext());
+      this.notify("agentDone", "🐙", "The agent finished its turn", "");
     }
     // ...and their phone, if one is subscribed. The desktop notification only
     // reaches someone at the desk, which is the one place this event is already
@@ -2220,7 +2237,7 @@ export class ShellController {
     const where = this.displayName || "OctoShell";
     if (kind === "login") {
       this.pushNote("⏸ Paused: this agent's account is not logged in. Log in (run `/login` in a terminal with this profile) or switch the tab to another account; switching resumes the task.");
-      notifyEvent("agentFailed", "🔑", `${where}: the agent needs a login`, "Switch the account or log in, then it carries on.", this.notifyContext());
+      this.notify("agentFailed", "🔑", `${where}: the agent needs a login`, "Switch the account or log in, then it carries on.");
       this.emit();
       return;
     }
@@ -2274,7 +2291,7 @@ export class ShellController {
       } else {
         this.pushNote("⏸ Paused on a usage limit (reset time unknown). Switch this tab to another account to resume now, or send any message once the limit resets.");
       }
-      notifyEvent("agentFailed", "⏸", `${where}: paused on a usage limit`, until ? `Resumes at ${fmtResume(until)}.` : "Switch the account to resume.", this.notifyContext());
+      this.notify("agentFailed", "⏸", `${where}: paused on a usage limit`, until ? `Resumes at ${fmtResume(until)}.` : "Switch the account to resume.");
       this.emit();
     });
     this.emit();

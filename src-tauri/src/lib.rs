@@ -3,6 +3,7 @@ mod agent;
 mod ai;
 mod approval;
 mod badge;
+mod banner;
 mod completion;
 mod docker;
 mod embed;
@@ -293,6 +294,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             badge::badge_set,
+            banner::notify_banner,
             pty::open_new_tab,
             pty::write_to_terminal,
             pty::resize_terminal,
