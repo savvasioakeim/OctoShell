@@ -85,4 +85,5 @@ export const KEY = {
   pr: (id: string) => `octoshell.pr.${id}`,
   peers: (id: string) => `octoshell.peers.${id}`,
   declSeen: (id: string) => `octoshell.declseen.${id}`,
+  rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
 };

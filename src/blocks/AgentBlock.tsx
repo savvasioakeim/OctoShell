@@ -1,7 +1,8 @@
 import { useState } from "react";
-import type { AgentApprovalBlock, AgentTextBlock, AgentToolBlock } from "../shell/ShellController";
+import type { AgentApprovalBlock, AgentCommandBlock, AgentCompactBlock, AgentTextBlock, AgentToolBlock } from "../shell/ShellController";
 import { CodeBlock } from "./CodeBlock";
 import { Markdown } from "./Markdown";
+import { fmtTokens } from "./InputBar";
 import { PROVIDERS } from "../agents/providers";
 
 /** Tool result collapses past this height with an inner scrollbar. */
@@ -391,6 +392,97 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** A slash command the CLI ran itself: /context, /usage, /model, /recap. */
+export function AgentCommandBlockView({ block }: { block: AgentCommandBlock }) {
+  const [expanded, setExpanded] = useState(false);
+  const ctx = block.context;
+  return (
+    <div className="rounded-lg border border-edge bg-card">
+      <div className="flex items-center gap-2 border-b border-edge/70 px-3 py-1.5 text-xs">
+        <span className="font-mono font-semibold text-accent">
+          /{block.command}
+          {block.args && ` ${block.args}`}
+        </span>
+        <span className="text-muted">{fmtTime(block.startedAt)}</span>
+      </div>
+      <div className="px-3 py-2">
+        {ctx ? (
+          <>
+            <ContextUsageView used={ctx.used} window={ctx.window} categories={ctx.categories} />
+            <button
+              onClick={() => setExpanded((e) => !e)}
+              className="mt-2 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
+            >
+              {expanded ? "▲ Hide the full report" : "▼ Full report"}
+            </button>
+            {expanded && (
+              <pre
+                className="mt-1.5 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-well/60 px-2 py-1.5 text-[12px] text-gray-300"
+                style={{ maxHeight: RESULT_MAX_PX }}
+              >
+                {block.text}
+              </pre>
+            )}
+          </>
+        ) : block.text ? (
+          <Markdown text={block.text} className="text-[13px] text-gray-200" />
+        ) : (
+          <div className="text-[12px] text-muted">No output.</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** /context: how full the window is, then what fills it. */
+function ContextUsageView({ used, window, categories }: NonNullable<AgentCommandBlock["context"]>) {
+  const pct = window > 0 ? Math.min(100, Math.round((used / window) * 100)) : 0;
+  return (
+    <div className="text-[12px]">
+      <div className="flex items-baseline gap-2 text-gray-200">
+        <span className="font-semibold">
+          {fmtTokens(used)} of {fmtTokens(window)} tokens
+        </span>
+        <span className="text-muted">{pct}% used</span>
+      </div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-edge">
+        <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
+      </div>
+      {categories.length > 0 && (
+        <table className="mt-2 w-full">
+          <tbody>
+            {categories.map((c) => (
+              <tr key={c.name} className={c.kind === "used" ? "text-gray-300" : "text-muted"}>
+                <td className="py-0.5 pr-3">{c.name}</td>
+                <td className="py-0.5 pr-3 text-right tabular-nums">{fmtTokens(c.tokens)}</td>
+                <td className="w-12 py-0.5 text-right tabular-nums">
+                  {window > 0 ? `${((c.tokens / window) * 100).toFixed(1)}%` : ""}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/** The conversation was compacted: how much it held before and after. */
+export function AgentCompactBlockView({ block }: { block: AgentCompactBlock }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-edge bg-card px-3 py-1.5 text-xs">
+      <span className="font-semibold text-accent">
+        {block.trigger === "auto" ? "Compacted automatically" : "Compacted"}
+      </span>
+      <span className="tabular-nums text-gray-200" title={`${block.before.toLocaleString()} → ${block.after.toLocaleString()} tokens`}>
+        {fmtTokens(block.before)} → {fmtTokens(block.after)} tokens
+      </span>
+      {block.durationMs !== undefined && <span className="text-muted">in {fmtDuration(block.durationMs)}</span>}
+      <span className="text-muted">{fmtTime(block.startedAt)}</span>
     </div>
   );
 }

@@ -69,7 +69,7 @@ function fmtReset(epoch: number | null): string {
 }
 
 /** Compact token count, e.g. 1234 → "1.2k", 45000 → "45k". */
-function fmtTokens(n: number): string {
+export function fmtTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1) + "M";
   if (n >= 10_000) return Math.round(n / 1000) + "k";
   if (n >= 1000) return (n / 1000).toFixed(1) + "k";

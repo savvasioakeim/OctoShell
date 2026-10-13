@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { Block, ShellController } from "../shell/ShellController";
 import { TerminalBlock } from "./TerminalBlock";
-import { AgentApprovalBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
+import { AgentApprovalBlockView, AgentCommandBlockView, AgentCompactBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
 
 interface Props {
   blocks: Block[];
@@ -128,6 +128,10 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
                 />
               ) : b.kind === "agentTool" ? (
                 <AgentToolBlockView block={b} />
+              ) : b.kind === "agentCommand" ? (
+                <AgentCommandBlockView block={b} />
+              ) : b.kind === "agentCompact" ? (
+                <AgentCompactBlockView block={b} />
               ) : (
                 <TerminalBlock
                   block={b}

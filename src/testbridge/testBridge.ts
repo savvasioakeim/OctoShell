@@ -63,6 +63,16 @@ function wireBlock(b: Block): Reply {
       return { kind: b.kind, tool: b.toolName, input: cap(b.toolInput), status: b.status, isError: !!b.isError };
     case "agentApproval":
       return { kind: b.kind, tool: b.toolName, status: b.status, questions: b.questions?.map((q) => q.question) ?? [] };
+    case "agentCommand":
+      return {
+        kind: b.kind,
+        command: b.command,
+        args: b.args,
+        text: cap(b.text, 2000),
+        context: b.context ? { used: b.context.used, window: b.context.window, categories: b.context.categories.length } : null,
+      };
+    case "agentCompact":
+      return { kind: b.kind, trigger: b.trigger, before: b.before, after: b.after };
   }
 }
 
