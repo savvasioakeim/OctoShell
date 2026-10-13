@@ -1,7 +1,8 @@
 import { AgentVitals } from "./Vitals";
+import { McpChip } from "./McpChip";
 import { useEffect, useRef, useState } from "react";
 import { useDismiss } from "../util/useDismiss";
-import type { Mode, ShellController } from "../shell/ShellController";
+import type { McpProblem, Mode, ShellController } from "../shell/ShellController";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
@@ -56,6 +57,8 @@ interface Props {
   agentRateReset: number | null;
   /** Per-tool approval mode (Claude only). */
   agentApproval: boolean;
+  /** MCP servers of the live session that failed or need a login. */
+  agentMcp: McpProblem[];
 }
 
 /** "3h 59m" until the given epoch-seconds reset (or "" if past/unknown). */
@@ -118,7 +121,7 @@ export function looksLikeProse(line: string): boolean {
 /** How many times Send now has been used; the tip about it stops after a few. */
 const SEND_NOW_USES = "octoshell.tips.sendNowUses";
 
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval, agentMcp }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -138,7 +141,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const [thoughtOpen, setThoughtOpen] = useState(false);
   // The pill menus (provider / model / effort / profile) share one slot: opening
   // one closes the others, and a click anywhere else or Escape closes them all.
-  type PillMenu = "provider" | "model" | "effort" | "profile";
+  type PillMenu = "provider" | "model" | "effort" | "profile" | "mcp";
   const [pillMenu, setPillMenu] = useState<PillMenu | null>(null);
   const togglePill = (m: PillMenu) => setPillMenu((o) => (o === m ? null : m));
   const providerMenu = pillMenu === "provider";
@@ -146,6 +149,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const effortMenu = pillMenu === "effort";
   const profileMenu = pillMenu === "profile";
   useDismiss(pillMenu !== null, barRef, () => setPillMenu(null));
+  // The MCP menu goes with its chip, so it doesn't pop open by itself when a
+  // server fails again later.
+  useEffect(() => {
+    if (!agentMcp.length) setPillMenu((m) => (m === "mcp" ? null : m));
+  }, [agentMcp.length]);
   const settings = useSettings();
   const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? "Default";
 
@@ -728,6 +736,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           >
             {agentApproval ? "🛡 Approve" : "⚡ Auto"}
           </button>
+        )}
+
+        {agent && agentProvider === "claude" && (
+          <McpChip controller={controller} problems={agentMcp} open={pillMenu === "mcp"} onToggle={() => togglePill("mcp")} />
         )}
 
         {agent && agentTokens && (agentTokens.input > 0 || agentTokens.output > 0) && (

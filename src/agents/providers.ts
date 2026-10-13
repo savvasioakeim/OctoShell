@@ -465,6 +465,9 @@ export interface NormEvent {
    *  (`rate_limit_info.status == "rejected"`): then `rateReset` is when the
    *  paused turn can go again. */
   rateRejected?: boolean;
+  /** Each MCP server's status as the turn starts (Claude's init event). Only a
+   *  hint: the details, errors included, come from `agent_mcp_status`. */
+  mcp?: { name: string; status: string }[];
 }
 
 /** What `/context` reports: the window, what fills it, by category. */
@@ -612,6 +615,7 @@ function parseClaude(ev: any): NormEvent[] {
   if (ev?.type === "system" && ev.subtype === "init") {
     // apiKeySource "none" = a Claude subscription (no per-token billing).
     out.push({ apiKey: typeof ev.apiKeySource === "string" && ev.apiKeySource !== "none" });
+    if (Array.isArray(ev.mcp_servers)) out.push({ mcp: ev.mcp_servers });
   } else if (ev?.type === "system" && ev.subtype === "compact_boundary") {
     const m = ev.compact_metadata ?? {};
     if (typeof m.pre_tokens === "number" && typeof m.post_tokens === "number") {

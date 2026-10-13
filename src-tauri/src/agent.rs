@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -110,6 +110,25 @@ struct LiveState {
     pending: HashSet<String>,
     background_tasks: usize,
     last_event: Option<Instant>,
+    /// Control requests waiting for their `control_response`, by request id
+    /// (`control_call`). The answer goes back to the caller, not to the UI.
+    replies: HashMap<String, mpsc::Sender<serde_json::Value>>,
+    /// Every `control_call` request id whose answer hasn't come back yet, kept
+    /// apart from `replies` so an answer that arrives after its caller gave up is
+    /// still held back: it can carry MCP config (headers, env).
+    unanswered: HashSet<String>,
+}
+
+/// The answer to one of our `control_call`s, as (its waiter if any, the response).
+type Reply = (Option<mpsc::Sender<serde_json::Value>>, serde_json::Value);
+
+impl LiveState {
+    /// Claim a `control_response` line for `control_call`: `Some` when we sent
+    /// the request, whether or not its caller is still waiting.
+    fn take_reply(&mut self, line: &serde_json::Value) -> Option<Reply> {
+        let rid = line["response"]["request_id"].as_str()?;
+        self.unanswered.remove(rid).then(|| (self.replies.remove(rid), line["response"].clone()))
+    }
 }
 
 impl Live {
@@ -616,6 +635,8 @@ impl AgentManager {
             pending: HashSet::from([uuid.clone()]),
             background_tasks: 0,
             last_event: Some(Instant::now()),
+            replies: HashMap::new(),
+            unanswered: HashSet::new(),
         }));
         let gen = LIVE_GEN.fetch_add(1, Ordering::Relaxed);
         let live = Live { child, stdin, key, model, effort, gen, state: state.clone() };
@@ -653,17 +674,24 @@ impl AgentManager {
                 if l.trim().is_empty() {
                     continue;
                 }
-                #[cfg(all(debug_assertions, test_bridge))]
-                crate::testbridge::record(&id, &l);
                 let v: Option<serde_json::Value> = serde_json::from_str(&l).ok();
                 let mut forward = true;
                 let mut turn_start = false;
                 let mut delivered = None;
                 let mut done = None;
+                let mut reply = None;
                 if let Some(v) = &v {
                     let mut st = state.lock().unwrap();
                     st.last_event = Some(Instant::now());
                     match (v["type"].as_str(), v["subtype"].as_str()) {
+                        // The answer to one of our `control_call`s, on time or late.
+                        // It can carry MCP config (headers, env), so it never
+                        // reaches the UI or the test bridge raw; the caller, if
+                        // still waiting, redacts it.
+                        (Some("control_response"), _) => {
+                            reply = st.take_reply(v);
+                            forward = reply.is_none();
+                        }
                         // Our own message coming back. The frontend already shows it.
                         (Some("user"), _) if v["isReplay"].as_bool() == Some(true) => {
                             forward = false;
@@ -689,6 +717,13 @@ impl AgentManager {
                         _ => {}
                     }
                 }
+                #[cfg(all(debug_assertions, test_bridge))]
+                if reply.is_none() {
+                    crate::testbridge::record(&id, &l);
+                }
+                if let Some((Some(tx), response)) = reply {
+                    let _ = tx.send(response);
+                }
                 if turn_start {
                     let _ = app.emit("agent://turn", AgentTurn { id: id.clone() });
                 }
@@ -706,6 +741,8 @@ impl AgentManager {
             // The process ended: crashed, failed to start (a stale --resume), or was
             // shut down. Only a turn in flight needs reporting.
             let was_in_turn = std::mem::take(&mut state.lock().unwrap().in_turn);
+            // Nothing will answer a pending control request now: end its wait.
+            state.lock().unwrap().replies.clear();
             let child = {
                 let mut map = lives.lock().unwrap();
                 if map.get(&id).map(|l| l.gen) == Some(gen) { map.remove(&id).map(|l| l.child) } else { None }
@@ -739,6 +776,42 @@ impl AgentManager {
             st.pending.insert(uuid.to_string());
         }
         l.write(user_message(uuid, prompt, now)).map(|_| true)
+    }
+
+    /// Send a control request to this tab's live session and wait for its
+    /// `control_response`: `Ok` with the response body on success, `Err` with the
+    /// CLI's error, or `not-live` when the tab has no live session. Blocks, so
+    /// call it off the main thread.
+    pub(crate) fn control_call(&self, id: &str, request: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String> {
+        let msg = control(request);
+        let rid = msg["request_id"].as_str().unwrap_or_default().to_string();
+        let (tx, rx) = mpsc::channel();
+        let state = {
+            let map = self.live.lock().unwrap();
+            let Some(l) = map.get(id) else { return Err("not-live".into()) };
+            {
+                let mut st = l.state.lock().unwrap();
+                st.replies.insert(rid.clone(), tx);
+                st.unanswered.insert(rid.clone());
+            }
+            if let Err(e) = l.write(msg) {
+                let mut st = l.state.lock().unwrap();
+                st.replies.remove(&rid);
+                st.unanswered.remove(&rid);
+                return Err(e);
+            }
+            l.state.clone()
+        };
+        // The reader drops the sender when the process ends, which ends the wait
+        // early. On a timeout the id stays in `unanswered`, so a late answer is
+        // still held back.
+        let got = rx.recv_timeout(timeout);
+        state.lock().unwrap().replies.remove(&rid);
+        let response = got.map_err(|_| "the agent didn't answer".to_string())?;
+        match response["subtype"].as_str() {
+            Some("success") => Ok(response["response"].clone()),
+            _ => Err(response["error"].as_str().unwrap_or("the request failed").to_string()),
+        }
     }
 
     /// End the running turn but keep the session. `drop_queued` (Stop) also
@@ -923,6 +996,27 @@ mod tests {
     /// allow-list have to survive being folded into the same object. A shallow
     /// insert used to drop whichever `permissions` block arrived first, which lost
     /// the allow-list silently — the turn ran, just without asking anything.
+    /// A control answer that lands after its caller timed out still carries the
+    /// servers' config, so it must be held back like one that came on time.
+    #[test]
+    fn a_late_control_answer_is_still_held_back() {
+        let mut st = LiveState::default();
+        let (tx, rx) = mpsc::channel();
+        st.replies.insert("octo-7".into(), tx);
+        st.unanswered.insert("octo-7".into());
+        st.unanswered.insert("octo-8".into()); // its caller timed out: no waiter left
+        let on_time = serde_json::json!({ "type": "control_response", "response": { "request_id": "octo-7", "subtype": "success" } });
+        let late = serde_json::json!({ "type": "control_response", "response": { "request_id": "octo-8", "subtype": "success" } });
+        let theirs = serde_json::json!({ "type": "control_response", "response": { "request_id": "octo-9", "subtype": "success" } });
+        let (waiter, _) = st.take_reply(&on_time).expect("ours");
+        waiter.unwrap().send(serde_json::json!(1)).unwrap();
+        assert_eq!(rx.recv().unwrap(), 1);
+        let (waiter, _) = st.take_reply(&late).expect("a late answer is still ours");
+        assert!(waiter.is_none());
+        assert!(st.take_reply(&theirs).is_none(), "an answer we never asked for is passed on");
+        assert!(st.unanswered.is_empty());
+    }
+
     #[test]
     fn merge_settings_keeps_both_permissions_blocks() {
         let mut settings = serde_json::Map::new();

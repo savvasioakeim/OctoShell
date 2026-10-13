@@ -1,5 +1,6 @@
 mod acp;
 mod agent;
+mod agent_mcp;
 mod ai;
 mod approval;
 mod badge;
@@ -326,6 +327,9 @@ pub fn run() {
             agent::agent_steer,
             agent::agent_send_now,
             agent::agent_close,
+            agent_mcp::agent_mcp_status,
+            agent_mcp::agent_mcp_reconnect,
+            agent_mcp::agent_mcp_authenticate,
             approval::approval_respond,
             approval::services_respond,
             service::service_start,
