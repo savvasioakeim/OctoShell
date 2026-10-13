@@ -46,7 +46,7 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
         {older > 0 && (
           <button
             onClick={() => setExpanded((v) => !v)}
-            className="rounded px-1 py-0.5 normal-case tracking-normal text-muted hover:bg-edge hover:text-gray-200"
+            className="rounded-sm px-1 py-0.5 normal-case tracking-normal text-muted hover:bg-edge hover:text-gray-200"
           >
             {expanded ? "show fewer" : `+${older} older`}
           </button>
@@ -55,7 +55,7 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
           <button
             onClick={() => onRunAll(runnable)}
             title={expanded ? "Run every action listed" : `Run the ${runnable.length} shown — older ones stay put`}
-            className="ml-auto rounded bg-accent/20 px-1.5 py-0.5 normal-case tracking-normal text-accent hover:bg-accent/30"
+            className="ml-auto rounded-sm bg-accent/20 px-1.5 py-0.5 normal-case tracking-normal text-accent hover:bg-accent/30"
           >
             ▶ Run all ({runnable.length})
           </button>
@@ -67,7 +67,7 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
             <button
               onClick={it.onJump}
               title="Show this in the conversation"
-              className={`flex min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-edge/60 ${
+              className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1.5 py-1 text-left hover:bg-edge/60 ${
                 it.state === "error" ? "text-red-300" : "text-gray-200"
               }`}
             >
@@ -76,12 +76,12 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
               <span className="ml-auto shrink-0 text-[10px] text-muted">↑</span>
             </button>
             {it.state === "pending" && it.onConfirm && (
-              <button onClick={it.onConfirm} className="shrink-0 rounded bg-accent px-2 py-1 text-[11px] font-semibold text-white hover:bg-accent/80">
+              <button onClick={it.onConfirm} className="shrink-0 rounded-sm bg-accentfill px-2 py-1 text-[11px] font-semibold text-onaccent hover:bg-accentfill/80">
                 ✓
               </button>
             )}
             {it.onDismiss && (
-              <button onClick={it.onDismiss} title="Dismiss" className="shrink-0 rounded border border-edge px-1.5 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200">
+              <button onClick={it.onDismiss} title="Dismiss" className="shrink-0 rounded-sm border border-edge px-1.5 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200">
                 ✕
               </button>
             )}

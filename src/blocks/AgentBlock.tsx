@@ -61,13 +61,13 @@ export function AgentTextBlockView({ block, onSendNow }: { block: AgentTextBlock
         <span className="text-muted">{fmtTime(block.startedAt)}</span>
         {block.queued && (
           <>
-            <span className="rounded border border-edge px-1 text-[10px] text-muted" title="The agent reads this at its next step">
+            <span className="rounded-sm border border-edge px-1 text-[10px] text-muted" title="The agent reads this at its next step">
               queued
             </span>
             {onSendNow && (
               <button
                 onClick={onSendNow}
-                className="rounded bg-edge/80 px-1.5 text-[10px] text-gray-300 hover:bg-accent/40"
+                className="rounded-sm bg-edge/80 px-1.5 text-[10px] text-gray-300 hover:bg-accent/40"
                 title="End the agent's current step so it reads this now"
               >
                 Send now
@@ -227,7 +227,7 @@ function AgentQuestionBlockView({
             <div key={qi}>
               <div className="mb-1 flex items-baseline gap-2">
                 {q.header && (
-                  <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                  <span className="rounded-sm bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
                     {q.header}
                   </span>
                 )}
@@ -245,7 +245,7 @@ function AgentQuestionBlockView({
                       <button
                         key={o.label}
                         onClick={() => toggle(qi, o.label, q.multiSelect)}
-                        className={`flex w-full items-start gap-2 rounded border px-2 py-1.5 text-left ${
+                        className={`flex w-full items-start gap-2 rounded-sm border px-2 py-1.5 text-left ${
                           on ? "border-sky-400/70 bg-sky-500/15" : "border-edge/70 hover:border-sky-400/40"
                         }`}
                       >
@@ -260,7 +260,7 @@ function AgentQuestionBlockView({
                     );
                   })}
                   <div
-                    className={`flex items-center gap-2 rounded border px-2 py-1.5 ${
+                    className={`flex items-center gap-2 rounded-sm border px-2 py-1.5 ${
                       chosen.includes(OTHER) ? "border-sky-400/70 bg-sky-500/15" : "border-edge/70"
                     }`}
                   >
@@ -281,7 +281,7 @@ function AgentQuestionBlockView({
                         if (e.key === "Enter" && complete) submit();
                       }}
                       placeholder="Other…"
-                      className="flex-1 bg-transparent text-sm text-gray-100 outline-none placeholder:text-muted"
+                      className="flex-1 bg-transparent text-sm text-gray-100 outline-hidden placeholder:text-muted"
                     />
                   </div>
                 </div>
@@ -294,13 +294,13 @@ function AgentQuestionBlockView({
             <button
               onClick={submit}
               disabled={!complete}
-              className="rounded bg-sky-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-sm bg-sky-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
             >
               ↩ Send answer{questions.length > 1 ? "s" : ""}
             </button>
             <button
               onClick={() => onRespond(block.requestId, false)}
-              className="rounded border border-edge px-3 py-1 text-xs font-medium text-gray-300 hover:bg-edge/60"
+              className="rounded-sm border border-edge px-3 py-1 text-xs font-medium text-gray-300 hover:bg-edge/60"
               title="The agent will decide on its own and say what it assumed"
             >
               Skip, let it decide

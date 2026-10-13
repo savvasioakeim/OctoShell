@@ -247,7 +247,7 @@ function AiTab({
                   <p className="text-xs text-muted">None yet. Add the account's folder.</p>
                 )}
                 {list.map((p) => (
-                  <div key={p.id} className="flex items-center gap-2 rounded border border-edge px-2 py-1.5 text-sm">
+                  <div key={p.id} className="flex items-center gap-2 rounded-sm border border-edge px-2 py-1.5 text-sm">
                     <span className="font-medium">{p.name}</span>
                     <span className="flex-1 truncate text-xs text-muted" title={p.configDir}>{p.configDir}</span>
                     <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-muted" title="Automatic dispatch may pick this account">
@@ -270,7 +270,7 @@ function AiTab({
                 ))}
                 <button
                   onClick={() => void addProfile(kind)}
-                  className="rounded border border-edge px-3 py-1 text-xs text-gray-200 hover:bg-edge"
+                  className="rounded-sm border border-edge px-3 py-1 text-xs text-gray-200 hover:bg-edge"
                 >
                   + Add {kind === "claude" ? "Claude" : "Codex"} account…
                 </button>
@@ -454,7 +454,7 @@ function AiTab({
           <select
             value={questionTimeoutMin == null ? "wait" : "guess"}
             onChange={(e) => settingsStore.setQuestionTimeout(e.target.value === "wait" ? null : 30)}
-            className="rounded border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-none focus:border-accent"
+            className="rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
           >
             <option value="wait">Wait for me</option>
             <option value="guess">Go with its best guess after…</option>
@@ -467,7 +467,7 @@ function AiTab({
                 step={5}
                 value={questionTimeoutMin}
                 onChange={(e) => settingsStore.setQuestionTimeout(Math.max(1, Number(e.target.value) || 1))}
-                className="w-20 rounded border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-none focus:border-accent"
+                className="w-20 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
               />
               <span className="text-sm text-muted">minutes</span>
             </div>
@@ -1279,7 +1279,7 @@ function WorkspaceTab() {
               onChange={(e) => set({ worktreeRoot: e.target.value })}
               spellCheck={false}
               placeholder=".octoshell/worktrees"
-              className="w-full rounded border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-none focus:border-accent"
+              className="w-full rounded-sm border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-hidden focus:border-accent"
             />
             <p className="mt-1 text-[11px] leading-relaxed text-muted">
               Relative to the repository root. <code>{"{repo}"}</code> stands for the repo's folder
@@ -1294,7 +1294,7 @@ function WorkspaceTab() {
               onChange={(e) => set({ postWorktreeCommand: e.target.value })}
               spellCheck={false}
               placeholder="(nothing)"
-              className="w-full rounded border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-none focus:border-accent"
+              className="w-full rounded-sm border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-hidden focus:border-accent"
             />
             <p className="mt-1 text-[11px] leading-relaxed text-muted">
               Runs once in a freshly-created worktree, after the .env and dependency copies.{" "}
@@ -1430,7 +1430,7 @@ function NotificationsTab() {
             />
             <button
               onClick={() => void playSound("bundled:notification", notifications.volume)}
-              className="shrink-0 cursor-pointer rounded border border-edge px-2 py-1 text-xs text-gray-200 hover:bg-edge"
+              className="shrink-0 cursor-pointer rounded-sm border border-edge px-2 py-1 text-xs text-gray-200 hover:bg-edge"
             >
               ▶ Test
             </button>
@@ -1484,14 +1484,14 @@ function NotificationsTab() {
                         <button
                           onClick={() => void pickCustom(e.id)}
                           title={cfg.customSoundPath || "No file chosen"}
-                          className="max-w-[220px] cursor-pointer truncate rounded border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
+                          className="max-w-[220px] cursor-pointer truncate rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
                         >
                           {cfg.customSoundPath ? cfg.customSoundPath.split(/[\\/]/).pop() : "Choose a file…"}
                         </button>
                       )}
                       <button
                         onClick={() => void preview(e.id)}
-                        className="cursor-pointer rounded border border-edge px-2 py-1 text-[11px] text-gray-200 hover:bg-edge"
+                        className="cursor-pointer rounded-sm border border-edge px-2 py-1 text-[11px] text-gray-200 hover:bg-edge"
                       >
                         ▶ Preview
                       </button>

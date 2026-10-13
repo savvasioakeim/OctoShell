@@ -108,9 +108,9 @@ export function UsagePane({ height }: { height: number }) {
         const u = entries[p.id]?.usage;
         const kind = accountKind(p);
         return (
-          <div key={p.id} className="rounded border border-edge/70 px-1.5 py-1.5">
+          <div key={p.id} className="rounded-sm border border-edge/70 px-1.5 py-1.5">
             <div className="mb-1 flex items-center gap-1.5 text-[11px]">
-              <span className="rounded bg-edge px-1 text-[9px] uppercase tracking-wider text-muted">{kind}</span>
+              <span className="rounded-sm bg-edge px-1 text-[9px] uppercase tracking-wider text-muted">{kind}</span>
               <span className="truncate font-medium text-gray-200" title={p.configDir}>{p.name}</span>
               {p.autoAllowed === false && (
                 <span className="text-[10px] text-muted/80" title="Automatic dispatch will not pick this account">· not for auto</span>

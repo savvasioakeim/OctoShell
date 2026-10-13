@@ -865,17 +865,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       )}
 
       {proseOffer && (
-        <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded border border-accent/40 bg-accent/10 px-2 py-1 text-[11px]">
+        <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-sm border border-accent/40 bg-accent/10 px-2 py-1 text-[11px]">
           <span className="text-gray-200">💬 This reads like a message, and the pill is on Shell. Send it to the agent?</span>
           <button
             onClick={() => sendProseToAgent(proseOffer)}
-            className="rounded bg-accent/30 px-1.5 py-0.5 text-gray-100 hover:bg-accent/40"
+            className="rounded-sm bg-accent/30 px-1.5 py-0.5 text-gray-100 hover:bg-accent/40"
           >
             Send to agent
           </button>
           <button
             onClick={() => runShell(proseOffer)}
-            className="rounded border border-edge px-1.5 py-0.5 text-muted hover:bg-edge hover:text-gray-200"
+            className="rounded-sm border border-edge px-1.5 py-0.5 text-muted hover:bg-edge hover:text-gray-200"
           >
             Run in shell anyway
           </button>

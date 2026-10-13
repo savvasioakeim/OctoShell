@@ -2397,7 +2397,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           >
             <button
               onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : "confirm"))}
-              className={`inline-flex h-6 items-center gap-1 rounded border border-transparent px-1.5 text-[10px] font-medium ${
+              className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
                 autonomy === "auto" ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
@@ -2415,7 +2415,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           >
             <button
               onClick={() => setLiveWatch((v) => !v)}
-              className={`inline-flex h-6 items-center gap-1 rounded border border-transparent px-1.5 text-[10px] font-medium ${
+              className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
                 liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
@@ -2531,7 +2531,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 key={id}
                 onClick={() => setPane(id)}
                 title={title}
-                className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   pane === id ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
                 }`}
               >
@@ -2642,7 +2642,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           const actions = parsed.actions;
           const pending = actions.filter((_, j) => !actionState[`${i}:${j}`]);
           return (
-            <div key={i} data-msg={i} className="rounded px-0.5 leading-relaxed">
+            <div key={i} data-msg={i} className="rounded-sm px-0.5 leading-relaxed">
               {clean && <Markdown text={clean} />}
               {qa.items.length > 0 && (
                 <button

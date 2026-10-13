@@ -104,7 +104,7 @@ export function SmartDispatchSection() {
                     step={5}
                     value={d.maxUsedPercent}
                     onChange={(e) => settingsStore.setDispatchTiers({ maxUsedPercent: Math.min(100, Math.max(10, Number(e.target.value) || 85)) })}
-                    className="w-24 rounded border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-none focus:border-accent"
+                    className="w-24 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
                   />
                 </Field>
                 <div>
@@ -118,21 +118,21 @@ export function SmartDispatchSection() {
                     value={text}
                     onChange={(e) => settingsStore.setDispatchTiers({ guide: e.target.value })}
                     spellCheck={false}
-                    className="min-h-[220px] w-full resize-y rounded border border-edge bg-well px-2 py-1.5 font-mono text-xs leading-relaxed text-gray-100 outline-none focus:border-accent"
+                    className="min-h-[220px] w-full resize-y rounded-sm border border-edge bg-well px-2 py-1.5 font-mono text-xs leading-relaxed text-gray-100 outline-hidden focus:border-accent"
                   />
                   <div className="mt-1.5 flex flex-wrap items-center gap-2">
                     <button
                       onClick={() => void runResearch()}
                       disabled={research.state === "running"}
                       title={`Researches ${providers} only, with ${orchestratorAccount}. Takes a few minutes and uses that account's allowance.`}
-                      className="rounded border border-edge px-3 py-1 text-xs text-gray-200 hover:bg-edge disabled:opacity-50"
+                      className="rounded-sm border border-edge px-3 py-1 text-xs text-gray-200 hover:bg-edge disabled:opacity-50"
                     >
                       {research.state === "running" ? "Researching…" : `Research an update (${providers})`}
                     </button>
                     {d.guide && (
                       <button
                         onClick={() => settingsStore.setDispatchTiers({ guide: null })}
-                        className="rounded border border-edge px-3 py-1 text-xs text-muted hover:bg-edge hover:text-gray-200"
+                        className="rounded-sm border border-edge px-3 py-1 text-xs text-muted hover:bg-edge hover:text-gray-200"
                       >
                         Reset to built-in
                       </button>
@@ -150,11 +150,11 @@ export function SmartDispatchSection() {
                             settingsStore.setDispatchTiers({ guide: research.guide === BUILTIN_GUIDE ? null : research.guide });
                             setResearch({ state: "idle" });
                           }}
-                          className="rounded bg-accent px-3 py-1 text-xs font-medium text-white"
+                          className="rounded-sm bg-accentfill px-3 py-1 text-xs font-medium text-onaccent"
                         >
                           Use this guide
                         </button>
-                        <button onClick={() => setResearch({ state: "idle" })} className="rounded border border-edge px-3 py-1 text-xs text-muted hover:bg-edge">
+                        <button onClick={() => setResearch({ state: "idle" })} className="rounded-sm border border-edge px-3 py-1 text-xs text-muted hover:bg-edge">
                           Discard
                         </button>
                       </div>

@@ -12,7 +12,8 @@
 // the real activity, the clock and the colour change now.
 
 import { useEffect, useState } from "react";
-import { QUIET_MS, STUCK_MS, vitalityOf } from "../shell/agentStatus";
+import { QUIET_MS, STATUS_COLOR, STUCK_MS, vitalityOf } from "../shell/agentStatus";
+import { useAdapt } from "../util/usePalette";
 
 /** Shown while the agent is thinking or writing with no tool open. */
 const NO_TOOL = "Thinking";
@@ -67,6 +68,9 @@ export function AgentVitals({
 }) {
   const running = startedAt != null;
   const now = useNow(running);
+  // The working dot is the shared "active" status blue, adapted to the window
+  // the same way WorkingNode does it, so a light theme can still see it.
+  const activeDot = useAdapt()(STATUS_COLOR.active, 2.2);
   if (!running) return null;
 
   const elapsed = now - startedAt;
@@ -77,11 +81,14 @@ export function AgentVitals({
   const tone =
     vitality === "stuck" ? "text-rose-300" : vitality === "quiet" ? "text-amber-300" : "text-accent";
   const dot =
-    vitality === "stuck" ? "bg-rose-400" : vitality === "quiet" ? "bg-amber-400 animate-pulse" : "bg-[#82AAFF] animate-pulse";
+    vitality === "stuck" ? "bg-rose-400" : vitality === "quiet" ? "bg-amber-400 animate-pulse" : "animate-pulse";
 
   return (
     <span className="flex shrink-0 items-center gap-2" title={`${label} · running ${fmtElapsed(elapsed)} · last output ${fmtElapsed(silent)} ago`}>
-      <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${dot}`} />
+      <span
+        className={`inline-block h-2 w-2 shrink-0 rounded-full ${dot}`}
+        style={vitality === "working" ? { background: activeDot } : undefined}
+      />
       <span className={tone}>
         {vitality === "stuck"
           ? `No output for ${fmtElapsed(silent)} — stuck?`
@@ -94,7 +101,7 @@ export function AgentVitals({
         <button
           onClick={onNudge}
           title="End this turn and ask the agent, in the same conversation, where it got to — then it continues"
-          className="rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+          className="rounded-sm border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
         >
           ↻ Nudge
         </button>
@@ -103,7 +110,7 @@ export function AgentVitals({
         <button
           onClick={onStop}
           title="Stop"
-          className="flex items-center gap-1 rounded border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
+          className="flex items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
         >
           ■ Stop
         </button>
