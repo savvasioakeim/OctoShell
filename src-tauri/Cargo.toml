@@ -14,14 +14,16 @@ rust-version = "1.88"
 name = "octoshell_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-# The run's test bridge (testbridge.rs). Off unless a build asks for it, and
-# only compiled into a debug build even then: the test build passes
-# `--debug --features test-bridge` to `tauri build`.
+# The run's test bridge (testbridge.rs) is compiled into a debug build made for
+# another bundle id (see build.rs). This forces it on without one, for
+# `cargo test --features test-bridge`.
 [features]
 test-bridge = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# build.rs reads the bundle id the Tauri CLI passes in TAURI_CONFIG.
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }

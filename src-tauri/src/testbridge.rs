@@ -1,9 +1,8 @@
 //! The test bridge: how the unattended run's verifier drives the "OctoShell
-//! Test" build. Only in a debug build that asks for it with the `test-bridge`
-//! cargo feature (the module is `#[cfg(all(debug_assertions, feature =
-//! "test-bridge"))]` in lib.rs), and only when the bundle id isn't the installed
-//! app's. The test build is made with
-//! `npm run tauri build -- --debug --features test-bridge --bundles app --config ...`.
+//! Test" build. Only in a debug build made for a bundle id other than the
+//! installed app's (the module is `#[cfg(all(debug_assertions, test_bridge))]`
+//! in lib.rs, and build.rs sets `test_bridge`), and at run time only when the
+//! bundle id isn't the installed app's either.
 //!
 //! A localhost listener on a random port, guarded by a random token, takes one
 //! JSON line per connection (`{token, op, args}`) and answers with one JSON line.

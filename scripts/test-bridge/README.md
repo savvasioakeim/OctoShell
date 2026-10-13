@@ -10,17 +10,17 @@ Agents inside the app never get these tools. The bridge isn't part of `octo_serv
 
 ## Where it runs
 
-A build has a bridge only when three things hold: it's a debug build, it was built with the `test-bridge` cargo feature, and its bundle id isn't `com.octoshell.app`. The test build is made like this:
+A build has a bridge only when it's a debug build made for a bundle id other than `com.octoshell.app`. That's the test build, with no extra flag:
 
 ```
-npm run tauri build -- --debug --features test-bridge --bundles app --config '{"identifier":"com.octoshell.test","productName":"OctoShell Test"}'
+npm run tauri build -- --debug --bundles app --config '{"identifier":"com.octoshell.test","productName":"OctoShell Test"}'
 ```
 
-- Rust: `src-tauri/src/testbridge.rs`, compiled only under `#[cfg(all(debug_assertions, feature = "test-bridge"))]`. The feature is declared in `src-tauri/Cargo.toml` and is off by default, so a plain debug build or `tauri dev` has no bridge. For one in development, run `npm run tauri dev -- --features test-bridge` with the test bundle id. At startup it listens on `127.0.0.1` on a random port and writes the endpoint to `~/Library/Caches/OctoShell-com.octoshell.test/test-bridge.json` (mode 600):
+- Rust: `src-tauri/src/testbridge.rs`, compiled only under `#[cfg(all(debug_assertions, test_bridge))]`. `build.rs` sets `test_bridge` when the build's bundle id isn't `com.octoshell.app`. It reads the id from `TAURI_CONFIG`, the variable through which the Tauri CLI hands the `--config` override to cargo. A plain debug build or `tauri dev` of the real app has no bridge. `--features test-bridge` forces the cfg on, for `cargo test --features test-bridge`. At run time the bridge checks the bundle id again. At startup it listens on `127.0.0.1` on a random port and writes the endpoint to `~/Library/Caches/OctoShell-com.octoshell.test/test-bridge.json` (mode 600):
   ```json
   { "port": 51234, "token": "<32 hex chars>", "pid": 4321, "bundleId": "com.octoshell.test" }
   ```
-- Webview: `src/testbridge/testBridge.ts`. App imports it only when `__TEST_BRIDGE__` is true. `vite.config.ts` sets that from `TAURI_ENV_DEBUG`, which the Tauri CLI sets for `tauri dev` and `tauri build --debug`. A release build or a bare `npm run build` drops the module. The Tauri CLI doesn't pass cargo features to Vite, so a debug build without the feature still carries this module. It only listens there, because nothing on the Rust side sends it requests.
+- Webview: `src/testbridge/testBridge.ts`. App imports it only when `__TEST_BRIDGE__` is true. `vite.config.ts` sets that from `TAURI_ENV_DEBUG`, which the Tauri CLI sets for `tauri dev` and `tauri build --debug`. A release build or a bare `npm run build` drops the module. A debug build of the real app still carries this module, because Vite doesn't know the bundle id. It only listens there, because nothing on the Rust side sends it requests.
 - Wire: one TCP connection per request. Send one JSON line `{"token", "op", "args"}`, read one JSON line back. `{"ok": false, "error"}` is a failure. Until the window has loaded and restored its saved projects, the bridge answers `not ready: …` at once, and `mcp.mjs` retries that for up to 30 s.
 
 Environment for `mcp.mjs`:

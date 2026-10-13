@@ -21,7 +21,7 @@ mod shells;
 mod sound;
 mod skills;
 mod sysstats;
-#[cfg(all(debug_assertions, feature = "test-bridge"))]
+#[cfg(all(debug_assertions, test_bridge))]
 mod testbridge;
 mod timezone;
 mod tunnel;
@@ -283,7 +283,7 @@ pub fn run() {
             // Start the per-tool approval bridge (sidecar + localhost listener).
             app.state::<ApprovalBridge>().start(app.handle().clone());
             // The run's test driver (debug builds with another bundle id only).
-            #[cfg(all(debug_assertions, feature = "test-bridge"))]
+            #[cfg(all(debug_assertions, test_bridge))]
             testbridge::start(app.handle());
             // Sweep any orphaned sandbox containers left by a previous run that
             // crashed or hot-reloaded before `sandbox_stop` could run. Best-effort
