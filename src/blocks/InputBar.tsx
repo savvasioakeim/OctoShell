@@ -10,6 +10,7 @@ import { serviceStore } from "../services/serviceStore";
 import { accountKindFor, profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
+import { loadJSON, saveJSON } from "../util/persist";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
 import attachIcon from "../assets/attach.png";
@@ -113,12 +114,23 @@ export function looksLikeProse(line: string): boolean {
   return true;
 }
 
+/** How many times Send now has been used; the tip about it stops after a few. */
+const SEND_NOW_USES = "octoshell.tips.sendNowUses";
+
 export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState<number>(-1);
+  const [sendNowUses, setSendNowUses] = useState(() => loadJSON<number>(SEND_NOW_USES, 0));
+  const sendNow = () => {
+    controller.sendNow();
+    setSendNowUses((n) => {
+      saveJSON(SEND_NOW_USES, n + 1);
+      return n + 1;
+    });
+  };
   const [menu, setMenu] = useState<MenuState | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const [thoughtOpen, setThoughtOpen] = useState(false);
@@ -362,7 +374,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     void serviceStore.start({ name, cwd, command: v });
   };
 
-  const submit = () => {
+  const submit = (now = false) => {
     // Attachment paths ride along after the typed text (quoted if they contain
     // spaces), then the chips are cleared.
     const atts = attachments.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(" ");
@@ -370,7 +382,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (agent) {
       const composed = compose(value);
       if (!composed.trim()) return;
-      controller.runAgent(composed);
+      controller.runAgent(composed, now ? { now: true } : undefined);
       setAttachments([]);
       return;
     }
@@ -438,7 +450,18 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       void doComplete();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    // While the agent works, Enter queues a message for its next step. As in the
+    // CLI, Ctrl+Enter (or Cmd+Enter) has it read the message now: on an empty
+    // input it sends the queue, with text it sends that text. Shift+Enter is
+    // always a new line.
+    const queued = agent && agentBusy && controller.hasQueued();
+    if (e.key === "Enter" && queued && !value.trim() && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      sendNow();
+    } else if (e.key === "Enter" && agent && agentBusy && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      submit(true);
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
     } else if (e.key === "c" && e.ctrlKey && !window.getSelection()?.toString()) {
@@ -882,6 +905,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </div>
       )}
 
+      {agent && agentBusy && controller.hasQueued() && sendNowUses < 3 && (
+        <div className="mb-1.5 text-[11px] text-muted">
+          Queued: the agent reads it at its next step. Press Ctrl+Enter to have it read it now.
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="mb-1.5 flex flex-wrap gap-1.5">
           {attachments.map((p, i) => (
@@ -942,7 +970,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             placeholder={
               agent
                 ? agentBusy
-                  ? "Send to take over (interrupts the current turn)…"
+                  ? "Enter = the agent reads it at its next step · Cmd+Enter = read it now"
                   : "Ask or delegate to the agent…  (Enter = send, Tab = path complete)"
                 : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"
             }

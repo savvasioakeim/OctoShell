@@ -18,7 +18,15 @@ function fmtTime(ts: number): string {
 }
 
 /** A user prompt or an assistant reply. */
-export function AgentTextBlockView({ block }: { block: AgentTextBlock }) {
+function fmtDuration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+export function AgentTextBlockView({ block, onSendNow }: { block: AgentTextBlock; onSendNow?: () => void }) {
   const [expanded, setExpanded] = useState(false);
   const isUser = block.role === "user";
   const prov = PROVIDERS.find((p) => p.value === block.provider) ?? PROVIDERS[0];
@@ -51,8 +59,32 @@ export function AgentTextBlockView({ block }: { block: AgentTextBlock }) {
           </span>
         )}
         <span className="text-muted">{fmtTime(block.startedAt)}</span>
+        {block.queued && (
+          <>
+            <span className="rounded border border-edge px-1 text-[10px] text-muted" title="The agent reads this at its next step">
+              queued
+            </span>
+            {onSendNow && (
+              <button
+                onClick={onSendNow}
+                className="rounded bg-edge/80 px-1.5 text-[10px] text-gray-300 hover:bg-accent/40"
+                title="End the agent's current step so it reads this now"
+              >
+                Send now
+              </button>
+            )}
+          </>
+        )}
       </div>
       <Markdown text={text} />
+      {block.turnMs !== undefined && block.finishedAt !== undefined && (
+        <div className="mt-1 text-[10px] text-muted">
+          worked {fmtDuration(block.turnMs)} · finished {fmtTime(block.finishedAt)}
+          {block.backgroundLeft
+            ? ` · ${block.backgroundLeft} ${block.backgroundLeft === 1 ? "task" : "tasks"} still running`
+            : ""}
+        </div>
+      )}
       {long && (
         <button
           onClick={() => setExpanded((e) => !e)}

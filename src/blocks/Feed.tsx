@@ -120,7 +120,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
               (b.kind === "agentApproval" && b.status === "pending");
             const node =
               b.kind === "agentText" ? (
-                <AgentTextBlockView block={b} />
+                <AgentTextBlockView block={b} onSendNow={() => controller.sendNow()} />
               ) : b.kind === "agentApproval" ? (
                 <AgentApprovalBlockView
                   block={b}

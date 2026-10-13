@@ -176,6 +176,14 @@ export interface AgentTextBlock extends BaseBlock {
    *  task that arrived over the network is never indistinguishable from one the
    *  person at the keyboard typed. */
   via?: "phone";
+  /** A message typed while the agent was working, not yet read by it. Its id is
+   *  the uuid the CLI echoes back when it picks the message up. */
+  queued?: string;
+  /** On the last reply of a turn: how long the turn ran, and when it ended. */
+  turnMs?: number;
+  finishedAt?: number;
+  /** Background tasks (shells, subagents) still running when the turn ended. */
+  backgroundLeft?: number;
 }
 
 /** One tool the agent invoked (e.g. a Bash command) and its result. */
@@ -393,6 +401,8 @@ export class ShellController {
    *  and run this one once it ends (so the user can always take over the agent,
    *  without two concurrent turns racing the backend). */
   private pendingUserPrompt: string | null = null;
+  /** Background tasks the agent left running when its last turn ended. */
+  private backgroundAtEnd = 0;
   /** Worktrees this task is tied to (from the orchestrator's dispatch). */
   private peers: PeerLink[] = [];
   /** The newest contract change already shown to this session. */
@@ -691,8 +701,16 @@ export class ShellController {
       await listen<{ id: string; data: string }>("agent://event", (e) => {
         if (e.payload.id === this.sessionId) this.onAgentEvent(e.payload.data);
       }),
-      await listen<{ id: string; code: number; error?: string }>("agent://done", (e) => {
-        if (e.payload.id === this.sessionId) this.onAgentDone(e.payload.error, e.payload.code);
+      await listen<{ id: string; code: number; error?: string; background?: number }>("agent://done", (e) => {
+        if (e.payload.id !== this.sessionId) return;
+        this.backgroundAtEnd = e.payload.background ?? 0;
+        this.onAgentDone(e.payload.error, e.payload.code);
+      }),
+      await listen<{ id: string; uuid: string }>("agent://delivered", (e) => {
+        if (e.payload.id === this.sessionId) this.onDelivered(e.payload.uuid);
+      }),
+      await listen<{ id: string }>("agent://turn", (e) => {
+        if (e.payload.id === this.sessionId) this.onAgentTurnStarted();
       }),
       await listen<{ id: string; requestId: string; toolName: string; input: unknown; toolUseId: string }>(
         "approval://request",
@@ -1608,6 +1626,9 @@ export class ShellController {
       /** For THIS turn only (an orchestrator tier): null/undefined = the tab's own. */
       model?: string | null;
       effort?: string | null;
+      /** Typed while the agent works: have it read this at once, not at its
+       *  next step. */
+      now?: boolean;
     },
   ): boolean {
     const text = prompt.trim();
@@ -1616,13 +1637,9 @@ export class ShellController {
       // A turn is in flight. The orchestrator never preempts (it dispatches to
       // idle agents) — refused, and the CALLER must handle the false (silently
       // dropping a dispatch here is how QA fixes went missing). A USER
-      // message takes over: cancel the running turn and queue this prompt to
-      // fire from onAgentDone — never two turns at once.
+      // message goes into the running turn, like the terminal's queue.
       if (opts?.orchestrated) return false;
-      this.pendingUserPrompt = text;
-      this.inputValue = "";
-      this.cancelAgent();
-      this.emit();
+      this.steer(text, !!opts?.now, opts?.via);
       return true;
     }
     this.touched = true;
@@ -1743,6 +1760,7 @@ export class ShellController {
       // apply to the next turn without restarting anything.
       skillsOff: settingsStore.getSnapshot().skillsOff,
       guardProtectedFolders: settingsStore.getSnapshot().workspace.guardProtectedFolders,
+      uuid: crypto.randomUUID(),
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
       // with a non-zero code so the error block actually renders.
@@ -1753,6 +1771,79 @@ export class ShellController {
   cancelAgent(): void {
     const cmd = isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
     invoke(cmd, { id: this.sessionId }).catch(() => {});
+  }
+
+  /** A message typed while the agent works. Native claude keeps one session
+   *  open, so the message goes straight in and the agent reads it at its next
+   *  step (or at once with `now`), as in the terminal. Other agents can't take
+   *  input mid-turn: the running turn is cancelled and this one runs after it. */
+  private steer(text: string, now: boolean, via?: "phone"): void {
+    const uuid = crypto.randomUUID();
+    const block: AgentTextBlock = { id: crypto.randomUUID(), kind: "agentText", role: "user", text, startedAt: Date.now(), via, queued: uuid };
+    this.blocks.push(block);
+    this.inputValue = "";
+    this.emit();
+    const news = this.contractNews();
+    const prompt = news ? `${news}\n\n${text}` : text;
+    const takeOver = () => {
+      this.blocks = this.blocks.filter((b) => b !== block);
+      this.pendingUserPrompt = text;
+      this.emit();
+    };
+    if (isAcp(this.agentProvider) || this.agentProvider !== "claude") {
+      takeOver();
+      this.cancelAgent();
+      return;
+    }
+    invoke<boolean>("agent_steer", { id: this.sessionId, prompt, uuid, now }).then(
+      (inTurn) => {
+        taskJournal.addPrompt(this.cwd, text, via ?? "user");
+        // The turn ended just before the message got there: run it next.
+        if (inTurn) return;
+        this.blocks = this.blocks.filter((b) => b !== block);
+        if (this.agentBusy) {
+          this.pendingUserPrompt = text;
+          this.emit();
+        } else {
+          this.runAgent(text, { via });
+        }
+      },
+      () => {
+        takeOver();
+        this.cancelAgent();
+      },
+    );
+  }
+
+  /** A message typed mid-turn is waiting for the agent's next step. */
+  hasQueued(): boolean {
+    return this.blocks.some((b) => b.kind === "agentText" && !!b.queued);
+  }
+
+  /** Send now on a queued message: end the agent's current step so it reads the
+   *  queue at once. */
+  sendNow(): void {
+    invoke("agent_send_now", { id: this.sessionId }).catch(() => {});
+  }
+
+  /** The agent picked up a queued message. */
+  private onDelivered(uuid: string): void {
+    const b = this.blocks.find((x) => x.kind === "agentText" && x.queued === uuid);
+    if (b && b.kind === "agentText") {
+      b.queued = undefined;
+      this.emit();
+    }
+  }
+
+  /** The CLI began a turn by itself (a background task it started finished and
+   *  it is reporting on it): show the agent as working again. */
+  private onAgentTurnStarted(): void {
+    if (this.agentBusy) return;
+    this.agentBusy = true;
+    this.agentStartedAt = Date.now();
+    this.agentLastEventAt = null;
+    this.agentThought = "";
+    this.emit();
   }
 
   /** User pressed Stop in the agent bar: abort the in-flight turn AND unlock the
@@ -1933,6 +2024,17 @@ export class ShellController {
     // Capture before the reset below: was the turn we just finished an orchestrated
     // dispatch? (Only those get an automated review pass.)
     const wasOrchestrated = this.agentOrchestrated;
+    // "Worked 4m 12s, finished 14:32" under the turn's last reply.
+    if (this.agentStartedAt) {
+      const last = [...this.blocks].reverse().find((b) => b.kind === "agentText");
+      if (last && last.kind === "agentText" && last.role === "assistant") {
+        last.finishedAt = Date.now();
+        last.turnMs = last.finishedAt - this.agentStartedAt;
+        last.backgroundLeft = this.backgroundAtEnd || undefined;
+      }
+    }
+    // Anything still marked queued was never read (the turn was stopped).
+    for (const b of this.blocks) if (b.kind === "agentText" && b.queued) b.queued = undefined;
     this.lastTurnModel = this.turnModel;
     this.lastTurnEffort = this.turnEffort;
     this.agentBusy = false;
@@ -2179,6 +2281,7 @@ export class ShellController {
     this.unlisteners.forEach((u) => u());
     invoke("close_tab", { id: this.sessionId }).catch(() => {});
     this.cancelAgent();
+    invoke("agent_close", { id: this.sessionId }).catch(() => {});
     this.review.dispose();
     this.liveTerm.dispose();
     this.liveHost.remove();

@@ -12,12 +12,22 @@
 //! Parsing of the JSON is intentionally left to the frontend (flexible, and the
 //! schema lives in one place). Conversation continuity across turns is handled
 //! by passing the previous `session_id` back in via `--resume`.
+//!
+//! Native claude on the host is the exception: it runs as ONE long-lived process
+//! per tab (`--input-format stream-json`), the way the terminal CLI does. That is
+//! what lets a message typed while the agent works reach it at its next step
+//! (`agent_steer`), Stop end the turn without killing the session (an `interrupt`
+//! control request), and a model or effort change apply without a restart. A
+//! turn ends on the CLI's `result` line rather than on process exit, so the
+//! frontend still sees one `agent://done` per turn. See `Live`.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, Command, Stdio};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -58,6 +68,95 @@ fn merge_settings(settings: &mut serde_json::Map<String, serde_json::Value>, jso
 #[derive(Default, Clone)]
 pub struct AgentManager {
     runs: Arc<Mutex<HashMap<String, Child>>>,
+    /// Long-lived native claude sessions, one per tab (see the module doc).
+    live: Arc<Mutex<HashMap<String, Live>>>,
+    reaper_started: Arc<AtomicBool>,
+}
+
+/// An idle live session is shut down after this long, to give back its RAM (the
+/// CLI plus its MCP servers). It costs no tokens: the prompt cache lives on the
+/// API side, so the next message resumes the same session (`--resume`) and reads
+/// the same cached prefix it would have read from a process kept alive. After an
+/// hour that cache has expired anyway, so keeping the process saves nothing.
+/// A session with background tasks still running is never reaped.
+const LIVE_IDLE: Duration = Duration::from_secs(60 * 60);
+/// How long Stop waits for the CLI to end the turn on its own before killing it.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(8);
+
+static LIVE_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// One long-lived `claude --input-format stream-json` process.
+struct Live {
+    child: Child,
+    stdin: Arc<Mutex<ChildStdin>>,
+    /// Everything that needs a new process when it changes: cwd, profile, the
+    /// launch flags (approval mode, skills, MCP set). Model and effort are not in
+    /// it, they are switched live.
+    key: String,
+    model: Option<String>,
+    effort: Option<String>,
+    /// Tells a reader thread whose process was replaced not to touch the new one.
+    gen: u64,
+    state: Arc<Mutex<LiveState>>,
+}
+
+#[derive(Default)]
+struct LiveState {
+    /// Between the first message of a turn and its `result`.
+    in_turn: bool,
+    /// Messages written to stdin that the CLI hasn't picked up yet (by uuid; the
+    /// CLI echoes each one as it takes it, `--replay-user-messages`). A `result`
+    /// while any are left is not the end: the CLI starts another turn for them.
+    pending: HashSet<String>,
+    background_tasks: usize,
+    last_event: Option<Instant>,
+}
+
+impl Live {
+    fn write(&self, value: serde_json::Value) -> Result<(), String> {
+        let mut line = value.to_string();
+        line.push('\n');
+        let mut stdin = self.stdin.lock().unwrap();
+        stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+    }
+}
+
+fn user_message(uuid: &str, prompt: &str, now: bool) -> serde_json::Value {
+    let mut m = serde_json::json!({
+        "type": "user",
+        "uuid": uuid,
+        "message": { "role": "user", "content": [{ "type": "text", "text": prompt }] },
+    });
+    // "now" makes the CLI end the current step and answer this at once.
+    if now {
+        m["priority"] = serde_json::json!("now");
+    }
+    m
+}
+
+fn control(request: serde_json::Value) -> serde_json::Value {
+    let n = LIVE_GEN.fetch_add(1, Ordering::Relaxed);
+    serde_json::json!({ "type": "control_request", "request_id": format!("octo-{n}"), "request": request })
+}
+
+fn new_uuid() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("OS entropy unavailable");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+#[derive(Clone, Serialize)]
+struct AgentDelivered {
+    id: String,
+    uuid: String,
+}
+
+#[derive(Clone, Serialize)]
+struct AgentTurn {
+    id: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -71,6 +170,8 @@ struct AgentDone {
     id: String,
     code: i32,
     error: Option<String>,
+    /// Background tasks (shells, subagents) still running as the turn ends.
+    background: usize,
 }
 
 impl AgentManager {
@@ -92,6 +193,7 @@ impl AgentManager {
         skills_off: Vec<String>,
         guard_protected_folders: bool,
         services_script: Option<String>,
+        uuid: Option<String>,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         // The whole tree: `kill()` alone ended the CLI and left its MCP sidecar and
@@ -118,6 +220,12 @@ impl AgentManager {
         let sandbox_enabled = app.state::<crate::docker::SandboxConfig>().enabled();
         let sandboxed = provider == "claude" && sandbox_enabled && !cwd.is_empty();
         let approval = approval && !sandboxed;
+        // Native claude on the host runs as a long-lived session (module doc).
+        // Gemini and the Docker sandbox keep one process per turn.
+        let live_mode = provider == "claude" && !sandboxed;
+        if !live_mode {
+            self.close(&id);
+        }
 
         // Per-provider argument list (the binary is chosen below). Both stream
         // newline-delimited JSON and run tools autonomously (yolo / skip-perms).
@@ -239,6 +347,9 @@ impl AgentManager {
             if !settings.is_empty() {
                 args.push("--settings".into());
                 args.push(serde_json::Value::Object(settings).to_string());
+            }
+            if live_mode {
+                return self.send_live(app, id, prompt, cwd, resume, model, effort, config_dir, args, uuid);
             }
             if let Some(r) = &resume { args.push("--resume".into()); args.push(r.clone()); }
             if let Some(m) = &model { args.push("--model".into()); args.push(m.clone()); }
@@ -386,13 +497,333 @@ impl AgentManager {
                     Some(e)
                 }
             };
-            let _ = app.emit("agent://done", AgentDone { id, code, error });
+            let _ = app.emit("agent://done", AgentDone { id, code, error, background: 0 });
         });
 
         Ok(())
     }
 
+    /// Start a turn on this tab's live session, reusing the running process when
+    /// nothing that needs a restart changed, else (re)spawning it with `--resume`.
+    #[allow(clippy::too_many_arguments)]
+    fn send_live(
+        &self,
+        app: AppHandle,
+        id: String,
+        prompt: String,
+        cwd: String,
+        resume: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        config_dir: Option<String>,
+        base_args: Vec<String>,
+        uuid: Option<String>,
+    ) -> Result<(), String> {
+        let key = [
+            cwd.as_str(),
+            config_dir.as_deref().unwrap_or(""),
+            &base_args.join("\u{1}"),
+            // Going back to "Default" can't be done live; a restart does it.
+            if model.is_some() { "m" } else { "-" },
+            if effort.is_some() { "e" } else { "-" },
+        ]
+        .join("\u{2}");
+        let uuid = uuid.unwrap_or_else(new_uuid);
+
+        {
+            let mut map = self.live.lock().unwrap();
+            if let Some(l) = map.get_mut(&id) {
+                let idle = !l.state.lock().unwrap().in_turn;
+                let alive = l.child.try_wait().ok().flatten().is_none();
+                if l.key == key && idle && alive {
+                    let mut ok = true;
+                    if l.model != model {
+                        if let Some(m) = &model {
+                            ok &= l.write(control(serde_json::json!({ "subtype": "set_model", "model": m }))).is_ok();
+                        }
+                        l.model = model.clone();
+                    }
+                    if ok && l.effort != effort {
+                        if let Some(e) = &effort {
+                            ok &= l
+                                .write(control(serde_json::json!({
+                                    "subtype": "apply_flag_settings",
+                                    "settings": { "effortLevel": e },
+                                })))
+                                .is_ok();
+                        }
+                        l.effort = effort.clone();
+                    }
+                    if ok {
+                        {
+                            let mut st = l.state.lock().unwrap();
+                            st.in_turn = true;
+                            st.pending.insert(uuid.clone());
+                            st.last_event = Some(Instant::now());
+                        }
+                        if l.write(user_message(&uuid, &prompt, false)).is_ok() {
+                            return Ok(());
+                        }
+                    }
+                    // A failed write means the process is going away: start a new one.
+                }
+            }
+            if let Some(old) = map.remove(&id) {
+                kill_live(old);
+            }
+        }
+
+        let mut args = base_args;
+        args.extend([
+            "--input-format".into(), "stream-json".into(),
+            // The CLI echoes each message as it picks it up: that is how we know a
+            // message typed mid-turn has reached the agent, and when a turn is over.
+            "--replay-user-messages".into(),
+        ]);
+        if let Some(r) = &resume { args.push("--resume".into()); args.push(r.clone()); }
+        if let Some(m) = &model { args.push("--model".into()); args.push(m.clone()); }
+        if let Some(e) = &effort { args.push("--effort".into()); args.push(e.clone()); }
+
+        let mut cmd = Command::new(CLAUDE_BIN);
+        cmd.args(&args);
+        if !cwd.is_empty() {
+            cmd.current_dir(&cwd);
+        } else if let Some(dir) = platform::neutral_dir() {
+            cmd.current_dir(dir);
+        }
+        match config_dir.as_deref().filter(|s| !s.is_empty()) {
+            Some(dir) => {
+                cmd.env("CLAUDE_CONFIG_DIR", dir);
+            }
+            None => {
+                cmd.env_remove("CLAUDE_CONFIG_DIR");
+            }
+        }
+        platform::scrub_nested_session_env(&mut cmd);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        platform::background(&mut cmd);
+
+        let mut child = cmd.spawn().map_err(|e| platform::spawn_error(CLAUDE_BIN, Some(&cwd), &e))?;
+        crate::jobctl::add(child.id());
+        let pgid = child.id();
+        let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or("no stdin pipe")?));
+        let stdout = child.stdout.take().ok_or("no stdout pipe")?;
+        let stderr = child.stderr.take().ok_or("no stderr pipe")?;
+        let state = Arc::new(Mutex::new(LiveState {
+            in_turn: true,
+            pending: HashSet::from([uuid.clone()]),
+            background_tasks: 0,
+            last_event: Some(Instant::now()),
+        }));
+        let gen = LIVE_GEN.fetch_add(1, Ordering::Relaxed);
+        let live = Live { child, stdin, key, model, effort, gen, state: state.clone() };
+        // Written from here, not from a thread: stdin stays open, and the pipe is
+        // drained by the CLI itself, so a long brief can't wedge this call.
+        if let Err(e) = live.write(user_message(&uuid, &prompt, false)) {
+            kill_live(live);
+            return Err(format!("couldn't reach the agent: {e}"));
+        }
+        self.live.lock().unwrap().insert(id.clone(), live);
+        self.start_reaper();
+
+        // A long-lived process writes to stderr over hours: keep only the tail.
+        let err_buf = Arc::new(Mutex::new(String::new()));
+        {
+            let err_buf = err_buf.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let mut b = err_buf.lock().unwrap();
+                    b.push_str(&line);
+                    b.push('\n');
+                    if b.len() > 16_384 {
+                        let cut = b.len() - 8_192;
+                        let cut = (cut..b.len()).find(|&i| b.is_char_boundary(i)).unwrap_or(b.len());
+                        b.drain(..cut);
+                    }
+                }
+            });
+        }
+
+        let lives = self.live.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(l) = line else { break };
+                if l.trim().is_empty() {
+                    continue;
+                }
+                let v: Option<serde_json::Value> = serde_json::from_str(&l).ok();
+                let mut forward = true;
+                let mut turn_start = false;
+                let mut delivered = None;
+                let mut done = None;
+                if let Some(v) = &v {
+                    let mut st = state.lock().unwrap();
+                    st.last_event = Some(Instant::now());
+                    match (v["type"].as_str(), v["subtype"].as_str()) {
+                        // Our own message coming back. The frontend already shows it.
+                        (Some("user"), _) if v["isReplay"].as_bool() == Some(true) => {
+                            forward = false;
+                            if let Some(u) = v["uuid"].as_str() {
+                                if st.pending.remove(u) {
+                                    delivered = Some(u.to_string());
+                                }
+                            }
+                        }
+                        // A turn the CLI started on its own (a background task
+                        // finished, say) while we thought it was idle.
+                        (Some("system"), Some("init")) if !st.in_turn => {
+                            st.in_turn = true;
+                            turn_start = true;
+                        }
+                        (Some("system"), Some("background_tasks_changed")) => {
+                            st.background_tasks = v["tasks"].as_array().map(|a| a.len()).unwrap_or(0);
+                        }
+                        (Some("result"), _) if st.pending.is_empty() => {
+                            st.in_turn = false;
+                            done = Some((if v["is_error"].as_bool() == Some(true) { 1 } else { 0 }, st.background_tasks));
+                        }
+                        _ => {}
+                    }
+                }
+                if turn_start {
+                    let _ = app.emit("agent://turn", AgentTurn { id: id.clone() });
+                }
+                if let Some(uuid) = delivered {
+                    let _ = app.emit("agent://delivered", AgentDelivered { id: id.clone(), uuid });
+                }
+                if forward && app.emit("agent://event", AgentEvent { id: id.clone(), data: l }).is_err() {
+                    return; // WebView gone
+                }
+                if let Some((code, background)) = done {
+                    let _ = app.emit("agent://done", AgentDone { id: id.clone(), code, error: None, background });
+                }
+            }
+
+            // The process ended: crashed, failed to start (a stale --resume), or was
+            // shut down. Only a turn in flight needs reporting.
+            let was_in_turn = std::mem::take(&mut state.lock().unwrap().in_turn);
+            let child = {
+                let mut map = lives.lock().unwrap();
+                if map.get(&id).map(|l| l.gen) == Some(gen) { map.remove(&id).map(|l| l.child) } else { None }
+            };
+            let code = match child {
+                Some(mut c) => c.wait().ok().and_then(|s| s.code()).unwrap_or(-1),
+                None => -1,
+            };
+            platform::kill_group(pgid);
+            if was_in_turn {
+                let e = err_buf.lock().unwrap().trim().to_string();
+                let error = if e.is_empty() { None } else { Some(e) };
+                let _ = app.emit("agent://done", AgentDone { id, code, error, background: 0 });
+            }
+        });
+        Ok(())
+    }
+
+    /// A message typed while the agent works. `Ok(true)`: it went into the running
+    /// turn (the CLI takes it at its next step, or at once with `now`).
+    /// `Ok(false)`: no turn is running, send it normally. `Err`: this tab has no
+    /// live session (another provider, the sandbox), use the old take-over.
+    pub fn steer(&self, id: &str, prompt: &str, uuid: &str, now: bool) -> Result<bool, String> {
+        let map = self.live.lock().unwrap();
+        let Some(l) = map.get(id) else { return Err("not-live".into()) };
+        {
+            let mut st = l.state.lock().unwrap();
+            if !st.in_turn {
+                return Ok(false);
+            }
+            st.pending.insert(uuid.to_string());
+        }
+        l.write(user_message(uuid, prompt, now)).map(|_| true)
+    }
+
+    /// End the running turn but keep the session. `drop_queued` (Stop) also
+    /// withdraws messages the agent hasn't read yet; without it (Send now) they
+    /// start the next turn straight away.
+    fn interrupt(&self, id: &str, drop_queued: bool) -> bool {
+        let (gen, stdin, state) = {
+            let map = self.live.lock().unwrap();
+            let Some(l) = map.get(id) else { return false };
+            (l.gen, l.stdin.clone(), l.state.clone())
+        };
+        let write = |v: serde_json::Value| {
+            let mut line = v.to_string();
+            line.push('\n');
+            let mut w = stdin.lock().unwrap();
+            let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+        };
+        {
+            let mut st = state.lock().unwrap();
+            if !st.in_turn {
+                return true;
+            }
+            if drop_queued {
+                for u in st.pending.drain() {
+                    write(control(serde_json::json!({ "subtype": "cancel_async_message", "message_uuid": u })));
+                }
+            }
+        }
+        write(control(serde_json::json!({ "subtype": "interrupt" })));
+        if drop_queued {
+            // A CLI that doesn't stop (a hung tool, say) is killed after a grace
+            // period; the reader then reports the turn as ended.
+            let lives = self.live.clone();
+            let id = id.to_string();
+            thread::spawn(move || {
+                thread::sleep(INTERRUPT_GRACE);
+                let mut map = lives.lock().unwrap();
+                let stuck = map.get(&id).is_some_and(|l| l.gen == gen && l.state.lock().unwrap().in_turn);
+                if stuck {
+                    if let Some(l) = map.remove(&id) {
+                        platform::kill_tree(l.child.id());
+                        let mut c = l.child;
+                        let _ = c.kill();
+                        thread::spawn(move || {
+                            let _ = c.wait();
+                        });
+                    }
+                }
+            });
+        }
+        true
+    }
+
+    /// Shut this tab's live session down (tab closed, provider switched).
+    pub fn close(&self, id: &str) {
+        if let Some(l) = self.live.lock().unwrap().remove(id) {
+            kill_live(l);
+        }
+    }
+
+    /// Shut idle sessions down to give their RAM back (see `LIVE_IDLE`).
+    fn start_reaper(&self) {
+        if self.reaper_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let lives = self.live.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(60));
+            let mut map = lives.lock().unwrap();
+            let idle: Vec<String> = map
+                .iter()
+                .filter(|(_, l)| {
+                    let st = l.state.lock().unwrap();
+                    !st.in_turn
+                        && st.background_tasks == 0
+                        && st.last_event.is_none_or(|t| t.elapsed() > LIVE_IDLE)
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for id in idle {
+                if let Some(l) = map.remove(&id) {
+                    kill_live(l);
+                }
+            }
+        });
+    }
+
     pub fn cancel(&self, id: &str) -> Result<(), String> {
+        self.interrupt(id, true);
         if let Some(mut child) = self.runs.lock().unwrap().remove(id) {
             // `child.kill()` only terminates the agent CLI itself, not its
             // descendants (the Node MCP sidecar, any Bash the agent spawned).
@@ -403,6 +834,18 @@ impl AgentManager {
         }
         Ok(())
     }
+}
+
+/// Kill a live session that is being replaced or shut down. Its reader thread
+/// sees the pipe close and, with `in_turn` cleared, reports nothing.
+fn kill_live(l: Live) {
+    l.state.lock().unwrap().in_turn = false;
+    platform::kill_tree(l.child.id());
+    let mut c = l.child;
+    let _ = c.kill();
+    thread::spawn(move || {
+        let _ = c.wait();
+    });
 }
 
 /// Terminate a child process AND its descendants (`taskkill /T` on Windows, a
@@ -427,6 +870,7 @@ pub fn agent_send(
     effort: Option<String>,
     skills_off: Option<Vec<String>>,
     guard_protected_folders: Option<bool>,
+    uuid: Option<String>,
 ) -> Result<(), String> {
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
@@ -436,7 +880,30 @@ pub fn agent_send(
         // protection, which is the safe way round for a permission guard.
         guard_protected_folders.unwrap_or(true),
         bridge.services_script_path(),
+        uuid,
     )
+}
+
+#[tauri::command]
+pub fn agent_steer(
+    manager: State<'_, AgentManager>,
+    id: String,
+    prompt: String,
+    uuid: String,
+    now: Option<bool>,
+) -> Result<bool, String> {
+    manager.steer(&id, &prompt, &uuid, now.unwrap_or(false))
+}
+
+/// Send now: end the current step so the queued message is read at once.
+#[tauri::command]
+pub fn agent_send_now(manager: State<'_, AgentManager>, id: String) -> bool {
+    manager.interrupt(&id, false)
+}
+
+#[tauri::command]
+pub fn agent_close(manager: State<'_, AgentManager>, id: String) {
+    manager.close(&id);
 }
 
 #[tauri::command]
