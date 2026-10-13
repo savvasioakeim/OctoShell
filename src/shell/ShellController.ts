@@ -9,7 +9,7 @@ import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext } from "../notifications/notify";
 import { notifyAllowed } from "../util/notify";
-import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
 import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
@@ -225,7 +225,37 @@ export interface AgentApprovalBlock extends BaseBlock {
   status: "pending" | "approved" | "denied";
 }
 
-export type Block = CommandBlock | AgentTextBlock | AgentToolBlock | AgentApprovalBlock;
+/** A slash command the CLI ran itself (/context, /usage, /model, /recap): its
+ *  printed output, which never went through the model. */
+export interface AgentCommandBlock extends BaseBlock {
+  kind: "agentCommand";
+  /** Without the slash, e.g. "context". */
+  command: string;
+  args: string;
+  text: string;
+  /** The CLI's message uuid. After a compaction it replays the messages it
+   *  kept, and this is how the copy is told apart from a new run. */
+  uuid?: string;
+  /** /context's own breakdown, when the CLI sent one. */
+  context?: ContextUsage;
+}
+
+/** The CLI compacted the conversation, on /compact or by itself when full. */
+export interface AgentCompactBlock extends BaseBlock {
+  kind: "agentCompact";
+  /** "manual" for /compact, "auto" when the CLI did it on its own. */
+  trigger: string;
+  before: number;
+  after: number;
+  durationMs?: number;
+}
+
+export type Block = CommandBlock | AgentTextBlock | AgentToolBlock | AgentApprovalBlock | AgentCommandBlock | AgentCompactBlock;
+
+/** A Claude slash command (`/context`, `/compact`, a skill like `/review`, or an
+ *  unknown `/foo`): it must reach the CLI exactly as typed, since anything in
+ *  front of it turns it into plain text. `/Users/x` style paths don't match. */
+const SLASH_COMMAND = /^\/[A-Za-z][\w:.-]*(?:\s|$)/;
 
 /** The AskUserQuestion input, validated just enough to render. Anything
  *  malformed falls back to the generic approval card (raw JSON + ✓/✕). */
@@ -435,6 +465,10 @@ export class ShellController {
   private lastAgentPrompt: string | null = null;
   /** Guards the one-shot fresh-session retry so a real failure can't loop. */
   private resumeRetried = false;
+  /** A session that started on a slash command went out without its once-per-
+   *  session rules; the next plain prompt carries them instead. Saved with the
+   *  session id, so a restart in between doesn't lose them. */
+  private sessionRulesOwed = false;
   /** Selected model for this project's agent (null = CLI default). Applies from
    *  the NEXT turn — `claude --model` can't change a turn already in flight. */
   private agentModel: string | null = null;
@@ -879,6 +913,7 @@ export class ShellController {
     this.peers = loadJSON<PeerLink[]>(KEY.peers(this.sessionId), []);
     this.declSeen = loadJSON<number>(KEY.declSeen(this.sessionId), 0);
     this.agentSessionId = loadJSON<string | null>(KEY.agent(this.sessionId), null);
+    this.sessionRulesOwed = this.agentSessionId !== null && loadJSON<boolean>(KEY.rulesOwed(this.sessionId), false);
     this.agentModel = loadJSON<string | null>(KEY.model(this.sessionId), d.model);
     this.agentEffort = loadJSON<string | null>(KEY.effort(this.sessionId), null);
     // normalizeProvider migrates the legacy "acp" id and guards against any
@@ -956,6 +991,7 @@ export class ShellController {
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
     void saveBlocksDb(this.sessionId, JSON.stringify(this.settledBlocks()), Date.now());
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
+    saveJSON(KEY.rulesOwed(this.sessionId), this.sessionRulesOwed);
     saveJSON(KEY.model(this.sessionId), this.agentModel);
     saveJSON(KEY.effort(this.sessionId), this.agentEffort);
     saveJSON(KEY.provider(this.sessionId), this.agentProvider);
@@ -1281,6 +1317,12 @@ export class ShellController {
     invoke("acp_cancel", { id: this.sessionId }).catch(() => {});
   }
 
+  /** The session changed, so nothing is owed to it any more. */
+  private dropRulesOwed(): void {
+    this.sessionRulesOwed = false;
+    saveJSON(KEY.rulesOwed(this.sessionId), false);
+  }
+
   /** Choose the Claude Code profile (account config dir) for this project's agent.
    *  Applies from the NEXT turn; null = home default. A stale resume under the new
    *  account is recovered automatically (see onAgentDone). */
@@ -1291,6 +1333,7 @@ export class ShellController {
     this.agentSessionId = null;
     saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
     saveJSON(KEY.agent(this.sessionId), null);
+    this.dropRulesOwed();
     this.emit();
     // Paused on the old account's limit or login: the new account is the fix,
     // so go now instead of waiting for the old one's reset.
@@ -1327,6 +1370,7 @@ export class ShellController {
     }
     saveJSON(KEY.provider(this.sessionId), provider);
     saveJSON(KEY.agent(this.sessionId), null);
+    this.dropRulesOwed();
     saveJSON(KEY.model(this.sessionId), null);
     this.emit();
   }
@@ -1337,6 +1381,7 @@ export class ShellController {
     void deleteBlocksDb(this.sessionId);
     removeKey(KEY.blocks(this.sessionId)); // legacy localStorage history, if any
     removeKey(KEY.agent(this.sessionId));
+    removeKey(KEY.rulesOwed(this.sessionId));
     removeKey(KEY.model(this.sessionId));
     removeKey(KEY.provider(this.sessionId));
     removeKey(KEY.agentCfgDir(this.sessionId));
@@ -1364,6 +1409,7 @@ export class ShellController {
     this.agentContext = null;
     this.resumeRetried = false;
     saveJSON(KEY.agent(this.sessionId), null);
+    this.dropRulesOwed();
     this.blocks.push({
       id: crypto.randomUUID(),
       kind: "agentText",
@@ -1711,32 +1757,41 @@ export class ShellController {
    *  fresh session without re-pushing the user's message. */
   private sendToAgent(prompt: string, resume: string | null): void {
     this.streamingTextId = null;
+    // A slash command goes to the CLI as typed, with nothing in front of it, as
+    // in the terminal. Rules owed from the session's start wait for the next
+    // plain prompt, and contract news stays unread until then too.
+    const slash = this.agentProvider === "claude" && SLASH_COMMAND.test(prompt);
+    const fresh = !slash && (resume === null || this.sessionRulesOwed);
+    if (!slash) this.sessionRulesOwed = false;
+    else if (resume === null) this.sessionRulesOwed = true;
+    saveJSON(KEY.rulesOwed(this.sessionId), this.sessionRulesOwed);
     const rules = settingsStore.getSnapshot().globalRules.trim();
     // Global rules are injected once, at the START of a session (resume === null):
     // on continuation turns they're already in the agent's context.
-    const rulesBlock = resume === null && rules ? `<<GLOBAL RULES (always follow these)>>\n${rules}\n<</GLOBAL RULES>>` : "";
+    const rulesBlock = fresh && rules ? `<<GLOBAL RULES (always follow these)>>\n${rules}\n<</GLOBAL RULES>>` : "";
     // The step protocol drives the trace progress bar, so reliability matters more
     // than token thrift: re-inject it on EVERY turn that can drive it. The native
     // claude path uses TaskCreate/TaskUpdate; ACP agents use their own plan/todo
     // tool (forwarded as ACP `plan` updates). Gemini's native CLI has neither, so
     // it gets nothing. Otherwise a continuation/orchestrated turn would skip it and
     // the agent falls back to ad-hoc "STEP 1… STEP 2…" prose we can't parse.
-    const stepRule =
-      this.agentProvider === "claude"
+    const stepRule = slash
+      ? ""
+      : this.agentProvider === "claude"
         ? STEP_PROTOCOL
         : isAcp(this.agentProvider)
           ? ACP_STEP_PROTOCOL
           : "";
     // The dev-server rule only reaches agents that actually get the tools (native
     // claude and ACP), and only once per session like the global rules.
-    const devRule = resume === null && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";
+    const devRule = fresh && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";
     // Once per session, like the global rules, for every agent that runs tools.
-    const workRules = resume === null && this.agentProvider !== "gemini" ? WORK_RULES : "";
+    const workRules = fresh && this.agentProvider !== "gemini" ? WORK_RULES : "";
     // Who else is working on this, and what they changed since our last turn. The
     // roster goes in once per session; the changes go in on EVERY turn, because a
     // change that lands mid-task is exactly the one that breaks an assumption.
-    const peerBlock = resume === null && this.peers.length ? this.peerRoster() : "";
-    const newsBlock = this.contractNews();
+    const peerBlock = fresh && this.peers.length ? this.peerRoster() : "";
+    const newsBlock = slash ? "" : this.contractNews();
     const preamble = [rulesBlock, stepRule, devRule, workRules, peerBlock, newsBlock].filter(Boolean).join("\n\n");
     const full = preamble ? `${preamble}\n\n${prompt}` : prompt;
 
@@ -1809,7 +1864,7 @@ export class ShellController {
     this.blocks.push(block);
     this.inputValue = "";
     this.emit();
-    const news = this.contractNews();
+    const news = SLASH_COMMAND.test(text) ? "" : this.contractNews();
     const prompt = news ? `${news}\n\n${text}` : text;
     const takeOver = () => {
       this.blocks = this.blocks.filter((b) => b !== block);
@@ -1953,6 +2008,21 @@ export class ShellController {
         // trace-bar progress wholesale (the native path's count-based machinery
         // doesn't apply — ACP gives explicit per-step status).
         this.agentProgress = e.steps.length ? e.steps : null;
+      } else if (e.local) {
+        // A compaction replays the messages it kept: skip the copy.
+        const uuid = e.local.uuid;
+        if (uuid && this.blocks.some((b) => b.kind === "agentCommand" && b.uuid === uuid)) continue;
+        this.streamingTextId = null;
+        const { command, args, text, context } = e.local;
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCommand", command, args, text, uuid, context, startedAt: now });
+        // /context counts exactly what the gauge estimates.
+        if (context) this.agentContext = { used: context.used, window: context.window };
+      } else if (e.compact) {
+        this.streamingTextId = null;
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCompact", ...e.compact, startedAt: now });
+        // The window now holds only the summary, until the next request reports.
+        const prev = this.agentContext;
+        this.agentContext = { used: e.compact.after, window: prev?.window ?? 0 };
       } else if (e.usage) {
         // Accumulate the turn's usage into the session running total.
         const t = this.agentTokens ?? { input: 0, output: 0, costUsd: 0 };
@@ -2102,6 +2172,7 @@ export class ShellController {
       this.resumeRetried = true;
       this.agentSessionId = null;
       saveJSON(KEY.agent(this.sessionId), null);
+      this.dropRulesOwed();
       this.agentTools.clear();
       this.streamingTextId = null;
       this.sendToAgent(this.lastAgentPrompt, null);

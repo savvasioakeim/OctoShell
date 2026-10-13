@@ -128,7 +128,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `agent.mcp` lists the MCP servers of the tab's live Claude session that failed or need a login, as the MCP chip shows them: `{name, status, error}`, with `status` either `failed` or `needs-auth`.
 
-`agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`) and `agentApproval`.
+`agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, and for `/context` a `context` with `used`, `window` and the number of `categories`) and `agentCompact` (`trigger`, `before`, `after`).
 
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 

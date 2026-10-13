@@ -450,6 +450,10 @@ export interface NormEvent {
    *  (occupancy per request, window size only in the final result), so each is
    *  optional and the controller merges them — never treat a missing half as 0. */
   context?: { used?: number; window?: number };
+  /** A slash command the CLI ran itself, with what it printed. */
+  local?: { command: string; args: string; text: string; uuid?: string; context?: ContextUsage };
+  /** The CLI compacted the conversation: token counts before and after. */
+  compact?: { trigger: string; before: number; after: number; durationMs?: number };
   /** True when billing is per-token (API key) — then cost ($) is meaningful.
    *  On a subscription this is false and cost is hidden. */
   apiKey?: boolean;
@@ -464,6 +468,13 @@ export interface NormEvent {
   /** Each MCP server's status as the turn starts (Claude's init event). Only a
    *  hint: the details, errors included, come from `agent_mcp_status`. */
   mcp?: { name: string; status: string }[];
+}
+
+/** What `/context` reports: the window, what fills it, by category. */
+export interface ContextUsage {
+  used: number;
+  window: number;
+  categories: { name: string; tokens: number; kind: string }[];
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -605,6 +616,18 @@ function parseClaude(ev: any): NormEvent[] {
     // apiKeySource "none" = a Claude subscription (no per-token billing).
     out.push({ apiKey: typeof ev.apiKeySource === "string" && ev.apiKeySource !== "none" });
     if (Array.isArray(ev.mcp_servers)) out.push({ mcp: ev.mcp_servers });
+  } else if (ev?.type === "system" && ev.subtype === "compact_boundary") {
+    const m = ev.compact_metadata ?? {};
+    if (typeof m.pre_tokens === "number" && typeof m.post_tokens === "number") {
+      out.push({
+        compact: {
+          trigger: m.trigger === "auto" ? "auto" : "manual",
+          before: m.pre_tokens,
+          after: m.post_tokens,
+          durationMs: typeof m.duration_ms === "number" ? m.duration_ms : undefined,
+        },
+      });
+    }
   } else if (ev?.type === "rate_limit_event") {
     const r = ev.rate_limit_info?.resetsAt;
     if (typeof r === "number") out.push({ rateReset: r, rateRejected: ev.rate_limit_info?.status === "rejected" });
@@ -637,7 +660,20 @@ function parseClaude(ev: any): NormEvent[] {
         .map((c: any) => (c?.type === "text" ? c.text : ""))
         .join("")
         .trim();
-      if (text) out.push({ text: `⚠️ ${text}` });
+      // A slash command the CLI ran itself (/context, /usage, /model, /recap)
+      // comes the same way, marked with the command it ran.
+      const run = ev.local_command_run;
+      if (typeof run?.command === "string") {
+        out.push({
+          local: {
+            command: run.command,
+            args: typeof run.args === "string" ? run.args : "",
+            text,
+            uuid: typeof ev.uuid === "string" ? ev.uuid : undefined,
+            context: contextUsage(ev.context_usage),
+          },
+        });
+      } else if (text) out.push({ text: `⚠️ ${text}` });
       return out;
     }
     for (const c of ev.message?.content ?? []) {
@@ -676,6 +712,17 @@ function parseClaude(ev: any): NormEvent[] {
     if (window > 0) out.push({ context: { window } });
   }
   return out;
+}
+
+/** `/context`'s `context_usage`, checked just enough to render. */
+function contextUsage(c: any): ContextUsage | undefined {
+  if (typeof c?.total_tokens !== "number" || typeof c?.raw_max_tokens !== "number") return undefined;
+  const categories = Array.isArray(c.categories)
+    ? c.categories
+        .filter((x: any) => typeof x?.name === "string" && typeof x?.tokens === "number")
+        .map((x: any) => ({ name: x.name, tokens: x.tokens, kind: typeof x.kind === "string" ? x.kind : "used" }))
+    : [];
+  return { used: c.total_tokens, window: c.raw_max_tokens, categories };
 }
 
 // --- Gemini CLI (gemini -o stream-json) ---
