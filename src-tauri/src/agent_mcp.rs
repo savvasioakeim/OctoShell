@@ -31,21 +31,25 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 const ERROR_MAX: usize = 300;
 
 /// Every string value in a server's config, at any depth (url, command, args,
-/// headers, env, oauth), plus the URL's query values on their own. Only `type`
-/// is left out: it's the CLI's own transport word (`http`, `stdio`), and hiding
-/// it would blank every "http" in the text. There's no length floor, so a short
-/// PIN goes too, at the cost of a garbled error when a value is very short.
+/// headers, env, oauth), plus the URL's query values on their own. Only the
+/// top-level `type` is left out: it's the CLI's own transport word (`http`,
+/// `stdio`), and hiding it would blank every "http" in the text. A `type` key
+/// anywhere deeper (a header, an env var) is a value like any other. There's no
+/// length floor, so a short PIN goes too, at the cost of a garbled error when a
+/// value is very short.
 fn secrets(config: &serde_json::Value) -> Vec<String> {
     fn leaves(v: &serde_json::Value, out: &mut Vec<String>) {
         match v {
             serde_json::Value::String(s) => out.push(s.clone()),
             serde_json::Value::Array(a) => a.iter().for_each(|x| leaves(x, out)),
-            serde_json::Value::Object(o) => o.iter().filter(|(k, _)| *k != "type").for_each(|(_, x)| leaves(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| leaves(x, out)),
             _ => {}
         }
     }
     let mut out = Vec::new();
-    leaves(config, &mut out);
+    if let Some(top) = config.as_object() {
+        top.iter().filter(|(k, _)| *k != "type").for_each(|(_, x)| leaves(x, &mut out));
+    }
     if let Some(query) = config["url"].as_str().and_then(|u| u.split_once('?')).map(|(_, q)| q) {
         out.extend(query.split('&').filter_map(|kv| kv.split_once('=')).map(|(_, v)| v.to_string()));
     }
@@ -283,6 +287,24 @@ mod tests {
         });
         let shown = redact("server.js crashed: PIN ab123 rejected for argsecret over stdio", &secrets(&config));
         assert_eq!(shown, "[redacted] crashed: PIN [redacted] rejected for [redacted] over stdio");
+    }
+
+    /// Only the transport word at the top is kept. A header or env var that
+    /// happens to be called `type` is hidden like any other value.
+    #[test]
+    fn a_nested_type_is_hidden() {
+        let config = json!({
+            "type": "http",
+            "url": "https://x.test/mcp",
+            "headers": { "type": "hdr-type-secret" },
+            "env": { "type": "env-type-secret" },
+        });
+        let found = secrets(&config);
+        assert!(found.contains(&"hdr-type-secret".to_string()), "headers.type missing: {found:?}");
+        assert!(found.contains(&"env-type-secret".to_string()), "env.type missing: {found:?}");
+        assert!(!found.contains(&"http".to_string()), "the top-level type must stay out");
+        let shown = redact("http 401: hdr-type-secret, env-type-secret", &found);
+        assert_eq!(shown, "http 401: [redacted], [redacted]");
     }
 
     /// One pass: a one-letter secret can't eat into the `[redacted]` that another
