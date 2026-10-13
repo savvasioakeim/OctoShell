@@ -563,7 +563,9 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       if (!entry.banner) throw new BridgeError(`notification ${entry.seq} showed no banner, so there is nothing to click`);
       if (!entry.tab) throw new BridgeError(`notification ${entry.seq} is not about a tab`);
       openNotifiedTab(entry.tab);
-      await tick();
+      // The selection is React state: it lands with the next render, so wait
+      // for it (briefly) rather than answer with the tab that was active before.
+      for (let i = 0; i < 40 && host.activeId() !== entry.tab; i++) await new Promise((r) => setTimeout(r, 50));
       return { ok: true, activeTab: host.activeId() };
     }
     case "load_storage": {

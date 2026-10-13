@@ -211,11 +211,11 @@ A tab announces each event at most once per turn, so a repeat in the same turn i
 
 ### click_notification `{seq}`
 
-Does what a click on that notification's banner does: opens the tab it's about, through the same function the click from macOS reaches. Answers `{activeTab}`. It fails for a notification that showed no banner or isn't about a tab. The macOS half (the banner noticing the click and raising the window) needs a real click, so only the P8 pass covers it.
+Does what a click on that notification's banner does: opens the tab it's about, through the same function the click from macOS reaches. Answers `{activeTab}` once the selection has landed, waiting up to 2 s for the render. It fails for a notification that showed no banner or isn't about a tab. The macOS half (the banner noticing the click and raising the window) needs a real click, so only the P8 pass covers it.
 
 ### load_storage `{key, value}`
 
-Writes one localStorage key (a string as is, anything else as JSON) and reloads the page, so the app reads it the way it does on launch. Until the page is back, every tool answers `not ready` and `mcp.mjs` retries. Use it to load a copy of real settings, for example `octoshell.settings.notifications`.
+Writes one localStorage key (a string as is, anything else as JSON) and reloads the page, so the app reads it the way it does on launch. Until the page is back, every tool answers `not ready` and `mcp.mjs` retries. Use it to load a copy of real settings, for example `octoshell.settings.notifications`. The app never reloads its page on its own. In the T9 run, after each reload the restored shell tab showed "The shell keeps exiting right after it starts" and every tab read "error" in the sidebar; the cause hasn't been looked into. So read settings after a `load_storage`, and run anything that needs a working tab before it.
 
 ## Release check
 
