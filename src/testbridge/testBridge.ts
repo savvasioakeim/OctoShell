@@ -90,6 +90,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       context: s.agentContext,
       tokens: s.agentTokens,
       halt: s.agentHalt,
+      mcp: s.agentMcp,
       queue: s.blocks.flatMap((b) => (b.kind === "agentText" && b.queued ? [b.text] : [])),
     },
     // The controller's own bookkeeping for the running command, read past

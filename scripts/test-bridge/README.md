@@ -117,7 +117,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "mode": "shell", "busy": false, "input": "hello",
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
-               "sessionId": null, "context": null, "tokens": null, "halt": null, "queue": [] },
+               "sessionId": null, "context": null, "tokens": null, "halt": null, "queue": [], "mcp": [] },
     "shell": { "freezing": false, "readyPending": false, "running": null },
     "blockCount": 3,
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
@@ -125,6 +125,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
+
+`agent.mcp` lists the MCP servers of the tab's live Claude session that failed or need a login, as the MCP chip shows them: `{name, status, error}`, with `status` either `failed` or `needs-auth`.
 
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`) and `agentApproval`.
 
@@ -197,6 +199,12 @@ Changes settings through the app's own store, the same code path the Settings pa
 { "section": "agent", "value": { "model": "claude-haiku-5-5" } }
 { "section": "profiles", "value": { "name": "test", "configDir": "/Users/me/.claude-a" } }
 ```
+
+## MCP stubs
+
+`mcp-stub.mjs` gives a test the MCP servers the MCP chip reacts to, with no dependencies. `node mcp-stub.mjs stdio <flag file>` is a stdio server that fails to start until the flag file holds `ok`. `node mcp-stub.mjs http <port>` listens on `127.0.0.1`: `/mcp` needs an OAuth login it never grants, and `/echo` fails with an error that repeats the request's credentials. The file's header has the details. Copy it out of `~/Documents` before the test build runs it.
+
+The chip's own requests show up in `stream_tail` as `{"type":"octo_mcp", "request", "shown"}` lines, holding what OctoShell showed, never the CLI's raw answer (which carries the servers' config).
 
 ## Release check
 

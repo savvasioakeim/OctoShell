@@ -255,6 +255,21 @@ export function isCommandBlock(b: Block): b is CommandBlock {
   return b.kind === "command";
 }
 
+/** One MCP server of a tab's live Claude session, as `agent_mcp_status` reports
+ *  it: the backend drops the config and redacts the error. */
+export interface McpServerState {
+  name: string;
+  status: string;
+  error: string | null;
+}
+
+/** A server the MCP chip shows: one that failed to start, or needs a login. */
+export interface McpProblem {
+  name: string;
+  status: "failed" | "needs-auth";
+  error: string | null;
+}
+
 export interface ShellSnapshot {
   blocks: Block[];
   cwd: string;
@@ -313,6 +328,9 @@ export interface ShellSnapshot {
   agentApiKey: boolean;
   /** Epoch seconds when the subscription rate-limit (5h) window resets, or null. */
   agentRateReset: number | null;
+  /** MCP servers of the live Claude session that failed or need a login. Empty
+   *  when all is well or the tab has no live session. */
+  agentMcp: McpProblem[];
   /** The last turn stopped on a usage limit or a lost login, not on a real
    *  failure. Null otherwise. While set, the orchestrator must not re-dispatch
    *  here: a limit pause resumes itself (`until`, or an account switch), a login
@@ -460,6 +478,10 @@ export class ShellController {
   private agentRateReset: number | null = null;
   /** When the window that REJECTED this turn resets (a rejected rate_limit_event). */
   private rateRejectedReset: number | null = null;
+  /** See {@link ShellSnapshot.agentMcp}. */
+  private agentMcp: McpProblem[] = [];
+  /** Re-asks `mcp_status` while a server is still starting. */
+  private mcpTimer: ReturnType<typeof setTimeout> | null = null;
   /** See {@link ShellSnapshot.agentHalt}. */
   private agentHalt: AgentHalt | null = null;
   /** Set when a limit moved the task to another account: the next resume sends
@@ -534,6 +556,7 @@ export class ShellController {
     agentProgress: null,
     agentApiKey: false,
     agentRateReset: null,
+    agentMcp: [],
     agentHalt: null,
   };
 
@@ -694,6 +717,7 @@ export class ShellController {
       agentProgress: this.agentProgress,
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
+      agentMcp: this.agentMcp,
       agentHalt: this.agentHalt,
     };
     this.listeners.forEach((l) => l());
@@ -1293,6 +1317,7 @@ export class ShellController {
     this.agentModel = null; // model names are provider-specific
     this.agentTokens = null; // usage resets with the session
     this.agentContext = null;
+    this.agentMcp = [];
     // An account belongs to one CLI: a Claude profile handed to Codex would be
     // CODEX_HOME=~/.claude-a, a folder Codex has no login in. Fall back to the
     // provider's default account instead.
@@ -1950,9 +1975,70 @@ export class ShellController {
       } else if (e.rateReset !== undefined) {
         this.agentRateReset = e.rateReset;
         if (e.rateRejected) this.rateRejectedReset = e.rateReset;
+      } else if (e.mcp) {
+        // All connected: nothing to show, and no need to ask for details.
+        if (e.mcp.every((s) => s.status === "connected" || s.status === "disabled")) {
+          this.setMcp([]);
+        } else {
+          void this.refreshMcp();
+        }
       }
     }
     this.emit();
+  }
+
+  private setMcp(problems: McpProblem[]): void {
+    if (this.mcpTimer) clearTimeout(this.mcpTimer);
+    this.mcpTimer = null;
+    this.agentMcp = problems;
+    this.emit();
+  }
+
+  /** Ask the live session which MCP servers failed or need a login. A server
+   *  still starting is asked about again a few times, so a failure that lands
+   *  after the turn began still shows. */
+  async refreshMcp(tries = 10): Promise<void> {
+    let servers: McpServerState[];
+    try {
+      servers = await invoke<McpServerState[]>("agent_mcp_status", { id: this.sessionId });
+    } catch {
+      // No live session (closed, or reaped while idle): its servers are gone too.
+      if (!this.disposed) this.setMcp([]);
+      return;
+    }
+    if (this.disposed) return;
+    this.setMcp(
+      servers.flatMap((s): McpProblem[] =>
+        s.status === "failed" || s.status === "needs-auth" ? [{ name: s.name, status: s.status, error: s.error }] : [],
+      ),
+    );
+    if (tries > 1 && servers.some((s) => s.status === "pending")) {
+      this.mcpTimer = setTimeout(() => void this.refreshMcp(tries - 1), 3000);
+    }
+  }
+
+  /** Restart one MCP server (Retry, or Reconnect after a login). Resolves to the
+   *  error to show, or null when it worked. */
+  async reconnectMcp(name: string): Promise<string | null> {
+    let error: string | null = null;
+    try {
+      await invoke("agent_mcp_reconnect", { id: this.sessionId, server: name });
+    } catch (e) {
+      error = String(e);
+    }
+    await this.refreshMcp();
+    return error;
+  }
+
+  /** Start an MCP server's login: the backend opens its page in the browser.
+   *  Resolves to true when the user has a page to log in on, false when no
+   *  login was needed (then it reconnects straight away). */
+  async loginMcp(name: string): Promise<boolean> {
+    const url = await invoke<string | null>("agent_mcp_authenticate", { id: this.sessionId, server: name });
+    if (url) return true;
+    const error = await this.reconnectMcp(name);
+    if (error) throw new Error(error);
+    return false;
   }
 
   /** Fold a TaskCreate/TaskUpdate call into the session task counters and re-derive
@@ -2282,6 +2368,7 @@ export class ShellController {
     // A pause's resume timer must not fire into a closed tab.
     this.clearHalt();
     this.disposed = true;
+    if (this.mcpTimer) clearTimeout(this.mcpTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());
     invoke("close_tab", { id: this.sessionId }).catch(() => {});
