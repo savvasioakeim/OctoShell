@@ -73,6 +73,7 @@ pub fn neutral_dir() -> Option<PathBuf> {
 
 /// Where large, regenerable files live (the ~90 MB embedding model). Each OS has
 /// a conventional spot: `%LOCALAPPDATA%`, `~/Library/Caches`, `$XDG_CACHE_HOME`.
+/// Returns the `OctoShell` folder inside that spot, without creating it.
 pub fn cache_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
