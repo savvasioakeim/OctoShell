@@ -122,6 +122,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "blockCount": 3,
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
   }],
+  "notifyLog": [{ "seq": 7, "id": "orchestratorDone", "tab": null, "fired": true, "dot": "done", "...": "the last 20 notify_log entries" }],
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
@@ -207,7 +208,7 @@ Every `notifyEvent` call since the page loaded, oldest first, at most 200: `{ent
 - `wantSound` and `wantBanner` are what the event's row asked for. `sound` and `banner` are what went out: `sound` once the sound started, `banner` once macOS took the banner (on other platforms, once the plugin was called). A wanted one that failed leaves its flag false and says why in `error`, for example `banner: notification permission not granted`.
 - `dot` is the taskbar dot the call painted (`done`, `error`) or null. Only the orchestrator's turns paint it.
 
-A tab announces each event at most once per turn, so a repeat in the same turn isn't called at all and isn't logged. Only a test-bridge build records these. The banner itself still goes to macOS as usual.
+A tab announces each event at most once per turn, so a repeat in the same turn isn't called at all and isn't logged. Only a test-bridge build records these. The banner itself still goes to macOS as usual. `state` carries the last 20 entries as `notifyLog`, so `wait_for {state: "state.notifyLog.some(e => e.seq > 6 && e.dot === 'done')"}` can wait for one.
 
 ### click_notification `{seq}`
 

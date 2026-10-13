@@ -493,6 +493,9 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         page: { visibility: document.visibilityState, focused: document.hasFocus() },
         activeTab: active,
         tabs: tabs.map((t) => tabState(t, t.id === active, blocks)),
+        // The last notify calls too, so `wait_for state` can wait on one (the
+        // orchestrator has no tab whose state would show its turn landing).
+        notifyLog: notifyLog.slice(-20),
         settings: settingsAt(undefined),
       };
     }
