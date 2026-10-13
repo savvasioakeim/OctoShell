@@ -14,6 +14,7 @@ import { normCwd } from "../agents/contracts";
 import { parseQa, stepsOf } from "../qa/parseQa";
 import { isOpen as isQaOpen, qaHistory, qaKey, tally as qaTally, useQaHistory } from "../qa/qaHistory";
 import { QaHistoryButton } from "../qa/QaHistoryButton";
+import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
 import { UsagePane } from "./UsagePane";
@@ -385,6 +386,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // string), so an attachment rides along as its scratch-file PATH — which those
   // CLIs can actually open — rather than as inline image data.
   const [drops, setDrops] = useState<string[]>([]);
+  const history = usePromptHistory("octoshell.history.orchestrator");
   const [dropping, setDropping] = useState(false);
   const [dropErr, setDropErr] = useState<string | null>(null);
   const onDropFiles = async (e: React.DragEvent) => {
@@ -2710,7 +2712,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 const v = withDrops(input.trim());
-                if (v) { autoStepsRef.current = 0; saveWatch(); void ask(v); setInput(""); setDrops([]); }
+                if (v) { history.push(input); autoStepsRef.current = 0; saveWatch(); void ask(v); setInput(""); setDrops([]); }
+              } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                history.onArrow(e, input, setInput);
               }
             }}
             placeholder="Ask about all your projects…"

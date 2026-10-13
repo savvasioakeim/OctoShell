@@ -10,6 +10,7 @@ import { serviceStore } from "../services/serviceStore";
 import { accountKindFor, profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
+import { usePromptHistory } from "../util/promptHistory";
 import { loadJSON, saveJSON } from "../util/persist";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
@@ -121,8 +122,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
-  const [history, setHistory] = useState<string[]>([]);
-  const [histIdx, setHistIdx] = useState<number>(-1);
+  // Up/Down recall: shell commands and agent prompts are separate lists, per
+  // folder, like the shell's own history and the CLI's per-project one.
+  const history = usePromptHistory(`octoshell.history.${mode === "agent" ? "agent" : "shell"}.${cwd}`);
   const [sendNowUses, setSendNowUses] = useState(() => loadJSON<number>(SEND_NOW_USES, 0));
   const sendNow = () => {
     controller.sendNow();
@@ -356,8 +358,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
   /** Run `v` as a normal blocking shell command. */
   const runShell = (v: string) => {
-    setHistory((h) => [...h, v]);
-    setHistIdx(-1);
+    history.push(v);
     setServerOffer(null);
     setProseOffer(null);
     controller.submit(v);
@@ -366,8 +367,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   /** Run `v` as an OctoShell-managed service: own port, own logs, non-blocking —
    *  so a dev server never wedges the shell (or, when an agent does it, the turn). */
   const runManaged = (v: string) => {
-    setHistory((h) => [...h, v]);
-    setHistIdx(-1);
+    history.push(v);
     setServerOffer(null);
     controller.setInput("");
     const name = controller.displayName || cwd.split(/[\\/]/).filter(Boolean).pop() || "service";
@@ -382,6 +382,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (agent) {
       const composed = compose(value);
       if (!composed.trim()) return;
+      history.push(value);
       controller.runAgent(composed, now ? { now: true } : undefined);
       setAttachments([]);
       return;
@@ -467,16 +468,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     } else if (e.key === "c" && e.ctrlKey && !window.getSelection()?.toString()) {
       e.preventDefault();
       controller.interrupt();
-    } else if (e.key === "ArrowUp" && history.length) {
-      e.preventDefault();
-      const i = histIdx < 0 ? history.length - 1 : Math.max(0, histIdx - 1);
-      setHistIdx(i);
-      controller.setInput(history[i]);
-    } else if (e.key === "ArrowDown" && histIdx >= 0) {
-      e.preventDefault();
-      const i = histIdx + 1;
-      if (i >= history.length) { setHistIdx(-1); controller.setInput(""); }
-      else { setHistIdx(i); controller.setInput(history[i]); }
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      history.onArrow(e, value, (v) => controller.setInput(v));
     }
   };
 
