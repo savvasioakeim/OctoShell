@@ -25,7 +25,7 @@ import {
   type TraceSpeed,
 } from "./settingsStore";
 import { PROVIDERS, supportsProfile, type AgentProvider } from "../agents/providers";
-import { accountKind, profilesFor, type AccountKind } from "./settingsStore";
+import { accountKind, defaultPhonePort, profilesFor, type AccountKind } from "./settingsStore";
 import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { BUNDLED_SOUNDS, playSound, systemSounds, type SystemSound } from "../notifications/sounds";
 import { useOllamaModels, ollamaModelOptions, refreshOllamaModels } from "../agents/ollamaModels";
@@ -2489,7 +2489,7 @@ function MobileSharingSection() {
               <input
                 type="number"
                 value={mobileCfg.port}
-                onChange={(e) => settingsStore.setMobile({ port: Number(e.target.value) || 8787 })}
+                onChange={(e) => settingsStore.setMobile({ port: Number(e.target.value) || defaultPhonePort() })}
                 className="w-32 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm"
               />
             </Field>

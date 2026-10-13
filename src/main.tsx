@@ -5,6 +5,7 @@ import "@fontsource/jetbrains-mono/600.css";
 import "@fontsource/jetbrains-mono/700.css";
 import "./styles.css";
 import { createRoot } from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { App } from "./App";
 import { QaWindow } from "./qa/QaWindow";
@@ -26,6 +27,9 @@ async function bootstrap() {
   // Which OS, which shells: everything platform-specific reads this synchronously
   // later, so it must be in place before the first render or the first PTY.
   await initPlatform();
+  // The test build has its own phone port, so it never takes the installed
+  // app's (see runtime_paths in lib.rs).
+  settingsStore.adoptPhonePort((await invoke<{ phonePortDefault: number }>("runtime_paths")).phonePortDefault);
 
   // The floating QA window loads the same bundle; render its UI instead of
   // the full app (no shell/PTY) when we're in that webview.

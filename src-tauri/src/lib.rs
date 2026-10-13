@@ -107,6 +107,75 @@ fn write_text_file(path: String, contents: String) -> Result<String, String> {
     Ok(path)
 }
 
+/// Where dropped and pasted files land (see [`save_dropped_file`]). Scoped to
+/// this build like the other scratch folders (`platform::scoped`).
+fn drops_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(platform::scoped("octoshell-drops"))
+}
+
+/// Where this build keeps its own files, and its phone port. Each bundle id gets
+/// its own (see `platform::scoped`), so the "OctoShell Test" build runs beside
+/// the installed app without touching its files. The frontend reads
+/// `phonePortDefault` from here; the rest is for the debug-build report below.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimePaths {
+    identifier: String,
+    pid: u32,
+    cache_dir: String,
+    scratch_dir: String,
+    drops_dir: String,
+    opencode_dir: String,
+    sandbox_label: String,
+    phone_port_default: u16,
+    /// The port the settings hold, once the frontend has reported it (see
+    /// [`set_phone_port`]); `None` before that.
+    phone_port: Option<u16>,
+}
+
+/// The phone port in effect, as the frontend last reported it. 0 until then.
+static PHONE_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+#[tauri::command]
+fn runtime_paths(app: tauri::AppHandle) -> RuntimePaths {
+    let show = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    let port = PHONE_PORT.load(std::sync::atomic::Ordering::Relaxed);
+    RuntimePaths {
+        identifier: app.config().identifier.clone(),
+        pid: std::process::id(),
+        cache_dir: show(platform::cache_dir()),
+        scratch_dir: show(platform::scratch_dir()),
+        drops_dir: show(drops_dir()),
+        opencode_dir: show(ollama::config_dir()),
+        sandbox_label: docker::sandbox_label(),
+        phone_port_default: platform::phone_port_default(),
+        phone_port: (port != 0).then_some(port),
+    }
+}
+
+/// Debug builds write [`runtime_paths`] into their own cache dir, so the test run
+/// can check from a shell which folders and port this build uses.
+#[cfg(debug_assertions)]
+fn write_runtime_paths(app: &tauri::AppHandle) {
+    let dir = platform::cache_dir();
+    if let Ok(json) = serde_json::to_string_pretty(&runtime_paths(app.clone())) {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("runtime-paths.json"), json);
+    }
+}
+
+/// The frontend reports the phone port once settings load and whenever it
+/// changes, so the debug-build report shows the port in effect, not just the
+/// default.
+#[tauri::command]
+fn set_phone_port(app: tauri::AppHandle, port: u16) {
+    PHONE_PORT.store(port, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(debug_assertions)]
+    write_runtime_paths(&app);
+    #[cfg(not(debug_assertions))]
+    let _ = app;
+}
+
 /// Persist a file dropped onto the window (pasted image, screenshot, …) into a
 /// scratch dir and return its path.
 ///
@@ -131,7 +200,7 @@ fn save_dropped_file(name: String, data: String) -> Result<String, String> {
         .collect();
     let safe = if safe.trim_matches('_').is_empty() { "drop".to_string() } else { safe };
 
-    let dir = std::env::temp_dir().join("octoshell-drops");
+    let dir = drops_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -179,6 +248,11 @@ pub fn run() {
         .manage(AcpManager::default())
         .manage(memory::MemoryIndex::default())
         .setup(|app| {
+            // Before anything asks for a folder: a build with its own bundle id
+            // (the test build) keeps its own cache, scratch dirs and port.
+            platform::set_app_id(&app.config().identifier);
+            #[cfg(debug_assertions)]
+            write_runtime_paths(app.handle());
             // Create the kill-on-close Job Object FIRST, before anything is
             // spawned, so every shell/agent we launch can be tied to our lifetime
             // and can't be orphaned on a crash or hot-reload.
@@ -228,6 +302,8 @@ pub fn run() {
             pty::open_editor,
             pty::health_check,
             pty::platform_info,
+            runtime_paths,
+            set_phone_port,
             ai::ai_chat,
             ai::ai_cancel,
             ai::list_mcp_servers,

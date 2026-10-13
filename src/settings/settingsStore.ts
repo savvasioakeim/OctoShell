@@ -312,13 +312,23 @@ export interface MemorySettings {
   topK: number;
 }
 
+/** The installed app's phone port. A build with another bundle id (the test
+ *  build) has its own default, taken at startup by `adoptPhonePort`. */
+const MAIN_PHONE_PORT = 8787;
+let phonePortDefault = MAIN_PHONE_PORT;
+
+/** This build's phone port default (`phonePortDefault` from `runtime_paths`). */
+export function defaultPhonePort(): number {
+  return phonePortDefault;
+}
+
 const DEFAULT_MOBILE: MobileSettings = {
   // Quick by default: it works with nothing configured, and its address dying
   // with the session is a security property, not a shortcoming.
   mode: "quick",
   token: "",
   hostname: "",
-  port: 8787,
+  port: MAIN_PHONE_PORT,
   lan: false,
   allowDispatch: false,
 };
@@ -549,6 +559,23 @@ class SettingsStore {
 
   setMobile(patch: Partial<MobileSettings>): void {
     this.commit({ ...this.state, mobile: { ...this.state.mobile, ...patch } });
+    if (patch.port !== undefined) this.pushPhonePort();
+  }
+
+  /** Take this build's phone port default, then tell the backend the port in
+   *  effect. A saved port always wins. Only a build that never saved one takes
+   *  the default, which in the installed app is the 8787 it already has. */
+  adoptPhonePort(port: number): void {
+    phonePortDefault = port;
+    const saved = loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {}).port;
+    if (saved === undefined && this.state.mobile.port !== port) this.setMobile({ port });
+    else this.pushPhonePort();
+  }
+
+  /** Mirror the phone port in effect to the backend, for `runtime_paths`.
+   *  Fire-and-forget, like `pushSandbox`. */
+  private pushPhonePort(): void {
+    invoke("set_phone_port", { port: this.state.mobile.port }).catch(() => {});
   }
 
   /** Replace the opt-in variable list. Adoption is additive within a run: a name

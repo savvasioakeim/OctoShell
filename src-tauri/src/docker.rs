@@ -61,6 +61,12 @@ const WORKDIR: &str = "/app";
 /// and remove orphans left behind by a crash/hot-reload.
 const SANDBOX_LABEL: &str = "app.octoshell.sandbox";
 
+/// [`SANDBOX_LABEL`], scoped to this build: a test build's startup sweep must
+/// never remove the installed app's live containers, nor the other way round.
+pub(crate) fn sandbox_label() -> String {
+    crate::platform::scoped(SANDBOX_LABEL)
+}
+
 /// A real-time event from a sandboxed run, handed to the streaming callback.
 pub enum SandboxEvent<'a> {
     /// A chunk of process output (`stderr` = true for the error stream).
@@ -172,7 +178,7 @@ async fn create_container(
         // see `cleanup_orphans`. The daemon outlives us, so containers are NOT
         // covered by the kill-on-close Job Object that guards our host processes.
         labels: Some(HashMap::from([
-            (SANDBOX_LABEL.to_string(), "1".to_string()),
+            (sandbox_label(), "1".to_string()),
             ("app.octoshell.worktree".to_string(), worktree_path.to_string()),
         ])),
         ..Default::default()
@@ -197,8 +203,9 @@ async fn create_container(
 /// Best-effort — a missing daemon just returns.
 pub async fn cleanup_orphans() {
     let Ok(docker) = connect().await else { return };
+    let label = sandbox_label();
     let mut filters = HashMap::new();
-    filters.insert("label", vec![SANDBOX_LABEL]);
+    filters.insert("label", vec![label.as_str()]);
     let opts = ListContainersOptionsBuilder::default().all(true).filters(&filters).build();
     if let Ok(list) = docker.list_containers(Some(opts)).await {
         for c in list {

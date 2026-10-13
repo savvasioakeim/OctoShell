@@ -84,7 +84,8 @@ pub fn docker_run_prefix(worktree: &str) -> Vec<String> {
         "--memory=2g", "--pids-limit=512", "--cap-drop=ALL",
         "--security-opt", "no-new-privileges",
         // Label so a crash/hot-reload orphan can be swept by cleanup_orphans.
-        "--label", "app.octoshell.sandbox=1",
+        // Scoped to this build, like the containers docker.rs creates.
+        "--label", &format!("{}=1", crate::docker::sandbox_label()),
         // Shared $HOME volume: one-time login + npm cache, reused across worktrees.
         "-v", &format!("{SANDBOX_HOME_VOLUME}:/home/node"),
         // The worktree — the only host path the agent can touch.

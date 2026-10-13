@@ -60,6 +60,45 @@ pub const TCC_DENY_RULES: &str = r#"{"permissions":{"deny":[
     "Read(~/Movies/**)"
 ]}}"#;
 
+/// The installed app's bundle id. Its folders and phone port are the ones every
+/// release has used. Any other id gets its own (see [`scoped`]): the "OctoShell
+/// Test" build is `com.octoshell.test`, and it has to run beside the installed
+/// app without sharing a cache, a scratch dir, sandbox containers or a port.
+pub const MAIN_APP_ID: &str = "com.octoshell.app";
+
+static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Record this build's bundle id. Called first thing in `setup`, before anything
+/// asks for a path below; until then (and in unit tests) the main app's names apply.
+pub fn set_app_id(id: &str) {
+    let _ = APP_ID.set(id.to_string());
+}
+
+/// `name` in the main app, `name-<bundle id>` in any other build.
+pub fn scoped(name: &str) -> String {
+    scoped_for(APP_ID.get().map(String::as_str), name)
+}
+
+fn scoped_for(app_id: Option<&str>, name: &str) -> String {
+    match app_id {
+        Some(id) if id != MAIN_APP_ID => format!("{name}-{id}"),
+        _ => name.to_string(),
+    }
+}
+
+/// The phone companion's default port in "named" mode: 8787 in the main app,
+/// 8797 in any other build, so the test build never takes the installed app's.
+pub fn phone_port_default() -> u16 {
+    phone_port_for(APP_ID.get().map(String::as_str))
+}
+
+fn phone_port_for(app_id: Option<&str>) -> u16 {
+    match app_id {
+        Some(id) if id != MAIN_APP_ID => 8797,
+        _ => 8787,
+    }
+}
+
 /// A working directory of our own, for a CLI that has no project to run in (the
 /// orchestrator) or has not been given one yet. Without it the child inherits the
 /// app's, which on macOS is `/` when the app starts from the Dock or Finder: a
@@ -73,7 +112,8 @@ pub fn neutral_dir() -> Option<PathBuf> {
 
 /// Where large, regenerable files live (the ~90 MB embedding model). Each OS has
 /// a conventional spot: `%LOCALAPPDATA%`, `~/Library/Caches`, `$XDG_CACHE_HOME`.
-/// Returns the `OctoShell` folder inside that spot, without creating it.
+/// Returns the `OctoShell` folder inside that spot ([`scoped`] in a build other
+/// than the main app), without creating it.
 pub fn cache_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
@@ -85,14 +125,14 @@ pub fn cache_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| home_dir().map(|h| h.join(".cache")));
-    base.unwrap_or_else(std::env::temp_dir).join("OctoShell")
+    base.unwrap_or_else(std::env::temp_dir).join(scoped("OctoShell"))
 }
 
 /// A scratch directory OctoShell owns for files it regenerates on every launch
 /// (the approval sidecar, shell-integration rc files). Under the OS temp dir,
-/// which on macOS is per-user and space-free.
+/// which on macOS is per-user and space-free. [`scoped`] like the cache dir.
 pub fn scratch_dir() -> PathBuf {
-    std::env::temp_dir().join("octoshell")
+    std::env::temp_dir().join(scoped("octoshell"))
 }
 
 // ───────────────────────────── spawning ─────────────────────────────
@@ -645,6 +685,18 @@ pub fn install_hint(tool: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The installed app keeps exactly the names it always had, so none of its
+    /// files move; any other bundle id gets its own.
+    #[test]
+    fn only_other_builds_get_scoped_names_and_port() {
+        assert_eq!(scoped_for(None, "OctoShell"), "OctoShell");
+        assert_eq!(scoped_for(Some(MAIN_APP_ID), "octoshell"), "octoshell");
+        assert_eq!(scoped_for(Some("com.octoshell.test"), "octoshell-drops"), "octoshell-drops-com.octoshell.test");
+        assert_eq!(phone_port_for(None), 8787);
+        assert_eq!(phone_port_for(Some(MAIN_APP_ID)), 8787);
+        assert_eq!(phone_port_for(Some("com.octoshell.test")), 8797);
+    }
 
     /// SIGTERM runs the shutdown callback and the process then exits cleanly,
     /// instead of dying on the spot. Checked in a forked child, since the
