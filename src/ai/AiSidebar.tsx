@@ -30,7 +30,7 @@ import { usageStore } from "./usageStore";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
 import { settingsStore, useSettings } from "../settings/settingsStore";
-import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
+import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
 import { fmtResume, haltKind, limitResetFor } from "./limits";
 import { taskJournal } from "../tasks/taskJournal";
@@ -391,7 +391,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (!dragHasFiles(e.dataTransfer)) return;
     e.preventDefault();
     setDropping(false);
-    const files = filesFromDrop(e.dataTransfer);
+    await attachFiles(filesFromDrop(e.dataTransfer));
+  };
+  // A pasted screenshot attaches the same way; a text paste is left alone.
+  const onPasteFiles = (e: React.ClipboardEvent) => {
+    const files = filesFromPaste(e);
+    if (!files.length) return;
+    e.preventDefault();
+    void attachFiles(files);
+  };
+  const attachFiles = async (files: File[]) => {
     if (!files.length) return;
     setDropErr(null);
     try {
@@ -399,7 +408,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       setDrops((d) => [...d, ...paths.filter((p) => p && !d.includes(p))]);
       inputRef.current?.focus();
     } catch (err) {
-      setDropErr(`Couldn't attach the dropped file: ${err}`);
+      setDropErr(`Couldn't attach the file: ${err}`);
     }
   };
   /** Append the dropped paths to the outgoing text (quoted if they have spaces). */
@@ -2652,6 +2661,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           setDropping(false);
         }}
         onDrop={(e) => void onDropFiles(e)}
+        onPaste={onPasteFiles}
       >
         {dropErr && (
           <div className="mb-1.5 flex items-center gap-2 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">

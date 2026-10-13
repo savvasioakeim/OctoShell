@@ -9,7 +9,7 @@ import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
 import { accountKindFor, profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
-import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
+import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
 import attachIcon from "../assets/attach.png";
@@ -207,7 +207,16 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (!dragHasFiles(e.dataTransfer)) return; // a sidebar item drag — not ours
     e.preventDefault();
     setDropping(false);
-    const files = filesFromDrop(e.dataTransfer);
+    await attachFiles(filesFromDrop(e.dataTransfer));
+  };
+  // A pasted screenshot attaches the same way; a text paste is left alone.
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = filesFromPaste(e);
+    if (!files.length) return;
+    e.preventDefault();
+    void attachFiles(files);
+  };
+  const attachFiles = async (files: File[]) => {
     if (!files.length) return;
     setDropErr(null);
     try {
@@ -215,7 +224,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       addAttachments(paths);
       ref.current?.focus();
     } catch (err) {
-      setDropErr(`Couldn't attach the dropped file: ${err}`);
+      setDropErr(`Couldn't attach the file: ${err}`);
     }
   };
 
@@ -463,6 +472,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         setDropping(false);
       }}
       onDrop={(e) => void onDrop(e)}
+      onPaste={onPaste}
       className={`border-t bg-transparent px-3 py-2 transition-colors ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}

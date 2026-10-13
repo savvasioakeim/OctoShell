@@ -19,6 +19,12 @@ export function filesFromDrop(dt: DataTransfer | null): File[] {
     .filter((f): f is File => !!f);
 }
 
+/** Files on a paste (a Cmd/Ctrl+V'd screenshot arrives as an unnamed image
+ *  item). Empty for a text paste, which the input then handles as usual. */
+export function filesFromPaste(e: React.ClipboardEvent): File[] {
+  return filesFromDrop(e.clipboardData);
+}
+
 /** True when the drag is carrying files (so we only claim those drops and let
  *  the sidebar's own item drags pass through untouched). */
 export function dragHasFiles(dt: DataTransfer | null): boolean {
