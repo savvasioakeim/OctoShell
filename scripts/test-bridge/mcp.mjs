@@ -1,0 +1,260 @@
+#!/usr/bin/env node
+// MCP stdio server for the test bridge: how the unattended run's verifier drives
+// the "OctoShell Test" build. No dependencies, Node 18+.
+//
+// It reads the endpoint the running test build wrote (debug builds with a
+// bundle id other than the installed app's, see src-tauri/src/testbridge.rs),
+// and turns each tool call into one request to that bridge. Screenshots are taken
+// here with `screencapture -l <window number>`, so they work while another app is
+// in front. Nothing moves the cursor or takes focus. Tool list: README.md.
+//
+// Environment:
+//   OCTOTEST_BUNDLE_ID  which build to drive (default com.octoshell.test)
+//   OCTOTEST_ENDPOINT   the endpoint file itself, if not in the default place
+//   OCTOTEST_EVIDENCE   where screenshots go (default: the current folder)
+
+import net from "node:net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
+
+const BUNDLE_ID = process.env.OCTOTEST_BUNDLE_ID || "com.octoshell.test";
+const ENDPOINT =
+  process.env.OCTOTEST_ENDPOINT ||
+  path.join(os.homedir(), "Library", "Caches", `OctoShell-${BUNDLE_ID}`, "test-bridge.json");
+const CALL_TIMEOUT_MS = 40_000;
+
+class ToolError extends Error {}
+
+function endpoint() {
+  let e;
+  try {
+    e = JSON.parse(fs.readFileSync(ENDPOINT, "utf8"));
+  } catch {
+    throw new ToolError(`no test bridge endpoint at ${ENDPOINT}: is a debug build of ${BUNDLE_ID} running?`);
+  }
+  try {
+    process.kill(e.pid, 0);
+  } catch {
+    throw new ToolError(`the endpoint at ${ENDPOINT} belongs to pid ${e.pid}, which is gone: start the test build again`);
+  }
+  return e;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const NOT_READY = "not ready:";
+
+/** One request to the bridge. Right after launch the window may still be
+ *  loading; the bridge says so at once, and this waits up to 30 s for it. */
+async function call(op, args = {}) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await callOnce(op, args);
+    } catch (err) {
+      if (!(err instanceof ToolError && err.message.includes(NOT_READY)) || tries >= 60) throw err;
+      await sleep(500);
+    }
+  }
+}
+
+/** A JSON line out, a JSON line back. */
+function callOnce(op, args) {
+  const e = endpoint();
+  return new Promise((resolve, reject) => {
+    let buf = "";
+    const sock = net.connect(e.port, "127.0.0.1", () => sock.write(JSON.stringify({ token: e.token, op, args }) + "\n"));
+    sock.setEncoding("utf8");
+    sock.setTimeout(CALL_TIMEOUT_MS, () => { sock.destroy(); reject(new ToolError(`${op}: the test build did not answer in ${CALL_TIMEOUT_MS / 1000} s`)); });
+    sock.on("data", (d) => {
+      buf += d;
+      const i = buf.indexOf("\n");
+      if (i < 0) return;
+      sock.end();
+      let r;
+      try { r = JSON.parse(buf.slice(0, i)); } catch { return reject(new ToolError(`${op}: unreadable answer`)); }
+      if (r && r.ok === false) reject(new ToolError(`${op}: ${r.error}`));
+      else resolve(r);
+    });
+    sock.on("error", (err) => reject(new ToolError(`${op}: cannot reach the test build on port ${e.port} (${err.message})`)));
+    // Closed before a whole line came back (the app quit mid-request, say). After
+    // an answer this is a no-op: a settled promise ignores a later reject.
+    sock.on("close", () => reject(new ToolError(`${op}: the test build closed the connection without an answer`)));
+  });
+}
+
+function run(cmd, args) {
+  return new Promise((resolve, reject) =>
+    execFile(cmd, args, { timeout: 20_000 }, (err, stdout, stderr) =>
+      err ? reject(new ToolError(`${cmd}: ${(stderr || err.message).trim()}`)) : resolve(stdout.trim())));
+}
+
+/** The app's main window: its largest normal-layer window, by CoreGraphics'
+ *  window list (no Screen Recording permission needed to read numbers). */
+async function windowNumber(pid) {
+  const js = `ObjC.import("CoreGraphics");
+const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID)));
+const mine = all.filter((w) => w.kCGWindowOwnerPID === ${Number(pid)} && w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0);
+mine.sort((a, b) => b.kCGWindowBounds.Width * b.kCGWindowBounds.Height - a.kCGWindowBounds.Width * a.kCGWindowBounds.Height);
+mine.length ? String(mine[0].kCGWindowNumber) : "";`;
+  const n = await run("osascript", ["-l", "JavaScript", "-e", js]);
+  if (!/^\d+$/.test(n)) throw new ToolError(`no window found for pid ${pid}`);
+  return Number(n);
+}
+
+/** Name of the app in front, as evidence that the capture was taken behind it. */
+async function frontmostApp() {
+  try {
+    const asn = await run("lsappinfo", ["front"]);
+    const info = await run("lsappinfo", ["info", "-only", "name", asn]);
+    // `"LSDisplayName"="Finder"`, or `"Finder" ASN:…` on some systems.
+    return info.match(/"LSDisplayName"="([^"]*)"/)?.[1] ?? info.match(/^"([^"]+)"/)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function screenshot(args) {
+  const name = String(args.name || "").trim();
+  if (!name) throw new ToolError("screenshot needs a name");
+  const dir = process.env.OCTOTEST_EVIDENCE || process.cwd();
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name.replace(/[^\w.-]+/g, "_").replace(/\.png$/i, "") + ".png");
+  const { pid } = endpoint();
+  const win = await windowNumber(pid);
+  const frontmost = await frontmostApp();
+  // -l: that window only, even when covered. -x: no sound. -o: no shadow.
+  await run("screencapture", ["-l", String(win), "-x", "-o", file]);
+  const size = fs.statSync(file).size;
+  return { ok: true, path: file, bytes: size, window: win, frontmost };
+}
+
+/** A tab reference (id or name, or the active tab) to the tab's id. */
+async function tabId(tab) {
+  const s = await call("state", { tab: tab || undefined, blocks: 0 });
+  if (tab) return s.tabs[0].id;
+  if (!s.activeTab || !s.tabs.some((t) => t.id === s.activeTab)) throw new ToolError("no tab is open");
+  return s.activeTab;
+}
+
+/** Poll until a text is on screen, a stream line shows up, or a state
+ *  expression is true. */
+async function waitFor(args) {
+  const kinds = ["text", "stream", "state"].filter((k) => args[k] !== undefined && args[k] !== "");
+  if (kinds.length !== 1) throw new ToolError("wait_for needs exactly one of text, stream or state");
+  const timeout = Number(args.timeout_ms) || 30_000;
+  const interval = Math.max(100, Number(args.interval_ms) || 300);
+  const deadline = Date.now() + timeout;
+  let check;
+  let lastError = "";
+  if (kinds[0] === "text") {
+    check = async () => {
+      const s = await call("snapshot", { max_chars: 500_000 });
+      return s.tree.includes(args.text) ? { matched: args.text } : null;
+    };
+  } else if (kinds[0] === "stream") {
+    const id = await tabId(args.tab);
+    // Without since_seq, only lines printed after this call count, so an
+    // earlier turn's line can't satisfy the wait.
+    let since = args.since_seq;
+    if (since === undefined) since = (await call("stream_tail", { tab: id, lines: 1 })).lines.at(-1)?.seq ?? 0;
+    check = async () => {
+      const t = await call("stream_tail", { tab: id, lines: 500, since_seq: since });
+      const hit = t.lines.find((l) => l.line.includes(args.stream));
+      return hit ? { matched: hit } : null;
+    };
+  } else {
+    let pred;
+    try {
+      pred = new Function("state", "tab", `return (${args.state});`);
+    } catch (err) {
+      throw new ToolError(`wait_for state: not an expression (${err.message})`);
+    }
+    check = async () => {
+      const s = await call("state", { blocks: Number(args.blocks) || 5 });
+      const want = args.tab;
+      const tab = s.tabs.find((t) => (want ? t.id === want || t.name === want : t.id === s.activeTab));
+      // A tab that isn't there yet makes `tab.x` throw: that's "not yet".
+      try {
+        return pred(s, tab) ? { matched: args.state, tab: tab ?? null } : null;
+      } catch (err) {
+        lastError = err.message;
+        return null;
+      }
+    };
+  }
+  for (;;) {
+    const hit = await check();
+    if (hit) return { ok: true, waitedMs: timeout - (deadline - Date.now()), ...hit };
+    if (Date.now() >= deadline) throw new ToolError(`wait_for timed out after ${timeout} ms (${kinds[0]}: ${JSON.stringify(args[kinds[0]])})${lastError ? `; last error: ${lastError}` : ""}`);
+    await sleep(interval);
+  }
+}
+
+const S = (description, properties = {}, required = []) => ({ type: "object", description, properties, required });
+const str = (description) => ({ type: "string", description });
+const num = (description) => ({ type: "number", description });
+const bool = (description) => ({ type: "boolean", description });
+const TAB = str("Tab id or name. Default: the active tab.");
+const PICK = {
+  id: str("Element id from a snapshot, like e12."),
+  role: str("Role as the snapshot shows it: button, textbox, link, clickable, checkbox, heading, terminal..."),
+  name: str("Part of the element's name (case-insensitive)."),
+  text: str("Part of the element's text (case-insensitive); picks the innermost element holding it."),
+  exact: bool("Match name or text exactly instead of as a part."),
+  nth: num("Which match to use, from 0. Default 0."),
+};
+
+const TOOLS = [
+  { name: "snapshot", description: "The visible window as an accessibility-style tree: one line per element, `- role \"name\" [id] flags: value`, loose text as `- text: ...`. Ids are stable across snapshots.", inputSchema: S("", { id: str("Only this element's subtree."), max_chars: num("Cap on the tree's size. Default 40000.") }) },
+  { name: "find", description: "List visible elements matching role / name / text, with their ids.", inputSchema: S("", { role: PICK.role, name: PICK.name, text: PICK.text, exact: PICK.exact }) },
+  { name: "click", description: "Click an element (synthetic pointer and mouse events inside the page; the real cursor does not move).", inputSchema: S("", PICK) },
+  { name: "type", description: "Put text into a field the way typing does (React sees it). Default field: the tab's prompt box.", inputSchema: S("", { text: str("The text to type."), tab: TAB, id: PICK.id, role: PICK.role, name: PICK.name, exact: PICK.exact, nth: PICK.nth, replace: bool("Replace what is there (default true); false appends."), submit: bool("Press Enter afterwards.") }, ["text"]) },
+  { name: "key", description: "Press a key or combo on a field: Enter, Ctrl+Enter, Cmd+Enter, Shift+Enter, ArrowUp, ArrowDown, Escape, Tab. Default field: the tab's prompt box.", inputSchema: S("", { key: str("Key or combo, modifiers joined with +."), tab: TAB, ...PICK }, ["key"]) },
+  { name: "screenshot", description: "Capture the test build's main window only, even behind other windows. Saved as <name>.png in $OCTOTEST_EVIDENCE (else the current folder).", inputSchema: S("", { name: str("File name, without .png.") }, ["name"]) },
+  { name: "state", description: "Tabs (id, name, cwd, mode, input, agent status, provider, model, session id, context, tokens, queue, last blocks) and settings values (secrets blanked).", inputSchema: S("", { tab: str("Only this tab (id or name)."), blocks: num("How many of each tab's last blocks to include. Default 5.") }) },
+  { name: "wait_for", description: "Wait until a text is on screen (text), a tab's agent printed a stream line containing a string (stream), or a JS expression over `state` and `tab` is true (state).", inputSchema: S("", { text: str("Text to find in the snapshot (case-sensitive)."), stream: str("Substring of a raw stream line printed after this call (or after since_seq)."), state: str("JS expression, e.g. `tab.agent.status === \"idle\"` or `state.tabs.length === 2`."), tab: TAB, since_seq: num("stream: count lines after this seq instead (from stream_tail), to catch one that may already be out."), timeout_ms: num("Default 30000."), interval_ms: num("Poll interval. Default 300.") }) },
+  { name: "stream_tail", description: "The last raw stdout lines of a tab's agent CLI (stream-json for Claude, ACP updates for Codex), including the CLI's replays of our own messages. Each has a seq.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only lines after this seq.") }) },
+  { name: "open_tab", description: "Open a folder as a project tab and set it up. Focuses it.", inputSchema: S("", { cwd: str("Folder, absolute."), name: str("Tab name. Default: the folder's name."), kind: str("shell (default) or agent: the prompt box's mode."), provider: str("claude, codex, gemini, or any provider id."), model: str("Model id, e.g. claude-haiku-5-5 or gpt-6-luna."), effort: str("Effort level."), profile: str("Account profile id or name from settings."), config_dir: str("Account folder (CLAUDE_CONFIG_DIR / CODEX_HOME) instead of a profile."), approval: bool("Ask before tools.") }, ["cwd"]) },
+  { name: "select_tab", description: "Bring a tab to the front inside the app (the app itself is not activated).", inputSchema: S("", { tab: TAB }, ["tab"]) },
+  { name: "settings_get", description: "The test build's settings (secrets blanked), or one value by dotted path like `agent.model`.", inputSchema: S("", { path: str("Dotted path.") }) },
+  { name: "settings_set", description: "Change the test build's settings through the app's own store. section: agent, orchestrator, dispatchTiers, workspace, appearance, notifications, system, reviewAgent, ollama, memory, mobile (value: a partial object); globalRules, spendLimitUsd, questionTimeoutMin, sttEngine, autoUpdateCheck, orchestratorReadonly, envVars (value: the new value); profiles (value: {name, configDir, provider?}, adds one and answers its id).", inputSchema: S("", { section: str("Section name."), value: { description: "New value or partial object." } }, ["section", "value"]) },
+];
+
+async function callTool(name, args) {
+  switch (name) {
+    case "screenshot": return screenshot(args);
+    case "wait_for": return waitFor(args);
+    case "stream_tail": return call("stream_tail", { tab: await tabId(args.tab), lines: args.lines, since_seq: args.since_seq });
+    default:
+      if (!TOOLS.some((t) => t.name === name)) throw new ToolError(`unknown tool ${name}`);
+      return call(name, args);
+  }
+}
+
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+function handle(m) {
+  if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: (m.params && m.params.protocolVersion) || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "octotest", version: "1.0.0" } } });
+  else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: TOOLS } });
+  else if (m.method === "tools/call") {
+    const name = m.params && m.params.name;
+    callTool(name, (m.params && m.params.arguments) || {}).then(
+      (r) => send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: name === "snapshot" && r.tree !== undefined ? r.tree + (r.truncated ? "\n(truncated)" : "") : JSON.stringify(r, null, 2) }] } }),
+      (err) => send({ jsonrpc: "2.0", id: m.id, result: { isError: true, content: [{ type: "text", text: err instanceof ToolError ? err.message : String(err && err.stack || err) }] } }),
+    );
+  } else if (m.id != null && m.method) send({ jsonrpc: "2.0", id: m.id, result: {} });
+}
+
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    if (!line) continue;
+    let m; try { m = JSON.parse(line); } catch { continue; }
+    handle(m);
+  }
+});

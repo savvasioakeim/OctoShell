@@ -14,6 +14,12 @@ rust-version = "1.88"
 name = "octoshell_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# The run's test bridge (testbridge.rs). Off unless a build asks for it, and
+# only compiled into a debug build even then: the test build passes
+# `--debug --features test-bridge` to `tauri build`.
+[features]
+test-bridge = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

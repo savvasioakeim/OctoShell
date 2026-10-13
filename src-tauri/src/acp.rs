@@ -715,6 +715,8 @@ async fn run_session(
                     // feed can show the command's real output (and failures).
                     inject_terminal_output(&mut v, &term_notif);
                     if let Ok(data) = serde_json::to_string(&v) {
+                        #[cfg(all(debug_assertions, feature = "test-bridge"))]
+                        crate::testbridge::record(&id_notif, &data);
                         let _ = app_notif.emit("agent://event", AcpEvent { id: id_notif.clone(), data });
                     }
                 }

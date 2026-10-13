@@ -468,6 +468,8 @@ impl AgentManager {
                 match line {
                     Ok(l) if l.trim().is_empty() => continue,
                     Ok(l) => {
+                        #[cfg(all(debug_assertions, feature = "test-bridge"))]
+                        crate::testbridge::record(&id, &l);
                         if app
                             .emit("agent://event", AgentEvent { id: id.clone(), data: l })
                             .is_err()
@@ -651,6 +653,8 @@ impl AgentManager {
                 if l.trim().is_empty() {
                     continue;
                 }
+                #[cfg(all(debug_assertions, feature = "test-bridge"))]
+                crate::testbridge::record(&id, &l);
                 let v: Option<serde_json::Value> = serde_json::from_str(&l).ok();
                 let mut forward = true;
                 let mut turn_start = false;

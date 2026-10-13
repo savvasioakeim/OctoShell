@@ -481,14 +481,21 @@ export function App({ initial }: { initial: ShellController }) {
   const newProject = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
     if (typeof folder !== "string") return;
+    await openProject(folder);
+  };
+
+  /** Open `folder` as a project tab and focus it. Shared by the folder picker
+   *  and the test bridge. */
+  const openProject = async (folder: string, name = basename(folder)): Promise<Tab> => {
     // Already open? Just focus it instead of spawning a duplicate.
-    const existing = tabs.find((t) => t.cwd === folder);
-    if (existing) { setActiveId(existing.id); return; }
+    const existing = tabsRef.current.find((t) => t.cwd === folder);
+    if (existing) { setActiveId(existing.id); return existing; }
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(folder);
-    const tab: Tab = { id: controller.sessionId, name: basename(folder), cwd: folder, controller };
+    const tab: Tab = { id: controller.sessionId, name, cwd: folder, controller };
     setTabs((t) => [...t, tab]);
     setActiveId(tab.id);
+    return tab;
   };
 
   /** Core worktree creation: branch a git worktree off `srcId`, register it as a
@@ -875,6 +882,30 @@ export function App({ initial }: { initial: ShellController }) {
   // Answer the mobile server's questions about live state. Registered once and
   // reading tabs through the ref, so it never re-subscribes as projects change.
   useEffect(() => startMobileBridge(() => tabsRef.current), []);
+
+  // The unattended run's test driver (src/testbridge). Only a debug build has
+  // `__TEST_BRIDGE__` set (vite.config.ts), so a release bundle drops this block
+  // and the module with it. It starts once the saved projects are restored, so
+  // the driver never opens a folder that restore is about to bring back.
+  const activeIdRef = useRef(active.id);
+  activeIdRef.current = active.id;
+  const openProjectRef = useRef(openProject);
+  openProjectRef.current = openProject;
+  useEffect(() => {
+    if (!__TEST_BRIDGE__ || !hydrated) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void import("./testbridge/testBridge").then((m) => {
+      if (gone) return;
+      stop = m.startTestBridge({
+        tabs: () => tabsRef.current.filter((t) => t.id !== initial.sessionId),
+        activeId: () => activeIdRef.current,
+        select: setActiveId,
+        open: (cwd, name) => openProjectRef.current(cwd, name),
+      });
+    });
+    return () => { gone = true; stop?.(); };
+  }, [hydrated, initial.sessionId]);
 
 
   // Each column's content, by id. Built here rather than inline in the loop so

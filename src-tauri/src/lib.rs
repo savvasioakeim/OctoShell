@@ -21,6 +21,8 @@ mod shells;
 mod sound;
 mod skills;
 mod sysstats;
+#[cfg(all(debug_assertions, feature = "test-bridge"))]
+mod testbridge;
 mod timezone;
 mod tunnel;
 mod usage;
@@ -280,6 +282,9 @@ pub fn run() {
             std::thread::spawn(move || engine.warm());
             // Start the per-tool approval bridge (sidecar + localhost listener).
             app.state::<ApprovalBridge>().start(app.handle().clone());
+            // The run's test driver (debug builds with another bundle id only).
+            #[cfg(all(debug_assertions, feature = "test-bridge"))]
+            testbridge::start(app.handle());
             // Sweep any orphaned sandbox containers left by a previous run that
             // crashed or hot-reloaded before `sandbox_stop` could run. Best-effort
             // and off-thread — a missing Docker daemon is a no-op.
