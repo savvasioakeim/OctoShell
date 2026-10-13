@@ -292,6 +292,14 @@ fn run_reader(
                             }
                         }
                         for ev in parser.feed(&buf[..n]) {
+                            // What the shell said, for the test bridge's `pty_tail`.
+                            #[cfg(all(debug_assertions, test_bridge))]
+                            crate::testbridge::record_pty(&id, &match &ev {
+                                Sem::Output(bytes) => format!("out {:?}", String::from_utf8_lossy(bytes)),
+                                Sem::CommandEnd(code) => format!("end {code}"),
+                                Sem::Cwd(cwd) => format!("cwd {cwd}"),
+                                Sem::Ready => "ready".to_string(),
+                            });
                             let msg = match ev {
                                 Sem::Output(bytes) => Msg::Output(bytes),
                                 Sem::CommandEnd(code) => {
@@ -360,6 +368,10 @@ fn run_reader(
             }
         }
     }
+
+    // The webview hears nothing from this shell after this point.
+    #[cfg(all(debug_assertions, test_bridge))]
+    crate::testbridge::record_pty(&id, "closed: no more output reaches the webview");
 
     // Only OUR session: if the id was already reopened by a newer spawn, that
     // one is live and must stay registered — and its owner must not hear an
@@ -622,7 +634,17 @@ pub fn write_to_terminal(
     id: String,
     input: String,
 ) -> Result<(), String> {
-    manager.write(&id, &input)
+    let written = manager.write(&id, &input);
+    // Only what really reached the PTY counts as `in` for the test bridge.
+    #[cfg(all(debug_assertions, test_bridge))]
+    crate::testbridge::record_pty(
+        &id,
+        &match &written {
+            Ok(()) => format!("in {input:?}"),
+            Err(e) => format!("write failed {input:?}: {e}"),
+        },
+    );
+    written
 }
 
 #[tauri::command]

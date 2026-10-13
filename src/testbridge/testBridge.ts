@@ -92,9 +92,19 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       halt: s.agentHalt,
       queue: s.blocks.flatMap((b) => (b.kind === "agentText" && b.queued ? [b.text] : [])),
     },
+    // The controller's own bookkeeping for the running command, read past
+    // TypeScript's `private`: `freezing` means the end marker arrived and the
+    // output is being frozen into the block; `ready` is a prompt that arrived
+    // meanwhile. A block stuck at "running" with freezing false never got its end.
+    shell: shellInternals(t.controller),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
   };
+}
+
+function shellInternals(c: ShellController): Reply {
+  const p = c as unknown as { freezing?: boolean; readyPending?: boolean; current?: { command?: string } | null };
+  return { freezing: !!p.freezing, readyPending: !!p.readyPending, running: p.current?.command ?? null };
 }
 
 /** Settings with every secret blanked: the answer ends up in evidence files. */
@@ -272,7 +282,35 @@ function flags(el: Element, role: string): string[] {
   for (const a of ["checked", "pressed", "selected", "expanded"]) if (el.getAttribute(`aria-${a}`) === "true") out.push(a);
   if ((el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true") out.push("disabled");
   if (document.activeElement === el) out.push("focused");
+  if (coveredBy(el)) out.push("covered");
   return out;
+}
+
+/** What a real click at `el`'s centre would hit instead of `el`, when that's
+ *  something else: an overlay such as the first-run welcome screen. Only for an
+ *  element that's laid out with its centre on screen. */
+function coveredBy(el: Element): Element | null {
+  const r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  if (!r.width || !r.height || x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
+  const top = document.elementFromPoint(x, y);
+  return top && top !== el && !el.contains(top) ? top : null;
+}
+
+/** A user couldn't reach `el` this way, so neither may the bridge, unless the
+ *  call says `force`. Without this, a test passes behind an overlay that
+ *  would stop a real person. */
+function reachable(el: Element, a: Args, what: string): void {
+  if (a.force === true) return;
+  const top = coveredBy(el);
+  if (top) {
+    const t = describe(top);
+    throw new BridgeError(`can't ${what} [${idOf(el)}]: it's covered by ${t.role}${t.name ? ` "${t.name}"` : ""} [${t.id}] (pass force: true to do it anyway)`);
+  }
+  if ((el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true") {
+    throw new BridgeError(`can't ${what} [${idOf(el)}]: it's disabled`);
+  }
 }
 
 /** The visible page as indented lines, `- role "name" [id] flags: value`, with
@@ -437,7 +475,15 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       const active = host.activeId();
       const blocks = typeof a.blocks === "number" ? a.blocks : 5;
       const tabs = str(a.tab) ? [findTab(host, a.tab)] : host.tabs();
-      return { ok: true, activeTab: active, tabs: tabs.map((t) => tabState(t, t.id === active, blocks)), settings: settingsAt(undefined) };
+      return {
+        ok: true,
+        // Hidden means the window is minimized or fully covered, where WebKit
+        // slows timers and stops animation frames.
+        page: { visibility: document.visibilityState, focused: document.hasFocus() },
+        activeTab: active,
+        tabs: tabs.map((t) => tabState(t, t.id === active, blocks)),
+        settings: settingsAt(undefined),
+      };
     }
     case "snapshot": {
       const root = str(a.id) ? target(a) : document.body;
@@ -448,6 +494,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       return { ok: true, matches: query(a).slice(0, 50).map(describe) };
     case "click": {
       const el = target(a);
+      reachable(el, a, "click");
       click(el);
       await tick();
       return { ok: true, clicked: describe(el) };
@@ -455,6 +502,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "type": {
       const el = fieldFor(host, a, false);
       if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) throw new BridgeError(`[${idOf(el)}] is not a text field`);
+      reachable(el, a, "type into");
       const text = typeof a.text === "string" ? a.text : "";
       setValue(el, a.replace === false ? el.value + text : text);
       await tick();
@@ -468,6 +516,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       const key = str(a.key);
       if (!key) throw new BridgeError("key needs key, like Enter or Ctrl+Enter");
       const el = fieldFor(host, a, true);
+      reachable(el, a, "press a key on");
       const handled = press(el, key);
       await tick();
       return { ok: true, field: describe(el), handled, value: (el as Field).value ?? null };
@@ -479,6 +528,10 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       host.select(tab.id);
       await tick();
       return { ok: true, tab: tabState(tab, true, 0) };
+    }
+    case "logs": {
+      const since = typeof a.since_seq === "number" ? a.since_seq : 0;
+      return { ok: true, entries: logs.filter((l) => l.seq > since).slice(-(typeof a.lines === "number" ? a.lines : 50)) };
     }
     case "settings_get":
       return { ok: true, value: settingsAt(str(a.path)) };
@@ -494,9 +547,71 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
   }
 }
 
+/** Errors and warnings the page logged, newest last, for `logs`: an exception
+ *  inside a handler shows up nowhere else in a build launched from Finder. */
+const logs: { seq: number; at: number; level: string; text: string }[] = [];
+let logSeq = 0;
+const LOG_CAP = 200;
+
+/** One logged value as text. Never throws: a cyclic object, or one whose
+ *  toJSON or toString throws, still gets a line. */
+function logText(p: unknown): string {
+  if (p instanceof Error) return `${p.message}\n${p.stack ?? ""}`;
+  if (typeof p === "string") return p;
+  try {
+    const seen = new WeakSet<object>();
+    const json = JSON.stringify(p, (_k, v: unknown) => {
+      if (v && typeof v === "object") {
+        if (seen.has(v)) return "[cycle]";
+        seen.add(v);
+      }
+      return v;
+    });
+    if (json !== undefined) return json;
+  } catch {
+    // fall through to String()
+  }
+  try {
+    return String(p);
+  } catch {
+    return Object.prototype.toString.call(p);
+  }
+}
+
+/** Keep one console call for `logs`. Never throws, so a capture problem can't
+ *  stop the original logger from running. */
+function keepLog(level: string, parts: unknown[]): void {
+  try {
+    logs.push({ seq: ++logSeq, at: Date.now(), level, text: cap(parts.map(logText).join(" "), 4000) });
+    if (logs.length > LOG_CAP) logs.shift();
+  } catch {
+    // the page's own logging matters more than our copy of it
+  }
+}
+
+/** Copy console errors and warnings, uncaught errors and unhandled rejections
+ *  into `logs`. Returns the undo. */
+function captureLogs(): () => void {
+  const { error, warn } = console;
+  // The original logger runs first, so even a capture bug can't swallow a line.
+  console.error = (...p: unknown[]) => { error.apply(console, p); keepLog("error", p); };
+  console.warn = (...p: unknown[]) => { warn.apply(console, p); keepLog("warn", p); };
+  const onError = (e: ErrorEvent) => keepLog("uncaught", [e.error ?? e.message]);
+  const onRejection = (e: PromiseRejectionEvent) => keepLog("unhandled rejection", [e.reason]);
+  window.addEventListener("error", onError);
+  window.addEventListener("unhandledrejection", onRejection);
+  return () => {
+    console.error = error;
+    console.warn = warn;
+    window.removeEventListener("error", onError);
+    window.removeEventListener("unhandledrejection", onRejection);
+  };
+}
+
 /** Answer `testbridge://request` until the returned function is called. Tells
  *  the backend once it listens, so a request before that fails at once. */
 export function startTestBridge(host: BridgeHost): () => void {
+  const uncapture = captureLogs();
   const un = listen<{ id: number; op: string; args: Args | null }>("testbridge://request", (e) => {
     const { id, op, args } = e.payload;
     void handle(host, op, args ?? {})
@@ -504,5 +619,8 @@ export function startTestBridge(host: BridgeHost): () => void {
       .then((data) => emit("testbridge://response", { id, data }));
   });
   void un.then(() => emit("testbridge://ready"));
-  return () => void un.then((f) => f());
+  return () => {
+    uncapture();
+    void un.then((f) => f());
+  };
 }

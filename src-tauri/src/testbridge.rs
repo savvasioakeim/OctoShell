@@ -12,7 +12,10 @@
 //! same ask-and-wait shape as `services://request` in approval.rs), so clicks and
 //! keys are dispatched inside the page and never move the cursor or take focus.
 //! `stream_tail` is answered here, from every stdout line an agent CLI printed,
-//! including the replays of our own messages that agent.rs doesn't forward.
+//! including the replays of our own messages that agent.rs doesn't forward. So
+//! is `pty_tail`: what went into each shell tab's PTY and what pty.rs parsed
+//! back out of it (output, command end, ready, cwd), to tell a shell that never
+//! answered from a webview that never heard.
 //!
 //! None of this is offered to agents inside the app: it isn't in `octo_services`.
 
@@ -149,6 +152,16 @@ pub fn record(id: &str, line: &str) {
     }
 }
 
+/// Keep one event of a tab's shell for `pty_tail` (see pty.rs). Kept apart from
+/// the agent's lines under a `pty:` key.
+pub fn record_pty(id: &str, line: &str) {
+    if let Some(b) = BRIDGE.get() {
+        keep(b, &format!("{PTY}{id}"), line);
+    }
+}
+
+const PTY: &str = "pty:";
+
 fn keep(b: &Bridge, id: &str, line: &str) {
     let mut kept = line.to_string();
     if kept.len() > TAIL_LINE_CAP {
@@ -176,7 +189,8 @@ fn handle_conn(app: &AppHandle, stream: TcpStream) {
         Ok(req) if !constant_time_eq(req.token.as_bytes(), b.token.as_bytes()) => {
             json!({ "ok": false, "error": "bad token" })
         }
-        Ok(req) if req.op == "stream_tail" => stream_tail(b, &req.args),
+        Ok(req) if req.op == "stream_tail" => tail(b, &req.args, ""),
+        Ok(req) if req.op == "pty_tail" => tail(b, &req.args, PTY),
         Ok(req) => ask_webview(app, b, req.op, req.args),
     };
     let mut w = stream;
@@ -185,17 +199,19 @@ fn handle_conn(app: &AppHandle, stream: TcpStream) {
     let _ = w.shutdown(Shutdown::Both);
 }
 
-/// `{tab, lines?, since_seq?}`: the last `lines` (default 20) stdout lines of the
-/// tab's agent, each with its `seq`, optionally only those after `since_seq`.
-fn stream_tail(b: &Bridge, args: &Value) -> Value {
+/// `{tab, lines?, since_seq?}`: the last `lines` (default 20) lines kept for the
+/// tab under `prefix` (its agent's stdout, or `pty:` for its shell), each with
+/// its `seq`, optionally only those after `since_seq`.
+fn tail(b: &Bridge, args: &Value, prefix: &str) -> Value {
     let Some(tab) = args["tab"].as_str() else {
-        return json!({ "ok": false, "error": "stream_tail needs the tab id" });
+        return json!({ "ok": false, "error": "needs the tab id" });
     };
+    let key = format!("{prefix}{tab}");
     let lines = args["lines"].as_u64().unwrap_or(20).clamp(1, TAIL_LINES as u64) as usize;
     let since = args["since_seq"].as_u64().unwrap_or(0);
     let tails = b.tails.lock().unwrap();
     let picked: Vec<Value> = tails
-        .get(tab)
+        .get(&key)
         .map(|t| {
             let after: Vec<&(u64, String)> = t.iter().filter(|(s, _)| *s > since).collect();
             after[after.len().saturating_sub(lines)..]
@@ -248,14 +264,18 @@ mod tests {
         keep(&b, "b", "other tab");
         keep(&b, "a", "two");
         keep(&b, "a", "three");
-        let r = stream_tail(&b, &json!({ "tab": "a", "lines": 2 }));
+        let r = tail(&b, &json!({ "tab": "a", "lines": 2 }), "");
         let lines: Vec<&str> = r["lines"].as_array().unwrap().iter().map(|l| l["line"].as_str().unwrap()).collect();
         assert_eq!(lines, ["two", "three"]);
         let two = r["lines"][0]["seq"].as_u64().unwrap();
-        let r = stream_tail(&b, &json!({ "tab": "a", "since_seq": two }));
+        let r = tail(&b, &json!({ "tab": "a", "since_seq": two }), "");
         assert_eq!(r["lines"].as_array().unwrap().len(), 1);
-        assert_eq!(stream_tail(&b, &json!({ "tab": "c" }))["lines"], json!([]));
-        assert_eq!(stream_tail(&b, &json!({}))["ok"], json!(false));
+        assert_eq!(tail(&b, &json!({ "tab": "c" }), "")["lines"], json!([]));
+        assert_eq!(tail(&b, &json!({}), "")["ok"], json!(false));
+        // A tab's shell events stay out of its agent's stream, and back.
+        keep(&b, "pty:a", "end 0");
+        assert_eq!(tail(&b, &json!({ "tab": "a", "lines": 1 }), "")["lines"][0]["line"], json!("three"));
+        assert_eq!(tail(&b, &json!({ "tab": "a" }), PTY)["lines"][0]["line"], json!("end 0"));
     }
 
     /// A huge line is cut on a character boundary, not dropped.
@@ -263,7 +283,7 @@ mod tests {
     fn a_long_line_is_cut_not_dropped() {
         let b = bridge();
         keep(&b, "a", &"é".repeat(TAIL_LINE_CAP));
-        let r = stream_tail(&b, &json!({ "tab": "a" }));
+        let r = tail(&b, &json!({ "tab": "a" }), "");
         let line = r["lines"][0]["line"].as_str().unwrap();
         assert!(line.len() <= TAIL_LINE_CAP + '…'.len_utf8() && line.ends_with('…'));
     }

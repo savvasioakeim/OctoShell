@@ -39,6 +39,20 @@ Clicks and keys are synthetic DOM events dispatched inside the page. The real cu
 
 `type` sets the field's value the way typing does, so React's `onChange` sees it.
 
+`click`, `type` and `key` refuse an element a person couldn't reach. That covers an element hidden behind another one at its centre, such as an overlay, and a disabled one. The error names what covers it. Pass `force: true` to act anyway. A tab that isn't selected has no layout, so its prompt box counts as reachable, and typing there works without `force`.
+
+## First run
+
+The test build starts on a fresh profile, so it opens with the "Welcome to OctoShell" overlay over the whole window. Everything under it is marked `covered`, and `click`, `type` and `key` on it fail. Dismiss it the way a person would, before anything else:
+
+```
+wait_for {text: "AI Orchestration Engines"}
+click {role: "button", name: "Get started", exact: true}
+wait_for {text: "Welcome to OctoShell", gone: true}
+```
+
+That runs the overlay's own button, which records that onboarding is done for this profile. The overlay doesn't come back on later launches of the same profile. The first wait matters: while the environment scan runs, the button already reads "Get started" but is disabled, and `click` would say so. The check list, which starts with "AI Orchestration Engines", appears when the scan ends. If no agent CLI or shell was found, the button stays disabled and reads "Fix required dependencies". Click "Continue anyway" in that case.
+
 ## Tools
 
 `tab` is a tab id or tab name everywhere. Without it, the tool uses the active tab. A tab is a project folder. Shell and agent are the two modes of its prompt box.
@@ -55,7 +69,7 @@ Returns the visible window as one line per element, indented by nesting:
 - text: hello-from-bridge
 ```
 
-Each line reads `role "name" [id] flags: value`. Roles come from ARIA where the markup has it, else from the tag (`button`, `textbox`, `link`, `checkbox`, `heading`, `img`, `combobox`). `clickable` is any element with a React click handler. `terminal` is a running command's xterm canvas, whose text isn't in the DOM, so read command output from `state` instead. Flags are `checked`, `pressed`, `selected`, `expanded`, `disabled` and `focused`. A textbox shows its value after the colon, with new lines as `\n`.
+Each line reads `role "name" [id] flags: value`. Roles come from ARIA where the markup has it, else from the tag (`button`, `textbox`, `link`, `checkbox`, `heading`, `img`, `combobox`). `clickable` is any element with a React click handler. `terminal` is a running command's xterm canvas, whose text isn't in the DOM, so read command output from `state` instead. Flags are `checked`, `pressed`, `selected`, `expanded`, `disabled`, `focused` and `covered`. `covered` means another element sits on top of this one's centre, so a person couldn't click it. A textbox shows its value after the colon, with new lines as `\n`.
 
 Ids stay the same across snapshots for as long as the element exists. Hidden tabs and other `display: none` content are left out. `id` limits the tree to one element's subtree. `max_chars` defaults to 40000, and a cut tree ends with `(truncated)`.
 
@@ -63,7 +77,7 @@ Ids stay the same across snapshots for as long as the element exists. Hidden tab
 
 Lists up to 50 visible matches as `{id, role, name}`. `name` and `text` match a part of the text, ignoring case, unless `exact` is true. `text` picks the innermost element that holds the text.
 
-### click `{id | role / name / text, nth?, exact?}`
+### click `{id | role / name / text, nth?, exact?, force?}`
 
 Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at its centre. `nth` picks among several matches, counting from 0.
 
@@ -73,7 +87,7 @@ Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at i
 { "id": "e12" }
 ```
 
-### type `{text, tab?, id? / role? / name?, replace?, submit?}`
+### type `{text, tab?, id? / role? / name?, replace?, submit?, force?}`
 
 Types into the tab's prompt box, or into a field you name by id, role or name. `replace` defaults to true; with false the text is appended. `submit: true` presses Enter afterwards. Answers with the field and its new value.
 
@@ -82,7 +96,7 @@ Types into the tab's prompt box, or into a field you name by id, role or name. `
 { "tab": "t2-agent", "text": "Reply with the single word pong.", "submit": true }
 ```
 
-### key `{key, tab?, id? / role? / name? / text?}`
+### key `{key, tab?, id? / role? / name? / text?, force?}`
 
 Presses a key on the tab's prompt box, or on a named element. Joins modifiers with `+`: `Enter`, `Ctrl+Enter`, `Cmd+Enter`, `Shift+Enter`, `ArrowUp`, `ArrowDown`, `Escape`, `Tab`. Answers with `handled` (the app called `preventDefault`) and the field's value afterwards.
 
@@ -96,6 +110,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 ```json
 {
+  "page": { "visibility": "visible", "focused": false },
   "activeTab": "<id>",
   "tabs": [{
     "id": "<id>", "name": "t2-shell", "cwd": "/path", "active": true,
@@ -103,6 +118,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
                "sessionId": null, "context": null, "tokens": null, "halt": null, "queue": [] },
+    "shell": { "freezing": false, "readyPending": false, "running": null },
     "blockCount": 3,
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
   }],
@@ -112,11 +128,15 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`) and `agentApproval`.
 
+`page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
+
+`shell` is the tab controller's own record of the running command. `running` names the command. `freezing` is true between the command's end marker and the moment its output lands in the block, and `readyPending` is a prompt that arrived in that gap. A block stuck at `running` with `freezing` false never received its end marker. Check `pty_tail` to see whether the shell sent one.
+
 ### wait_for `{text | stream | state, tab?, since_seq?, timeout_ms?, interval_ms?}`
 
 Polls until one condition holds. The default timeout is 30000 ms, and the poll interval is 300 ms.
 
-- `text`: the string appears in the snapshot. It's case-sensitive and includes textbox values.
+- `text`: the string appears in the snapshot. It's case-sensitive and includes textbox values. With `gone: true` it waits for the string to disappear instead.
 - `stream`: a stdout line of the tab's agent contains the string. Only lines printed after the call count, so an earlier turn's line can't match. A fast reply can finish before the wait starts. To be safe, read `stream_tail` before the action that triggers the line and pass its last `seq` as `since_seq` (0 when there are no lines yet).
 - `state`: a JavaScript expression over `state` (the whole `state` answer) and `tab` (the named or active tab) is true. `mcp.mjs` evaluates it in Node.
 
@@ -130,6 +150,23 @@ A timeout is a tool error that names the condition. A `state` expression that th
 ### stream_tail `{tab?, lines?, since_seq?}`
 
 Returns the last stdout lines of the tab's agent CLI, 20 by default and at most 2000: `{lines: [{seq, line}]}`. For Claude these are the raw stream-json lines, including the `"isReplay": true` echoes of our own messages, which the app itself doesn't forward to the UI. For Codex they're the ACP session updates as JSON. The bridge keeps each tab's last 2000 lines and cuts any line at 20000 characters. Use the last `seq` as `since_seq` to see only what comes next.
+
+### pty_tail `{tab?, lines?, since_seq?}`
+
+Returns the last events of the tab's shell as the backend saw them, 20 by default: `{lines: [{seq, line}]}`.
+
+- `in "echo hi\r"` is what the app wrote to the PTY, recorded only once the write succeeded. The Enter that a `key` or `type` call submits shows up here.
+- `write failed "echo hi\r": <error>` is a write that didn't reach the PTY, for example to a tab whose shell is gone.
+- `out "hi\r\n"` is the output of a running command. Output between commands isn't kept.
+- `end 0` is a command's end marker, with its exit code.
+- `ready` is a new prompt, and `cwd /path` is the shell reporting its folder.
+- `closed: no more output reaches the window` means the backend stopped forwarding this shell's output.
+
+Use it when a command block stays `running`. If `end` is there but the block never finished, the window got the marker and stalled on it. If `end` isn't there, the shell never sent one.
+
+### logs `{lines?, since_seq?}`
+
+Returns the errors and warnings the page logged since the bridge started, newest last, 50 by default and at most 200: `{entries: [{seq, at, level, text}]}`. `level` is `error`, `warn`, `uncaught` or `unhandled rejection`, and `text` includes the stack. A build launched from Finder has no visible console, so this is where an exception inside a handler shows up.
 
 ### open_tab `{cwd, name?, kind?, provider?, model?, effort?, profile?, config_dir?, approval?}`
 

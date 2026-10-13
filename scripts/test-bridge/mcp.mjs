@@ -150,7 +150,8 @@ async function waitFor(args) {
   if (kinds[0] === "text") {
     check = async () => {
       const s = await call("snapshot", { max_chars: 500_000 });
-      return s.tree.includes(args.text) ? { matched: args.text } : null;
+      // `gone`: wait for the text to leave the screen instead.
+      return s.tree.includes(args.text) !== (args.gone === true) ? { matched: args.text, gone: args.gone === true } : null;
     };
   } else if (kinds[0] === "stream") {
     const id = await tabId(args.tab);
@@ -203,17 +204,20 @@ const PICK = {
   text: str("Part of the element's text (case-insensitive); picks the innermost element holding it."),
   exact: bool("Match name or text exactly instead of as a part."),
   nth: num("Which match to use, from 0. Default 0."),
+  force: bool("Act even if another element covers this one (an overlay) or it's disabled. Default false: that's an error, as it would stop a real user."),
 };
 
 const TOOLS = [
   { name: "snapshot", description: "The visible window as an accessibility-style tree: one line per element, `- role \"name\" [id] flags: value`, loose text as `- text: ...`. Ids are stable across snapshots.", inputSchema: S("", { id: str("Only this element's subtree."), max_chars: num("Cap on the tree's size. Default 40000.") }) },
   { name: "find", description: "List visible elements matching role / name / text, with their ids.", inputSchema: S("", { role: PICK.role, name: PICK.name, text: PICK.text, exact: PICK.exact }) },
   { name: "click", description: "Click an element (synthetic pointer and mouse events inside the page; the real cursor does not move).", inputSchema: S("", PICK) },
-  { name: "type", description: "Put text into a field the way typing does (React sees it). Default field: the tab's prompt box.", inputSchema: S("", { text: str("The text to type."), tab: TAB, id: PICK.id, role: PICK.role, name: PICK.name, exact: PICK.exact, nth: PICK.nth, replace: bool("Replace what is there (default true); false appends."), submit: bool("Press Enter afterwards.") }, ["text"]) },
+  { name: "type", description: "Put text into a field the way typing does (React sees it). Default field: the tab's prompt box.", inputSchema: S("", { text: str("The text to type."), tab: TAB, id: PICK.id, role: PICK.role, name: PICK.name, exact: PICK.exact, nth: PICK.nth, force: PICK.force, replace: bool("Replace what is there (default true); false appends."), submit: bool("Press Enter afterwards.") }, ["text"]) },
   { name: "key", description: "Press a key or combo on a field: Enter, Ctrl+Enter, Cmd+Enter, Shift+Enter, ArrowUp, ArrowDown, Escape, Tab. Default field: the tab's prompt box.", inputSchema: S("", { key: str("Key or combo, modifiers joined with +."), tab: TAB, ...PICK }, ["key"]) },
   { name: "screenshot", description: "Capture the test build's main window only, even behind other windows. Saved as <name>.png in $OCTOTEST_EVIDENCE (else the current folder).", inputSchema: S("", { name: str("File name, without .png.") }, ["name"]) },
   { name: "state", description: "Tabs (id, name, cwd, mode, input, agent status, provider, model, session id, context, tokens, queue, last blocks) and settings values (secrets blanked).", inputSchema: S("", { tab: str("Only this tab (id or name)."), blocks: num("How many of each tab's last blocks to include. Default 5.") }) },
-  { name: "wait_for", description: "Wait until a text is on screen (text), a tab's agent printed a stream line containing a string (stream), or a JS expression over `state` and `tab` is true (state).", inputSchema: S("", { text: str("Text to find in the snapshot (case-sensitive)."), stream: str("Substring of a raw stream line printed after this call (or after since_seq)."), state: str("JS expression, e.g. `tab.agent.status === \"idle\"` or `state.tabs.length === 2`."), tab: TAB, since_seq: num("stream: count lines after this seq instead (from stream_tail), to catch one that may already be out."), timeout_ms: num("Default 30000."), interval_ms: num("Poll interval. Default 300.") }) },
+  { name: "wait_for", description: "Wait until a text is on screen (text), a tab's agent printed a stream line containing a string (stream), or a JS expression over `state` and `tab` is true (state).", inputSchema: S("", { text: str("Text to find in the snapshot (case-sensitive)."), gone: bool("text: wait until the text is no longer on screen."), stream: str("Substring of a raw stream line printed after this call (or after since_seq)."), state: str("JS expression, e.g. `tab.agent.status === \"idle\"` or `state.tabs.length === 2`."), tab: TAB, since_seq: num("stream: count lines after this seq instead (from stream_tail), to catch one that may already be out."), timeout_ms: num("Default 30000."), interval_ms: num("Poll interval. Default 300.") }) },
+  { name: "pty_tail", description: "The last events of a tab's shell, as the backend saw them: `in \"...\"` (bytes written to the PTY), `out \"...\"` (output of a running command), `end <code>`, `ready` (a prompt), `cwd <path>`, and `closed` when output stopped reaching the window. Each has a seq.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only events after this seq.") }) },
+  { name: "logs", description: "Errors and warnings the page logged since the bridge started (console.error, console.warn, uncaught errors, unhandled rejections), newest last, each with a seq.", inputSchema: S("", { lines: num("Default 50, max 200."), since_seq: num("Only entries after this seq.") }) },
   { name: "stream_tail", description: "The last raw stdout lines of a tab's agent CLI (stream-json for Claude, ACP updates for Codex), including the CLI's replays of our own messages. Each has a seq.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only lines after this seq.") }) },
   { name: "open_tab", description: "Open a folder as a project tab and set it up. Focuses it.", inputSchema: S("", { cwd: str("Folder, absolute."), name: str("Tab name. Default: the folder's name."), kind: str("shell (default) or agent: the prompt box's mode."), provider: str("claude, codex, gemini, or any provider id."), model: str("Model id, e.g. claude-haiku-5-5 or gpt-6-luna."), effort: str("Effort level."), profile: str("Account profile id or name from settings."), config_dir: str("Account folder (CLAUDE_CONFIG_DIR / CODEX_HOME) instead of a profile."), approval: bool("Ask before tools.") }, ["cwd"]) },
   { name: "select_tab", description: "Bring a tab to the front inside the app (the app itself is not activated).", inputSchema: S("", { tab: TAB }, ["tab"]) },
@@ -225,7 +229,9 @@ async function callTool(name, args) {
   switch (name) {
     case "screenshot": return screenshot(args);
     case "wait_for": return waitFor(args);
-    case "stream_tail": return call("stream_tail", { tab: await tabId(args.tab), lines: args.lines, since_seq: args.since_seq });
+    case "stream_tail":
+    case "pty_tail":
+      return call(name, { tab: await tabId(args.tab), lines: args.lines, since_seq: args.since_seq });
     default:
       if (!TOOLS.some((t) => t.name === name)) throw new ToolError(`unknown tool ${name}`);
       return call(name, args);
