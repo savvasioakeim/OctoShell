@@ -79,9 +79,9 @@ Ids stay the same across snapshots for as long as the element exists. Hidden tab
 
 Lists up to 50 visible matches as `{id, role, name}`. `name` and `text` match a part of the text, ignoring case, unless `exact` is true. `text` picks the innermost element that holds the text.
 
-### click `{id | role / name / text, nth?, exact?, force?}`
+### click `{id | role / name / text, nth?, exact?, force?, button?}`
 
-Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at its centre. `nth` picks among several matches, counting from 0.
+Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at its centre. `nth` picks among several matches, counting from 0. `button: "right"` sends a right click instead, ending in `contextmenu` rather than `click`, which opens a project's tab menu in the sidebar.
 
 ```json
 { "role": "button", "name": "Agent" }
@@ -119,7 +119,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "mode": "shell", "busy": false, "input": "hello",
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
-               "sessionId": null, "context": null, "limits": null, "liveModel": null, "branch": "",
+               "sessionId": null, "inTerminal": false, "context": null, "limits": null, "liveModel": null, "branch": "",
                "tokens": null, "halt": null, "queue": [], "mcp": [] },
     "shell": { "freezing": false, "readyPending": false, "running": null },
     "blockCount": 3,
@@ -130,6 +130,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
+
+`agent.inTerminal` is true while the tab's session runs as `claude --resume` in its terminal ("Open in terminal" in the tab menu). Then `mode` is `shell` and `shell.running` holds that command.
 
 `agent.mcp` lists the MCP servers of the tab's live Claude session that failed or need a login, as the MCP chip shows them: `{name, status, error}`, with `status` either `failed` or `needs-auth`.
 

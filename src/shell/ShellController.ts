@@ -22,7 +22,12 @@ import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
+import { terminalResumeScript } from "../platform/shellScripts";
 import { firstSentence, recapTurnMs, statusLine, type TurnRecord } from "../recaps/recaps";
+
+/** `terminalBlockId` while "Open in terminal" waits for the stream process to
+ *  close: the session is taken, but no command block runs yet. */
+const TERMINAL_PENDING = "pending";
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
@@ -364,6 +369,9 @@ export interface ShellSnapshot {
    *  prompt starts a fresh context window. Exposed so the UI can offer (and only
    *  offer) a reset when there is actually something to reset. */
   agentSessionId: string | null;
+  /** True while that conversation runs as `claude --resume` in this tab's
+   *  terminal ("Open in terminal"). No stream process runs meanwhile. */
+  agentInTerminal: boolean;
   /** Task progress from the agent's todo list (TodoWrite): the ordered planned
    *  steps with status. Null until the agent writes a plan. Drives the trace bar. */
   agentProgress: AgentStep[] | null;
@@ -505,6 +513,13 @@ export class ShellController {
   } | null = null;
   /** Prompts that arrived while that recap ran. They start once it ends. */
   private afterRecap: { prompt: string; opts?: Parameters<ShellController["runAgent"]>[1] }[] = [];
+  /** The command block running `claude --resume` for "Open in terminal",
+   *  `TERMINAL_PENDING` while the stream process closes, or null. While it's
+   *  set the terminal owns the session. */
+  private terminalBlockId: string | null = null;
+  /** Prompts that arrived while the terminal held the session. They start
+   *  once it closes. */
+  private afterTerminal: { prompt: string; opts?: Parameters<ShellController["runAgent"]>[1] }[] = [];
   /** This session's finished turns, newest last, for the away card. */
   private turnLog: TurnRecord[] = [];
   /** The model and effort the last native send went out with, as passed to
@@ -675,6 +690,7 @@ export class ShellController {
     agentTokens: null,
     agentContext: null,
     agentSessionId: null,
+    agentInTerminal: false,
     agentProgress: null,
     agentApiKey: false,
     agentRateReset: null,
@@ -839,6 +855,7 @@ export class ShellController {
       agentTokens: this.agentTokens,
       agentContext: this.agentContext,
       agentSessionId: this.agentSessionId,
+      agentInTerminal: this.terminalBlockId !== null,
       agentProgress: this.agentProgress,
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
@@ -1525,6 +1542,69 @@ export class ShellController {
     this.emit();
   }
 
+  /** "Open in terminal": hand this Claude session to the tab's own terminal,
+   *  for what the stream can't do (an `/mcp` login, a picker). The stream
+   *  process is closed first, so only one process holds the conversation; the
+   *  tab switches to its shell and runs `claude --resume <id>` with the tab's
+   *  profile. When that command ends the tab is an agent again and the next
+   *  prompt resumes the same session. False when there's nothing to hand over
+   *  or the stream process couldn't be closed. */
+  async openInTerminal(): Promise<boolean> {
+    const id = this.agentSessionId;
+    if (!id || !this.canOpenInTerminal()) return false;
+    // Reserve the session before the await: from here prompts are held and
+    // recaps refused, so nothing restarts the stream while it closes.
+    this.terminalBlockId = TERMINAL_PENDING;
+    this.clearIdleCompact();
+    this.emit();
+    try {
+      await invoke("agent_close", { id: this.sessionId });
+    } catch (e) {
+      this.releaseTerminal(`⚠️ Couldn't close the agent's process, so the session stays here: ${e}`);
+      return false;
+    }
+    // The tab may have moved on while the close ran.
+    if (this.disposed) return false;
+    if (this.agentSessionId !== id || this.busy) {
+      this.releaseTerminal(this.busy ? "The terminal is busy with another command, so the session stays here." : null);
+      return false;
+    }
+    this.mode = "shell";
+    this.submit(terminalResumeScript(id, this.agentConfigDir));
+    this.terminalBlockId = this.current?.id ?? null;
+    this.emit();
+    return true;
+  }
+
+  /** Give the session back without opening the terminal, with a note when
+   *  there's something to say, and run whatever was held meanwhile. */
+  private releaseTerminal(note: string | null): void {
+    this.terminalBlockId = null;
+    if (note) {
+      this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role: "assistant", text: note, startedAt: Date.now() });
+    }
+    this.emit();
+    const waiting = this.afterTerminal;
+    this.afterTerminal = [];
+    for (const w of waiting) this.runAgent(w.prompt, w.opts);
+  }
+
+  /** Whether "Open in terminal" applies now: a Claude session on the host,
+   *  between turns, with the terminal free. */
+  canOpenInTerminal(): boolean {
+    if (!this.agentSessionId || this.agentProvider !== "claude") return false;
+    if (this.agentBusy || this.busy || this.terminalBlockId) return false;
+    // A sandboxed run keeps its session inside the container.
+    return !settingsStore.getSnapshot().system.sandboxAgentCommands;
+  }
+
+  /** The terminal's `claude --resume` ended: back to the agent, and run
+   *  whatever arrived meanwhile. */
+  private backFromTerminal(): void {
+    this.mode = "agent";
+    this.releaseTerminal("Back from the terminal. The next prompt continues the same session.");
+  }
+
   /** Clear the visible feed (keeps the agent conversation thread alive). */
   clear(): void {
     if (this.busy || this.agentBusy) return; // don't drop a running block
@@ -1603,6 +1683,7 @@ export class ShellController {
     const block = this.current;
     if (!block) return;
     this.freezing = true;
+    if (block.id === this.terminalBlockId) this.backFromTerminal();
 
     // xterm parses `write()` data asynchronously, so the bytes of a command that
     // finished a moment ago may not be in the buffer yet — and a fast command
@@ -1811,6 +1892,25 @@ export class ShellController {
   ): boolean {
     const text = prompt.trim();
     if (!text) return false;
+    // The terminal has the session: a second process on it would fork the
+    // conversation. A dispatch is refused like one to a busy agent; anything
+    // else runs once the terminal closes.
+    if (this.terminalBlockId) {
+      if (opts?.orchestrated) return false;
+      if (!this.afterTerminal.length) {
+        this.blocks.push({
+          id: crypto.randomUUID(),
+          kind: "agentText",
+          role: "assistant",
+          text: "The session is open in the terminal. This message is sent when you quit it there.",
+          startedAt: Date.now(),
+        });
+      }
+      this.afterTerminal.push({ prompt: text, opts });
+      this.inputValue = "";
+      this.emit();
+      return true;
+    }
     // A recap takes a second or two and is nobody's turn: whatever arrives
     // meanwhile runs right after it. A dispatch only as the first in line,
     // since the ones behind it join that turn and a dispatch can't.
@@ -2483,7 +2583,7 @@ export class ShellController {
    *  second call while one runs gets the same answer. Null when there is none. */
   recap(kind: "away" | "turn"): Promise<string | null> {
     if (this.recapRun) return this.recapRun.promise;
-    if (this.disposed || this.agentBusy || this.agentProvider !== "claude" || !this.agentSessionId || this.agentHalt) {
+    if (this.disposed || this.agentBusy || this.agentProvider !== "claude" || !this.agentSessionId || this.agentHalt || this.terminalBlockId) {
       return Promise.resolve(null);
     }
     let resolve: (text: string | null) => void = () => {};
@@ -2772,6 +2872,7 @@ export class ShellController {
     // A recap in flight hears nothing once the listeners go: answer it now,
     // and start nothing it was holding.
     this.afterRecap = [];
+    this.afterTerminal = [];
     const run = this.recapRun;
     if (run) {
       clearTimeout(run.timer);

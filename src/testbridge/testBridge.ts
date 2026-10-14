@@ -101,6 +101,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       configDir: s.agentConfigDir,
       approval: s.agentApproval,
       sessionId: s.agentSessionId,
+      inTerminal: s.agentInTerminal,
       context: s.agentContext,
       limits: s.agentLimits,
       liveModel: s.agentLiveModel,
@@ -428,14 +429,17 @@ function describe(el: Element): Reply {
   return { id: idOf(el), role, name: nameOf(el, role) };
 }
 
-function click(el: Element): void {
+function click(el: Element, right = false): void {
   const r = el.getBoundingClientRect();
-  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, view: window };
-  el.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerId: 1, isPrimary: true, buttons: 1 }));
-  el.dispatchEvent(new MouseEvent("mousedown", { ...at, buttons: 1 }));
+  const button = right ? 2 : 0;
+  const buttons = right ? 2 : 1;
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button, view: window };
+  el.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerId: 1, isPrimary: true, buttons }));
+  el.dispatchEvent(new MouseEvent("mousedown", { ...at, buttons }));
   el.dispatchEvent(new PointerEvent("pointerup", { ...at, pointerId: 1, isPrimary: true }));
   el.dispatchEvent(new MouseEvent("mouseup", at));
-  el.dispatchEvent(new MouseEvent("click", at));
+  // A right click opens the context menu instead of clicking, as in WebKit.
+  el.dispatchEvent(new MouseEvent(right ? "contextmenu" : "click", at));
 }
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
@@ -527,7 +531,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "click": {
       const el = target(a);
       reachable(el, a, "click");
-      click(el);
+      click(el, a.button === "right");
       await tick();
       return { ok: true, clicked: describe(el) };
     }
