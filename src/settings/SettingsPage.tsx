@@ -1275,7 +1275,7 @@ function WorkspaceTab() {
           />
           <ToggleRow
             label="Never stop a server OctoShell didn't start"
-            desc="If the project's port is already held by a process OctoShell doesn't manage (your own dev server, a worktree's twin), start on the next free port and say so in the log. Off: the newest start wins and the other process is stopped."
+            desc="If the project's port is already held by a process OctoShell doesn't manage (your own dev server, a worktree's twin), start on the next free port and say so in the log. Off: the newest start wins and the other process is stopped. Either way, a server OctoShell started for another folder keeps running and the new one moves to the next free port."
             checked={workspace.keepForeignServers}
             onChange={(v) => set({ keepForeignServers: v })}
           />

@@ -154,6 +154,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `review` is the tab's review agent (Settings, Review agent): `{active, busy, passes, prompt, verdict}`. `passes` counts the review passes started on the tab since the page loaded. `prompt` is the last pass's opening prompt, which holds the task, the branch and HEAD, and the diff. `verdict` is `{blocking, summary}` once the pass has ended with one, else null. The automatic pass runs after a dispatched turn only when HEAD moved since the folder's last review, or the turn opened a PR with `gh pr create`. The review agent's own stream isn't in `stream_tail`, which holds the tab's coding agent only.
 
+`services` lists OctoShell's managed servers (the Services panel's rows): `{name, cwd, command, status, port, pid, logs}`. `status` is `starting`, `running` or `exited`, `port` is the one announced last (null until the first), `pid` is the process OctoShell spawned (the shell wrapper, not the node child that holds the socket), and `logs` holds the last 10 log lines, OctoShell's own `octoshell: ...` notes included.
+
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 
 `shell` is the tab controller's own record of the running command. `running` names the command. `freezing` is true between the command's end marker and the moment its output lands in the block, and `readyPending` is a prompt that arrived in that gap. A block stuck at `running` with `freezing` false never received its end marker. Check `pty_tail` to see whether the shell sent one.

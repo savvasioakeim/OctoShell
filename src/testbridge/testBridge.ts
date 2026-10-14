@@ -14,6 +14,7 @@ import { settingsStore, type SettingsState } from "../settings/settingsStore";
 import { notifyLog, openNotifiedTab } from "../notifications/notify";
 import { debugOverrides } from "../util/debugOverrides";
 import { awayState, cameBack, goneAway } from "../recaps/recaps";
+import { serviceStore } from "../services/serviceStore";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -541,6 +542,16 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         notifyLog: notifyLog.slice(-20),
         // The "While you were away" clock and the card on screen, if any.
         away: awayState(),
+        // OctoShell's managed servers, with each one's last log lines.
+        services: serviceStore.getSnapshot().map((v) => ({
+          name: v.name,
+          cwd: v.cwd,
+          command: v.command,
+          status: v.status,
+          port: v.port ?? null,
+          pid: v.pid ?? null,
+          logs: v.logs.slice(-10),
+        })),
         settings: settingsAt(undefined),
       };
     }
