@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SmartDispatchSection } from "./SmartDispatchSection";
+import { ContextStrategySection } from "./ContextStrategySection";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -351,6 +352,8 @@ function AiTab({
       </Section>
 
       <SmartDispatchSection />
+
+      <ContextStrategySection />
 
       <Section title="Orchestrator — default" desc="What the Workspace Assistant runs with.">
         <div className="grid grid-cols-3 gap-3">
@@ -2828,9 +2831,9 @@ export function Section({ title, desc, children }: { title: string; desc: string
   );
 }
 
-export function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
-    <label className="flex flex-col gap-1">
+    <label className="flex flex-col gap-1" title={hint}>
       <span className="text-[11px] uppercase tracking-wider text-muted">{label}</span>
       {children}
     </label>
@@ -2841,14 +2844,17 @@ export function Select({
   value,
   onChange,
   options,
+  title,
 }: {
   value: string;
   onChange: (v: string) => void;
   options: { label: string; value: string }[];
+  title?: string;
 }) {
   return (
     <select
       value={value}
+      title={title}
       onChange={(e) => onChange(e.target.value)}
       className="rounded-lg border border-edge bg-well px-2.5 py-1.5 text-sm text-gray-100 outline-hidden transition-colors hover:border-accent/40 focus:border-accent"
     >

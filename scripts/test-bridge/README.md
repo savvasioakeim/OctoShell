@@ -91,9 +91,12 @@ Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at i
 
 Types into the tab's prompt box, or into a field you name by id, role or name. `replace` defaults to true; with false the text is appended. `submit: true` presses Enter afterwards. Answers with the field and its new value.
 
+On a `combobox` (a `<select>`), `text` picks the option with that label or value, the way choosing it with the mouse does.
+
 ```json
 { "tab": "t2-shell", "text": "hello" }
 { "tab": "t2-agent", "text": "Reply with the single word pong.", "submit": true }
+{ "role": "combobox", "name": "Context strategy", "text": "Save tokens" }
 ```
 
 ### key `{key, tab?, id? / role? / name? / text?, force?}`
@@ -135,6 +138,10 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, and for `/context` a `context` with `used`, `window` and the number of `categories`) and `agentCompact` (`trigger`, `before`, `after`).
 
 `idleCompact` is the tab's idle-compaction check: `fireAt` (epoch ms) while one is armed, else null; `lastRequestAt`, the start of the session's last API request; `cacheTtl` (`1h`, `5m` or null), the prompt cache that request wrote to; `rateStatus`, the last `rate_limit_event` status; and `lastModel`, the model the last turn ran on.
+
+`context` is the tab's Settings → Context strategy, for native Claude and Codex tabs (null for the others):
+- `effective` holds `window` (the model's context window in tokens, null when unknown), `compactPct` and, for Claude only, `idleCompaction`, `idleMinTokens` and `idleTimerMin`. Each is `{value, source}`, and `source` is `profile` (an Advanced override for this account and model), `global`, `cli` (the CLI's own settings) or `default`. `compactTokens` is the compact point in tokens.
+- `flags` is what the CLI was last started with: `{claude: {...}}`, the keys added to Claude's `--settings` (`autoCompactWindow`, `idleCompaction`, `env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`), or `{codex: {...}}`, the keys put in codex-acp's `CODEX_CONFIG` (`model_auto_compact_token_limit`). The value is null when nothing was passed. A Codex session keeps the config it started with, so `flags.codex` only changes when a new session starts.
 
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 
@@ -198,7 +205,7 @@ Returns the test build's settings, or one value by dotted path such as `agent.mo
 Changes settings through the app's own store, the same code path the Settings page uses.
 
 - Sections that take a partial object: `agent`, `orchestrator`, `dispatchTiers`, `workspace`, `appearance`, `notifications`, `system`, `reviewAgent`, `ollama`, `memory`, `mobile`.
-- Sections that take the whole new value: `globalRules`, `spendLimitUsd`, `questionTimeoutMin`, `sttEngine`, `autoUpdateCheck`, `orchestratorReadonly`, `envVars`.
+- Sections that take the whole new value: `globalRules`, `spendLimitUsd`, `questionTimeoutMin`, `sttEngine`, `autoUpdateCheck`, `orchestratorReadonly`, `envVars`, `contextStrategy` (`default`, `save` or `keep`).
 - `profiles` takes `{name, configDir, provider?}`, adds that profile, and answers its id as `result`.
 
 ```json

@@ -9,6 +9,7 @@ import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { AgentProvider } from "../agents/providers";
 import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { DEFAULT_THEME, isKnownTheme } from "../util/theme";
+import type { ContextOverride, ContextStrategy } from "../agents/contextStrategy";
 
 /** Which CLI an account belongs to. A Claude account is a `CLAUDE_CONFIG_DIR`,
  *  a Codex account a `CODEX_HOME`; each holds its own login. */
@@ -302,6 +303,10 @@ export interface SettingsState {
    *  built-in infrastructure allowlist. Names only; the values never leave the
    *  shell. This is how a token an MCP server needs gets in, as a decision. */
   envVars: string[];
+  /** When agents compact their conversation (Settings → Context strategy). */
+  contextStrategy: ContextStrategy;
+  /** Per account and model, keyed by `contextKey`. */
+  contextOverrides: Record<string, ContextOverride>;
 }
 
 export interface MemorySettings {
@@ -504,6 +509,8 @@ class SettingsStore {
       memory: { ...DEFAULT_MEMORY, ...loadJSON<Partial<MemorySettings>>(KEY.memorySettings, {}) },
       mobile: { ...DEFAULT_MOBILE, ...loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {}) },
       envVars: loadJSON<string[]>(KEY.envVars, []),
+      contextStrategy: loadJSON<ContextStrategy>(KEY.contextStrategy, "default"),
+      contextOverrides: loadJSON<Record<string, ContextOverride>>(KEY.contextOverrides, {}),
     };
     // Push the persisted sandbox flag to the backend once at startup so the ACP
     // terminal routing matches the UI from the first turn (fire-and-forget).
@@ -554,7 +561,24 @@ class SettingsStore {
     saveJSON(KEY.dispatchTiers, next.dispatchTiers);
     saveJSON(KEY.memorySettings, next.memory);
     saveJSON(KEY.mobileSettings, next.mobile);
+    saveJSON(KEY.contextStrategy, next.contextStrategy);
+    saveJSON(KEY.contextOverrides, next.contextOverrides);
     this.listeners.forEach((l) => l());
+  }
+
+  setContextStrategy(strategy: ContextStrategy): void {
+    this.commit({ ...this.state, contextStrategy: strategy });
+  }
+
+  /** Change one account and model's overrides; an undefined field goes back to
+   *  following the global choice, and an empty override is dropped. */
+  setContextOverride(key: string, patch: ContextOverride): void {
+    const next: ContextOverride = { ...this.state.contextOverrides[key], ...patch };
+    for (const k of Object.keys(next) as (keyof ContextOverride)[]) if (next[k] === undefined) delete next[k];
+    const all = { ...this.state.contextOverrides };
+    if (Object.keys(next).length) all[key] = next;
+    else delete all[key];
+    this.commit({ ...this.state, contextOverrides: all });
   }
 
   setOrchestratorReadonly(on: boolean): void {

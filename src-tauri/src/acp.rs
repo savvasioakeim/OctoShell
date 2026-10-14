@@ -501,6 +501,7 @@ impl AcpManager {
     /// changed since it was spawned: the session is long-lived, so a host-spawned
     /// adapter would silently keep running on the host after the user turns the
     /// sandbox ON (and vice versa). On mismatch, drop the old session and respawn.
+    /// Returns whether it started a new session, which is when `command` counts.
     #[allow(clippy::too_many_arguments)]
     pub fn send(
         &self,
@@ -513,7 +514,7 @@ impl AcpManager {
         sandbox_command: Option<String>,
         auto_approve: bool,
         session_config: Vec<(String, String)>,
-    ) {
+    ) -> bool {
         let want_sandbox = app.state::<SandboxConfig>().enabled()
             && sandbox_image.is_some()
             && sandbox_command.is_some();
@@ -525,7 +526,7 @@ impl AcpManager {
                 if s.sandboxed == want_sandbox {
                     s.auto_approve.store(auto_approve, Ordering::Relaxed);
                     let _ = s.tx.send(prompt);
-                    return;
+                    return false;
                 }
                 // Mode changed: dropping the sender ends the old session's loop.
                 sessions.remove(&id);
@@ -574,6 +575,7 @@ impl AcpManager {
                 let _ = app.emit("agent://done", AcpDone { id, code, error: err });
             }
         });
+        true
     }
 
     /// End a session: dropping the sender makes the prompt loop see the channel
@@ -1042,9 +1044,31 @@ pub fn acp_send(
     auto_approve: bool,
     // `[[key, value], …]` set on the new session (see run_session).
     session_config: Option<Vec<(String, String)>>,
-) -> Result<(), String> {
-    manager.send(app, id, prompt, cwd, command, sandbox_image, sandbox_command, auto_approve, session_config.unwrap_or_default());
-    Ok(())
+    // A JSON object for codex-acp's `CODEX_CONFIG` (Settings → Context strategy).
+    codex_config: Option<String>,
+) -> Result<bool, String> {
+    let command = match codex_config {
+        Some(extra) => with_codex_config(&command, &extra, std::env::var("CODEX_CONFIG").ok().as_deref()),
+        None => command,
+    };
+    Ok(manager.send(app, id, prompt, cwd, command, sandbox_image, sandbox_command, auto_approve, session_config.unwrap_or_default()))
+}
+
+/// Put `extra` in front of `command` as `CODEX_CONFIG`, which codex-acp merges
+/// into every session's config. The variable replaces the one OctoShell itself
+/// was started with, so that one's keys are carried over, with `extra` winning.
+/// Single quotes keep the JSON whole through the launch line's shell-style split.
+fn with_codex_config(command: &str, extra: &str, inherited: Option<&str>) -> String {
+    let Ok(serde_json::Value::Object(extra)) = serde_json::from_str::<serde_json::Value>(extra) else {
+        return command.to_string();
+    };
+    let mut config = match inherited.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    config.extend(extra);
+    let json = serde_json::Value::Object(config).to_string().replace('\'', "'\\''");
+    format!("CODEX_CONFIG='{json}' {command}")
 }
 
 #[tauri::command]
@@ -1056,6 +1080,32 @@ pub fn acp_cancel(manager: State<'_, AcpManager>, id: String) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_config_keeps_the_inherited_keys() {
+        let cmd = with_codex_config("npx codex-acp", r#"{"model_auto_compact_token_limit":250000}"#, Some(r#"{"mcp_servers.docs.enabled":false}"#));
+        let parts = shell_words_split(&cmd);
+        assert_eq!(parts[1], "npx");
+        let value = parts[0].strip_prefix("CODEX_CONFIG=").unwrap();
+        let v: serde_json::Value = serde_json::from_str(value).unwrap();
+        assert_eq!(v["model_auto_compact_token_limit"], 250000);
+        assert_eq!(v["mcp_servers.docs.enabled"], false);
+        assert_eq!(with_codex_config("npx codex-acp", "not json", None), "npx codex-acp");
+    }
+
+    /// Enough of a shell-style split to check the quoting: single quotes only.
+    fn shell_words_split(s: &str) -> Vec<String> {
+        let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+        for c in s.chars() {
+            match c {
+                '\'' => quoted = !quoted,
+                ' ' if !quoted => out.push(std::mem::take(&mut cur)),
+                _ => cur.push(c),
+            }
+        }
+        out.push(cur);
+        out
+    }
 
     fn buf() -> (Arc<Mutex<String>>, Arc<Mutex<bool>>) {
         (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(false)))

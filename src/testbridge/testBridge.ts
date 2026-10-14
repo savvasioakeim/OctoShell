@@ -115,6 +115,9 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     shell: shellInternals(t.controller),
     // `fireAt` (epoch ms) is set while an idle-compaction check is armed.
     idleCompact: t.controller.idleCompactInfo(),
+    // Settings → Context strategy: each value with its source, and the keys
+    // the CLI was last started with (`flags.claude` / `flags.codex`).
+    context: t.controller.contextInfo(),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
   };
@@ -159,6 +162,7 @@ const SETTERS: Record<string, (v: never) => unknown> = {
   autoUpdateCheck: (v: boolean) => settingsStore.setAutoUpdateCheck(v),
   orchestratorReadonly: (v: boolean) => settingsStore.setOrchestratorReadonly(v),
   envVars: (v: string[]) => settingsStore.setEnvVars(v),
+  contextStrategy: (v: SettingsState["contextStrategy"]) => settingsStore.setContextStrategy(v),
   /** Adds an account: `{ name, configDir, provider? }`. Answers with its id. */
   profiles: (v: { name: string; configDir: string; provider?: "claude" | "codex" }) =>
     settingsStore.addProfile(v.name, v.configDir, v.provider).id,
@@ -435,7 +439,10 @@ type Field = HTMLTextAreaElement | HTMLInputElement;
 function setValue(el: Field, value: string): void {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
-  el.selectionStart = el.selectionEnd = value.length;
+  // A number, email or date field has no caret position and throws on one.
+  if (el instanceof HTMLTextAreaElement || ["text", "search", "url", "tel", "password"].includes(el.type)) {
+    el.selectionStart = el.selectionEnd = value.length;
+  }
   el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
 }
 
@@ -522,6 +529,16 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     }
     case "type": {
       const el = fieldFor(host, a, false);
+      if (el instanceof HTMLSelectElement) {
+        reachable(el, a, "choose in");
+        const text = typeof a.text === "string" ? a.text : "";
+        const opt = [...el.options].find((o) => o.text.trim() === text || o.value === text);
+        if (!opt) throw new BridgeError(`[${idOf(el)}] has no option "${text}" (has: ${[...el.options].map((o) => o.text.trim()).join(", ")})`);
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(el, opt.value);
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+        return { ok: true, field: describe(el), value: el.value };
+      }
       if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) throw new BridgeError(`[${idOf(el)}] is not a text field`);
       reachable(el, a, "type into");
       const text = typeof a.text === "string" ? a.text : "";

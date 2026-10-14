@@ -336,6 +336,7 @@ pub fn run() {
             status_row::agent_plan_usage,
             status_row::machine_pressure,
             idle_compact::claude_compact_settings,
+            idle_compact::codex_compact_settings,
             idle_compact::idle_compact_note,
             approval::approval_respond,
             approval::services_respond,

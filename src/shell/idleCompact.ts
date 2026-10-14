@@ -15,9 +15,12 @@ const LATE_MS = 60_000;
 /** Someone typed in the tab this recently: they're here, so leave it. */
 const PRESENT_MS = 60_000;
 
-/** When to check, for a cache last written at `lastRequestAt`. */
-export function idleCompactAt(lastRequestAt: number): number {
-  return lastRequestAt + CACHE_TTL_1H_MS * (debugOverrides.idleCompactFraction ?? FIRE_AT_FRACTION);
+/** When to check, for a cache last written at `lastRequestAt`: `timerMin`
+ *  minutes later when Settings → Context strategy sets the idle timer. */
+export function idleCompactAt(lastRequestAt: number, timerMin?: number): number {
+  const fraction = debugOverrides.idleCompactFraction;
+  if (fraction === undefined && timerMin !== undefined) return lastRequestAt + timerMin * 60_000;
+  return lastRequestAt + CACHE_TTL_1H_MS * (fraction ?? FIRE_AT_FRACTION);
 }
 
 /** What the tab's Claude Code settings allow (see idle_compact.rs). */
@@ -25,6 +28,11 @@ export interface CompactSettings {
   compaction: boolean;
   idleCompaction: boolean;
   minTokens: number;
+  idleCompactionSet: boolean;
+  minTokensSet: boolean;
+  autoCompactWindow: number | null;
+  windowFromEnv: boolean;
+  model: string | null;
 }
 
 export interface IdleCheck {

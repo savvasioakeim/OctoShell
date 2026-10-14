@@ -67,6 +67,8 @@ export const KEY = {
   mobileSettings: "octoshell.settings.mobile",
   notifySettings: "octoshell.settings.notifications",
   envVars: "octoshell.settings.envVars",
+  contextStrategy: "octoshell.settings.contextStrategy",
+  contextOverrides: "octoshell.settings.contextOverrides",
   lastTunnelUrl: "octoshell.mobile.lastTunnelUrl",
   modsDisabled: "octoshell.mods.disabled",
   projectScripts: "octoshell.settings.projectScripts",

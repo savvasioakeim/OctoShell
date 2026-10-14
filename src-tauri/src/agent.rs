@@ -211,6 +211,7 @@ impl AgentManager {
         effort: Option<String>,
         skills_off: Vec<String>,
         guard_protected_folders: bool,
+        context_settings: Option<String>,
         services_script: Option<String>,
         uuid: Option<String>,
     ) -> Result<(), String> {
@@ -291,6 +292,11 @@ impl AgentManager {
             #[cfg(target_os = "macos")]
             if guard_protected_folders {
                 merge_settings(&mut settings, platform::TCC_DENY_RULES);
+            }
+            // Settings → Context strategy: when the conversation compacts
+            // (`autoCompactWindow`, `idleCompaction`, the idle minimum).
+            if let Some(json) = &context_settings {
+                merge_settings(&mut settings, json);
             }
             // The permission sidecar is attached in BOTH modes: it is how the
             // agent's questions (AskUserQuestion) reach the user. Approve mode
@@ -947,6 +953,7 @@ pub fn agent_send(
     effort: Option<String>,
     skills_off: Option<Vec<String>>,
     guard_protected_folders: Option<bool>,
+    context_settings: Option<String>,
     uuid: Option<String>,
 ) -> Result<(), String> {
     manager.send(
@@ -956,6 +963,7 @@ pub fn agent_send(
         // Default ON: a new client that does not send the flag still gets the
         // protection, which is the safe way round for a permission guard.
         guard_protected_folders.unwrap_or(true),
+        context_settings,
         bridge.services_script_path(),
         uuid,
     )

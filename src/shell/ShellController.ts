@@ -11,7 +11,7 @@ import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifica
 import type { NotifyEventId } from "../notifications/events";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
-import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
+import { accountKindFor, profilesFor, settingsStore, type AccountKind } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { rankAccounts } from "../ai/dispatchChoice";
 import { usageStore, type Usage } from "../ai/usageStore";
@@ -22,6 +22,24 @@ import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
+import {
+  claudeCli,
+  claudeContextSettings,
+  codexContextConfig,
+  contextKey,
+  readCliContext,
+  resolveContext,
+  type CliContext,
+  type EffectiveContext,
+  windowFor,
+} from "../agents/contextStrategy";
+
+/** What a CLI was started with from Settings → Context strategy: Claude's
+ *  `--settings` keys or Codex's `CODEX_CONFIG`, null when nothing was passed. */
+interface ContextFlags {
+  claude?: Record<string, unknown> | null;
+  codex?: Record<string, unknown> | null;
+}
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
@@ -578,6 +596,15 @@ export class ShellController {
   private lastInputAt = 0;
   /** The running turn is the idle `/compact`. */
   private idleCompacting = false;
+  /** What the account's CLI settings said last time they were read, for
+   *  Settings → Context strategy. */
+  private contextCli: CliContext | null = null;
+  /** The compaction settings the CLI was last started with (Claude's
+   *  `--settings` keys, Codex's `CODEX_CONFIG`), for the test bridge. */
+  private contextFlags: ContextFlags | null = null;
+  /** Bumped by Stop, closing the tab and an account, CLI or session change, so
+   *  a send still waiting on a settings read drops instead of starting a CLI. */
+  private sendGen = 0;
   /** See {@link ShellSnapshot.agentHalt}. */
   private agentHalt: AgentHalt | null = null;
   /** Set when a limit moved the task to another account: the next resume sends
@@ -992,6 +1019,7 @@ export class ShellController {
     // the workspace default, which asks. Turning approvals off is deliberate.
     this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
     if (this.agentSessionId || this.agentModel || this.agentConfigDir) this.emit();
+    void this.refreshContextCli();
     void this.hydrateBlocks();
   }
 
@@ -1402,7 +1430,10 @@ export class ShellController {
     this.agentLimits = null;
     this.limitsAskedAt = 0;
     this.statusGen++;
+    this.sendGen++;
     this.clearIdleCompact();
+    this.contextCli = null;
+    void this.refreshContextCli();
     saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
     saveJSON(KEY.agent(this.sessionId), null);
     this.dropRulesOwed();
@@ -1437,7 +1468,10 @@ export class ShellController {
     this.agentLiveModel = null;
     this.limitsAskedAt = 0;
     this.statusGen++;
+    this.sendGen++;
     this.clearIdleCompact();
+    this.contextCli = null;
+    void this.refreshContextCli();
     // An account belongs to one CLI: a Claude profile handed to Codex would be
     // CODEX_HOME=~/.claude-a, a folder Codex has no login in. Fall back to the
     // provider's default account instead.
@@ -1485,6 +1519,7 @@ export class ShellController {
     this.agentTokens = null;
     this.agentContext = null;
     this.statusGen++;
+    this.sendGen++;
     this.clearIdleCompact();
     this.resumeRetried = false;
     saveJSON(KEY.agent(this.sessionId), null);
@@ -1888,8 +1923,14 @@ export class ShellController {
       const sandbox = acpSandboxCommandFor(this.agentProvider, this.agentModel);
       // For local (acp-ollama) runs, generate the OpenCode config (base URL +
       // temperature + context window) first and inject it via OPENCODE_CONFIG.
-      void prepareOpencodeConfig(this.agentProvider, settingsStore.getSnapshot().ollama).then((cfg) => {
-        invoke("acp_send", {
+      // The Docker launch line has no room for CODEX_CONFIG: a sandboxed Codex
+      // keeps its own limit.
+      const sandboxed = sandbox !== null && settingsStore.getSnapshot().system.sandboxAgentCommands;
+      const codex = this.agentProvider === "acp-codex" && !sandboxed ? this.codexContext() : Promise.resolve(null);
+      const gen = this.sendGen;
+      void Promise.all([prepareOpencodeConfig(this.agentProvider, settingsStore.getSnapshot().ollama), codex]).then(([cfg, codexConfig]) => {
+        if (!this.sendStillWanted(gen)) return;
+        invoke<boolean>("acp_send", {
           id: this.sessionId,
           prompt: full,
           cwd: this.cwd,
@@ -1902,12 +1943,43 @@ export class ShellController {
           sandboxCommand: sandbox?.command ?? null,
           // 🛡 Approve = prompt per tool; ⚡ Auto = approve without prompting.
           autoApprove: !this.agentApproval,
-        }).catch((err) => {
-          this.onAgentDone(String(err), 1);
-        });
+          codexConfig: codexConfig ? JSON.stringify(codexConfig) : null,
+        })
+          .then((started) => {
+            // A running session keeps the config it started with.
+            if (started) this.contextFlags = { codex: codexConfig };
+          })
+          .catch((err) => {
+            this.onAgentDone(String(err), 1);
+          });
       });
       return;
     }
+
+    // Claude: re-read the account's CLI settings first. The Default model's
+    // window comes from them, and an earlier read may not have landed yet.
+    const contextRead = this.agentProvider === "claude" ? this.refreshContextCli() : Promise.resolve();
+    const gen = this.sendGen;
+    void contextRead.then(() => {
+      if (this.sendStillWanted(gen)) this.sendNative(full, resume);
+    });
+  }
+
+  /** Whether a send that waited on a read should still go. When Stop or a
+   *  change came in meanwhile no CLI ever started, so nothing will report the
+   *  turn's end: end it here, as a stopped turn would. A closed tab just drops it. */
+  private sendStillWanted(gen: number): boolean {
+    if (this.disposed) return false;
+    if (gen === this.sendGen) return true;
+    this.onAgentDone();
+    return false;
+  }
+
+  /** The native (claude, gemini) half of {@link sendToAgent}. */
+  private sendNative(full: string, resume: string | null): void {
+    const context = this.contextEffective();
+    const contextSettings = context && claudeContextSettings(context);
+    if (this.agentProvider === "claude") this.contextFlags = { claude: contextSettings };
 
     invoke("agent_send", {
       id: this.sessionId,
@@ -1923,6 +1995,7 @@ export class ShellController {
       // apply to the next turn without restarting anything.
       skillsOff: settingsStore.getSnapshot().skillsOff,
       guardProtectedFolders: settingsStore.getSnapshot().workspace.guardProtectedFolders,
+      contextSettings: contextSettings ? JSON.stringify(contextSettings) : null,
       uuid: crypto.randomUUID(),
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
@@ -1932,6 +2005,7 @@ export class ShellController {
   }
 
   cancelAgent(): void {
+    this.sendGen++;
     const cmd = isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
     invoke(cmd, { id: this.sessionId }).catch(() => {});
   }
@@ -2405,9 +2479,52 @@ export class ShellController {
     this.clearIdleCompact();
     if (this.agentProvider !== "claude" || !this.agentSessionId) return;
     if (this.agentCacheTtl !== "1h" || this.lastRequestAt === null) return;
-    const fireAt = idleCompactAt(this.lastRequestAt);
+    const fireAt = idleCompactAt(this.lastRequestAt, this.contextEffective()?.idleTimerMin?.value);
     this.idleFireAt = fireAt;
     this.idleTimer = setTimeout(() => void this.checkIdleCompact(fireAt), Math.max(0, fireAt - Date.now()));
+  }
+
+  /** Settings → Context strategy for this tab's account and model. Null for
+   *  agents it doesn't reach: it applies to native Claude and Codex only. */
+  private contextEffective(cli: CliContext | null = this.contextCli): EffectiveContext | null {
+    const kind = this.contextKind();
+    if (!kind) return null;
+    const model = kind === "claude" ? (this.turnModel ?? this.agentModel) : this.agentModel;
+    const window = windowFor(kind, model, cli?.model, kind === "claude" ? this.agentLiveModel : null);
+    const s = settingsStore.getSnapshot();
+    return resolveContext({
+      kind,
+      strategy: s.contextStrategy,
+      override: s.contextOverrides[contextKey(kind, this.agentConfigDir, model)],
+      cli,
+      window,
+    });
+  }
+
+  private contextKind(): AccountKind | null {
+    return this.agentProvider === "claude" ? "claude" : this.agentProvider === "acp-codex" ? "codex" : null;
+  }
+
+  /** Re-read the account's CLI settings for the next turn's values. A read
+   *  that finishes after the tab moved to another CLI or account is dropped. */
+  private async refreshContextCli(): Promise<void> {
+    const kind = this.contextKind();
+    const dir = this.agentConfigDir;
+    if (!kind) return;
+    const cli = await readCliContext(kind, dir, this.cwd);
+    if (kind === this.contextKind() && dir === this.agentConfigDir) this.contextCli = cli;
+  }
+
+  /** The `CODEX_CONFIG` keys a new Codex session starts with. */
+  private async codexContext(): Promise<Record<string, unknown> | null> {
+    await this.refreshContextCli();
+    const e = this.contextEffective();
+    return e && codexContextConfig(e);
+  }
+
+  /** The tab's Context strategy values and what the CLI was started with, for the test bridge. */
+  contextInfo(): { effective: EffectiveContext | null; flags: ContextFlags | null } {
+    return { effective: this.contextEffective(), flags: this.contextFlags };
   }
 
   /** The idle check's state, for the test bridge. */
@@ -2435,6 +2552,16 @@ export class ShellController {
       // Unreadable settings could be the ones that switch this off.
     }
     if (this.disposed || gen !== this.idleGen) return;
+    // Settings → Context strategy can override the CLI's own idle settings.
+    if (settings) {
+      this.contextCli = claudeCli(settings);
+      const e = this.contextEffective();
+      settings = {
+        ...settings,
+        idleCompaction: e?.idleCompaction?.value ?? settings.idleCompaction,
+        minTokens: e?.idleMinTokens?.value ?? settings.minTokens,
+      };
+    }
     // Measured after the settings read, which can take a while itself.
     const now = Date.now();
     const lateMs = Math.max(0, now - fireAt);
