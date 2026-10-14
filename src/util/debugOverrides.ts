@@ -15,4 +15,6 @@ export const debugOverrides: {
   /** Replaces the auto-clean poll's 5 min, and lets it run while the window is
    *  out of focus (a test build is usually behind other windows). */
   autoCleanMs?: number;
+  /** Replaces the 2 min between "Watch PRs for me" polls. */
+  prWatchMs?: number;
 } = {};

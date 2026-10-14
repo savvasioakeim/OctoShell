@@ -142,6 +142,9 @@ export interface WorkspaceSettings {
   orchestratorWorktrees: boolean;
   /** When to auto-delete a finished worktree. */
   autoClean: AutoCleanMode;
+  /** Poll the PRs an agent opened or was told about, and start one turn in its
+   *  tab when one is approved or its checks finish (projects/prWatch.ts). */
+  watchPrs: boolean;
   /** Branch new worktrees are created from ("" = the main worktree's HEAD). */
   baseBranch: string;
   /** Copy `.env*` files into a freshly-created worktree. */
@@ -347,6 +350,7 @@ const DEFAULT_MOBILE: MobileSettings = {
 const DEFAULT_WORKSPACE: WorkspaceSettings = {
   orchestratorWorktrees: true,
   autoClean: "onMerge",
+  watchPrs: true,
   baseBranch: "",
   copyEnv: true,
   copyDeps: true,

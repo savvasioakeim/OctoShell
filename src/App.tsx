@@ -20,6 +20,7 @@ import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
+import { startPrWatch } from "./projects/prWatch";
 import {
   accountKind,
   accountKindFor,
@@ -923,6 +924,10 @@ export function App({ initial }: { initial: ShellController }) {
   // "While you were away": watches the window's focus and sums up the project
   // tabs on the way back.
   useEffect(() => startAwayWatch(() => tabsRef.current.filter((t) => t.id !== initial.sessionId)), [initial.sessionId]);
+
+  // "Watch PRs for me": one turn in a tab when a PR its agent opened or was told
+  // about is approved or its checks finish.
+  useEffect(() => startPrWatch(() => tabsRef.current), []);
 
   // The unattended run's test driver (src/testbridge). Only a debug build has
   // `__TEST_BRIDGE__` set (vite.config.ts), so a release bundle drops this block

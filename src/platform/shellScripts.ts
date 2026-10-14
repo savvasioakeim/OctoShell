@@ -292,6 +292,13 @@ export function prViewJsonScript(): string {
   return pick(`gh pr view --json ${fields} 2>$null`, `gh pr view --json ${fields} 2>/dev/null`);
 }
 
+/** One watched PR as JSON, for "Watch PRs for me" (projects/prWatch.ts). `ref`
+ *  is a PR URL or number, matched by a pattern that leaves nothing to quote. */
+export function prWatchScript(ref: string): string {
+  const fields = "number,url,state,reviewDecision,statusCheckRollup";
+  return pick(`gh pr view ${ref} --json ${fields} 2>$null`, `gh pr view ${ref} --json ${fields} 2>/dev/null`);
+}
+
 /** A PR's review comments, for the agent to resolve. */
 export function prCommentsScript(number: number): string {
   return `gh pr view ${number} --comments 2>&1`;

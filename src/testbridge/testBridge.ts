@@ -15,6 +15,7 @@ import { notifyLog, openNotifiedTab } from "../notifications/notify";
 import { debugOverrides } from "../util/debugOverrides";
 import { lastAutoVacuum } from "../util/db";
 import { awayState, cameBack, goneAway } from "../recaps/recaps";
+import { prWatchState } from "../projects/prWatch";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -126,6 +127,9 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     // The tab's review agent: passes started, the last pass's opening prompt
     // and its verdict.
     review: reviewState(t.controller),
+    // "Watch PRs for me": each PR this tab is watching, its last answer, any
+    // news waiting for the agent to be free, and the turns it has started.
+    prWatch: prWatchState(t.id),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
   };
@@ -738,7 +742,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "debug_set": {
       // Each key replaces its override; null drops it.
       const v = (a.value ?? {}) as Record<string, unknown>;
-      for (const key of ["idleCompactFraction", "idleCompactMinTokens", "recapAwayMs", "recapTurnMs", "autoCleanMs"] as const) {
+      for (const key of ["idleCompactFraction", "idleCompactMinTokens", "recapAwayMs", "recapTurnMs", "autoCleanMs", "prWatchMs"] as const) {
         if (!(key in v)) continue;
         const n = v[key];
         if (n === null) delete debugOverrides[key];

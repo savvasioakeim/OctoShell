@@ -1343,6 +1343,15 @@ function WorkspaceTab() {
         </div>
       </Section>
 
+      <Section title="Pull requests" desc="What OctoShell does with the PRs your agents work on.">
+        <ToggleRow
+          label="Watch PRs for me"
+          desc="Checks every PR an agent opened or was told about with gh every two minutes. When one is approved or its checks finish, that tab's agent gets one message saying so and carries on, so it doesn't sit waiting. Stops when the PR is merged or closed. Off: agents end their turn and wait for you."
+          checked={workspace.watchPrs}
+          onChange={(v) => set({ watchPrs: v })}
+        />
+      </Section>
+
       <Section title="Terminal" desc="Which shell the native PTY spawns.">
         <Field label="Default shell">
           <Select

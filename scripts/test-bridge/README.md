@@ -180,6 +180,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `review` is the tab's review agent (Settings, Review agent): `{active, busy, passes, prompt, verdict}`. `passes` counts the review passes started on the tab since the page loaded. `prompt` is the last pass's opening prompt, which holds the task, the branch and HEAD, and the diff. `verdict` is `{blocking, summary}` once the pass has ended with one, else null. The automatic pass runs after a dispatched turn only when HEAD moved since the folder's last review, or the turn opened a PR with `gh pr create`. The review agent's own stream isn't in `stream_tail`, which holds the tab's coding agent only.
 
+`prWatch` lists the PRs the tab is watching for "Watch PRs for me": `{ref, cwd, url, number, approved, checksPending, checksDone, due, fired, misses}`. `ref` is the PR URL or number as found: a URL or "PR #n" in a user message, or the URL a successful `gh pr create` tool call printed. `cwd` is the tab's folder when it was found, which a number is resolved in from then on. `url`, `number`, `approved`, `checksPending` and `checksDone` (one `name@time` key per finished check run) stay null until `gh pr view` first answers, and that first answer is only a baseline. After it, gh is asked by `url`. `due` holds news waiting for the agent to be free, `fired` counts the turns this PR has started, and `misses` counts polls in a row with no answer (three before the first answer drops the PR). A merged or closed PR leaves the list, and so does a second watch that turns out to be the same PR. Turning the setting off empties every list.
+
 `vacuum` is the last automatic VACUUM since the page loaded, or null: `{at, freeBytes, before, after}`, sizes in bytes. It runs 10 s after a closed project's history is deleted (and once, a minute after launch) when at least 256 KB of the database is free pages and that's a quarter of the file or 8 MB. It then checkpoints the WAL with TRUNCATE, so `octoshell.db` shrinks on disk and `octoshell.db-wal` goes to 0 bytes.
 
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
@@ -283,6 +285,7 @@ Shortens what a person would wait for, so a test doesn't take an hour. The value
 - `recapAwayMs`: how long the window must be out of focus before the "While you were away" card shows. The real value is 900000 (15 min).
 - `recapTurnMs`: how long a turn must run before it gets a recap under its footer. The real value is 300000 (5 min).
 - `autoCleanMs`: how often auto-clean (Settings, Workspace, "After PR merge/close") asks `gh` which worktrees' PRs have finished. The real value is 300000 (5 min), and the poll runs only while the window has focus. With this set it runs whether or not the window has focus, checked every 5 s against the new period.
+- `prWatchMs`: how often "Watch PRs for me" (Settings, Workspace) runs `gh pr view` for each watched PR. The real value is 120000 (2 min). It polls whether or not the window has focus. Tabs are scanned for new PRs, and news is handed to a free agent, every 5 s either way.
 
 Answers every override now in force: `{value: {idleCompactFraction: 0.03}}`.
 

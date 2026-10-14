@@ -146,6 +146,10 @@ const WORK_RULES = [
   "<</WORK RULES>>",
 ].join("\n");
 
+/** Added to WORK_RULES while "Watch PRs for me" is on (projects/prWatch.ts). */
+const PR_WATCH_RULE =
+  "- OctoShell watches every PR you open with `gh pr create` or are told about, and messages you when one is approved or its checks finish. Waiting on a PR, end the turn.";
+
 const ACP_STEP_PROTOCOL = [
   "<<OCTOSHELL TASK STEPS — MANDATORY>>",
   "This applies to EVERY task you are given (typed directly or dispatched by the orchestrator), including ones already phrased as \"do these steps\".",
@@ -2069,7 +2073,12 @@ export class ShellController {
     // claude and ACP), and only once per session like the global rules.
     const devRule = fresh && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";
     // Once per session, like the global rules, for every agent that runs tools.
-    const workRules = fresh && this.agentProvider !== "gemini" ? WORK_RULES : "";
+    const workRules =
+      fresh && this.agentProvider !== "gemini"
+        ? settingsStore.getSnapshot().workspace.watchPrs
+          ? WORK_RULES.replace("<</WORK RULES>>", `${PR_WATCH_RULE}\n<</WORK RULES>>`)
+          : WORK_RULES
+        : "";
     // Who else is working on this, and what they changed since our last turn. The
     // roster goes in once per session; the changes go in on EVERY turn, because a
     // change that lands mid-task is exactly the one that breaks an assumption.
