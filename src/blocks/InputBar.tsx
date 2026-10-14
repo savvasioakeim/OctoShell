@@ -1,5 +1,6 @@
 import { AgentVitals } from "./Vitals";
 import { McpChip } from "./McpChip";
+import { StatusRow } from "./StatusRow";
 import { useEffect, useRef, useState } from "react";
 import { useDismiss } from "../util/useDismiss";
 import type { McpProblem, Mode, ShellController } from "../shell/ShellController";
@@ -983,6 +984,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             autoFocus
           />
         </div>
+        <StatusRow controller={controller} modelLabel={modelLabel} />
       </div>
     </div>
   );

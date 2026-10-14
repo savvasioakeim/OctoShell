@@ -1681,6 +1681,15 @@ function AppearanceTab() {
         </Field>
       </Section>
 
+      <Section title="Status row" desc="A thin line under each tab's input, and a short one in the orchestrator header.">
+        <ToggleRow
+          label="Status row"
+          desc="Shows the model, effort, how full the context is, the plan's 5-hour and weekly limits, the git branch and how loaded the machine is. Hover a part for its details."
+          checked={appearance.statusRow}
+          onChange={(v) => set({ statusRow: v })}
+        />
+      </Section>
+
       <Section
         title="Speech-to-text (dictation)"
         desc="The 🎤 button in the input. “Web” uses the browser’s free speech engine. Whisper (local/API) is coming soon."

@@ -188,6 +188,9 @@ export interface AppearanceSettings {
   traceSpeed: TraceSpeed;
   /** Which column each of the three panels sits in, left to right. */
   columns: ColumnOrder;
+  /** The thin line under each tab's input (model, context, limits, branch,
+   *  machine pressure), and its short form in the orchestrator header. */
+  statusRow: boolean;
 }
 /** One row of Settings → Notifications: what a given event does. */
 export interface NotifyEventSettings {
@@ -370,6 +373,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: DEFAULT_THEME,
   traceSpeed: "normal",
   columns: DEFAULT_COLUMNS,
+  statusRow: true,
 };
 /** Defaults come from the event catalogue, so adding an event there is enough. */
 const DEFAULT_NOTIFICATIONS: NotificationSettings = {
