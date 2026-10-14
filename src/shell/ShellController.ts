@@ -94,7 +94,7 @@ const STEP_MODE = {
   },
   bigger: {
     title: "<<OCTOSHELL TASK STEPS>>",
-    scope: "This applies to a task (typed directly or dispatched by the orchestrator) that takes more than 3 actions or whose steps aren't obvious. An errand of 1 to 3 obvious actions, such as answering a question, running one command or a one-line edit, gets no steps at all: skip everything below and just do it.",
+    scope: "This applies to a task (typed directly or dispatched by the orchestrator) that asks for more than 3 things or whose steps aren't obvious. Count what the task asks for, not the commands you will run: four files to edit are four things, even if one command could do them all. An errand of 1 to 3 obvious actions, such as answering a question, running one command or a one-line edit, gets no steps at all: skip everything below and just do it.",
     simple: "Do NOT just describe the steps in prose.",
     why: "When a task gets steps, they are the ONLY thing that drives the user's live progress bar, so keep them accurate from the first action to the last.",
     acpWhy: "When a task gets a plan, it is the ONLY thing that drives the user's live progress bar, so keep it accurate from the first action to the last.",
