@@ -821,6 +821,17 @@ pub fn open_in_file_manager(path: String) -> Result<(), String> {
         .map_err(|e| format!("could not open file manager: {e}"))
 }
 
+/// Open a link from an agent's reply in the default browser. Only web and mail
+/// links: anything else in a message (a file path, `javascript:`) stays put.
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    let web = ["https://", "http://", "mailto:"].iter().any(|s| url.starts_with(s));
+    if !web {
+        return Err(format!("not a web link: {url}"));
+    }
+    crate::agent_mcp::open_in_browser(&url)
+}
+
 /// First-launch health check: is each CLI OctoShell depends on actually on
 /// PATH? Drives the onboarding screen so a missing tool shows up as a
 /// friendly checklist instead of a cryptic spawn failure deep in an agent
@@ -896,6 +907,13 @@ pub fn platform_info() -> PlatformInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_url_refuses_anything_but_web_and_mail_links() {
+        for url in ["src/main.rs", "file:///etc/passwd", "javascript:alert(1)", "-a Calculator", ""] {
+            assert!(open_url(url.into()).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn parses_the_cwd_report_for_this_platform() {

@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, saveJSON } from "../util/persist";
 import { platform, type OS } from "../platform/platform";
+import { CopyButton } from "../blocks/CopyButton";
 
 interface HealthCheck {
   claude: boolean;
@@ -108,44 +109,11 @@ const GUIDES: Record<DepKey, () => InstallGuide> = {
   }),
 };
 
-const CopyIcon = () => (
-  <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="4.5" y="4.5" width="7.5" height="7.5" rx="1.4" />
-    <path d="M9.5 4.5V3A1.5 1.5 0 0 0 8 1.5H3A1.5 1.5 0 0 0 1.5 3v5A1.5 1.5 0 0 0 3 9.5h1.5" />
-  </svg>
-);
-const CheckIcon = () => (
-  <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M2.5 7.5 6 11l5.5-8" />
-  </svg>
-);
 const ExternalIcon = () => (
   <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
     <path d="M8 2h4v4M12 2 6.5 7.5M11 8.5V11a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 2 11V5a1.5 1.5 0 0 1 1.5-1.5H6" />
   </svg>
 );
-
-/** A copyable command block: click the button → clipboard, swap to a checkmark
- *  for 2s. Layout is fixed-width so the swap never reflows the row. */
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-  return (
-    <button
-      onClick={copy}
-      title="Copy to clipboard"
-      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm transition-colors ${
-        copied ? "text-emerald-400" : "text-muted hover:bg-edge/60 hover:text-gray-100"
-      }`}
-    >
-      {copied ? <CheckIcon /> : <CopyIcon />}
-    </button>
-  );
-}
 
 /** The failed-node "Quick Action & Installation Guide": command → repo → home,
  *  in muted amber tones so it never competes with the primary CTA. */

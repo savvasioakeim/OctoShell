@@ -232,7 +232,7 @@ pub async fn agent_mcp_authenticate(manager: State<'_, AgentManager>, id: String
     .await
 }
 
-fn open_in_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
     use std::process::Command;
     #[cfg(target_os = "macos")]
     let mut cmd = Command::new("open");
