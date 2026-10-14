@@ -12,6 +12,7 @@ import { statusOf } from "../shell/agentStatus";
 import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
 import { settingsStore, type SettingsState } from "../settings/settingsStore";
 import { notifyLog, openNotifiedTab } from "../notifications/notify";
+import { awayState, cameBack, goneAway, recapTiming } from "../recaps/recaps";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -36,6 +37,10 @@ type Reply = Record<string, unknown>;
 class BridgeError extends Error {}
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
+function msArg(v: unknown, name: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new BridgeError(`${name} must be a number of milliseconds, 0 or more`);
+  return v;
+}
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 // ─────────────────────────────── tabs ───────────────────────────────
@@ -71,6 +76,7 @@ function wireBlock(b: Block): Reply {
         args: b.args,
         text: cap(b.text, 2000),
         context: b.context ? { used: b.context.used, window: b.context.window, categories: b.context.categories.length } : null,
+        recap: b.recap ?? null,
       };
     case "agentCompact":
       return { kind: b.kind, trigger: b.trigger, before: b.before, after: b.after };
@@ -497,6 +503,8 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         // The last notify calls too, so `wait_for state` can wait on one (the
         // orchestrator has no tab whose state would show its turn landing).
         notifyLog: notifyLog.slice(-20),
+        // The "While you were away" clock and the card on screen, if any.
+        away: awayState(),
         settings: settingsAt(undefined),
       };
     }
@@ -571,6 +579,20 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       // for it (briefly) rather than answer with the tab that was active before.
       for (let i = 0; i < 40 && host.activeId() !== entry.tab; i++) await new Promise((r) => setTimeout(r, 50));
       return { ok: true, activeTab: host.activeId() };
+    }
+    case "simulate_focus": {
+      // What the window's own blur and focus events call. The real window
+      // keeps whatever focus it has.
+      if (typeof a.focused !== "boolean") throw new BridgeError("simulate_focus needs focused: true or false");
+      if (a.focused) cameBack();
+      else goneAway();
+      await tick();
+      return { ok: true, away: awayState() };
+    }
+    case "debug_override": {
+      if (a.recap_away_ms !== undefined) recapTiming.awayMs = msArg(a.recap_away_ms, "recap_away_ms");
+      if (a.recap_turn_ms !== undefined) recapTiming.turnMs = msArg(a.recap_turn_ms, "recap_turn_ms");
+      return { ok: true, recap: { ...recapTiming } };
     }
     case "load_storage": {
       const key = str(a.key);

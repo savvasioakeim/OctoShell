@@ -14,12 +14,12 @@ const RESULT_CHARS_CAP = 4000;
  *  message doesn't build thousands of React nodes the instant it scrolls in. */
 const TEXT_LINES_CAP = 160;
 
-function fmtTime(ts: number): string {
+export function fmtTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 /** A user prompt or an assistant reply. */
-function fmtDuration(ms: number): string {
+export function fmtDuration(ms: number): string {
   const s = Math.round(ms / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
@@ -400,6 +400,18 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
 export function AgentCommandBlockView({ block }: { block: AgentCommandBlock }) {
   const [expanded, setExpanded] = useState(false);
   const ctx = block.context;
+  // A recap OctoShell asked for sits under the turn it sums up, as one line.
+  if (block.recap) {
+    return (
+      <div
+        className="px-1 text-[12px] leading-relaxed text-muted"
+        title={block.recap === "away" ? "Recap from when you came back" : "Recap of a long turn"}
+      >
+        <span className="mr-1.5 font-semibold text-accent">Recap</span>
+        {block.text || "No recap."}
+      </div>
+    );
+  }
   return (
     <div className="rounded-lg border border-edge bg-card">
       <div className="flex items-center gap-2 border-b border-edge/70 px-3 py-1.5 text-xs">

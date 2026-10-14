@@ -1484,6 +1484,12 @@ function NotificationsTab() {
               checked={notifications.bannerWhenFocused}
               onChange={(v) => settingsStore.setNotifications({ bannerWhenFocused: v })}
             />
+            <ToggleRow
+              label="Recaps"
+              desc="Come back after 15 minutes away and a 'While you were away' card lists, per tab, the turns that finished, what waits on you, what failed and how long it worked. Each tab that did real work adds a one line recap. A turn that ran over 5 minutes gets a recap under it too. Each recap is one small model call."
+              checked={notifications.recaps}
+              onChange={(v) => settingsStore.setNotifications({ recaps: v })}
+            />
             {groups.map((group) => (
               <div key={group}>
                 <h3 className="text-[11px] uppercase tracking-wider text-muted">

@@ -123,13 +123,16 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
   }],
   "notifyLog": [{ "seq": 7, "id": "orchestratorDone", "tab": null, "fired": true, "dot": "done", "...": "the last 20 notify_log entries" }],
+  "away": { "awaySince": null, "card": null, "timing": { "awayMs": 900000, "turnMs": 300000 } },
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
 
 `agent.mcp` lists the MCP servers of the tab's live Claude session that failed or need a login, as the MCP chip shows them: `{name, status, error}`, with `status` either `failed` or `needs-auth`.
 
-`agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, and for `/context` a `context` with `used`, `window` and the number of `categories`) and `agentCompact` (`trigger`, `before`, `after`).
+`agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, for `/context` a `context` with `used`, `window` and the number of `categories`, and `recap`, which is `away` or `turn` for a `/recap` OctoShell sent itself and null otherwise) and `agentCompact` (`trigger`, `before`, `after`).
+
+`away` is the "While you were away" state. `awaySince` is when the window went away (ms since the epoch), or null while it's in focus. `card` is the card on screen, or null: `{since, back, tabs}`, where each tab is `{id, name, turns, waiting, workedMs, running, recap?}`. `turns` are the turns that finished while away, each `{startedAt, finishedAt, failed, error?, status?, sentence?, tools, recap?}`. `waiting` holds one line per pending question or approval. `recap` is missing for a tab that gets none, null while its `/recap` is on its way, and the text once it's in. `timing` holds the two thresholds `debug_override` changes.
 
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 
@@ -216,6 +219,16 @@ A tab announces each event at most once per turn, so a repeat in the same turn i
 ### click_notification `{seq}`
 
 Does what a click on that notification's banner does: opens the tab it's about, through the same function the click from macOS reaches. Answers `{activeTab}` once the selection has landed, waiting up to 2 s for the render. It fails for a notification that showed no banner or isn't about a tab. The macOS half (the banner noticing the click and raising the window) needs a real click, so only the P8 pass covers it.
+
+### simulate_focus `{focused}`
+
+Runs what the window's own `blur` (`focused: false`) and `focus` (`focused: true`) events run for the "While you were away" card. The real window keeps its focus, and the rest of the app (notifications, `state.page.focused`) still sees the real one. Answers `{away}`, the same object as `state.away`.
+
+Only the first `false` starts the away clock. `true` shows the card if the window was away for at least `timing.awayMs`, Recaps is on (Settings, Notifications, Advanced), and some project tab finished a turn, has a question or approval pending, or is still working. A tab that finished a turn with a tool call, on a Claude session, also gets one `/recap`. Its stream shows a line with `"local_command_run":{"command":"recap"`. A real focus change in between counts the same as a simulated one.
+
+### debug_override `{recap_away_ms?, recap_turn_ms?}`
+
+Shortens the app's timers for a test. `recap_away_ms` is how long the window must be away before the card shows (default 900000, 15 min). `recap_turn_ms` is how long a turn must run before it gets a recap under its footer (default 300000, 5 min). Answers the values now in force. They last until the page reloads.
 
 ### load_storage `{key, value}`
 

@@ -21,6 +21,7 @@ import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from
 import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
+import { firstSentence, recapTiming, statusLine, type TurnRecord } from "../recaps/recaps";
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
@@ -238,6 +239,9 @@ export interface AgentCommandBlock extends BaseBlock {
   uuid?: string;
   /** /context's own breakdown, when the CLI sent one. */
   context?: ContextUsage;
+  /** A /recap OctoShell asked for itself: on coming back after being away, or
+   *  under a long turn. Shown as one line, not a card. */
+  recap?: "away" | "turn";
 }
 
 /** The CLI compacted the conversation, on /compact or by itself when full. */
@@ -256,6 +260,11 @@ export type Block = CommandBlock | AgentTextBlock | AgentToolBlock | AgentApprov
  *  unknown `/foo`): it must reach the CLI exactly as typed, since anything in
  *  front of it turns it into plain text. `/Users/x` style paths don't match. */
 const SLASH_COMMAND = /^\/[A-Za-z][\w:.-]*(?:\s|$)/;
+
+/** Finished turns kept per tab for the away card. */
+const TURN_LOG_CAP = 100;
+/** A /recap answers in about 1.5 s. One that takes this long is stuck. */
+const RECAP_TIMEOUT_MS = 60_000;
 
 /** The AskUserQuestion input, validated just enough to render. Anything
  *  malformed falls back to the generic approval card (raw JSON + ✓/✕). */
@@ -467,6 +476,23 @@ export class ShellController {
    *  and run this one once it ends (so the user can always take over the agent,
    *  without two concurrent turns racing the backend). */
   private pendingUserPrompt: string | null = null;
+  /** The /recap OctoShell is fetching between turns, if any. */
+  private recapRun: {
+    kind: "away" | "turn";
+    promise: Promise<string | null>;
+    resolve: (text: string | null) => void;
+    text: string | null;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  /** Prompts that arrived while that recap ran. They start once it ends. */
+  private afterRecap: { prompt: string; opts?: Parameters<ShellController["runAgent"]>[1] }[] = [];
+  /** This session's finished turns, newest last, for the away card. */
+  private turnLog: TurnRecord[] = [];
+  /** The model and effort the last native send went out with, as passed to
+   *  the CLI (null = its default). Null until the first send. */
+  private sentWith: { model: string | null; effort: string | null } | null = null;
+  /** Tool calls in the turn in flight, leaving out step tracking. */
+  private turnTools = 0;
   /** Background tasks the agent left running when its last turn ended. */
   private backgroundAtEnd = 0;
   /** Worktrees this task is tied to (from the orchestrator's dispatch). */
@@ -1719,6 +1745,16 @@ export class ShellController {
   ): boolean {
     const text = prompt.trim();
     if (!text) return false;
+    // A recap takes a second or two and is nobody's turn: whatever arrives
+    // meanwhile runs right after it. A dispatch only as the first in line,
+    // since the ones behind it join that turn and a dispatch can't.
+    if (this.recapRun) {
+      if (opts?.orchestrated && this.afterRecap.length) return false;
+      this.afterRecap.push({ prompt: text, opts });
+      this.inputValue = "";
+      this.emit();
+      return true;
+    }
     if (this.agentBusy) {
       // A turn is in flight. The orchestrator never preempts (it dispatches to
       // idle agents) — refused, and the CALLER must handle the false (silently
@@ -1751,6 +1787,7 @@ export class ShellController {
     this.agentThought = "";
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
+    this.turnTools = 0;
     this.agentOrchestrated = !!opts?.orchestrated;
     this.turnModel = opts?.model ?? null;
     this.turnEffort = opts?.effort ?? null;
@@ -1770,7 +1807,7 @@ export class ShellController {
 
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
    *  fresh session without re-pushing the user's message. */
-  private sendToAgent(prompt: string, resume: string | null): void {
+  private sendToAgent(prompt: string, resume: string | null, live?: { model: string | null; effort: string | null }): void {
     this.streamingTextId = null;
     // A slash command goes to the CLI as typed, with nothing in front of it, as
     // in the terminal. Rules owed from the session's start wait for the next
@@ -1842,16 +1879,21 @@ export class ShellController {
       return;
     }
 
+    // `live` pins the model and effort the session last ran on (a recap);
+    // otherwise this turn's tier, else the tab's own picker.
+    const model = live ? live.model : this.turnModel ?? this.agentModel;
+    const effort = supportsEffort(this.agentProvider) ? (live ? live.effort : this.turnEffort ?? this.agentEffort) : null;
+    this.sentWith = { model, effort };
     invoke("agent_send", {
       id: this.sessionId,
       prompt: full,
       cwd: this.cwd,
       resume,
-      model: this.turnModel ?? this.agentModel,
+      model,
       provider: this.agentProvider,
       approval: this.agentApproval,
       configDir: this.agentConfigDir,
-      effort: supportsEffort(this.agentProvider) ? (this.turnEffort ?? this.agentEffort) : null,
+      effort,
       // Read at dispatch time, not cached: toggling a skill in Settings should
       // apply to the next turn without restarting anything.
       skillsOff: settingsStore.getSnapshot().skillsOff,
@@ -1897,7 +1939,8 @@ export class ShellController {
         // The turn ended just before the message got there: run it next.
         if (inTurn) return;
         this.blocks = this.blocks.filter((b) => b !== block);
-        if (this.agentBusy) {
+        // A recap that started meanwhile queues it through runAgent.
+        if (this.agentBusy && !this.recapRun) {
           this.pendingUserPrompt = text;
           this.emit();
         } else {
@@ -1940,6 +1983,7 @@ export class ShellController {
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
     this.agentThought = "";
+    this.turnTools = 0;
     this.emit();
   }
 
@@ -1949,6 +1993,7 @@ export class ShellController {
   stop(): void {
     if (!this.agentBusy) return;
     this.pendingUserPrompt = null;
+    this.afterRecap = [];
     this.onUserStopped();
     this.cancelAgent();
   }
@@ -2009,6 +2054,8 @@ export class ShellController {
           // parsed arguments; nothing to render here.
         } else {
           const id = crypto.randomUUID();
+          // Looking up a deferred tool is not work done.
+          if (e.tool.name !== "ToolSearch") this.turnTools++;
           this.agentTools.set(e.tool.id, id);
           this.blocks.push({ id, kind: "agentTool", toolName: e.tool.name, toolInput: e.tool.input, status: "running", startedAt: now });
         }
@@ -2030,7 +2077,9 @@ export class ShellController {
         if (uuid && this.blocks.some((b) => b.kind === "agentCommand" && b.uuid === uuid)) continue;
         this.streamingTextId = null;
         const { command, args, text, context } = e.local;
-        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCommand", command, args, text, uuid, context, startedAt: now });
+        const recap = command === "recap" && this.recapRun ? this.recapRun.kind : undefined;
+        if (recap && this.recapRun) this.recapRun.text = text;
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCommand", command, args, text, uuid, context, recap, startedAt: now });
         // /context counts exactly what the gauge estimates.
         if (context) this.agentContext = { used: context.used, window: context.window };
       } else if (e.compact) {
@@ -2173,6 +2222,10 @@ export class ShellController {
   }
 
   private onAgentDone(error?: string, code = 0): void {
+    if (this.recapRun) {
+      this.endRecap(code === 0 ? this.recapRun.text : null);
+      return;
+    }
     // A stale `--resume` (the stored session vanished — e.g. the profile/account
     // was switched, or tokens ran out under the old account) fails with "No
     // conversation found". Recover transparently: drop the dead session id and
@@ -2198,6 +2251,7 @@ export class ShellController {
     // Capture before the reset below: was the turn we just finished an orchestrated
     // dispatch? (Only those get an automated review pass.)
     const wasOrchestrated = this.agentOrchestrated;
+    const turnStart = this.agentStartedAt;
     // "Worked 4m 12s, finished 14:32" under the turn's last reply.
     if (this.agentStartedAt) {
       const last = [...this.blocks].reverse().find((b) => b.kind === "agentText");
@@ -2227,6 +2281,21 @@ export class ShellController {
     // Only surface stderr as an error block on a real failure — many CLIs (e.g.
     // gemini) print harmless warnings to stderr while exiting 0.
     const failed = code !== 0;
+    let record: TurnRecord | undefined;
+    if (turnStart) {
+      const final = this.lastAssistantText() ?? "";
+      record = {
+        startedAt: turnStart,
+        finishedAt: Date.now(),
+        failed,
+        error: failed ? error?.trim().split("\n")[0] || undefined : undefined,
+        status: statusLine(final),
+        sentence: firstSentence(final),
+        tools: this.turnTools,
+      };
+      this.turnLog.push(record);
+      if (this.turnLog.length > TURN_LOG_CAP) this.turnLog.shift();
+    }
     if (failed && error) {
       this.blocks.push({
         id: crypto.randomUUID(),
@@ -2257,6 +2326,10 @@ export class ShellController {
     const haltText = [error ?? "", ...warnings].join("\n");
     const halt = failed || endedOnWarning ? haltKind(haltText) : null;
     if (halt) {
+      if (record) {
+        record.failed = true;
+        record.error ??= haltText.trim().split("\n")[0] || undefined;
+      }
       this.startHalt(halt, haltText, wasOrchestrated);
       return;
     }
@@ -2285,7 +2358,67 @@ export class ShellController {
       this.notify("agentDone", "🐙", "The agent finished its turn", "", {
         push: { title, body: "Open OctoShell to read the report." },
       });
+      // A long turn gets the CLI's recap under its footer, as in the terminal.
+      if (record && record.finishedAt - record.startedAt >= recapTiming.turnMs && settingsStore.getSnapshot().notifications.recaps) {
+        void this.recap("turn");
+      }
     }
+  }
+
+  /** Ask the CLI for its one line `/recap` of this conversation, outside any
+   *  turn of the user's: no "/recap" message in the feed, no footer and no
+   *  notification. Claude only, between turns of a session that exists. A
+   *  second call while one runs gets the same answer. Null when there is none. */
+  recap(kind: "away" | "turn"): Promise<string | null> {
+    if (this.recapRun) return this.recapRun.promise;
+    if (this.disposed || this.agentBusy || this.agentProvider !== "claude" || !this.agentSessionId || this.agentHalt) {
+      return Promise.resolve(null);
+    }
+    let resolve: (text: string | null) => void = () => {};
+    const promise = new Promise<string | null>((r) => (resolve = r));
+    // A CLI that never answers must not hold the tab: end the run, which
+    // reports back through onAgentDone like any stopped turn.
+    const timer = setTimeout(() => this.cancelAgent(), RECAP_TIMEOUT_MS);
+    this.recapRun = { kind, promise, resolve, text: null, timer };
+    this.agentBusy = true;
+    this.agentStartedAt = Date.now();
+    this.agentLastEventAt = null;
+    this.emit();
+    // On exactly what the last send ran on, nulls included: anything else
+    // restarts the CLI, and with it any background task the agent left
+    // running. A picker change made since then waits for the next real turn.
+    this.sendToAgent("/recap", this.agentSessionId, this.sentWith ?? undefined);
+    return promise;
+  }
+
+  /** A recap is fetching, which shows the tab busy without it working. */
+  recapping(): boolean {
+    return this.recapRun !== null;
+  }
+
+  getTurnLog(): readonly TurnRecord[] {
+    return this.turnLog;
+  }
+
+  private endRecap(text: string | null): void {
+    const run = this.recapRun;
+    if (!run) return;
+    clearTimeout(run.timer);
+    this.recapRun = null;
+    this.agentBusy = false;
+    this.agentStartedAt = null;
+    this.streamingTextId = null;
+    if (run.kind === "turn" && text) {
+      const last = this.turnLog[this.turnLog.length - 1];
+      if (last) last.recap = text;
+    }
+    this.emit();
+    run.resolve(text);
+    // A take-over set while it ran (a nudge) goes first: it was there before.
+    const waiting = this.pendingUserPrompt ? [{ prompt: this.pendingUserPrompt }, ...this.afterRecap] : this.afterRecap;
+    this.pendingUserPrompt = null;
+    this.afterRecap = [];
+    for (const w of waiting) this.runAgent(w.prompt, w.opts);
   }
 
   /** The newest assistant text in the feed. */
@@ -2451,6 +2584,15 @@ export class ShellController {
     // A pause's resume timer must not fire into a closed tab.
     this.clearHalt();
     this.disposed = true;
+    // A recap in flight hears nothing once the listeners go: answer it now,
+    // and start nothing it was holding.
+    this.afterRecap = [];
+    const run = this.recapRun;
+    if (run) {
+      clearTimeout(run.timer);
+      this.recapRun = null;
+      run.resolve(null);
+    }
     if (this.mcpTimer) clearTimeout(this.mcpTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());
