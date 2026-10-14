@@ -41,6 +41,8 @@ Clicks and keys are synthetic DOM events dispatched inside the page. The real cu
 
 `click`, `type` and `key` refuse an element a person couldn't reach. That covers an element hidden behind another one at its centre, such as an overlay, and a disabled one. The error names what covers it. Pass `force: true` to act anyway. A tab that isn't selected has no layout, so its prompt box counts as reachable, and typing there works without `force`.
 
+Before that check, they scroll the element to the middle of its scroll container when a person would have to scroll to reach it: its centre is off the window or cut off by a scrolling ancestor (a button below the fold of Settings), or it's covered by something next to the list it scrolls in (a dialog's own edge or footer). An overlay from elsewhere, like the welcome screen, scrolls nothing and is still an error. `click` answers `scrolledIntoView: true` when it scrolled.
+
 ## First run
 
 The test build starts on a fresh profile, so it opens with the "Welcome to OctoShell" overlay over the whole window. Everything under it is marked `covered`, and `click`, `type` and `key` on it fail. Dismiss it the way a person would, before anything else:
@@ -69,15 +71,21 @@ Returns the visible window as one line per element, indented by nesting:
 - text: hello-from-bridge
 ```
 
-Each line reads `role "name" [id] flags: value`. Roles come from ARIA where the markup has it, else from the tag (`button`, `textbox`, `link`, `checkbox`, `heading`, `img`, `combobox`). `clickable` is any element with a React click handler. `terminal` is a running command's xterm canvas, whose text isn't in the DOM, so read command output from `state` instead. Flags are `checked`, `pressed`, `selected`, `expanded`, `disabled`, `focused` and `covered`. `covered` means another element sits on top of this one's centre, so a person couldn't click it. A textbox shows its value after the colon, with new lines as `\n`.
+Each line reads `role "name" [id] flags: value`. Roles come from ARIA where the markup has it, else from the tag (`button`, `textbox`, `link`, `checkbox`, `heading`, `img`, `combobox`). `clickable` is any element with a React click handler. A clickable that holds controls (a button, field, link, heading or anything with a role) lists them under it like any container. That's how an open modal shows: its backdrop and panel both have a click handler, and every line of the dialog sits beneath them. A `dialog` or `alertdialog` role always lists its children. Loose text lines carry the whole text, however long. Names stay cut at 80 characters, ending in `…`. `terminal` is a running command's xterm canvas, whose text isn't in the DOM, so read command output from `state` instead. Flags are `checked`, `pressed`, `selected`, `expanded`, `disabled`, `focused` and `covered`. `covered` means another element sits on top of this one's centre, so a person couldn't click it. A textbox shows its value after the colon, with new lines as `\n`.
 
-A link's name is its text, so `the T14 docs` for `[the T14 docs](https://example.com/t14)`. A link with no text falls back to `aria-label`, then `title`, then `href`.
+A link's name is its text, so `the T14 docs` for `[the T14 docs](https://example.com/t14)`. A link with no text falls back to `aria-label`, then `title`, then `href`. A checkbox, radio or slider without an `aria-label` is named by its `<label>`, so the Updates box in Settings reads `checkbox "Check for updates on launch and once a day"`.
 
 Ids stay the same across snapshots for as long as the element exists. Hidden tabs and other `display: none` content are left out. `id` limits the tree to one element's subtree. `max_chars` defaults to 40000, and a cut tree ends with `(truncated)`.
 
 ### find `{role?, name?, text?, exact?}`
 
-Lists up to 50 visible matches as `{id, role, name}`. `name` and `text` match a part of the text, ignoring case, unless `exact` is true. `text` picks the innermost element that holds the text.
+Lists up to 50 visible matches as `{id, role, name, flags}`. `flags` holds the same words as a snapshot line: `checked`, `pressed`, `selected`, `expanded`, `disabled`, `focused`, `covered`.
+
+```json
+{ "id": "e88", "role": "button", "name": "⬇ Pull model", "flags": ["disabled"] }
+```
+
+`name` and `text` match a part of the text, ignoring case, unless `exact` is true. They match the whole name and the whole text, not the snapshot's cut name, so a long sentence is found. A text field's value counts as its text. `text` picks the innermost element that holds the text, so a sentence split over a few inline tags finds the element that holds all of it. The answer's `name` is cut at 80 characters like the snapshot's.
 
 ### click `{id | role / name / text, nth?, exact?, force?, button?}`
 
@@ -87,6 +95,24 @@ Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at i
 { "role": "button", "name": "Agent" }
 { "text": "my-project" }
 { "id": "e12" }
+```
+
+An element its scroll container cuts off is scrolled into view first (see How input works).
+
+### scroll `{ref | id | role / name / text, nth?, exact?}` or `{to, feed?}` or `{to, ref | role / name / text}`
+
+Moves a scroll container so a screenshot can see what's in it. Nothing scrolls on its own except a feed jumping to its newest message.
+
+- With an element and no `to`: `scrollIntoView({block: "center"})` on it, so it lands in the middle of whatever scrolls around it (the orchestrator's chat, a tab's feed, a list, Settings). `ref` and `id` are the same, a snapshot id. The answer holds the element and the container's new `scrollTop`.
+- With `to: "top"` or `"bottom"` and no element: scrolls a whole feed. `feed` is `tab` (default, the active tab's feed) or `orchestrator` (its chat log).
+- With `to` and an element: scrolls that element's own scroll container to its top or bottom.
+
+Scrolling is instant, not smooth, so a `screenshot` right after shows the new place. Answers `{to, scrollTop, scrollHeight, clientHeight}` for a `to` call.
+
+```json
+{ "text": "pings answered with no action", "nth": 8 }
+{ "to": "bottom", "feed": "orchestrator" }
+{ "role": "heading", "name": "Accounts", "exact": true, "to": "top" }
 ```
 
 ### type `{text, tab?, id? / role? / name?, replace?, submit?, force?}`
@@ -160,7 +186,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 Polls until one condition holds. The default timeout is 30000 ms, and the poll interval is 300 ms.
 
-- `text`: the string appears in the snapshot. It's case-sensitive and includes textbox values. With `gone: true` it waits for the string to disappear instead.
+- `text`: the string appears on screen. It's matched the way `find {text}` matches, against the whole text of every visible element and every text field's value, but case-sensitive. A name that lives only in an `aria-label` or `title` counts too, through the snapshot. With `gone: true` it waits for the string to disappear instead.
 - `stream`: a stdout line of the tab's agent contains the string. Only lines printed after the call count, so an earlier turn's line can't match. A fast reply can finish before the wait starts. To be safe, read `stream_tail` before the action that triggers the line and pass its last `seq` as `since_seq` (0 when there are no lines yet).
 - `state`: a JavaScript expression over `state` (the whole `state` answer) and `tab` (the named or active tab) is true. `mcp.mjs` evaluates it in Node.
 

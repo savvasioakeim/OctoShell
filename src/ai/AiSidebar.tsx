@@ -2648,7 +2648,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       {/* Chat pane — log (scrolls), what's waiting on you pinned under it, then
           the prompt as its footer. */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-edge bg-card">
-      <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
+      <div ref={logRef} data-feed="orchestrator" className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
         {messages.length === 0 && (
           <div className="text-muted">
             Ask me about any project — I can see what's running in every terminal and agent.

@@ -262,14 +262,19 @@ function roleOf(el: Element): string | undefined {
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 const NAME_CAP = 80;
 
-/** Name roughly as an accessibility tree would give it. */
+/** Name roughly as an accessibility tree would give it, cut for display. */
 function nameOf(el: Element, role: string): string {
+  return cap(fullName(el, role), NAME_CAP);
+}
+
+/** The whole name, which `find` and `click` match against. */
+function fullName(el: Element, role: string): string {
   // A link is named by what it says. Its title often repeats the href (the
   // Markdown renderer puts the target there for hover), and a test looks a
   // link up by the words a person sees.
   if (role === "link") {
     const named = el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("href") || "";
-    return cap(squash(named), NAME_CAP);
+    return squash(named);
   }
   const labelledBy = el.getAttribute("aria-labelledby");
   const fromIds = labelledBy
@@ -281,9 +286,10 @@ function nameOf(el: Element, role: string): string {
     fromIds ||
     el.getAttribute("alt") ||
     (role === "textbox" || role === "combobox" ? el.getAttribute("placeholder") || labelFor(el) : "") ||
+    (role === "checkbox" || role === "radio" || role === "slider" ? labelFor(el) : "") ||
     el.getAttribute("title") ||
     (role === "textbox" ? "" : el.textContent || "");
-  return cap(squash(named), NAME_CAP);
+  return squash(named);
 }
 
 function labelFor(el: Element): string {
@@ -300,6 +306,23 @@ function visible(el: Element): boolean {
 /** Roles whose name already says everything inside them. */
 const LEAF_ROLES = new Set(["button", "link", "clickable", "heading", "img", "checkbox", "radio", "switch", "tab", "menuitem", "option", "terminal"]);
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "svg"]);
+
+/** What makes a `clickable` a container rather than a leaf: a modal's
+ *  backdrop and panel both close or stop clicks with onClick, and listing
+ *  them as one line would hide every control in the dialog. */
+const INSIDE_CONTROLS = "button, a[href], input:not([type=hidden]), textarea, select, [role], [contenteditable], h1, h2, h3, h4, h5, h6";
+
+function isLeaf(el: Element, role: string): boolean {
+  if (role === "textbox") return true;
+  if (!LEAF_ROLES.has(role)) return false;
+  return role !== "clickable" || !el.querySelector(INSIDE_CONTROLS);
+}
+
+/** What an element says: a text field's value, else its text. */
+function textOf(el: Element): string {
+  const field = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && roleOf(el) === "textbox");
+  return squash(field ? (el as Field).value : el.textContent ?? "");
+}
 
 function valueOf(el: Element, role: string): string | undefined {
   if (role === "textbox" || role === "combobox" || role === "slider") {
@@ -331,11 +354,43 @@ function coveredBy(el: Element): Element | null {
   return top && top !== el && !el.contains(top) ? top : null;
 }
 
+/** Whether `el`'s centre is out of sight: off the window, or cut off by an
+ *  ancestor that clips its overflow, such as a dialog's scrolling body. */
+function clipped(el: Element): boolean {
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return true;
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    const s = getComputedStyle(p);
+    if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+    const b = p.getBoundingClientRect();
+    if (x < b.left || x >= b.right || y < b.top || y >= b.bottom) return true;
+  }
+  return false;
+}
+
+/** Scroll `el` to the middle of its scroll container when a person would have
+ *  to scroll to reach it: its centre is cut off, or covered by something next
+ *  to the list it scrolls in (a dialog's own edge or footer). An overlay from
+ *  elsewhere, like the welcome screen, scrolls nothing. Answers whether it
+ *  scrolled. */
+function intoView(el: Element): boolean {
+  const top = coveredBy(el);
+  const box = top && scrollerOf(el);
+  if (!clipped(el) && !(box && box.parentElement?.contains(top))) return false;
+  el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  return true;
+}
+
 /** A user couldn't reach `el` this way, so neither may the bridge, unless the
  *  call says `force`. Without this, a test passes behind an overlay that
- *  would stop a real person. */
-function reachable(el: Element, a: Args, what: string): void {
-  if (a.force === true) return;
+ *  would stop a real person. Scrolls `el` into view first, as a person
+ *  would, and answers whether it did. */
+function reachable(el: Element, a: Args, what: string): boolean {
+  const scrolled = intoView(el);
+  if (a.force === true) return scrolled;
   const top = coveredBy(el);
   if (top) {
     const t = describe(top);
@@ -344,6 +399,7 @@ function reachable(el: Element, a: Args, what: string): void {
   if ((el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true") {
     throw new BridgeError(`can't ${what} [${idOf(el)}]: it's disabled`);
   }
+  return scrolled;
 }
 
 /** The visible page as indented lines, `- role "name" [id] flags: value`, with
@@ -368,13 +424,13 @@ function snapshot(root: Element, maxChars: number): { tree: string; truncated: b
       const value = valueOf(el, role);
       const f = flags(el, role);
       push(depth, `- ${role}${name ? ` "${name.replace(/"/g, '\\"')}"` : ""} [${idOf(el)}]${f.length ? " " + f.join(" ") : ""}${value !== undefined ? `: ${value}` : ""}`);
-      if (LEAF_ROLES.has(role) || role === "textbox") return;
+      if (isLeaf(el, role)) return;
       inner = depth + 1;
     }
     for (const n of Array.from(el.childNodes)) {
       if (n.nodeType === Node.TEXT_NODE) {
         const t = squash(n.textContent ?? "");
-        if (t) push(inner, `- text: ${cap(t, 300)}`);
+        if (t) push(inner, `- text: ${t}`);
       } else if (n.nodeType === Node.ELEMENT_NODE) walk(n as Element, inner);
     }
   };
@@ -382,23 +438,25 @@ function snapshot(root: Element, maxChars: number): { tree: string; truncated: b
   return { tree: lines.join("\n"), truncated };
 }
 
-/** Every visible element matching `role` / `name` / `text`. */
+/** Every visible element matching `role` / `name` / `text`. Matching ignores
+ *  case unless `match_case` (what `wait_for text` asks for). */
 function query(a: Args): Element[] {
   const role = str(a.role);
-  const name = str(a.name)?.toLowerCase();
-  const text = str(a.text)?.toLowerCase();
+  const fold = (s: string) => (a.match_case === true ? s : s.toLowerCase());
+  const name = str(a.name) && fold(str(a.name)!);
+  const text = str(a.text) && fold(str(a.text)!);
   const exact = a.exact === true;
-  const match = (have: string, want: string) => (exact ? have.toLowerCase() === want : have.toLowerCase().includes(want));
+  const match = (have: string, want: string) => (exact ? fold(have) === want : fold(have).includes(want));
   const out: Element[] = [];
   for (const el of Array.from(document.body.querySelectorAll("*"))) {
     if (SKIP_TAGS.has(el.tagName)) continue;
     const r = roleOf(el);
     if (role && r !== role) continue;
     if (!role && !r && !text) continue;
-    if (name && !(r && match(nameOf(el, r), name))) continue;
+    if (name && !(r && match(fullName(el, r), name))) continue;
     // By text: the innermost element holding it, so a click lands on it and
     // not on a whole panel that happens to contain the words.
-    if (text && !(match(squash(el.textContent ?? ""), text) && !Array.from(el.children).some((c) => match(squash(c.textContent ?? ""), text)))) continue;
+    if (text && !(match(textOf(el), text) && !Array.from(el.children).some((c) => match(textOf(c), text)))) continue;
     if (!visible(el)) continue;
     out.push(el);
   }
@@ -419,6 +477,24 @@ function target(a: Args): Element {
   const nth = typeof a.nth === "number" ? a.nth : 0;
   const el = all[nth];
   if (!el) throw new BridgeError(`no visible element matches ${JSON.stringify({ role: a.role, name: a.name, text: a.text })}${all.length ? ` at nth ${nth} (${all.length} match)` : ""}`);
+  return el;
+}
+
+/** The nearest ancestor that scrolls vertically and has something to scroll. */
+function scrollerOf(el: Element): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY;
+    if ((oy === "auto" || oy === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+
+/** A feed by name: the active tab's (the one `.octo-feed` on screen) or the
+ *  orchestrator's chat log. */
+function feedOf(name: string): HTMLElement {
+  const sel = name === "orchestrator" ? '[data-feed="orchestrator"]' : ".octo-feed";
+  const el = Array.from(document.querySelectorAll<HTMLElement>(sel)).find(visible);
+  if (!el) throw new BridgeError(name === "orchestrator" ? "the orchestrator's chat isn't on screen" : "no tab feed on screen (open or select a tab)");
   return el;
 }
 
@@ -535,13 +611,34 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       return { ok: true, ...snapshot(root, max) };
     }
     case "find":
-      return { ok: true, matches: query(a).slice(0, 50).map(describe) };
+      return { ok: true, matches: query(a).slice(0, 50).map((el) => ({ ...describe(el), flags: flags(el, roleOf(el) ?? "") })) };
+    case "scroll": {
+      // `ref` is the same thing as `id`: a snapshot id.
+      const pick: Args = { ...a, id: a.id ?? a.ref };
+      const named = !!(str(pick.id) || str(pick.role) || str(pick.name) || str(pick.text));
+      const to = str(a.to);
+      if (to !== undefined && to !== "top" && to !== "bottom") throw new BridgeError('scroll: "to" is "top" or "bottom"');
+      if (!to) {
+        if (!named) throw new BridgeError("scroll: say which element (ref, role / name / text), or give to: top | bottom");
+        const el = target(pick);
+        el.scrollIntoView({ block: "center", behavior: "instant" });
+        await tick();
+        const box = scrollerOf(el);
+        return { ok: true, scrolled: describe(el), scrollTop: box?.scrollTop ?? null };
+      }
+      // With an element, its own scroll container; else the named feed.
+      const box = named ? scrollerOf(target(pick)) : feedOf(str(a.feed) ?? "tab");
+      if (!box) throw new BridgeError("scroll: that element isn't inside anything that scrolls");
+      box.scrollTo({ top: to === "top" ? 0 : box.scrollHeight, behavior: "instant" });
+      await tick();
+      return { ok: true, to, scrollTop: box.scrollTop, scrollHeight: box.scrollHeight, clientHeight: box.clientHeight };
+    }
     case "click": {
       const el = target(a);
-      reachable(el, a, "click");
+      const scrolled = reachable(el, a, "click");
       click(el, a.button === "right");
       await tick();
-      return { ok: true, clicked: describe(el) };
+      return { ok: true, clicked: describe(el), scrolledIntoView: scrolled };
     }
     case "type": {
       const el = fieldFor(host, a, false);
