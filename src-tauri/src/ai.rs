@@ -303,6 +303,127 @@ fn merge_servers(cfg: &serde_json::Value, cwds: &[String]) -> serde_json::Map<St
     merged
 }
 
+/// The MCP servers the project at `cwd` lists itself, for an agent started with
+/// `--strict-mcp-config` (Settings → Project Scripts, "Load only the MCP servers
+/// this project lists"). That flag makes the CLI skip every server it would
+/// find on its own, so this hands back what it should still load: the
+/// `.mcp.json` files from `cwd` up, and the project-scoped entries of the Claude
+/// config over them (the CLI's own precedence). The user-level `mcpServers` are
+/// left out, and so are plugins' servers, which the CLI never gets from here.
+pub(crate) fn project_mcp_servers_map(config_dir: Option<&str>, cwd: &str) -> serde_json::Map<String, serde_json::Value> {
+    use crate::idle_compact::{config_paths, read_json};
+    if cwd.trim().is_empty() {
+        return serde_json::Map::new();
+    }
+    let here = std::path::Path::new(cwd);
+    // The CLI reads every `.mcp.json` from the cwd up; root first, so the
+    // nearest file wins a name clash.
+    let mut mcp_files: Vec<serde_json::Value> = here.ancestors().filter_map(|d| read_json(&d.join(".mcp.json"))).collect();
+    mcp_files.reverse();
+    let mut settings = Vec::new();
+    if let Some((user, _)) = config_paths(config_dir) {
+        settings.extend(read_json(&user));
+    }
+    settings.extend(read_json(&here.join(".claude").join("settings.json")));
+    settings.extend(read_json(&here.join(".claude").join("settings.local.json")));
+    merge_project_servers(&claude_config(config_dir).unwrap_or_default(), cwd, &mcp_files, &settings)
+}
+
+/// The layering for [`project_mcp_servers_map`], split from the file reads so
+/// it can be tested. `mcp_files` are the `.mcp.json` files, root first. A server
+/// named in any `disabledMcpjsonServers` (a settings file, or the config's entry
+/// for `cwd` or a folder above it) stays off: inlining a server through
+/// `--mcp-config` skips the CLI's own check, so this one has to make it.
+fn merge_project_servers(
+    cfg: &serde_json::Value,
+    cwd: &str,
+    mcp_files: &[serde_json::Value],
+    settings: &[serde_json::Value],
+) -> serde_json::Map<String, serde_json::Value> {
+    let here = std::path::Path::new(cwd);
+    let entries = cfg
+        .get("projects")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flatten()
+        .filter(|(dir, _)| here.starts_with(std::path::Path::new(dir)))
+        .map(|(_, entry)| entry);
+    let off: std::collections::HashSet<&str> = settings
+        .iter()
+        .chain(entries)
+        .filter_map(|v| v.get("disabledMcpjsonServers").and_then(|d| d.as_array()))
+        .flatten()
+        .filter_map(|n| n.as_str())
+        .collect();
+    let mut merged = serde_json::Map::new();
+    for file in mcp_files {
+        for (name, def) in file.get("mcpServers").and_then(|m| m.as_object()).into_iter().flatten() {
+            if !off.contains(name.as_str()) {
+                merged.insert(name.clone(), def.clone());
+            }
+        }
+    }
+    for layer in project_scoped_servers(cfg, cwd) {
+        for (name, def) in layer {
+            merged.insert(name, def);
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod project_mcp_tests {
+    use super::merge_project_servers;
+    use serde_json::json;
+
+    fn config() -> serde_json::Value {
+        json!({
+            "mcpServers": { "slack": { "type": "http", "url": "https://slack.test/mcp" } },
+            "projects": {
+                "/work/repo": {
+                    "mcpServers": { "local": { "command": "local" } },
+                    "disabledMcpjsonServers": ["switched-off"]
+                },
+                "/elsewhere": { "mcpServers": { "other": { "command": "other" } } }
+            }
+        })
+    }
+
+    fn mcp_json() -> serde_json::Value {
+        json!({ "mcpServers": { "listed": { "command": "listed" }, "switched-off": { "command": "off" } } })
+    }
+
+    #[test]
+    fn only_the_projects_own_servers() {
+        let merged = merge_project_servers(&config(), "/work/repo", &[mcp_json()], &[]);
+        let mut names: Vec<&str> = merged.keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(names, ["listed", "local"], "user-level and other projects' servers stay out");
+    }
+
+    #[test]
+    fn a_settings_file_switches_a_listed_server_off() {
+        let settings = json!({ "disabledMcpjsonServers": ["listed"] });
+        let merged = merge_project_servers(&json!({}), "/work/repo", &[mcp_json()], &[settings]);
+        assert!(!merged.contains_key("listed"));
+        assert!(merged.contains_key("switched-off"), "only the named server goes");
+    }
+
+    #[test]
+    fn the_nearest_file_and_then_the_config_win() {
+        let outer = json!({ "mcpServers": { "listed": { "command": "outer" }, "local": { "command": "file" } } });
+        let inner = json!({ "mcpServers": { "listed": { "command": "inner" } } });
+        let merged = merge_project_servers(&config(), "/work/repo", &[outer, inner], &[]);
+        assert_eq!(merged["listed"]["command"], "inner");
+        assert_eq!(merged["local"]["command"], "local");
+    }
+
+    #[test]
+    fn nothing_listed_is_nothing_loaded() {
+        assert!(merge_project_servers(&config(), "/somewhere", &[], &[]).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod mcp_tests {
     use super::merge_servers;
