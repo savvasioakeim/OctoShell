@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { SmartDispatchSection } from "./SmartDispatchSection";
 import { ContextStrategySection } from "./ContextStrategySection";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -13,7 +13,6 @@ import {
   modelsFor,
   settingsStore,
   useSettings,
-  type AutoCleanMode,
   type DefaultShell,
   type OllamaSettings,
   type Profile,
@@ -40,19 +39,8 @@ import { effectiveShell, isWindows, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
-
-type TabId = "ai" | "local" | "roles" | "skills" | "projects" | "workspace" | "appearance" | "notifications" | "system";
-const TABS: { id: TabId; label: string }[] = [
-  { id: "ai", label: "Profiles & AI" },
-  { id: "local", label: "Local LLM" },
-  { id: "roles", label: "Strategy Roles" },
-  { id: "skills", label: "Agent Skills" },
-  { id: "projects", label: "Project Scripts" },
-  { id: "workspace", label: "Workspace & Git" },
-  { id: "appearance", label: "Appearance" },
-  { id: "notifications", label: "Notifications" },
-  { id: "system", label: "System & Database" },
-];
+import { getSetting, setSetting, settingDef, settingOptions, TABS, type TabId } from "./registry";
+import { RevealContext, SettingsSearch } from "./SettingsSearch";
 
 /** An open project, passed in so the Project Scripts tab can list them. */
 export interface SettingsProject {
@@ -80,11 +68,7 @@ const COLUMN_LABELS: { id: ColumnId; label: string }[] = [
 
 const POSITIONS = ["First (left)", "Second (middle)", "Third (right)"];
 
-const PROGRESS_OPTIONS: { label: string; value: ProgressSteps }[] = [
-  { label: "Always", value: "always" },
-  { label: "Only for bigger tasks", value: "bigger" },
-  { label: "Off", value: "off" },
-];
+const PROGRESS_OPTIONS = settingOptions(settingDef("progressSteps"));
 
 const PROGRESS_DESC: Record<ProgressSteps, string> = {
   always:
@@ -176,6 +160,41 @@ export function SettingsPage({
   onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
   const [tab, setTab] = useState<TabId>((initialTab as TabId) || "ai");
+  const [query, setQuery] = useState("");
+  // "Show" on a search result: open its tab, then scroll to it once drawn.
+  const [reveal, setReveal] = useState<{ id: string; at: number } | null>(null);
+  const searching = query.trim() !== "";
+
+  const show = (id: string) => {
+    setQuery("");
+    setTab(settingDef(id).tab);
+    setReveal({ id, at: Date.now() });
+  };
+
+  useEffect(() => {
+    if (!reveal) return;
+    const d = settingDef(reveal.id);
+    let frame = 0;
+    let tries = 0;
+    // A setting shown only in some states (Smart dispatch off, a quick
+    // tunnel) has no element of its own then; its section stands in.
+    const find = () => {
+      const el =
+        document.querySelector<HTMLElement>(`[data-setting="${CSS.escape(d.id)}"]`) ??
+        (tries > 10 ? document.querySelector<HTMLElement>(`[data-section="${CSS.escape(d.section)}"]`) : null);
+      if (!el) {
+        if (tries++ < 30) frame = requestAnimationFrame(find);
+        return;
+      }
+      for (let p = el.parentElement; p; p = p.parentElement) if (p instanceof HTMLDetailsElement) p.open = true;
+      el.scrollIntoView({ block: "center" });
+      el.classList.add("ring-1", "ring-accent");
+      setTimeout(() => el.classList.remove("ring-1", "ring-accent"), 1600);
+      setReveal(null);
+    };
+    frame = requestAnimationFrame(find);
+    return () => cancelAnimationFrame(frame);
+  }, [reveal]);
 
   return (
     <div className="flex h-full flex-col bg-well text-gray-100">
@@ -192,12 +211,25 @@ export function SettingsPage({
       <div className="flex flex-1 gap-2 overflow-hidden px-2 pb-2">
         {/* Vertical tab rail — its own panel. */}
         <nav className="flex w-52 shrink-0 flex-col gap-1 rounded-xl border border-edge bg-panel p-2">
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            placeholder="Search settings"
+            aria-label="Search settings"
+            spellCheck={false}
+            className="mb-1 rounded-lg border border-edge bg-well px-2.5 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
+          />
           {TABS.map((t) => {
-            const active = tab === t.id;
+            const active = !searching && tab === t.id;
             return (
               <button
                 key={t.id}
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setQuery("");
+                  setTab(t.id);
+                }}
                 className={`rounded-lg px-3 py-2 text-left text-sm transition-colors ${
                   active ? "bg-edge" : "text-muted hover:bg-edge/50 hover:text-gray-200"
                 }`}
@@ -211,15 +243,22 @@ export function SettingsPage({
         {/* Content — one panel; sections are nested cards inside it. */}
         <div className="flex-1 overflow-y-auto rounded-xl border border-edge bg-panel p-4">
           <div className="mx-auto max-w-2xl space-y-3">
-            {tab === "ai" && <AiTab projects={projects} onApplyProfileToAll={onApplyProfileToAll} />}
-            {tab === "local" && <LocalLlmTab />}
-            {tab === "roles" && <StrategyRolesTab />}
-            {tab === "skills" && <SkillsTab projects={projects} />}
-            {tab === "projects" && <ProjectScriptsTab projects={projects} focusCwd={focusProjectCwd} />}
-            {tab === "workspace" && <WorkspaceTab />}
-            {tab === "appearance" && <AppearanceTab />}
-            {tab === "notifications" && <NotificationsTab />}
-            {tab === "system" && <SystemTab onSandboxLogin={onSandboxLogin} onShowOnboarding={onShowOnboarding} />}
+            <RevealContext.Provider value={reveal?.id ?? null}>
+              {searching && <SettingsSearch query={query} onShow={show} />}
+              {!searching && (
+                <>
+                  {tab === "ai" && <AiTab projects={projects} onApplyProfileToAll={onApplyProfileToAll} />}
+                  {tab === "local" && <LocalLlmTab />}
+                  {tab === "roles" && <StrategyRolesTab />}
+                  {tab === "skills" && <SkillsTab projects={projects} />}
+                  {tab === "projects" && <ProjectScriptsTab projects={projects} focusCwd={focusProjectCwd} />}
+                  {tab === "workspace" && <WorkspaceTab />}
+                  {tab === "appearance" && <AppearanceTab />}
+                  {tab === "notifications" && <NotificationsTab />}
+                  {tab === "system" && <SystemTab onSandboxLogin={onSandboxLogin} onShowOnboarding={onShowOnboarding} />}
+                </>
+              )}
+            </RevealContext.Provider>
           </div>
         </div>
       </div>
@@ -238,8 +277,7 @@ function AiTab({
   onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
   const [applied, setApplied] = useState<ApplyProfileResult | null>(null);
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, orchestratorReadonly, progressSteps } =
-    useSettings();
+  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, progressSteps } = useSettings();
 
   const addProfile = async (kind: AccountKind) => {
     const dir = await open({
@@ -305,9 +343,9 @@ function AiTab({
         })}
       </Section>
 
-      <Section title="Agents — default" desc="What new agents start with (applies to new sessions).">
+      <Section title="Agent defaults" desc="What new agents start with (applies to new sessions).">
         <div className="grid grid-cols-3 gap-3">
-          <Field label="Provider">
+          <Field setting="agent.provider">
             <Select
               value={agent.provider}
               // Reset the model on a provider switch: a claude alias ("opus") is
@@ -316,14 +354,14 @@ function AiTab({
               options={PROVIDERS.map((p) => ({ label: p.label, value: p.value }))}
             />
           </Field>
-          <Field label="Model">
+          <Field setting="agent.model">
             <ModelSelect
               provider={agent.provider}
               value={agent.model}
               onChange={(v) => settingsStore.setAgentDefaults({ model: v })}
             />
           </Field>
-          <Field label="Profile">
+          <Field setting="agent.profileId">
             {supportsProfile(agent.provider) ? (
               <ProfileSelect
                 profiles={profilesFor(profiles, agent.provider)}
@@ -358,17 +396,12 @@ function AiTab({
           </div>
         ) : null}
         <div className="mt-3">
-          <ToggleRow
-            label="Ask before running commands"
-            desc="New agents ask you before each Bash, Edit and Write call. Turn it off and they run with --dangerously-skip-permissions, which is faster and means an agent can run any command in that project without asking. Each project keeps whichever setting you last gave it."
-            checked={agent.approval}
-            onChange={(v) => settingsStore.setAgentDefaults({ approval: v })}
-          />
+          <ToggleRow setting="agent.approval" />
         </div>
         <details className="mt-3 rounded-lg border border-edge px-3 py-2">
           <summary className="cursor-pointer text-sm text-gray-200">Advanced: progress steps</summary>
           <div className="mt-3 space-y-2">
-            <Field label="Progress steps">
+            <Field setting="progressSteps">
               <Select
                 ariaLabel="Progress steps"
                 value={progressSteps}
@@ -389,9 +422,9 @@ function AiTab({
 
       <ContextStrategySection />
 
-      <Section title="Orchestrator — default" desc="What the Workspace Assistant runs with.">
+      <Section title="Orchestrator defaults" desc="What the Workspace Assistant runs with.">
         <div className="grid grid-cols-3 gap-3">
-          <Field label="Provider">
+          <Field setting="orchestrator.provider">
             <Select
               value={orchestrator.provider}
               onChange={(v) =>
@@ -406,7 +439,7 @@ function AiTab({
               options={PROVIDERS.map((p) => ({ label: p.label, value: p.value }))}
             />
           </Field>
-          <Field label="Model">
+          <Field setting="orchestrator.model">
             <ModelSelect
               provider={orchestrator.provider}
               value={orchestrator.model}
@@ -414,7 +447,7 @@ function AiTab({
             />
           </Field>
           {supportsProfile(orchestrator.provider) ? (
-            <Field label="Profile">
+            <Field setting="orchestrator.profileId">
               <ProfileSelect
                 profiles={profilesFor(profiles, orchestrator.provider)}
                 value={orchestrator.profileId}
@@ -422,21 +455,16 @@ function AiTab({
               />
             </Field>
           ) : (
-            <Field label="Profile">
+            <Field setting="orchestrator.profileId">
               <p className="px-1 pt-1.5 text-xs text-muted">
                 No account/profile for this provider.
               </p>
             </Field>
           )}
-          <div className="mt-3">
-            <ToggleRow
-              label="Read-only inspection"
-              desc="Let the orchestrator run read-only commands (git status/log/diff, git worktree list, gh pr view, ls/cat/rg…) and read files, so it verifies reality instead of guessing. It can NEVER write code or run other commands — only dispatched agents do that."
-              checked={orchestratorReadonly}
-              onChange={(v) => settingsStore.setOrchestratorReadonly(v)}
-            />
-          </div>
         </div>
+        <Advanced title="Advanced: read-only inspection" className="mt-3">
+          <ToggleRow setting="orchestratorReadonly" />
+        </Advanced>
       </Section>
 
       <OrchestratorMcpSection cwds={projects.map((p) => p.cwd)} />
@@ -447,22 +475,17 @@ function AiTab({
         title="Review agent"
         desc="An automated agent that reviews a coding agent's diff (with the orchestrator's task context) BEFORE it's offered for QA. It runs when a dispatched task makes a new commit or opens a PR, reads that diff, and doesn't run the tests again. Findings appear in the project's Review view; the orchestrator only offers QA once all reviews pass."
       >
-        <ToggleRow
-          label="Use a review agent"
-          desc="When on, a dispatched task that makes a new commit or opens a PR gets a review before QA. A task that commits nothing gets none. Off = straight to QA as before."
-          checked={reviewAgent.enabled}
-          onChange={(v) => settingsStore.setReviewAgent({ enabled: v })}
-        />
+        <ToggleRow setting="reviewAgent.enabled" />
         {reviewAgent.enabled && (
           <div className="mt-3 grid grid-cols-2 gap-3">
-            <Field label="Provider">
+            <Field setting="reviewAgent.provider">
               <Select
                 value={reviewAgent.provider}
                 onChange={(v) => settingsStore.setReviewAgent({ provider: v as AgentProvider, model: null })}
                 options={PROVIDERS.map((p) => ({ label: p.label, value: p.value }))}
               />
             </Field>
-            <Field label="Model">
+            <Field setting="reviewAgent.model">
               <ModelSelect
                 provider={reviewAgent.provider}
                 value={reviewAgent.model}
@@ -470,7 +493,7 @@ function AiTab({
               />
             </Field>
             {supportsProfile(reviewAgent.provider) && (
-              <Field label="Profile">
+              <Field setting="reviewAgent.profileId">
                 <ProfileSelect
                   profiles={profilesFor(profiles, reviewAgent.provider)}
                   value={reviewAgent.profileId}
@@ -487,9 +510,11 @@ function AiTab({
         desc="Rules appended to EVERY agent’s and the orchestrator’s instructions — e.g. “Write only TypeScript with strict types”."
       >
         <textarea
+          data-setting="globalRules"
+          aria-label={settingDef("globalRules").label}
           value={globalRules}
           onChange={(e) => settingsStore.setGlobalRules(e.target.value)}
-          placeholder={"- Follow the project's linting rules\n- Don't add dependencies without a reason"}
+          placeholder={settingDef("globalRules").placeholder}
           className="min-h-[120px] w-full resize-y rounded-sm border border-edge bg-well px-2 py-1.5 text-sm leading-relaxed text-gray-100 outline-hidden focus:border-accent"
         />
       </Section>
@@ -498,7 +523,7 @@ function AiTab({
         title="When an agent asks and nobody answers"
         desc="An agent that asks you something pauses until you answer, and costs nothing while it waits. Leave it waiting so you find the question when you're back, or let the agent go with its best guess after a while (it says what it assumed)."
       >
-        <div className="flex items-center gap-3">
+        <div data-setting="questionTimeoutMin" className="flex items-center gap-3">
           <select
             value={questionTimeoutMin == null ? "wait" : "guess"}
             onChange={(e) => settingsStore.setQuestionTimeout(e.target.value === "wait" ? null : 30)}
@@ -527,7 +552,7 @@ function AiTab({
         title="Token spend limit (safety brake)"
         desc="Cost limit ($) per session. When exceeded, OctoShell stops the orchestrator + agents. Only applies with per-token billing (API key); on a subscription no cost is reported."
       >
-        <div className="flex items-center gap-3">
+        <div data-setting="spendLimitUsd" className="flex items-center gap-3">
           <Toggle
             checked={spendLimitUsd != null}
             onChange={(on) => settingsStore.setSpendLimit(on ? 5 : null)}
@@ -760,7 +785,7 @@ function LocalLlmTab() {
         desc="OctoShell drives local models through Ollama (via OpenCode's ACP server) — zero token cost. Point this at your running daemon."
       >
         <div className="flex flex-wrap items-end gap-3">
-          <Field label="Ollama base URL">
+          <Field setting="ollama.baseUrl">
             <input
               value={ollama.baseUrl}
               onChange={(e) => settingsStore.setOllama({ baseUrl: e.target.value })}
@@ -1222,7 +1247,9 @@ function AssignRow({
 
 /** Expandable advanced accordion: context window + temperature for local runs. */
 function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
-  const [open, setOpen] = useState(false);
+  // Opened by search's "Show" when it's after one of these.
+  const reveal = useContext(RevealContext);
+  const [open, setOpen] = useState(() => reveal === "ollama.contextWindow" || reveal === "ollama.temperature");
   return (
     <section className="overflow-hidden rounded-xl border border-edge bg-card">
       <button
@@ -1231,15 +1258,15 @@ function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
       >
         <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-100">
           <span className="h-3.5 w-0.5 rounded-full bg-accent/70" />
-          Advanced — context & sampling
+          Advanced: context and sampling
         </h2>
         <span className={`text-muted transition-transform ${open ? "rotate-180" : ""}`}>⌄</span>
       </button>
       {open && (
         <div className="space-y-5 border-t border-edge/60 p-4">
-          <div>
+          <div data-setting="ollama.contextWindow" title={settingDef("ollama.contextWindow").tooltip}>
             <div className="mb-1 flex items-center justify-between">
-              <span className="text-[11px] uppercase tracking-wider text-muted">Context window</span>
+              <span className="text-[11px] uppercase tracking-wider text-muted">{settingDef("ollama.contextWindow").label}</span>
               <span className="tabular-nums text-xs text-gray-300">
                 {ollama.contextWindow.toLocaleString()} tokens
               </span>
@@ -1254,9 +1281,9 @@ function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
               className="w-full accent-accent"
             />
           </div>
-          <div>
+          <div data-setting="ollama.temperature">
             <div className="mb-1 flex items-center justify-between">
-              <span className="text-[11px] uppercase tracking-wider text-muted">Temperature</span>
+              <span className="text-[11px] uppercase tracking-wider text-muted">{settingDef("ollama.temperature").label}</span>
               <span className="tabular-nums text-xs text-gray-300">{ollama.temperature.toFixed(2)}</span>
             </div>
             <input
@@ -1268,9 +1295,7 @@ function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
               onChange={(e) => settingsStore.setOllama({ temperature: Number(e.target.value) })}
               className="w-full accent-accent"
             />
-            <p className="mt-1 text-[11px] text-muted">
-              Lower = stricter/deterministic (good for review &amp; refactors). Higher = more creative.
-            </p>
+            <p className="mt-1 text-[11px] text-muted">{settingDef("ollama.temperature").tooltip}</p>
           </div>
         </div>
       )}
@@ -1289,107 +1314,45 @@ function WorkspaceTab() {
     <>
       <Section title="Worktrees" desc="How the orchestrator isolates and cleans up work.">
         <div className="space-y-3">
-          <ToggleRow
-            label="Orchestrator creates worktrees"
-            desc="Each task runs in its own git worktree (isolated/parallel) instead of the project’s own agent."
-            checked={workspace.orchestratorWorktrees}
-            onChange={(v) => set({ orchestratorWorktrees: v })}
-          />
-          <ToggleRow
-            label="Auto-copy .env* into new worktrees"
-            desc="Copies .env / .env.local etc. (untracked secrets) so the app runs inside the worktree."
-            checked={workspace.copyEnv}
-            onChange={(v) => set({ copyEnv: v })}
-          />
-          <ToggleRow
-            label="Copy dependencies into new worktrees"
-            desc="Copies the base repo's installed deps (node_modules, vendor, …) so the worktree's dev server / tests run without a reinstall. A git worktree never inherits these."
-            checked={workspace.copyDeps}
-            onChange={(v) => set({ copyDeps: v })}
-          />
-          <ToggleRow
-            label="Never stop a server OctoShell didn't start"
-            desc="If the project's port is already held by a process OctoShell doesn't manage (your own dev server, a worktree's twin), start on the next free port and say so in the log. Off: the newest start wins and the other process is stopped."
-            checked={workspace.keepForeignServers}
-            onChange={(v) => set({ keepForeignServers: v })}
-          />
-          {platform().os === "macos" && (
-            <ToggleRow
-              label="Keep agents out of macOS protected folders"
-              desc="macOS treats OctoShell as responsible for every shell and agent it runs, so an agent that reads another app's data, Mail, Music or Pictures makes the system show a permission prompt with OctoShell's name on it — one per folder. On: agents are told those folders are off limits. Off: they may read anything and you answer the prompts. Your projects in Desktop, Documents and Downloads are never restricted."
-              checked={workspace.guardProtectedFolders}
-              onChange={(v) => set({ guardProtectedFolders: v })}
-            />
-          )}
-          <Field label="Where to put new worktrees">
-            <input
-              value={workspace.worktreeRoot}
-              onChange={(e) => set({ worktreeRoot: e.target.value })}
-              spellCheck={false}
-              placeholder=".octoshell/worktrees"
-              className="w-full rounded-sm border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-hidden focus:border-accent"
-            />
-            <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              Relative to the repository root. <code>{"{repo}"}</code> stands for the repo's folder
-              name, so <code>../{"{repo}"}--wt</code> keeps worktrees out of the working tree
-              entirely, in a sibling folder. Leave empty for the default,{" "}
-              <code>.octoshell/worktrees</code>. Existing worktrees stay where they are.
-            </p>
-          </Field>
-          <Field label="Run in every new worktree">
-            <input
-              value={workspace.postWorktreeCommand}
-              onChange={(e) => set({ postWorktreeCommand: e.target.value })}
-              spellCheck={false}
-              placeholder="(nothing)"
-              className="w-full rounded-sm border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-hidden focus:border-accent"
-            />
-            <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              Runs once in a freshly-created worktree, after the .env and dependency copies.{" "}
-              <code>{"{path}"}</code> stands for the worktree's folder. If it fails, the worktree is
-              still created and the error goes to the console.
-            </p>
-          </Field>
-          <TrackedPortsField ports={workspace.trackedPorts} onChange={(v) => set({ trackedPorts: v })} />
-          <Field label="Auto-clean: when a worktree is deleted">
-            <Select
-              value={workspace.autoClean}
-              onChange={(v) => set({ autoClean: v as AutoCleanMode })}
-              options={[
-                { label: "Never (manual)", value: "off" },
-                { label: "After review approve", value: "onApprove" },
-                { label: "After PR merge/close", value: "onMerge" },
-              ]}
-            />
-            <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              A worktree you close but keep on disk loses its build folders (.next, dist, target and
-              the like) that git ignores. The next build makes them again.
-            </p>
-          </Field>
-          <Field label="Base branch for new worktrees">
-            <input
-              value={workspace.baseBranch}
-              onChange={(e) => set({ baseBranch: e.target.value })}
-              placeholder="(default: main worktree HEAD, e.g. main/dev)"
-              className="rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
-            />
-          </Field>
+          <ToggleRow setting="workspace.orchestratorWorktrees" />
+          <SettingControl id="workspace.autoClean" />
+          <Advanced title="Advanced: copies, ports, folders and commands">
+            <ToggleRow setting="workspace.copyEnv" />
+            <ToggleRow setting="workspace.copyDeps" />
+            <ToggleRow setting="workspace.keepForeignServers" />
+            <ToggleRow setting="workspace.guardProtectedFolders" />
+            <Field setting="workspace.worktreeRoot" note>
+              <input
+                value={workspace.worktreeRoot}
+                onChange={(e) => set({ worktreeRoot: e.target.value })}
+                spellCheck={false}
+                placeholder={settingDef("workspace.worktreeRoot").placeholder}
+                className="w-full rounded-sm border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-hidden focus:border-accent"
+              />
+            </Field>
+            <Field setting="workspace.postWorktreeCommand" note>
+              <input
+                value={workspace.postWorktreeCommand}
+                onChange={(e) => set({ postWorktreeCommand: e.target.value })}
+                spellCheck={false}
+                placeholder={settingDef("workspace.postWorktreeCommand").placeholder}
+                className="w-full rounded-sm border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-hidden focus:border-accent"
+              />
+            </Field>
+            <TrackedPortsField ports={workspace.trackedPorts} onChange={(v) => set({ trackedPorts: v })} />
+            <SettingControl id="workspace.baseBranch" />
+          </Advanced>
         </div>
       </Section>
       <Section
         title="Manual testing"
         desc={'Right-click a project and pick "Merge ready PRs for testing" to merge every open PR that isn\'t a draft into a <branch>-testing branch in its own worktree and open the QA window with a tab per PR. Ticking every box in a tab marks that PR manually tested.'}
       >
-        <ToggleRow
-          label="Allow automatic merge after manual testing"
-          desc="When the last box in a PR's tab is ticked, merge the PR on GitHub with a merge commit, only if its head is still the commit you tested. Off: OctoShell marks the PR tested and you merge it yourself."
-          checked={workspace.manualTestAutoMerge}
-          onChange={(v) => set({ manualTestAutoMerge: v })}
-        />
+        <ToggleRow setting="workspace.manualTestAutoMerge" />
       </Section>
 
       <Section title="Terminal" desc="Which shell the native PTY spawns.">
-        <Field label="Default shell">
+        <Field setting="workspace.defaultShell">
           <Select
             value={effectiveShell(workspace.defaultShell).id}
             onChange={(v) => set({ defaultShell: v as DefaultShell })}
@@ -1416,12 +1379,6 @@ function WorkspaceTab() {
 // ---------------------------------------------------------------------------
 // Tab 4 — Notifications
 // ---------------------------------------------------------------------------
-const NOTIFY_ACTIONS: { value: NotifyAction; label: string }[] = [
-  { value: "none", label: "Nothing" },
-  { value: "sound", label: "Sound" },
-  { value: "banner", label: "Banner" },
-  { value: "both", label: "Sound + banner" },
-];
 
 function NotificationsTab() {
   const { notifications } = useSettings();
@@ -1462,7 +1419,9 @@ function NotificationsTab() {
   };
 
   const groups = ["Needs you", "Progress"] as const;
-  const [advanced, setAdvanced] = useState(false);
+  // Opened by search's "Show" when it's after a setting in here.
+  const reveal = useContext(RevealContext);
+  const [advanced, setAdvanced] = useState(() => !!reveal && reveal.startsWith("notifications.") && !!settingDef(reveal).advanced);
 
   return (
     <>
@@ -1471,7 +1430,7 @@ function NotificationsTab() {
         desc="OctoShell tells you when something needs you: a question, an approval, an agent that fell over, a tab that finished while you were looking elsewhere. Each one fires once per turn per tab, and clicking the banner opens that tab."
       >
         <div className="space-y-3">
-          <Field label="Notify me about">
+          <Field setting="notifications.scope" note>
             <Select
               value={notifications.scope}
               onChange={(v) => settingsStore.setNotifyScope(v as NotifyScope)}
@@ -1483,18 +1442,8 @@ function NotificationsTab() {
               ]}
             />
           </Field>
-          <p className="text-[11px] leading-relaxed text-muted">
-            Agents means every dispatched agent, each one finishing and each approval it waits on. Orchestrator means
-            the turn in the sidebar landing, which on a fanned-out run is one ping instead of five, and it is also what
-            the dot on the taskbar icon follows.
-          </p>
-          <ToggleRow
-            label="Mute everything"
-            desc="No banners, no sounds and no phone push, whatever the scope and the rows under Advanced say. The dot on the taskbar icon still shows."
-            checked={notifications.muted}
-            onChange={(v) => settingsStore.setNotifications({ muted: v })}
-          />
-          <Field label={`Volume: ${notifications.volume}%`}>
+          <ToggleRow setting="notifications.muted" />
+          <Field setting="notifications.volume" label={`Volume: ${notifications.volume}%`}>
             <div className="flex items-center gap-2">
               <input
                 type="range"
@@ -1530,18 +1479,8 @@ function NotificationsTab() {
         </button>
         {advanced && (
           <div className="space-y-5 border-t border-edge/60 p-4">
-            <ToggleRow
-              label="Banners for what is on screen"
-              desc="Applies to rows with 'even when on screen' ticked. Off: while you are looking at the tab an event is about, it only plays its sound."
-              checked={notifications.bannerWhenFocused}
-              onChange={(v) => settingsStore.setNotifications({ bannerWhenFocused: v })}
-            />
-            <ToggleRow
-              label="Recaps"
-              desc="Come back after 15 minutes away and a 'While you were away' card lists, per tab, the turns that finished, what waits on you, what failed and how long it worked. Each tab that did real work adds a one line recap. A turn that ran over 5 minutes gets a recap under it too. Each recap is one small model call."
-              checked={notifications.recaps}
-              onChange={(v) => settingsStore.setNotifications({ recaps: v })}
-            />
+            <ToggleRow setting="notifications.bannerWhenFocused" />
+            <ToggleRow setting="notifications.recaps" />
             {groups.map((group) => (
               <div key={group}>
                 <h3 className="text-[11px] uppercase tracking-wider text-muted">
@@ -1559,7 +1498,7 @@ function NotificationsTab() {
                     const done = DONE_EVENTS.includes(e.id);
                     return (
                       <div key={e.id} className="rounded-lg border border-edge bg-well/40 p-2.5">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div data-setting={`notifications.events.${e.id}.action`} className="flex flex-wrap items-center gap-2">
                           <div className="min-w-0 flex-1">
                             <div className="text-xs font-semibold text-gray-100">{e.label}</div>
                             <div className="mt-0.5 text-[11px] leading-relaxed text-muted">{e.desc}</div>
@@ -1568,13 +1507,13 @@ function NotificationsTab() {
                             <Select
                               value={cfg.action}
                               onChange={(v) => settingsStore.setNotifyEvent(e.id, { action: v as NotifyAction })}
-                              options={NOTIFY_ACTIONS}
+                              options={settingOptions(settingDef(`notifications.events.${e.id}.action`))}
                             />
                           </div>
                         </div>
                         {!silent && (
                           <div className="mt-2 flex flex-wrap items-center gap-2">
-                            <div className="w-52 shrink-0">
+                            <div data-setting={`notifications.events.${e.id}.sound`} className="w-52 shrink-0">
                               <Select
                                 value={cfg.sound}
                                 onChange={(v) => {
@@ -1600,7 +1539,10 @@ function NotificationsTab() {
                               ▶ Preview
                             </button>
                             {!done && (
-                              <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
+                              <label
+                                data-setting={`notifications.events.${e.id}.whenFocused`}
+                                className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-muted"
+                              >
                                 <input
                                   type="checkbox"
                                   checked={!!cfg.whenFocused}
@@ -1649,7 +1591,7 @@ function AppearanceTab() {
         title="Theme"
         desc="Six palettes, three dark and three light. Each one sets the window, the code blocks and the terminal together, and the label says which kind it is."
       >
-        <Field label="Colour theme">
+        <Field setting="appearance.theme">
           <Select
             value={appearance.theme}
             onChange={(v) => set({ theme: v })}
@@ -1660,14 +1602,14 @@ function AppearanceTab() {
 
       <Section title="Typography" desc="The font for the whole interface, terminal and feed included, and the size everything else scales from. Only fonts this machine has are listed.">
         <div className="flex flex-col gap-4">
-          <Field label="Font">
+          <Field setting="appearance.fontFamily">
             <Select
               value={appearance.fontFamily}
               onChange={(v) => set({ fontFamily: v })}
               options={fonts}
             />
           </Field>
-          <Field label={`Interface size — ${appearance.fontSize}px`}>
+          <Field setting="appearance.fontSize" label={`Interface size: ${appearance.fontSize}px`}>
             <div className="flex items-center gap-3">
               <input
                 type="range"
@@ -1698,7 +1640,7 @@ function AppearanceTab() {
         title="Layout"
         desc="Which panel sits in which column. Pick a panel for a position and the others slide along, so the three are never left overlapping or missing."
       >
-        <div className="flex flex-col gap-4">
+        <div data-setting="appearance.columns" className="flex flex-col gap-4">
           <div className="flex gap-2">
             {appearance.columns.map((id, i) => (
               <div
@@ -1725,7 +1667,7 @@ function AppearanceTab() {
       </Section>
 
       <Section title="PCB trace animation" desc="How fast the circuit-board traces flow while agents are working.">
-        <Field label="Speed">
+        <Field setting="appearance.traceSpeed">
           <Select
             value={appearance.traceSpeed}
             onChange={(v) => set({ traceSpeed: v as TraceSpeed })}
@@ -1740,19 +1682,14 @@ function AppearanceTab() {
       </Section>
 
       <Section title="Status row" desc="A thin line under each tab's input, and a short one in the orchestrator header.">
-        <ToggleRow
-          label="Status row"
-          desc="Shows the model, effort, how full the context is, the plan's 5-hour and weekly limits, the git branch and how loaded the machine is. Hover a part for its details."
-          checked={appearance.statusRow}
-          onChange={(v) => set({ statusRow: v })}
-        />
+        <ToggleRow setting="appearance.statusRow" />
       </Section>
 
       <Section
         title="Speech-to-text (dictation)"
         desc="The 🎤 button in the input. “Web” uses the browser’s free speech engine. Whisper (local/API) is coming soon."
       >
-        <Field label="Engine">
+        <Field setting="sttEngine">
           <Select
             value={sttEngine}
             onChange={(v) => settingsStore.setSttEngine(v as SttEngine)}
@@ -1849,14 +1786,14 @@ function UpdatesSection() {
       title="Updates"
       desc="OctoShell checks GitHub for a new release and offers to install it. Downloads are verified against a signing key built into the app, and your projects, history and settings live outside the install folder — an update never touches them."
     >
-      <label className="flex cursor-pointer items-center gap-2 text-sm">
+      <label data-setting="autoUpdateCheck" title={settingDef("autoUpdateCheck").tooltip} className="flex cursor-pointer items-center gap-2 text-sm">
         <input
           type="checkbox"
           checked={autoUpdateCheck}
           onChange={(e) => settingsStore.setAutoUpdateCheck(e.target.checked)}
           className="accent-accent"
         />
-        Check for updates on launch and once a day
+        {settingDef("autoUpdateCheck").label}
       </label>
 
       <div className="mt-3 flex items-center gap-2">
@@ -1973,9 +1910,10 @@ function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () =>
       <EnvVarsSection />
 
       <Section title="Scrollback buffer" desc="How many lines of terminal output each terminal keeps in memory (bigger = more history, a bit more RAM). Applies to new terminals.">
-        <div className="flex items-center gap-2">
+        <div data-setting="system.scrollback" className="flex items-center gap-2">
           <input
             type="number"
+            aria-label={settingDef("system.scrollback").label}
             min={200}
             max={50000}
             step={500}
@@ -1993,12 +1931,7 @@ function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () =>
         title="Docker sandbox for ACP agents"
         desc="When ON, ACP agents’ shell commands run inside a throwaway Docker container (host isolation: capped CPU/RAM/PIDs, dropped capabilities) instead of directly on the host. Needs Docker Desktop running; otherwise the command fails with a clear message. Does not protect the worktree itself or against exfiltration."
       >
-        <ToggleRow
-          label="Sandbox agent commands"
-          desc="Runs the ENTIRE ACP agent inside a container (every command isolated). Off = host execution."
-          checked={system.sandboxAgentCommands}
-          onChange={(v) => settingsStore.setSystem({ sandboxAgentCommands: v })}
-        />
+        <ToggleRow setting="system.sandboxAgentCommands" />
         <div className="mt-3 flex items-center gap-3">
           <button
             onClick={onSandboxLogin}
@@ -2261,8 +2194,8 @@ function ProjectScriptRow({
         <span className="ml-auto truncate text-[11px] text-muted" title={project.cwd}>{project.cwd}</span>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] uppercase tracking-wider text-muted">Dev server</span>
+        <label data-setting="project.dev" title={settingDef("project.dev").tooltip} className="flex flex-col gap-1">
+          <span className="text-[11px] uppercase tracking-wider text-muted">{settingDef("project.dev").label}</span>
           <input
             defaultValue={scripts.dev ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "dev", e.target.value)}
@@ -2270,8 +2203,8 @@ function ProjectScriptRow({
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />
         </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] uppercase tracking-wider text-muted">Tests</span>
+        <label data-setting="project.test" title={settingDef("project.test").tooltip} className="flex flex-col gap-1">
+          <span className="text-[11px] uppercase tracking-wider text-muted">{settingDef("project.test").label}</span>
           <input
             defaultValue={scripts.test ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "test", e.target.value)}
@@ -2279,8 +2212,8 @@ function ProjectScriptRow({
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />
         </label>
-        <label className="flex flex-col gap-1 sm:col-span-2">
-          <span className="text-[11px] uppercase tracking-wider text-muted">Seed test data</span>
+        <label data-setting="project.seed" title={settingDef("project.seed").tooltip} className="flex flex-col gap-1 sm:col-span-2">
+          <span className="text-[11px] uppercase tracking-wider text-muted">{settingDef("project.seed").label}</span>
           <input
             defaultValue={scripts.seed ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "seed", e.target.value)}
@@ -2290,23 +2223,20 @@ function ProjectScriptRow({
           />
         </label>
       </div>
-      <label className="mt-3 flex cursor-pointer items-start gap-2">
+      <label data-setting="project.strictMcp" className="mt-3 flex cursor-pointer items-start gap-2">
         <input
           type="checkbox"
-          aria-label="Load only the MCP servers this project lists"
+          aria-label={settingDef("project.strictMcp").label}
           checked={!!scripts.strictMcp}
           onChange={(e) => projectConfigStore.setStrictMcp(project.cwd, e.target.checked)}
           className="mt-0.5 accent-accent"
         />
         <span>
-          <span className="text-sm text-gray-100">Load only the MCP servers this project lists</span>
-          <span className="mt-0.5 block text-xs text-muted">
-            Claude agents in this folder get the servers in its .mcp.json and the ones added for this folder, plus
-            OctoShell’s own. Your user-wide and plugin servers don’t load. Applies from the next message.
-          </span>
+          <span className="text-sm text-gray-100">{settingDef("project.strictMcp").label}</span>
+          <span className="mt-0.5 block text-xs text-muted">{settingDef("project.strictMcp").tooltip}</span>
         </span>
       </label>
-      <div className="mt-3 space-y-1">
+      <div data-setting="project.progressSteps" className="mt-3 space-y-1">
         <label className="flex flex-col gap-1">
           <span className="text-[11px] uppercase tracking-wider text-muted">Progress steps</span>
           <Select
@@ -2342,11 +2272,9 @@ function TrackedPortsField({ ports, onChange }: { ports: number[]; onChange: (v:
     setDraft("");
   };
   return (
-    <div className="rounded-lg border border-edge bg-card px-3 py-2.5">
-      <div className="text-sm font-medium text-gray-100">Tracked ports</div>
-      <p className="mb-2 mt-0.5 text-xs text-muted">
-        Always shown in the sidebar’s Ports panel (even when free), on top of whatever is actually listening.
-      </p>
+    <div data-setting="workspace.trackedPorts" className="rounded-lg border border-edge bg-card px-3 py-2.5">
+      <div className="text-sm font-medium text-gray-100">{settingDef("workspace.trackedPorts").label}</div>
+      <p className="mb-2 mt-0.5 text-xs text-muted">{settingDef("workspace.trackedPorts").tooltip}</p>
       <div className="flex flex-wrap items-center gap-1.5">
         {ports.map((p) => (
           <span key={p} className="flex items-center gap-1 rounded-sm border border-edge bg-well/50 px-1.5 py-0.5 font-mono text-xs text-gray-200">
@@ -2605,19 +2533,16 @@ function MobileSharingSection() {
       desc="Share this workspace with your phone: see what the agents are doing from anywhere. The server only exists while sharing is on — stopping it removes the socket, not just the permission."
     >
       <div className="mb-3 space-y-2 rounded-md border border-edge bg-card px-3 py-2">
-        <Field label="Public address">
+        <Field setting="mobile.mode">
           <Select
             value={mobileCfg.mode}
             onChange={(v) => settingsStore.setMobile({ mode: v as "quick" | "named" })}
-            options={[
-              { label: "Quick tunnel — random address, gone when you stop", value: "quick" },
-              { label: "Named tunnel — your own domain, stays put", value: "named" },
-            ]}
+            options={settingOptions(settingDef("mobile.mode"))}
           />
         </Field>
         {mobileCfg.mode === "named" ? (
           <div className="space-y-2">
-            <Field label="Tunnel token (Cloudflare → Zero Trust → Networks → Tunnels)">
+            <Field setting="mobile.token" label="Tunnel token (Cloudflare → Zero Trust → Networks → Tunnels)">
               <input
                 type="password"
                 value={mobileCfg.token}
@@ -2626,7 +2551,7 @@ function MobileSharingSection() {
                 className="w-full rounded-sm border border-edge bg-well px-2 py-1.5 text-sm"
               />
             </Field>
-            <Field label="Public hostname you routed to it">
+            <Field setting="mobile.hostname">
               <input
                 value={mobileCfg.hostname}
                 onChange={(e) => settingsStore.setMobile({ hostname: e.target.value })}
@@ -2634,7 +2559,7 @@ function MobileSharingSection() {
                 className="w-full rounded-sm border border-edge bg-well px-2 py-1.5 text-sm"
               />
             </Field>
-            <Field label="Local port (must match the tunnel's public-hostname service)">
+            <Field setting="mobile.port" label="Local port (must match the tunnel's public-hostname service)">
               <input
                 type="number"
                 value={mobileCfg.port}
@@ -2663,23 +2588,10 @@ function MobileSharingSection() {
         )}
       </div>
 
-      <div className="mb-3">
-        <ToggleRow
-          label="Let the phone send tasks to agents"
-          desc="Without this, the phone can read and answer approvals but never start work. With it, anyone holding the access code can make an agent run code on this machine. Tasks that arrive this way are marked 📱 in the feed so they are never mistaken for something you typed here."
-          checked={mobileCfg.allowDispatch}
-          onChange={(v) => settingsStore.setMobile({ allowDispatch: v })}
-        />
-      </div>
-
-      <div className="mb-3">
-        <ToggleRow
-          label="Also allow phones on this WiFi"
-          desc="Listens on the local network as well, so a phone on the same WiFi can connect with no tunnel and nothing in between — which also means Cloudflare never sees your agents' output. It does widen access from this machine to everyone on the network, and it is plain HTTP, so the app can't be installed to a home screen over it."
-          checked={mobileCfg.lan}
-          onChange={(v) => settingsStore.setMobile({ lan: v })}
-        />
-      </div>
+      <Advanced title="Advanced: tasks from the phone and WiFi access" className="mb-3">
+        <ToggleRow setting="mobile.allowDispatch" />
+        <ToggleRow setting="mobile.lan" />
+      </Advanced>
 
       {!m.sharing ? (
         <div className="flex flex-wrap items-center gap-3">
@@ -2845,41 +2757,14 @@ function MemorySection() {
       title="Workspace memory"
       desc="Remembers what happened across sessions — agent reports, review verdicts, dispatched tasks — and recalls the relevant ones by MEANING, not exact words. Everything runs locally; nothing is sent anywhere."
     >
-      <ToggleRow
-        label="Remember past work"
-        desc="First use downloads a ~90 MB embedding model (once). While on, memories are indexed in RAM for instant recall; turning it off frees that memory immediately."
-        checked={memory.enabled}
-        onChange={(v) => settingsStore.setMemory({ enabled: v })}
-      />
+      <ToggleRow setting="memory.enabled" />
 
       {memory.enabled && (
         <>
-          <div className="mt-3 grid grid-cols-2 gap-3">
-            <Field label="Keep history for">
-              <Select
-                value={String(memory.retentionMonths)}
-                onChange={(v) => settingsStore.setMemory({ retentionMonths: Number(v) })}
-                options={[
-                  { label: "1 month", value: "1" },
-                  { label: "3 months", value: "3" },
-                  { label: "6 months", value: "6" },
-                  { label: "12 months", value: "12" },
-                  { label: "24 months", value: "24" },
-                ]}
-              />
-            </Field>
-            <Field label="Memories per answer">
-              <Select
-                value={String(memory.topK)}
-                onChange={(v) => settingsStore.setMemory({ topK: Number(v) })}
-                options={[3, 6, 10].map((n) => ({ label: String(n), value: String(n) }))}
-              />
-            </Field>
-          </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            Shorter retention uses less memory — and usually gives better answers, since a
-            two-year-old note about since-rewritten code misleads more than it helps.
-          </p>
+          <Advanced title="Advanced: history and recall" className="mt-3">
+            <SettingControl id="memory.retentionMonths" />
+            <SettingControl id="memory.topK" />
+          </Advanced>
 
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-edge px-3 py-2 text-xs text-muted">
             <span>
@@ -2922,7 +2807,7 @@ function MemorySection() {
 
 export function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
   return (
-    <section className="overflow-hidden rounded-xl border border-edge bg-card transition-colors hover:border-edge/80">
+    <section data-section={title} className="overflow-hidden rounded-xl border border-edge bg-card transition-colors hover:border-edge/80">
       <div className="border-b border-edge/60 bg-linear-to-r from-accent/[0.07] to-transparent px-4 py-2.5">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-100">
           <span className="h-3.5 w-0.5 rounded-full bg-accent/70" />
@@ -2935,13 +2820,158 @@ export function Section({ title, desc, children }: { title: string; desc: string
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+/** A labelled control. With `setting`, the label, hover text and risk come
+ *  from the registry entry (an explicit `label` still wins, for one that shows
+ *  its value), and `note` also prints the entry's tooltip under the control. */
+export function Field({
+  label,
+  hint,
+  setting,
+  note,
+  children,
+}: {
+  label?: string;
+  hint?: string;
+  setting?: string;
+  note?: boolean;
+  children: React.ReactNode;
+}) {
+  const d = setting ? settingDef(setting) : null;
   return (
-    <label className="flex flex-col gap-1" title={hint}>
-      <span className="text-[11px] uppercase tracking-wider text-muted">{label}</span>
+    <label className="flex flex-col gap-1" title={hint ?? d?.tooltip} data-setting={setting}>
+      <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted">
+        {label ?? d?.label}
+        {d?.risk === "risky" && <RiskBadge />}
+      </span>
       {children}
+      {note && d && (
+        <p className="text-[11px] leading-relaxed text-muted">
+          <Ticks text={d.tooltip} />
+        </p>
+      )}
     </label>
   );
+}
+
+/** Marks a risky setting: one that lets agents act without asking, reaches
+ *  outside this machine, runs a command, or turns off a guard. */
+export function RiskBadge() {
+  return (
+    <span
+      title="Read what this does before you change it. It can let agents act without asking, reach outside this machine, run a command or turn off a guard."
+      className="rounded-sm border border-amber-500/40 px-1 text-[10px] font-normal normal-case tracking-normal text-amber-300"
+    >
+      Risky
+    </span>
+  );
+}
+
+/** Registry text with `code` in backticks shown as code. */
+export function Ticks({ text }: { text: string }) {
+  return <>{text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</>;
+}
+
+/** The section's Advanced block, the same `<details>` Smart dispatch uses. */
+function Advanced({ title, className = "", children }: { title: string; className?: string; children: React.ReactNode }) {
+  return (
+    <details className={`rounded-lg border border-edge px-3 py-2 ${className}`}>
+      <summary className="cursor-pointer text-sm text-gray-200">{title}</summary>
+      <div className="mt-3 space-y-3">{children}</div>
+    </details>
+  );
+}
+
+const FIELD_INPUT =
+  "w-full rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent";
+
+/** One setting drawn straight from its registry entry, through the store's
+ *  own setter. Sections use it for their plain controls, and search for
+ *  every setting it can read and write. `compact` keeps a select's tooltip to
+ *  hover, for a row of them under one line of text. */
+export function SettingControl({ id, compact = false }: { id: string; compact?: boolean }) {
+  const settings = useSettings();
+  const d = settingDef(id);
+  if (d.macOnly && platform().os !== "macos") return null;
+  const value = getSetting(id, settings);
+  const set = (v: unknown) => setSetting(id, v);
+  switch (d.kind) {
+    case "toggle":
+      return <ToggleRow setting={id} />;
+    case "select":
+      if (d.modelFor)
+        return (
+          <Field setting={id} note={!compact}>
+            <ModelSelect
+              ariaLabel={d.label}
+              provider={d.modelFor(settings)}
+              value={(value as string | null) ?? null}
+              onChange={set}
+            />
+          </Field>
+        );
+      return (
+        <Field setting={id} note={!compact}>
+          <Select
+            ariaLabel={d.label}
+            value={value == null ? "" : String(value)}
+            onChange={(v) => set(d.parse ? d.parse(v) : v)}
+            options={settingOptions(d)}
+          />
+        </Field>
+      );
+    case "number":
+      return (
+        <Field setting={id} note>
+          <span className="flex items-center gap-2">
+            <input
+              type="number"
+              aria-label={d.label}
+              min={d.min}
+              max={d.max}
+              step={d.step}
+              value={value == null ? "" : String(value)}
+              placeholder={d.placeholder}
+              onChange={(e) => {
+                // An empty field is "off" where the setting has one; elsewhere
+                // it's a field being retyped, and the stored value stays.
+                if (e.target.value === "") return d.nullable ? set(null) : undefined;
+                const n = Number(e.target.value);
+                if (Number.isFinite(n)) set(n);
+              }}
+              className={`${FIELD_INPUT} max-w-40`}
+            />
+            {d.unit && <span className="text-sm normal-case text-muted">{d.unit}</span>}
+          </span>
+        </Field>
+      );
+    case "text":
+      return (
+        <Field setting={id} note>
+          <input
+            aria-label={d.label}
+            value={String(value ?? "")}
+            placeholder={d.placeholder}
+            spellCheck={false}
+            onChange={(e) => set(e.target.value)}
+            className={FIELD_INPUT}
+          />
+        </Field>
+      );
+    case "textarea":
+      return (
+        <Field setting={id} note>
+          <textarea
+            aria-label={d.label}
+            value={String(value ?? "")}
+            placeholder={d.placeholder}
+            onChange={(e) => set(e.target.value)}
+            className={`${FIELD_INPUT} min-h-[120px] resize-y leading-relaxed`}
+          />
+        </Field>
+      );
+    default:
+      return null;
+  }
 }
 
 export function Select({
@@ -2982,16 +3012,19 @@ function ModelSelect({
   value,
   onChange,
   provider = "claude",
+  ariaLabel,
 }: {
   value: string | null;
   onChange: (v: string | null) => void;
   provider?: AgentProvider;
+  ariaLabel?: string;
 }) {
   // Always call the hook (rules-of-hooks); only used for the ollama provider.
   const ollama = useOllamaModels();
   const models = provider === "acp-ollama" ? ollamaModelOptions(ollama.models) : modelsFor(provider);
   return (
     <Select
+      ariaLabel={ariaLabel}
       value={value ?? ""}
       onChange={(v) => onChange(v || null)}
       options={models.map((m) => ({ label: m.label, value: m.value ?? "" }))}
@@ -3019,13 +3052,24 @@ function ProfileSelect({
 }
 
 /** A sliding switch toggle (track + knob). */
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
+function Toggle({
+  checked,
+  onChange,
+  label,
+  ariaLabel,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label?: string;
+  ariaLabel?: string;
+}) {
   return (
     <button
       onClick={() => onChange(!checked)}
       className="flex shrink-0 items-center gap-2 text-xs"
       role="switch"
       aria-checked={checked}
+      aria-label={ariaLabel}
     >
       <span
         className={`relative inline-flex h-[18px] w-8 items-center rounded-full transition-colors ${
@@ -3043,30 +3087,30 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
   );
 }
 
-/** A labelled toggle row with a description. */
-export function ToggleRow({
-  label,
-  desc,
-  checked,
-  onChange,
-}: {
-  label: string;
-  desc: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
+/** A labelled toggle row with a description, drawn from its registry entry. */
+export function ToggleRow({ setting }: { setting: string }) {
+  const settings = useSettings();
+  const d = settingDef(setting);
+  if (d.macOnly && platform().os !== "macos") return null;
+  const on = getSetting(setting, settings) === true;
   return (
     <div
+      data-setting={setting}
       className={`flex items-start justify-between gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
-        checked ? "border-accent/30 bg-accent/[0.05]" : "border-edge"
+        on ? "border-accent/30 bg-accent/[0.05]" : "border-edge"
       }`}
     >
       <div className="min-w-0">
-        <div className="text-sm font-medium text-gray-100">{label}</div>
-        <div className="mt-0.5 text-xs leading-relaxed text-muted">{desc}</div>
+        <div className="flex items-center gap-1.5 text-sm font-medium text-gray-100">
+          {d.label}
+          {d.risk === "risky" && <RiskBadge />}
+        </div>
+        <div className="mt-0.5 text-xs leading-relaxed text-muted">
+          <Ticks text={d.tooltip} />
+        </div>
       </div>
       <div className="pt-0.5">
-        <Toggle checked={checked} onChange={onChange} label={checked ? "On" : "Off"} />
+        <Toggle checked={on} onChange={(v) => setSetting(setting, v)} label={on ? "On" : "Off"} ariaLabel={d.label} />
       </div>
     </div>
   );
@@ -3086,7 +3130,7 @@ function StrategyRolesTab() {
   const custom = roles.filter((r) => !r.builtin);
 
   return (
-    <div className="space-y-4">
+    <div data-setting="strategyRoles" className="space-y-4">
       <div>
         <h2 className="text-base font-semibold text-gray-100">Strategy Roles</h2>
         <p className="mt-1 text-xs leading-relaxed text-muted">

@@ -52,6 +52,12 @@ export async function refreshOllamaModels(): Promise<void> {
   return inflight;
 }
 
+/** The installed models as last fetched, for code outside React (the settings
+ *  registry). Empty until a picker or the Local LLM tab has fetched them. */
+export function installedOllamaModels(): string[] {
+  return snapshot.models;
+}
+
 /** Subscribe to the installed-model list, triggering a first fetch on mount. */
 export function useOllamaModels(): OllamaModelsSnapshot {
   const snap = useSyncExternalStore(subscribe, getSnapshot);

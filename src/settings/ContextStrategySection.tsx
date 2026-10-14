@@ -23,10 +23,8 @@ import {
   windowFor,
 } from "../agents/contextStrategy";
 import { accountKind, settingsStore, useSettings, type AccountKind } from "./settingsStore";
+import { settingDef } from "./registry";
 import { Field, Section, Select } from "./SettingsPage";
-
-const STRATEGY_HINT =
-  "Provider default leaves compaction to each CLI. Save tokens compacts at half the model's context window and compacts an idle Claude tab before its prompt cache expires. Keep more context compacts at 90% and never while idle.";
 
 const STRATEGY_DESC: Record<ContextStrategy, string> = {
   default:
@@ -78,18 +76,18 @@ export function ContextStrategySection() {
       desc="When agents compact their conversation into a summary. Compacting earlier sends fewer tokens with every turn; compacting later keeps more of the conversation word for word. Applies to Claude and Codex agents."
     >
       <div className="space-y-3">
-        <Field label="Context strategy" hint={STRATEGY_HINT}>
+        <Field setting="contextStrategy">
           <Select
             value={settings.contextStrategy}
             onChange={(v) => settingsStore.setContextStrategy(v as ContextStrategy)}
             options={STRATEGY_OPTIONS}
-            title={STRATEGY_HINT}
+            title={settingDef("contextStrategy").tooltip}
           />
         </Field>
         <p className="text-xs leading-relaxed text-muted">{STRATEGY_DESC[settings.contextStrategy]}</p>
         <details className="rounded-lg border border-edge px-3 py-2">
           <summary className="cursor-pointer text-sm text-gray-200">Advanced: each account and model</summary>
-          <p className="mt-2 text-xs leading-relaxed text-muted">
+          <p data-setting="contextOverrides" className="mt-2 text-xs leading-relaxed text-muted">
             An empty field follows the choice above. Under each field is the value in use and where it comes from: profile (set in this row),
             global (the choice above), CLI setting (the CLI's own settings file) or provider default. Claude takes a change at its next turn,
             Codex when its next session starts. Codex in the Docker sandbox keeps its own limit.

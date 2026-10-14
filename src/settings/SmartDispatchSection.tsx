@@ -14,14 +14,9 @@ import {
   researchPrompt,
   staleReasons,
 } from "../ai/modelGuide";
-import { settingsStore, useSettings, type DispatchPreference } from "./settingsStore";
-import { Field, Section, Select, ToggleRow } from "./SettingsPage";
-
-const PREFERENCES: { value: DispatchPreference; label: string }[] = [
-  { value: "cheapest", label: "Cheapest that does the job" },
-  { value: "balanced", label: "Balanced (the guide's pick)" },
-  { value: "best", label: "Best quality" },
-];
+import { settingsStore, useSettings } from "./settingsStore";
+import { settingDef } from "./registry";
+import { Field, Section, SettingControl, ToggleRow } from "./SettingsPage";
 
 type Research =
   | { state: "idle" }
@@ -64,27 +59,11 @@ export function SmartDispatchSection() {
       desc="The orchestrator picks the provider, account, model and effort for each new agent, from the model guide and how much each account has left. An agent that's already working keeps what it has. The orchestrator's own account is always yours to choose."
     >
       <div className="space-y-3">
-        <ToggleRow
-          label="Orchestrator picks who does each new task"
-          desc="Each dispatch card shows the pick. OctoShell only uses accounts marked 'Auto may use' that have room, and fixes a pick that doesn't fit."
-          checked={d.enabled}
-          onChange={(v) => settingsStore.setDispatchTiers({ enabled: v })}
-        />
+        <ToggleRow setting="dispatchTiers.enabled" />
         {d.enabled && (
           <>
-            <Field label="Prefer">
-              <Select
-                value={d.preference}
-                onChange={(v) => settingsStore.setDispatchTiers({ preference: v as DispatchPreference })}
-                options={PREFERENCES}
-              />
-            </Field>
-            <ToggleRow
-              label="Move a task to another account when one runs out"
-              desc="When an agent hits its usage limit, it carries on in a fresh session on another allowed account with room, with a hand-off note. Off, or no account has room: it waits for the reset."
-              checked={d.moveOnLimit}
-              onChange={(v) => settingsStore.setDispatchTiers({ moveOnLimit: v })}
-            />
+            <SettingControl id="dispatchTiers.preference" />
+            <ToggleRow setting="dispatchTiers.moveOnLimit" />
             {stale.length > 0 && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-500/[0.07] px-3 py-2 text-xs leading-relaxed text-amber-200">
                 The model guide may be out of date: {stale.join("; ")}.{" "}
@@ -96,7 +75,7 @@ export function SmartDispatchSection() {
             <details className="rounded-lg border border-edge px-3 py-2">
               <summary className="cursor-pointer text-sm text-gray-200">Advanced: usage cap and model guide</summary>
               <div className="mt-3 space-y-3">
-                <Field label="Don't pick an account past (percent of its 5-hour or weekly limit)">
+                <Field setting="dispatchTiers.maxUsedPercent">
                   <input
                     type="number"
                     min={10}
@@ -108,8 +87,18 @@ export function SmartDispatchSection() {
                   />
                 </Field>
                 <div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <SettingControl id="dispatchTiers.ladder.cheap" compact />
+                    <SettingControl id="dispatchTiers.ladder.standard" compact />
+                    <SettingControl id="dispatchTiers.ladder.capable" compact />
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                    For a dispatch that asks for a tier instead of naming a model, as replies in the first version's shape do.
+                  </p>
+                </div>
+                <div data-setting="dispatchTiers.guide">
                   <div className="mb-1 flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted">
-                    <span>Model guide</span>
+                    <span>{settingDef("dispatchTiers.guide").label}</span>
                     <span className="normal-case tracking-normal text-muted/80">
                       {date ? `researched ${date.toISOString().slice(0, 10)}` : "no date"} · {d.guide ? "your version" : "built in"}
                     </span>

@@ -49,7 +49,7 @@ Two more, worth knowing:
 
 ## On the same WiFi, with no tunnel at all
 
-**Settings → Phone companion → "Also allow phones on this WiFi".**
+**Settings → Phone companion → Advanced → "Also allow phones on this WiFi".**
 
 By default the server binds to `127.0.0.1` — loopback only. That is why a LAN
 address like `http://192.168.1.x:PORT` is refused no matter what your router
@@ -187,8 +187,8 @@ lands on a lock screen, and the detail is one tap away.
 
 ## Sending tasks from the phone
 
-Off by default. **Settings → Phone companion → "Let the phone send tasks to
-agents"**.
+Off by default. **Settings → Phone companion → Advanced → "Let the phone send
+tasks to agents"**.
 
 Without it the phone is a window onto the machine: read, and answer approvals.
 With it, the phone is a hand on the machine — whoever holds the access code can

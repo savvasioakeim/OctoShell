@@ -448,6 +448,35 @@ const DEFAULT_OLLAMA: OllamaSettings = {
   temperature: 0.2,
 };
 
+/** Every setting's default, in one place: the store falls back to these and the
+ *  settings registry (registry.ts) reads its defaults from here. */
+export const DEFAULT_SETTINGS: SettingsState = {
+  profiles: [],
+  agent: { provider: "claude", model: null, profileId: null, approval: true },
+  orchestrator: { provider: "claude", model: null, profileId: null },
+  globalRules: "",
+  dispatchTiers: DEFAULT_DISPATCH_TIERS,
+  spendLimitUsd: null,
+  questionTimeoutMin: null,
+  sttEngine: "web",
+  workspace: DEFAULT_WORKSPACE,
+  appearance: DEFAULT_APPEARANCE,
+  notifications: DEFAULT_NOTIFICATIONS,
+  system: DEFAULT_SYSTEM,
+  reviewAgent: DEFAULT_REVIEW_AGENT,
+  ollama: DEFAULT_OLLAMA,
+  orchestratorMcp: [],
+  skillsOff: [],
+  autoUpdateCheck: true,
+  orchestratorReadonly: true,
+  memory: DEFAULT_MEMORY,
+  mobile: DEFAULT_MOBILE,
+  envVars: [],
+  contextStrategy: "default",
+  contextOverrides: {},
+  progressSteps: "always",
+};
+
 /** Keep a persisted or typed font size inside the usable range, and integral.
  *  A 4px UI is not a preference, it is a locked door. */
 function clampFontSize(px: number | undefined): number {
@@ -462,17 +491,12 @@ class SettingsStore {
 
   constructor() {
     this.state = {
-      profiles: loadJSON<Profile[]>(KEY.aiProfiles, []),
+      profiles: loadJSON<Profile[]>(KEY.aiProfiles, DEFAULT_SETTINGS.profiles),
       agent: (() => {
-        const saved = loadJSON<AgentDefaults>(KEY.agentDefaults, {
-          provider: "claude",
-          model: null,
-          profileId: null,
-          approval: true,
-        });
+        const saved = loadJSON<AgentDefaults>(KEY.agentDefaults, DEFAULT_SETTINGS.agent);
         // A workspace saved before `approval` existed has no value for it, and
         // that absence must not read as "off": fall back to asking.
-        return { ...saved, approval: saved.approval ?? true };
+        return { ...saved, approval: saved.approval ?? DEFAULT_SETTINGS.agent.approval };
       })(),
       // Seed the orchestrator default from the older standalone orchestrator keys
       // (model/profile) so existing setups carry over.
@@ -480,15 +504,15 @@ class SettingsStore {
       // Typed Partial so an older persisted blob (pre-provider) leaves the
       // "claude" default in place instead of resolving to undefined.
       orchestrator: {
-        provider: "claude",
-        model: loadJSON<string | null>(KEY.aiModel, null),
-        profileId: loadJSON<string | null>(KEY.aiProfile, null),
+        provider: DEFAULT_SETTINGS.orchestrator.provider,
+        model: loadJSON<string | null>(KEY.aiModel, DEFAULT_SETTINGS.orchestrator.model),
+        profileId: loadJSON<string | null>(KEY.aiProfile, DEFAULT_SETTINGS.orchestrator.profileId),
         ...loadJSON<Partial<OrchestratorDefaults>>(KEY.orchestratorDefaults, {}),
       },
-      globalRules: loadJSON<string>(KEY.globalRules, ""),
-      spendLimitUsd: loadJSON<number | null>(KEY.spendLimit, null),
-      questionTimeoutMin: loadJSON<number | null>(KEY.questionTimeout, null),
-      sttEngine: loadJSON<SttEngine>(KEY.sttEngine, "web"),
+      globalRules: loadJSON<string>(KEY.globalRules, DEFAULT_SETTINGS.globalRules),
+      spendLimitUsd: loadJSON<number | null>(KEY.spendLimit, DEFAULT_SETTINGS.spendLimitUsd),
+      questionTimeoutMin: loadJSON<number | null>(KEY.questionTimeout, DEFAULT_SETTINGS.questionTimeoutMin),
+      sttEngine: loadJSON<SttEngine>(KEY.sttEngine, DEFAULT_SETTINGS.sttEngine),
       // Merge persisted over defaults so a new field added later is filled in.
       workspace: { ...DEFAULT_WORKSPACE, ...loadJSON<Partial<WorkspaceSettings>>(KEY.workspaceSettings, {}) },
       appearance: (() => {
@@ -517,17 +541,17 @@ class SettingsStore {
       system: { ...DEFAULT_SYSTEM, ...loadJSON<Partial<SystemSettings>>(KEY.systemSettings, {}) },
       reviewAgent: { ...DEFAULT_REVIEW_AGENT, ...loadJSON<Partial<ReviewAgentSettings>>(KEY.reviewAgent, {}) },
       ollama: { ...DEFAULT_OLLAMA, ...loadJSON<Partial<OllamaSettings>>(KEY.ollamaSettings, {}) },
-      orchestratorMcp: loadJSON<string[]>(KEY.orchestratorMcp, []),
-      skillsOff: loadJSON<string[]>(KEY.skillsOff, []),
-      autoUpdateCheck: loadJSON<boolean>(KEY.autoUpdateCheck, true),
-      orchestratorReadonly: loadJSON<boolean>(KEY.orchestratorReadonly, true),
+      orchestratorMcp: loadJSON<string[]>(KEY.orchestratorMcp, DEFAULT_SETTINGS.orchestratorMcp),
+      skillsOff: loadJSON<string[]>(KEY.skillsOff, DEFAULT_SETTINGS.skillsOff),
+      autoUpdateCheck: loadJSON<boolean>(KEY.autoUpdateCheck, DEFAULT_SETTINGS.autoUpdateCheck),
+      orchestratorReadonly: loadJSON<boolean>(KEY.orchestratorReadonly, DEFAULT_SETTINGS.orchestratorReadonly),
       dispatchTiers: { ...DEFAULT_DISPATCH_TIERS, ...loadJSON<Partial<DispatchTiersSettings>>(KEY.dispatchTiers, {}) },
       memory: { ...DEFAULT_MEMORY, ...loadJSON<Partial<MemorySettings>>(KEY.memorySettings, {}) },
       mobile: { ...DEFAULT_MOBILE, ...loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {}) },
-      envVars: loadJSON<string[]>(KEY.envVars, []),
-      contextStrategy: loadJSON<ContextStrategy>(KEY.contextStrategy, "default"),
-      contextOverrides: loadJSON<Record<string, ContextOverride>>(KEY.contextOverrides, {}),
-      progressSteps: loadJSON<ProgressSteps>(KEY.progressSteps, "always"),
+      envVars: loadJSON<string[]>(KEY.envVars, DEFAULT_SETTINGS.envVars),
+      contextStrategy: loadJSON<ContextStrategy>(KEY.contextStrategy, DEFAULT_SETTINGS.contextStrategy),
+      contextOverrides: loadJSON<Record<string, ContextOverride>>(KEY.contextOverrides, DEFAULT_SETTINGS.contextOverrides),
+      progressSteps: loadJSON<ProgressSteps>(KEY.progressSteps, DEFAULT_SETTINGS.progressSteps),
     };
     // Push the persisted sandbox flag to the backend once at startup so the ACP
     // terminal routing matches the UI from the first turn (fire-and-forget).
