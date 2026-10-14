@@ -7,6 +7,7 @@
 // so the bridge never moves the cursor or takes focus from the app in front.
 
 import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Block, ShellController } from "../shell/ShellController";
 import { statusOf } from "../shell/agentStatus";
 import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
@@ -15,6 +16,7 @@ import { notifyLog, openNotifiedTab } from "../notifications/notify";
 import { debugOverrides } from "../util/debugOverrides";
 import { lastAutoVacuum } from "../util/db";
 import { awayState, cameBack, goneAway } from "../recaps/recaps";
+import { manualTests } from "../qa/manualTesting";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -622,6 +624,8 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         away: awayState(),
         // The last automatic VACUUM (sizes in bytes), or null.
         vacuum: lastAutoVacuum,
+        // Every manual-testing pass: its testing worktree and each PR's ticks.
+        manualTesting: manualTests.all(),
         settings: settingsAt(undefined),
       };
     }
@@ -827,11 +831,15 @@ function captureLogs(): () => void {
 }
 
 /** Answer `testbridge://request` until the returned function is called. Tells
- *  the backend once it listens, so a request before that fails at once. */
+ *  the backend once it listens, so a request before that fails at once. Every
+ *  window that runs the bridge hears every request, so each answers only the
+ *  ones whose `window` arg names it, the main window those with none. */
 export function startTestBridge(host: BridgeHost): () => void {
   const uncapture = captureLogs();
+  const label = getCurrentWindow().label;
   const un = listen<{ id: number; op: string; args: Args | null }>("testbridge://request", (e) => {
     const { id, op, args } = e.payload;
+    if ((str(args?.window) ?? "main") !== label) return;
     void handle(host, op, args ?? {})
       .catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
       .then((data) => emit("testbridge://response", { id, data }));

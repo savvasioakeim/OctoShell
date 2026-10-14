@@ -21,6 +21,7 @@ import { PortsView } from "../ports/PortsView";
 import { projectConfigStore } from "./projectConfig";
 import { orchestratorReady, requestWorktreeQa } from "../strategy/orchestratorBridge";
 import { taskJournal } from "../tasks/taskJournal";
+import { openManualTesting, useManualRun } from "../qa/manualTesting";
 
 export interface ProjectTab {
   id: string;
@@ -41,6 +42,9 @@ interface Props {
   onOpenSettings: () => void;
   /** Open Settings on the Project Scripts tab, focused on this project's cwd. */
   onOpenProjectScripts: (cwd: string) => void;
+  /** Merge the ready PRs into this project's `<branch>-testing` worktree and
+   *  open a QA tab per PR. */
+  onManualTesting: (id: string) => void;
   /** Worktrees present in each project's repo that have no tab, keyed by parent
    *  project id. Surfaced so a checked-out branch can never be invisible. */
   unopened?: Record<string, WorktreeRef[]>;
@@ -886,7 +890,7 @@ function Board({
 /** Right-click menu — content depends on what was clicked. */
 function ContextMenu({
   ctx, close, groups, assign, onAssign, onCreateGroup, onSetGroupColor, onRenameGroup,
-  onDeleteGroup, onClose, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts,
+  onDeleteGroup, onClose, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts, onManualTesting,
 }: Props & {
   ctx: Ctx;
   close: () => void;
@@ -903,6 +907,8 @@ function ContextMenu({
   // The project this menu is for (if any), and whether its agent is running.
   const projTab = ctx.kind === "project" ? tabs.find((t) => t.id === ctx.id) : undefined;
   const projRunning = !!projTab?.controller.getSnapshot().agentBusy;
+  // A testing worktree's pass, so its QA tabs can be reopened without a rebuild.
+  const manualRun = useManualRun(projTab?.controller.getCwd() ?? "");
 
   // Right-clicking a project asks GitHub, once, whether this branch has a PR.
   // A worktree tab has its own branch and its own cwd, so `gh pr view` there
@@ -1089,6 +1095,22 @@ function ContextMenu({
             >
               🔍 QA this {projTab?.parentId ? "worktree" : "project"}
             </button>
+            <button
+              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              title="Merge every open PR that isn't a draft into a <branch>-testing branch in its own worktree, run the project's seed script there, and open a QA tab per PR. Nothing is pushed."
+              onClick={() => { onManualTesting(ctx.id!); close(); }}
+            >
+              🧪 Merge ready PRs for testing
+            </button>
+            {manualRun && manualRun.prs.length > 0 && (
+              <button
+                className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                title="Reopen this testing branch's QA tabs as you left them, without merging again"
+                onClick={() => { void openManualTesting(manualRun); close(); }}
+              >
+                🧪 Open QA tabs ({manualRun.prs.filter((p) => p.testedAt !== null).length}/{manualRun.prs.length} tested)
+              </button>
+            )}
             <div className="my-1 border-t border-edge" />
             <div className="px-3 py-0.5 text-[10px] uppercase tracking-wider text-muted">Group</div>
             <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup(ctx.id)}>

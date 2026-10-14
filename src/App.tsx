@@ -39,6 +39,7 @@ import {
   copyDependencyDirsScript,
   copyEnvFilesScript,
   createWorktreeScript,
+  currentBranchScript,
   gitProbeScript,
   listWorktreesScript,
   removeBuildDirsScript,
@@ -47,6 +48,7 @@ import {
 import { capture, captureOut, type Captured } from "./util/capture";
 import { autoVacuumSoon } from "./util/db";
 import { debugOverrides } from "./util/debugOverrides";
+import { buildTestingBranch, openManualTesting, testingBranchFor } from "./qa/manualTesting";
 
 interface Tab {
   id: string;
@@ -528,23 +530,25 @@ export function App({ initial }: { initial: ShellController }) {
    *  help here, since nothing has been added to it yet while the first call runs. */
   const creatingRef = useRef<Map<string, Promise<Tab | { error: string }>>>(new Map());
 
-  const createWorktree = (srcId: string, branch: string): Promise<Tab | { error: string }> => {
+  const createWorktree = (srcId: string, branch: string, base?: string): Promise<Tab | { error: string }> => {
     const inFlight = creatingRef.current.get(`${srcId}::${branch.trim()}`);
     if (inFlight) return inFlight;
-    const run = createWorktreeOnce(srcId, branch);
+    const run = createWorktreeOnce(srcId, branch, base);
     creatingRef.current.set(`${srcId}::${branch.trim()}`, run);
     return run.finally(() => creatingRef.current.delete(`${srcId}::${branch.trim()}`));
   };
 
-  const createWorktreeOnce = async (srcId: string, branch: string): Promise<Tab | { error: string }> => {
+  const createWorktreeOnce = async (srcId: string, branch: string, base?: string): Promise<Tab | { error: string }> => {
     const src = tabs.find((t) => t.id === srcId);
     if (!src?.cwd) return { error: "not a git project (home is not a repo)" };
     const branchName = branch.trim().replace(/[^A-Za-z0-9._/-]/g, "-").replace(/^-+|-+$/g, "");
     if (!branchName) return { error: "invalid branch name" };
     const dirName = branchName.replace(/\//g, "-");
     // New worktrees branch off the configured base branch (Settings → Workspace),
-    // or the main worktree's HEAD when unset. Sanitised the same way as the branch.
-    const baseBranch = settingsStore.getSnapshot().workspace.baseBranch.trim().replace(/[^A-Za-z0-9._/-]/g, "");
+    // or the main worktree's HEAD when unset, unless the caller names one (a
+    // testing branch starts from the branch it tests). Sanitised the same way as
+    // the branch.
+    const baseBranch = (base ?? settingsStore.getSnapshot().workspace.baseBranch).trim().replace(/[^A-Za-z0-9._/-]/g, "");
     // Resolve the MAIN worktree, ignore the managed folder locally, create the
     // worktree + branch, and print its path (or ERR:…). One script round-trip;
     // the script itself lives in shellScripts.ts (PowerShell + sh).
@@ -728,6 +732,50 @@ export function App({ initial }: { initial: ShellController }) {
       return;
     }
     setActiveId(result.id);
+  };
+
+  /** Sidebar "Merge ready PRs for testing": the clicked project's branch is the
+   *  base, `<base>-testing` gets its own worktree (made from the base the first
+   *  time, reused after), every ready PR into the base is merged into it, and the
+   *  QA window opens with a tab per PR. Errors land in the clicked tab's input,
+   *  as worktree errors do. */
+  const manualBusyRef = useRef(false);
+  const startManualTesting = async (id: string) => {
+    const src = tabs.find((t) => t.id === id);
+    if (!src?.cwd || manualBusyRef.current) return;
+    const root = (src.worktree && tabs.find((t) => t.id === src.worktree!.parentId)) || src;
+    const fail = (why: string) => src.controller.setInput(`# Manual testing: ${why}`);
+    manualBusyRef.current = true;
+    try {
+      const branch = (await captureOut(src.cwd, currentBranchScript())).trim();
+      if (!branch || branch === "HEAD") {
+        fail("check out the branch your PRs go into first.");
+        return;
+      }
+      // The name goes into git and gh commands as is, so only the characters
+      // the worktree code keeps are allowed.
+      if (!/^[A-Za-z0-9._/-]+$/.test(branch)) {
+        fail(`"${branch}" has characters manual testing can't pass to git safely. Rename the branch, then try again.`);
+        return;
+      }
+      const { base, testing } = testingBranchFor(branch);
+      const wt = await createWorktree(root.id, testing, base);
+      if ("error" in wt) {
+        fail(wt.error);
+        return;
+      }
+      const run = await buildTestingBranch({ worktree: wt.cwd, repoRoot: root.cwd, project: root.name, base });
+      if ("error" in run) {
+        fail(run.error);
+        return;
+      }
+      setActiveId(wt.id);
+      await openManualTesting(run);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      manualBusyRef.current = false;
+    }
   };
 
   /** Orchestrator worktree-dispatch: branch off `srcId`, focus it, and hand the
@@ -962,6 +1010,7 @@ export function App({ initial }: { initial: ShellController }) {
         onNewWorktree={newWorktree}
         onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
         onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
+        onManualTesting={(id) => void startManualTesting(id)}
         unopened={unopened}
         onOpenWorktree={async (w) => {
           const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);

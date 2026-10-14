@@ -90,15 +90,24 @@ function run(cmd, args) {
 }
 
 /** The app's main window: its largest normal-layer window, by CoreGraphics'
- *  window list (no Screen Recording permission needed to read numbers). */
-async function windowNumber(pid) {
+ *  window list (no Screen Recording permission needed to read numbers). With
+ *  `qa`, the QA window instead: the one titled "OctoShell · QA" (titles need
+ *  that permission, which screencapture needs anyway), else the largest window
+ *  after the main one, on any layer, since it floats above the others. */
+async function windowNumber(pid, which) {
   const js = `ObjC.import("CoreGraphics");
 const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID)));
-const mine = all.filter((w) => w.kCGWindowOwnerPID === ${Number(pid)} && w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0);
-mine.sort((a, b) => b.kCGWindowBounds.Width * b.kCGWindowBounds.Height - a.kCGWindowBounds.Width * a.kCGWindowBounds.Height);
-mine.length ? String(mine[0].kCGWindowNumber) : "";`;
+const area = (w) => w.kCGWindowBounds.Width * w.kCGWindowBounds.Height;
+const mine = all.filter((w) => w.kCGWindowOwnerPID === ${Number(pid)} && w.kCGWindowAlpha > 0 && w.kCGWindowBounds.Width > 100 && w.kCGWindowBounds.Height > 100);
+mine.sort((a, b) => area(b) - area(a));
+const main = mine.filter((w) => w.kCGWindowLayer === 0);
+let pick = main[0];
+if (${JSON.stringify(which === "qa")}) {
+  pick = mine.find((w) => w.kCGWindowName === "OctoShell · QA") ?? mine.find((w) => w !== main[0]);
+}
+pick ? String(pick.kCGWindowNumber) : "";`;
   const n = await run("osascript", ["-l", "JavaScript", "-e", js]);
-  if (!/^\d+$/.test(n)) throw new ToolError(`no window found for pid ${pid}`);
+  if (!/^\d+$/.test(n)) throw new ToolError(`no ${which === "qa" ? "QA " : ""}window found for pid ${pid}`);
   return Number(n);
 }
 
@@ -121,7 +130,7 @@ async function screenshot(args) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, name.replace(/[^\w.-]+/g, "_").replace(/\.png$/i, "") + ".png");
   const { pid } = endpoint();
-  const win = await windowNumber(pid);
+  const win = await windowNumber(pid, args.window);
   const frontmost = await frontmostApp();
   // -l: that window only, even when covered. -x: no sound. -o: no shadow.
   await run("screencapture", ["-l", String(win), "-x", "-o", file]);
@@ -153,8 +162,16 @@ async function waitFor(args) {
       // case-sensitive), so a long sentence counts even where the snapshot
       // cuts a name short. The snapshot still covers names that live only in
       // an aria-label or title.
-      const found = (await call("find", { text: args.text, match_case: true })).matches.length > 0;
-      const shown = found || (await call("snapshot", { max_chars: 500_000 })).tree.includes(args.text);
+      let found, shown;
+      try {
+        found = (await call("find", { text: args.text, match_case: true, window: args.window })).matches.length > 0;
+        shown = found || (await call("snapshot", { max_chars: 500_000, window: args.window })).tree.includes(args.text);
+      } catch (err) {
+        // The QA window opening (or closing) is a wait, not a failure.
+        if (!/window isn't open/.test(err.message)) throw err;
+        lastError = err.message;
+        shown = false;
+      }
       // `gone`: wait for the text to leave the screen instead.
       return shown !== (args.gone === true) ? { matched: args.text, gone: args.gone === true } : null;
     };
@@ -202,6 +219,7 @@ const str = (description) => ({ type: "string", description });
 const num = (description) => ({ type: "number", description });
 const bool = (description) => ({ type: "boolean", description });
 const TAB = str("Tab id or name. Default: the active tab.");
+const WINDOW = str("qa: act in the QA window instead of the main one. Default: the main window.");
 const PICK = {
   id: str("Element id from a snapshot, like e12."),
   role: str("Role as the snapshot shows it: button, textbox, link, clickable, checkbox, heading, terminal..."),
@@ -213,15 +231,15 @@ const PICK = {
 };
 
 const TOOLS = [
-  { name: "snapshot", description: "The visible window as an accessibility-style tree: one line per element, `- role \"name\" [id] flags: value`, loose text as `- text: ...`. Ids are stable across snapshots.", inputSchema: S("", { id: str("Only this element's subtree."), max_chars: num("Cap on the tree's size. Default 40000.") }) },
-  { name: "find", description: "List visible elements matching role / name / text, with their ids and flags (checked, pressed, selected, expanded, disabled, focused, covered). name and text match the whole name or text, not the snapshot's cut one.", inputSchema: S("", { role: PICK.role, name: PICK.name, text: PICK.text, exact: PICK.exact }) },
-  { name: "click", description: "Click an element (synthetic pointer and mouse events inside the page; the real cursor does not move). An element cut off by its scroll container, or covered by the edge of the dialog it scrolls in, is scrolled into view first.", inputSchema: S("", { ...PICK, button: str("right: a right click, which opens the element's context menu. Default: a left click.") }) },
-  { name: "scroll", description: "Bring an element into view (scrollIntoView, centred) inside its scroll container, or scroll a feed to its top or bottom. With `to` and an element, that element's scroll container moves; with `to` alone, the active tab's feed, or the orchestrator's chat with feed: \"orchestrator\".", inputSchema: S("", { ref: str("Element id from a snapshot, like e12 (same as id)."), id: PICK.id, role: PICK.role, name: PICK.name, text: PICK.text, exact: PICK.exact, nth: PICK.nth, to: str("top or bottom."), feed: str("With `to` and no element: tab (default, the active tab's feed) or orchestrator.") }) },
-  { name: "type", description: "Put text into a field the way typing does (React sees it). Default field: the tab's prompt box. On a combobox (a select), text picks the option with that label or value.", inputSchema: S("", { text: str("The text to type."), tab: TAB, id: PICK.id, role: PICK.role, name: PICK.name, exact: PICK.exact, nth: PICK.nth, force: PICK.force, replace: bool("Replace what is there (default true); false appends."), submit: bool("Press Enter afterwards.") }, ["text"]) },
-  { name: "key", description: "Press a key or combo on a field: Enter, Ctrl+Enter, Cmd+Enter, Shift+Enter, ArrowUp, ArrowDown, Escape, Tab. Default field: the tab's prompt box.", inputSchema: S("", { key: str("Key or combo, modifiers joined with +."), tab: TAB, ...PICK }, ["key"]) },
-  { name: "screenshot", description: "Capture the test build's main window only, even behind other windows. Saved as <name>.png in $OCTOTEST_EVIDENCE (else the current folder).", inputSchema: S("", { name: str("File name, without .png.") }, ["name"]) },
+  { name: "snapshot", description: "The visible window as an accessibility-style tree: one line per element, `- role \"name\" [id] flags: value`, loose text as `- text: ...`. Ids are stable across snapshots.", inputSchema: S("", { window: WINDOW, id: str("Only this element's subtree."), max_chars: num("Cap on the tree's size. Default 40000.") }) },
+  { name: "find", description: "List visible elements matching role / name / text, with their ids and flags (checked, pressed, selected, expanded, disabled, focused, covered). name and text match the whole name or text, not the snapshot's cut one.", inputSchema: S("", { window: WINDOW, role: PICK.role, name: PICK.name, text: PICK.text, exact: PICK.exact }) },
+  { name: "click", description: "Click an element (synthetic pointer and mouse events inside the page; the real cursor does not move). An element cut off by its scroll container, or covered by the edge of the dialog it scrolls in, is scrolled into view first.", inputSchema: S("", { window: WINDOW, ...PICK, button: str("right: a right click, which opens the element's context menu. Default: a left click.") }) },
+  { name: "scroll", description: "Bring an element into view (scrollIntoView, centred) inside its scroll container, or scroll a feed to its top or bottom. With `to` and an element, that element's scroll container moves; with `to` alone, the active tab's feed, or the orchestrator's chat with feed: \"orchestrator\".", inputSchema: S("", { window: WINDOW, ref: str("Element id from a snapshot, like e12 (same as id)."), id: PICK.id, role: PICK.role, name: PICK.name, text: PICK.text, exact: PICK.exact, nth: PICK.nth, to: str("top or bottom."), feed: str("With `to` and no element: tab (default, the active tab's feed) or orchestrator.") }) },
+  { name: "type", description: "Put text into a field the way typing does (React sees it). Default field: the tab's prompt box. On a combobox (a select), text picks the option with that label or value.", inputSchema: S("", { window: WINDOW, text: str("The text to type."), tab: TAB, id: PICK.id, role: PICK.role, name: PICK.name, exact: PICK.exact, nth: PICK.nth, force: PICK.force, replace: bool("Replace what is there (default true); false appends."), submit: bool("Press Enter afterwards.") }, ["text"]) },
+  { name: "key", description: "Press a key or combo on a field: Enter, Ctrl+Enter, Cmd+Enter, Shift+Enter, ArrowUp, ArrowDown, Escape, Tab. Default field: the tab's prompt box.", inputSchema: S("", { window: WINDOW, key: str("Key or combo, modifiers joined with +."), tab: TAB, ...PICK }, ["key"]) },
+  { name: "screenshot", description: "Capture the test build's main window only (or the QA window, with window: qa), even behind other windows. Saved as <name>.png in $OCTOTEST_EVIDENCE (else the current folder).", inputSchema: S("", { window: WINDOW, name: str("File name, without .png.") }, ["name"]) },
   { name: "state", description: "Tabs (id, name, cwd, mode, input, agent status, provider, model, session id, context, tokens, queue, last blocks, idle compaction, Context strategy values and the flags the CLI got) and settings values (secrets blanked).", inputSchema: S("", { tab: str("Only this tab (id or name)."), blocks: num("How many of each tab's last blocks to include. Default 5.") }) },
-  { name: "wait_for", description: "Wait until a text is on screen (text), a tab's agent printed a stream line containing a string (stream), or a JS expression over `state` and `tab` is true (state).", inputSchema: S("", { text: str("Text in any visible element's whole text, a textbox's value, or the snapshot (case-sensitive)."), gone: bool("text: wait until the text is no longer on screen."), stream: str("Substring of a raw stream line printed after this call (or after since_seq)."), state: str("JS expression, e.g. `tab.agent.status === \"idle\"` or `state.tabs.length === 2`."), tab: TAB, since_seq: num("stream: count lines after this seq instead (from stream_tail), to catch one that may already be out."), timeout_ms: num("Default 30000."), interval_ms: num("Poll interval. Default 300.") }) },
+  { name: "wait_for", description: "Wait until a text is on screen (text), a tab's agent printed a stream line containing a string (stream), or a JS expression over `state` and `tab` is true (state).", inputSchema: S("", { window: WINDOW, text: str("Text in any visible element's whole text, a textbox's value, or the snapshot (case-sensitive)."), gone: bool("text: wait until the text is no longer on screen."), stream: str("Substring of a raw stream line printed after this call (or after since_seq)."), state: str("JS expression, e.g. `tab.agent.status === \"idle\"` or `state.tabs.length === 2`."), tab: TAB, since_seq: num("stream: count lines after this seq instead (from stream_tail), to catch one that may already be out."), timeout_ms: num("Default 30000."), interval_ms: num("Poll interval. Default 300.") }) },
   { name: "pty_tail", description: "The last events of a tab's shell, as the backend saw them: `in \"...\"` (bytes written to the PTY), `out \"...\"` (output of a running command), `end <code>`, `ready` (a prompt), `cwd <path>`, and `closed` when output stopped reaching the window. Each has a seq.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only events after this seq.") }) },
   { name: "logs", description: "Errors and warnings the page logged since the bridge started (console.error, console.warn, uncaught errors, unhandled rejections), newest last, each with a seq.", inputSchema: S("", { lines: num("Default 50, max 200."), since_seq: num("Only entries after this seq.") }) },
   { name: "stream_tail", description: "The last raw stdout lines of a tab's agent CLI (stream-json for Claude, ACP updates for Codex), including the CLI's replays of our own messages. Each has a seq.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only lines after this seq.") }) },

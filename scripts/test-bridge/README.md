@@ -55,6 +55,12 @@ wait_for {text: "Welcome to OctoShell", gone: true}
 
 That runs the overlay's own button, which records that onboarding is done for this profile. The overlay doesn't come back on later launches of the same profile. The first wait matters: while the environment scan runs, the button already reads "Get started" but is disabled, and `click` would say so. The check list, which starts with "AI Orchestration Engines", appears when the scan ends. If no agent CLI or shell was found, the button stays disabled and reads "Fix required dependencies". Click "Continue anyway" in that case.
 
+## The QA window
+
+QA opens in a window of its own, "OctoShell · QA", which runs the bridge too. Add `window: "qa"` to `snapshot`, `find`, `click`, `scroll`, `type`, `key`, `screenshot` or `wait_for {text}` to act there instead of in the main window. Every other tool, and every call without `window`, goes to the main window. While the QA window isn't open, a call with `window: "qa"` fails at once with `the qa window isn't open`, and `wait_for {text}` keeps waiting (with `gone: true`, a closed window counts as gone). The window closes with its ✕ button, `click {window: "qa", role: "button", name: "Close QA (verdicts are sent)"}`.
+
+`screenshot {window: "qa"}` captures the window titled "OctoShell · QA". It floats above other windows, so it's found on any layer.
+
 ## Tools
 
 `tab` is a tab id or tab name everywhere. Without it, the tool uses the active tab. A tab is a project folder. Shell and agent are the two modes of its prompt box.
@@ -181,6 +187,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 - `flags` is what the CLI was last started with: `{claude: {...}}`, the keys added to Claude's `--settings` (`autoCompactWindow`, `idleCompaction`, `env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`), or `{codex: {...}}`, the keys put in codex-acp's `CODEX_CONFIG` (`model_auto_compact_token_limit`). The value is null when nothing was passed. A Codex session keeps the config it started with, so `flags.codex` only changes when a new session starts.
 
 `review` is the tab's review agent (Settings, Review agent): `{active, busy, passes, prompt, verdict}`. `passes` counts the review passes started on the tab since the page loaded. `prompt` is the last pass's opening prompt, which holds the task, the branch and HEAD, and the diff. `verdict` is `{blocking, summary}` once the pass has ended with one, else null. The automatic pass runs after a dispatched turn only when HEAD moved since the folder's last review, or the turn opened a PR with `gh pr create`. The review agent's own stream isn't in `stream_tail`, which holds the tab's coding agent only.
+
+`manualTesting` lists every manual-testing pass ("Merge ready PRs for testing" in a project's tab menu), one per testing worktree: `{worktree, repoRoot, project, base, branch, builtAt, notices, seed, prs}`. `branch` is `<base>-testing`. `notices` are the lines the QA window shows above its tabs (drafts left out, PRs that didn't merge cleanly, a failed seed). `seed` is the last "Seed test data" run, `{command, code, output}`, or null when the project has none. Each PR is `{number, title, url, head, sha, points, checked, verdict, notes, testedAt, merge?}`: `sha` is the head commit merged into the testing branch, `points` are its checkboxes and `checked` their state, `testedAt` is when the last box was ticked (null while it isn't manually tested), and `merge` is `{state, error?, at}` once "Allow automatic merge after manual testing" tried to merge it on GitHub (`merging`, `merged` or `failed`).
 
 `vacuum` is the last automatic VACUUM since the page loaded, or null: `{at, freeBytes, before, after}`, sizes in bytes. It runs 10 s after a closed project's history is deleted (and once, a minute after launch) when at least 256 KB of the database is free pages and that's a quarter of the file or 8 MB. It then checkpoints the WAL with TRUNCATE, so `octoshell.db` shrinks on disk and `octoshell.db-wal` goes to 0 bytes.
 

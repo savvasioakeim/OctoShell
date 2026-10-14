@@ -9,6 +9,7 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import {
   QA,
   type QaItem,
+  type QaPrMergePayload,
   type QaResult,
   type QaServerPayload,
   type QaStartServerPayload,
@@ -24,6 +25,9 @@ export interface QaHandlers {
   onStartServer: (item: QaItem, role: ServerRole) => Promise<{ url?: string; warning?: string } | undefined>;
   /** The reviewer finished/closed — final verdicts (incl. notes-only items). */
   onClosed: (results: QaResult[]) => void;
+  /** Each decision, tick or note as it happens, for a caller that acts before
+   *  the window closes (manual testing marks a PR tested on its last tick). */
+  onResult?: (result: QaResult) => void;
 }
 
 // One QA session at a time; tear down the previous wiring before a new open.
@@ -39,6 +43,10 @@ let liveItems: QaItem[] = [];
 // session is folded in. Later entries win, so reopening a session twice does not
 // resurrect its older verdicts.
 let liveResults: QaResult[] | undefined;
+// Lines shown above the items; the newest open that brings any replaces them.
+// An open with `replaces` owns its items: known ones are refreshed, and ones it
+// claims but no longer brings leave the window.
+let liveNotices: string[] | undefined;
 // Who asked for which items. Folding a second session into the open window must
 // not lose its verdicts: on close each caller gets back the results for the
 // items it brought, and a server start goes to the caller that owns the item.
@@ -56,15 +64,24 @@ function mergeResults(a: QaResult[] | undefined, b: QaResult[] | undefined): QaR
   return [...byId.values()];
 }
 
+export interface QaOpenExtras {
+  /** Lines shown above the items. An empty list clears the ones shown. */
+  notices?: string[];
+  /** Items of the open window that belong to this caller: refreshed from
+   *  `items`, or dropped when `items` no longer has them. */
+  replaces?: (id: string) => boolean;
+}
+
 export function openQaWindow(
   items: QaItem[],
   handlers: QaHandlers,
   /** Earlier verdicts to restore (reopening from QA history). */
   results?: QaResult[],
+  extras?: QaOpenExtras,
 ): Promise<void> {
   const next = (opening ?? Promise.resolve())
     .catch(() => {})
-    .then(() => openQaWindowInner(items, handlers, results));
+    .then(() => openQaWindowInner(items, handlers, results, extras));
   // The chain, never the caller's rejection: one failed open must not wedge the
   // queue for the next one.
   opening = next.catch(() => {});
@@ -75,24 +92,39 @@ async function openQaWindowInner(
   items: QaItem[],
   handlers: QaHandlers,
   results?: QaResult[],
+  extras?: QaOpenExtras,
 ): Promise<void> {
+  const notices = extras?.notices;
   // Already showing a session: fold these features into it rather than opening a
   // second window (two windows with the same label is a hard error, and two QA
   // passes at once is not a thing a person can do anyway).
   const open = await WebviewWindow.getByLabel("qa");
   if (open && active) {
+    const incoming = new Map(items.map((i) => [i.id, i]));
+    const owned = extras?.replaces;
+    if (owned) liveItems = liveItems.filter((i) => !owned(i.id) || incoming.has(i.id)).map((i) => incoming.get(i.id) ?? i);
     const known = new Set(liveItems.map((i) => i.id));
     const added = items.filter((i) => !known.has(i.id));
     liveItems = [...liveItems, ...added];
-    if (added.length) liveOwners.push({ ids: new Set(added.map((i) => i.id)), handlers });
-    liveResults = mergeResults(liveResults, results);
+    if (owned) {
+      // The newest open owns everything it claims, so results go to the
+      // handlers that know the current items, not to an earlier pass's.
+      for (const o of liveOwners) for (const id of [...o.ids]) if (owned(id)) o.ids.delete(id);
+      liveOwners.push({ ids: new Set(items.map((i) => i.id)), handlers });
+    } else if (added.length) liveOwners.push({ ids: new Set(added.map((i) => i.id)), handlers });
+    // A dropped item's verdict goes with it, so the window never counts a
+    // decision for an item it no longer shows.
+    const shown = new Set(liveItems.map((i) => i.id));
+    liveResults = mergeResults(liveResults?.filter((r) => shown.has(r.id)), results);
+    if (notices) liveNotices = notices;
     await open.setFocus();
-    void emitTo("qa", QA.load, { items: liveItems, results: liveResults });
+    void emitTo("qa", QA.load, { items: liveItems, results: liveResults, notices: liveNotices });
     return;
   }
   active?.();
   liveItems = items;
   liveResults = results;
+  liveNotices = notices;
   liveOwners = [{ ids: new Set(items.map((i) => i.id)), handlers }];
   const unsubs: Array<() => void> = [];
   const cleanup = () => {
@@ -104,7 +136,19 @@ async function openQaWindowInner(
   // The window asks for its items on mount. `liveItems`, not `items`: a second
   // offer folded in while the window was still booting must not be dropped.
   unsubs.push(
-    await listen(QA.ready, () => void emitTo("qa", QA.load, { items: liveItems, results: liveResults })),
+    await listen(QA.ready, () =>
+      void emitTo("qa", QA.load, { items: liveItems, results: liveResults, notices: liveNotices }),
+    ),
+  );
+
+  // Live decisions, for the callers that act on them before the close.
+  unsubs.push(
+    await listen<QaResult>(QA.result, (e) => {
+      const r = e.payload;
+      if (!liveItems.some((it) => it.id === r.id)) return;
+      liveResults = mergeResults(liveResults, [r]);
+      ownerOf(r.id)?.onResult?.(r);
+    }),
   );
 
   // Relay a "start server" click to the managed-service layer, echoing status.
@@ -145,6 +189,7 @@ async function openQaWindowInner(
       for (const o of liveOwners) o.handlers.onClosed(all.filter((r) => o.ids.has(r.id)));
       liveItems = [];
       liveResults = undefined;
+      liveNotices = undefined;
       liveOwners = [];
       cleanup();
     }),
@@ -155,7 +200,7 @@ async function openQaWindowInner(
   const existing = await WebviewWindow.getByLabel("qa");
   if (existing) {
     await existing.setFocus();
-    void emitTo("qa", QA.load, { items: liveItems, results: liveResults });
+    void emitTo("qa", QA.load, { items: liveItems, results: liveResults, notices: liveNotices });
     return;
   }
   const w = Math.max(320, Math.round((window.screen.availWidth || 1280) / 3));
@@ -178,4 +223,11 @@ async function openQaWindowInner(
     console.error("QA window failed:", e);
     cleanup();
   });
+}
+
+/** Tell the open QA window how a pull request's merge on GitHub went, and keep
+ *  it on the item so a reload of the window shows it too. */
+export function showQaPrMerge(p: QaPrMergePayload): void {
+  liveItems = liveItems.map((it) => (it.id === p.id && it.pr ? { ...it, pr: { ...it.pr, merge: p.merge } } : it));
+  void emitTo("qa", QA.prMerge, p);
 }

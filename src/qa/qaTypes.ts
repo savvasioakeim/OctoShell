@@ -50,6 +50,24 @@ export interface QaItem {
    *  each. Preferred over `whatToCheck`: an array stays a list no matter how the
    *  model formats text, which prose never reliably does. */
   steps?: string[];
+  /** Set when the item is a pull request in a manual-testing pass: the QA window
+   *  then shows it as a tab with a checkbox per step. */
+  pr?: QaPr;
+}
+
+/** The pull request behind a manual-testing QA tab. */
+export interface QaPr {
+  number: number;
+  url?: string;
+  /** The head commit merged into the testing branch, the one being tested. */
+  sha: string;
+  /** What happened when OctoShell tried to merge it on GitHub, if it did. */
+  merge?: QaPrMerge;
+}
+
+export interface QaPrMerge {
+  state: "merging" | "merged" | "failed";
+  error?: string;
 }
 
 /** The reviewer's decision for one item (notes kept even with no verdict yet). */
@@ -60,6 +78,8 @@ export interface QaResult {
   /** Screenshots dropped onto this item, as real file paths — what the agent
    *  opens when a decline or a note is dispatched back to it. */
   images?: string[];
+  /** A pull request's tab: which of its steps are ticked, by index. */
+  checked?: boolean[];
 }
 
 // ---- cross-window event channel names (main ⇄ QA webview) ----
@@ -76,12 +96,22 @@ export const QA = {
   server: "qa://server",
   /** qa → main: the reviewer finished or closed the window. */
   closed: "qa://closed",
+  /** main → qa: a pull request's merge on GitHub started, landed or failed. */
+  prMerge: "qa://pr-merge",
 } as const;
 
 export interface QaLoadPayload {
   items: QaItem[];
   /** Verdicts and notes from an earlier pass, when reopening from QA history. */
   results?: QaResult[];
+  /** Lines to show above the items, such as the PRs a manual-testing pass
+   *  couldn't merge into its testing branch. */
+  notices?: string[];
+}
+/** main → qa: an item's merge state changed. */
+export interface QaPrMergePayload {
+  id: string;
+  merge: QaPrMerge;
 }
 /** qa → main: start this item's server of the given role. */
 export interface QaStartServerPayload {

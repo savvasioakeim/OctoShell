@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Listener};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
 /// Lines kept per tab for `stream_tail`, and the longest single line kept.
 const TAIL_LINES: usize = 2000;
@@ -247,10 +247,17 @@ fn tail(b: &Bridge, args: &Value, prefix: &str) -> Value {
     json!({ "ok": true, "tab": tab, "lines": picked })
 }
 
-/// Hand a request to the webview and wait for its answer.
+/// Hand a request to the webview and wait for its answer. `args.window` names
+/// another window that runs the bridge (the QA window, `qa`); every window hears
+/// the request and only that one answers. One that isn't open fails at once.
 fn ask_webview(app: &AppHandle, b: &Bridge, op: String, args: Value) -> Value {
     if !READY.load(Ordering::Relaxed) {
         return json!({ "ok": false, "error": "not ready: the window is still loading" });
+    }
+    if let Some(label) = args["window"].as_str().filter(|l| *l != "main") {
+        if app.get_webview_window(label).is_none() {
+            return json!({ "ok": false, "error": format!("the {label} window isn't open") });
+        }
     }
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = channel::<Value>();

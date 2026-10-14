@@ -19,6 +19,9 @@ export interface ProjectScripts {
   dev?: string;
   /** Command that runs this project's test suite. */
   test?: string;
+  /** Command that fills the project with test data. Manual testing runs it in
+   *  the `<base>-testing` worktree after merging the ready PRs into it. */
+  seed?: string;
   /** Claude agents here start with `--strict-mcp-config` and get only the MCP
    *  servers the project lists (its `.mcp.json` and its project-scoped config
    *  entries), not the user-wide ones. Off unless set. */
@@ -53,7 +56,7 @@ class ProjectConfigStore {
   }
 
   /** Set (or clear) one script for a project cwd. Empty string clears it. */
-  set(cwd: string, field: "dev" | "test", value: string): void {
+  set(cwd: string, field: "dev" | "test" | "seed", value: string): void {
     const v = value.trim();
     this.update(cwd, (entry) => {
       if (v) entry[field] = v;
