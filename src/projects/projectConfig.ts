@@ -18,6 +18,9 @@ export interface ProjectScripts {
   dev?: string;
   /** Command that runs this project's test suite. */
   test?: string;
+  /** Command that fills the project with test data. Manual testing runs it in
+   *  the `<base>-testing` worktree after merging the ready PRs into it. */
+  seed?: string;
 }
 
 /** Normalise a filesystem path into a stable map key (case- and slash-insensitive

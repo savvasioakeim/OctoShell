@@ -35,6 +35,18 @@ async function bootstrap() {
   // the full app (no shell/PTY) when we're in that webview.
   if (getCurrentWindow().label === "qa") {
     createRoot(document.getElementById("root")!).render(<QaWindow />);
+    // The test driver reaches this window with `window: "qa"` (src/testbridge).
+    // A release bundle drops this, as it does App's.
+    if (__TEST_BRIDGE__) {
+      void import("./testbridge/testBridge").then((m) =>
+        m.startTestBridge({
+          tabs: () => [],
+          activeId: () => "",
+          select: () => {},
+          open: () => Promise.reject(new Error("open_tab works in the main window only")),
+        }),
+      );
+    }
     return;
   }
 

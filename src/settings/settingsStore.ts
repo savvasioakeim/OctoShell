@@ -164,6 +164,10 @@ export interface WorkspaceSettings {
    *  nothing runs. Failures are logged, never fatal — the worktree is already
    *  usable by the time this runs. */
   postWorktreeCommand: string;
+  /** Merge a PR on GitHub (`gh pr merge --merge`) once every box in its manual
+   *  testing QA tab is ticked, and only while its head is still the commit that
+   *  was tested. Off by default: merging is outward, and a person should say so. */
+  manualTestAutoMerge: boolean;
   /** macOS: tell agents to stay out of the folders the OS guards (other apps'
    *  containers, Mail, Music, Pictures). OctoShell is the responsible process for
    *  everything it spawns, so an agent wandering in there makes the OS show a
@@ -353,6 +357,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   keepForeignServers: false,
   worktreeRoot: "",
   postWorktreeCommand: "",
+  manualTestAutoMerge: false,
   guardProtectedFolders: true,
   trackedPorts: [3000, 5173, 1420, 8080, 4000],
   defaultShell: "powershell",

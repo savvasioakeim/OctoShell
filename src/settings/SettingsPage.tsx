@@ -1342,6 +1342,17 @@ function WorkspaceTab() {
           </Field>
         </div>
       </Section>
+      <Section
+        title="Manual testing"
+        desc={'Right-click a project and pick "Merge ready PRs for testing" to merge every open PR that isn\'t a draft into a <branch>-testing branch in its own worktree and open the QA window with a tab per PR. Ticking every box in a tab marks that PR manually tested.'}
+      >
+        <ToggleRow
+          label="Allow automatic merge after manual testing"
+          desc="When the last box in a PR's tab is ticked, merge the PR on GitHub with a merge commit, only if its head is still the commit you tested. Off: OctoShell marks the PR tested and you merge it yourself."
+          checked={workspace.manualTestAutoMerge}
+          onChange={(v) => set({ manualTestAutoMerge: v })}
+        />
+      </Section>
 
       <Section title="Terminal" desc="Which shell the native PTY spawns.">
         <Field label="Default shell">
@@ -2146,7 +2157,7 @@ function ProjectScriptsTab({ projects, focusCwd }: { projects: SettingsProject[]
   return (
     <Section
       title="Project scripts"
-      desc="Pin the exact dev-server and test commands per project. When set, OctoShell uses these instead of guessing — so QA and managed-run stop falling back to the wrong npm script. Leave a field blank to keep auto-detection."
+      desc="Pin the exact dev-server and test commands per project. When set, OctoShell uses these instead of guessing, so QA and managed-run stop falling back to the wrong npm script. Leave a field blank to keep auto-detection. Seed test data runs only for manual testing, and a worktree without its own uses its repo's."
     >
       {rows.length === 0 ? (
         <p className="text-xs text-muted">No open projects.</p>
@@ -2188,7 +2199,7 @@ function ProjectScriptRow({
   worktree?: boolean;
 }) {
   const scripts = useProjectScripts(project.cwd);
-  const configured = !!(scripts.dev || scripts.test);
+  const configured = !!(scripts.dev || scripts.test || scripts.seed);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -2230,6 +2241,16 @@ function ProjectScriptRow({
             defaultValue={scripts.test ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "test", e.target.value)}
             placeholder="e.g. npm test"
+            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+          />
+        </label>
+        <label className="flex flex-col gap-1 sm:col-span-2">
+          <span className="text-[11px] uppercase tracking-wider text-muted">Seed test data</span>
+          <input
+            defaultValue={scripts.seed ?? ""}
+            onChange={(e) => projectConfigStore.set(project.cwd, "seed", e.target.value)}
+            aria-label={`Seed test data for ${project.name}`}
+            placeholder="e.g. npm run seed. Runs in the testing worktree after the PRs are merged."
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />
         </label>

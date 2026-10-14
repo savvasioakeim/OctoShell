@@ -7,6 +7,7 @@ import {
   QA,
   type QaItem,
   type QaLoadPayload,
+  type QaPrMergePayload,
   type QaResult,
   type QaServerPayload,
   type Verdict,
@@ -25,6 +26,9 @@ export function QaWindow() {
   const [results, setResults] = useState<Record<string, QaResult>>({});
   const [servers, setServers] = useState<Record<string, QaServerPayload>>({});
   const [pinned, setPinned] = useState(true);
+  const [notices, setNotices] = useState<string[]>([]);
+  // False until the first load arrives, so an empty pass isn't "Loading" forever.
+  const [loaded, setLoaded] = useState(false);
   // Dropped screenshots: while dragging over the notes, any drop error, and a
   // preview per saved path. Previews are object URLs for files dropped in THIS
   // window; a QA reopened from history has paths but no previews, and shows names.
@@ -43,6 +47,12 @@ export function QaWindow() {
       // Start from the verdicts this QA was saved with (reopened from history),
       // or from nothing. Never from whatever the previous QA left in this window.
       setResults(Object.fromEntries((e.payload.results ?? []).map((r) => [r.id, r])));
+      setNotices(e.payload.notices ?? []);
+      setLoaded(true);
+    }).then((u) => unsubs.push(u));
+    void listen<QaPrMergePayload>(QA.prMerge, (e) => {
+      const { id, merge } = e.payload;
+      setItems((list) => list.map((it) => (it.id === id && it.pr ? { ...it, pr: { ...it.pr, merge } } : it)));
     }).then((u) => unsubs.push(u));
     void listen<QaServerPayload>(QA.server, (e) => {
       setServers((s) => ({ ...s, [`${e.payload.id}:${e.payload.role}`]: e.payload }));
@@ -119,9 +129,30 @@ export function QaWindow() {
     const r = resultsRef.current[item.id];
     if (r) void emit(QA.result, r);
   };
+  // A pull request's tab has a box per step. Accepting it ticks them all, and
+  // ticking the last one by hand counts as accepting it.
+  const steps = item ? stepsOf(item) : [];
+  const checked = steps.map((_, i) => !!result?.checked?.[i]);
+  const tested = !!item?.pr && steps.length > 0 && checked.every(Boolean) && result?.verdict !== "decline";
+  const toggleStep = (i: number) => {
+    if (!item) return;
+    const cur = resultsRef.current[item.id];
+    const nextChecked = steps.map((_, j) => (j === i ? !checked[j] : checked[j]));
+    const all = nextChecked.every(Boolean);
+    const verdict = all ? "approve" : cur?.verdict === "approve" ? null : cur?.verdict ?? null;
+    const next: QaResult = { ...cur, id: item.id, verdict, notes: cur?.notes ?? "", checked: nextChecked };
+    setResults((r) => ({ ...r, [item.id]: next }));
+    void emit(QA.result, next);
+  };
   const decide = (verdict: Verdict) => {
     if (!item) return;
-    const next: QaResult = { ...results[item.id], id: item.id, verdict, notes: results[item.id]?.notes ?? "" };
+    const next: QaResult = {
+      ...results[item.id],
+      id: item.id,
+      verdict,
+      notes: results[item.id]?.notes ?? "",
+      ...(item.pr && verdict === "approve" ? { checked: steps.map(() => true) } : {}),
+    };
     setResults((r) => ({ ...r, [item.id]: next }));
     void emit(QA.result, next);
     // Advance to the next feature; on the last, stay (reviewer can close).
@@ -147,6 +178,29 @@ export function QaWindow() {
             <span data-tauri-drag-region className="flex items-center gap-1">
               {items.map((it, i) => {
                 const v = results[it.id]?.verdict;
+                if (it.pr) {
+                  // A pull request gets a real tab with its number, so a pass
+                  // over several PRs reads as one tab each.
+                  const tone =
+                    v === "approve"
+                      ? "border-emerald-500/50 text-emerald-300"
+                      : v === "decline"
+                        ? "border-red-500/50 text-red-300"
+                        : "border-edge text-muted";
+                  return (
+                    <button
+                      key={it.id}
+                      onClick={() => setIdx(i)}
+                      title={it.title}
+                      className={`rounded-md border px-1.5 py-px text-[10px] font-medium transition-colors ${tone} ${
+                        i === idx ? "bg-accent/20 ring-1 ring-accent/40" : "hover:bg-edge/60"
+                      }`}
+                    >
+                      #{it.pr.number}
+                      {v === "approve" ? " ✓" : v === "decline" ? " ✗" : ""}
+                    </button>
+                  );
+                }
                 const bg =
                   v === "approve" ? "bg-emerald-400" : v === "decline" ? "bg-red-400" : i === idx ? "bg-accent" : "bg-edge";
                 return (
@@ -184,9 +238,19 @@ export function QaWindow() {
         </div>
       </div>
 
+      {/* Above the items, and shown even when no item is left to show: a pass
+          whose every PR was left out still says why. */}
+      {notices.length > 0 && (
+        <div className="mx-3.5 mt-3 max-h-32 shrink-0 space-y-0.5 overflow-y-auto rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-snug text-amber-200">
+          {notices.map((n, i) => (
+            <p key={i}>{n}</p>
+          ))}
+        </div>
+      )}
+
       {!item ? (
         <div className="flex flex-1 items-center justify-center p-4 text-center text-sm text-muted">
-          {items.length === 0 ? "Loading QA…" : "End of QA."}
+          {!loaded ? "Loading QA…" : items.length === 0 ? "Nothing to test in this pass." : "End of QA."}
         </div>
       ) : (
         <div className="flex flex-1 flex-col overflow-y-auto px-3.5 py-3">
@@ -195,6 +259,27 @@ export function QaWindow() {
             {item.branch && (
               <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-medium text-sky-300">
                 🌿 {item.branch}
+              </span>
+            )}
+            {tested && (
+              <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-300">
+                ✓ Manually tested
+              </span>
+            )}
+            {item.pr?.merge && (
+              <span
+                title={item.pr.merge.error}
+                className={`rounded-md border px-2 py-0.5 font-medium ${
+                  item.pr.merge.state === "failed"
+                    ? "border-red-500/40 bg-red-500/10 text-red-300"
+                    : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                }`}
+              >
+                {item.pr.merge.state === "merging"
+                  ? "Merging on GitHub…"
+                  : item.pr.merge.state === "merged"
+                    ? "Merged on GitHub"
+                    : "Not merged on GitHub"}
               </span>
             )}
             <ServerChip
@@ -213,6 +298,9 @@ export function QaWindow() {
             )}
           </div>
 
+          {item.pr?.merge?.state === "failed" && item.pr.merge.error && (
+            <p className="mt-1.5 text-[11px] leading-snug text-red-300">{item.pr.merge.error}</p>
+          )}
           <div className="mt-3 rounded-lg border border-edge bg-card/60 px-3 py-2">
             <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
               What to check
@@ -220,7 +308,27 @@ export function QaWindow() {
             {(() => {
               // Steps as a real list, one per line, however the orchestrator
               // formatted them; unstructured prose falls back to a paragraph.
-              const steps = stepsOf(item);
+              if (item.pr && steps.length > 0) {
+                return (
+                  <ul className="space-y-1.5 text-xs leading-relaxed text-gray-300">
+                    {steps.map((step, i) => (
+                      <li key={i}>
+                        <label className="flex cursor-pointer gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked[i]}
+                            onChange={() => toggleStep(i)}
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
+                          />
+                          <span className={`min-w-0 flex-1 whitespace-pre-wrap ${checked[i] ? "text-muted" : ""}`}>
+                            {step}
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                );
+              }
               if (steps.length === 0) {
                 return <p className="whitespace-pre-wrap text-xs leading-relaxed text-gray-300">{item.whatToCheck}</p>;
               }
@@ -288,7 +396,7 @@ export function QaWindow() {
 
           <div className="mt-3 grid grid-cols-2 gap-2">
             <VerdictBtn active={result?.verdict === "approve"} tone="approve" onClick={() => decide("approve")}>
-              ✓ Approve
+              {item.pr ? "✓ Accept" : "✓ Approve"}
             </VerdictBtn>
             <VerdictBtn active={result?.verdict === "decline"} tone="decline" onClick={() => decide("decline")}>
               ✗ Decline
@@ -304,7 +412,7 @@ export function QaWindow() {
               ← prev
             </button>
             <span className="text-[10px] text-muted/60">
-              {Object.values(results).filter((r) => r.verdict).length}/{items.length} decided
+              {items.filter((it) => results[it.id]?.verdict).length}/{items.length} decided
             </span>
             <button
               onClick={() => setIdx((i) => Math.min(items.length - 1, i + 1))}

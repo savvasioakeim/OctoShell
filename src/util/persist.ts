@@ -59,6 +59,7 @@ export const KEY = {
   autoUpdateCheck: "octoshell.settings.autoUpdateCheck",
   taskJournal: "octoshell.tasks.journal",
   qaHistory: "octoshell.qa.history",
+  manualTests: "octoshell.qa.manualTests",
   contracts: "octoshell.contracts",
   updateLastCheck: "octoshell.updates.lastCheck",
   orchestratorReadonly: "octoshell.settings.orchestratorReadonly",

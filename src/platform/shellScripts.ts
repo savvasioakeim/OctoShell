@@ -309,6 +309,59 @@ export function pushBranchScript(branch: string, setUpstream: boolean): string {
   return pick(`git push ${flag}origin ${branch} 2>&1`, `git push ${flag}origin ${shq(branch)} 2>&1`);
 }
 
+// ───────────────────────────── manual testing ─────────────────────────────
+// One git or gh call each, run in the `<base>-testing` worktree, so the caller
+// reads one exit code per step. Refs and branch names are sanitised by the
+// caller; PowerShell gets `exit $LASTEXITCODE` so a failed native command fails
+// the script too.
+
+function native(cmd: string): string {
+  return pick(`${cmd}; exit $LASTEXITCODE`, cmd);
+}
+
+/** Tracked files with changes (untracked ones don't stop a merge). */
+export function trackedChangesScript(): string {
+  return native("git status --porcelain --untracked-files=no");
+}
+
+/** Exit 0 when `ref` names a commit. */
+export function refExistsScript(ref: string): string {
+  return native(`git rev-parse --verify --quiet "${ref}^{commit}"`);
+}
+
+/** Fetch a PR's head the way GitHub publishes it, for a PR from a fork, whose
+ *  branch isn't on origin. */
+export function fetchPrHeadScript(number: number): string {
+  return native(`git fetch --quiet origin "pull/${number}/head"`);
+}
+
+/** Exit 0 when `ref` is already part of HEAD. */
+export function isMergedScript(ref: string): string {
+  return native(`git merge-base --is-ancestor "${ref}" HEAD`);
+}
+
+/** Merge `ref` into the current branch with a merge commit. */
+export function mergeRefScript(ref: string, message: string): string {
+  return native(`git merge --no-ff --no-edit -m "${message.replace(/["`$\\]/g, "")}" "${ref}"`);
+}
+
+export function mergeAbortScript(): string {
+  return native("git merge --abort");
+}
+
+/** Open PRs into `base`, as JSON. */
+export function readyPrsScript(base: string): string {
+  return native(
+    `gh pr list --base "${base}" --state open --limit 100 --json "number,title,url,headRefName,headRefOid,isDraft,body"`,
+  );
+}
+
+/** Merge a PR on GitHub with a merge commit, only while its head is still
+ *  `sha`, the commit that was tested. */
+export function prMergeTestedScript(number: number, sha: string): string {
+  return native(`gh pr merge ${number} --merge --match-head-commit ${sha}`);
+}
+
 // ───────────────────────────── agent ─────────────────────────────
 
 /** "Open in terminal": typed into the tab's own terminal, not run through
