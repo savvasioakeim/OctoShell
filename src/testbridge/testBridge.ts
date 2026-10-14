@@ -12,6 +12,7 @@ import { statusOf } from "../shell/agentStatus";
 import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
 import { settingsStore, type SettingsState } from "../settings/settingsStore";
 import { notifyLog, openNotifiedTab } from "../notifications/notify";
+import { debugOverrides } from "../util/debugOverrides";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -112,6 +113,8 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     // output is being frozen into the block; `ready` is a prompt that arrived
     // meanwhile. A block stuck at "running" with freezing false never got its end.
     shell: shellInternals(t.controller),
+    // `fireAt` (epoch ms) is set while an idle-compaction check is armed.
+    idleCompact: t.controller.idleCompactInfo(),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
   };
@@ -574,6 +577,18 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       // for it (briefly) rather than answer with the tab that was active before.
       for (let i = 0; i < 40 && host.activeId() !== entry.tab; i++) await new Promise((r) => setTimeout(r, 50));
       return { ok: true, activeTab: host.activeId() };
+    }
+    case "debug_set": {
+      // Each key replaces its override; null drops it.
+      const v = (a.value ?? {}) as Record<string, unknown>;
+      for (const key of ["idleCompactFraction", "idleCompactMinTokens"] as const) {
+        if (!(key in v)) continue;
+        const n = v[key];
+        if (n === null) delete debugOverrides[key];
+        else if (typeof n === "number" && Number.isFinite(n) && n > 0) debugOverrides[key] = n;
+        else throw new BridgeError(`debug_set ${key} must be a positive number or null`);
+      }
+      return { ok: true, value: { ...debugOverrides } };
     }
     case "load_storage": {
       const key = str(a.key);

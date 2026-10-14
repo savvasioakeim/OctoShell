@@ -134,6 +134,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, and for `/context` a `context` with `used`, `window` and the number of `categories`) and `agentCompact` (`trigger`, `before`, `after`).
 
+`idleCompact` is the tab's idle-compaction check: `fireAt` (epoch ms) while one is armed, else null; `lastRequestAt`, the start of the session's last API request; `cacheTtl` (`1h`, `5m` or null), the prompt cache that request wrote to; `rateStatus`, the last `rate_limit_event` status; and `lastModel`, the model the last turn ran on.
+
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 
 `shell` is the tab controller's own record of the running command. `running` names the command. `freezing` is true between the command's end marker and the moment its output lands in the block, and `readyPending` is a prompt that arrived in that gap. A block stuck at `running` with `freezing` false never received its end marker. Check `pty_tail` to see whether the shell sent one.
@@ -219,6 +221,17 @@ A tab announces each event at most once per turn, so a repeat in the same turn i
 ### click_notification `{seq}`
 
 Does what a click on that notification's banner does: opens the tab it's about, through the same function the click from macOS reaches. Answers `{activeTab}` once the selection has landed, waiting up to 2 s for the render. It fails for a notification that showed no banner or isn't about a tab. The macOS half (the banner noticing the click and raising the window) needs a real click, so only the P8 pass covers it.
+
+### debug_set `{value}`
+
+Shortens what a person would wait for, so a test doesn't take an hour. The values live in the page, so a reload (`load_storage`, a relaunch) drops them. `value` takes these keys, each a positive number, or null to drop it:
+
+- `idleCompactFraction`: when an idle tab is checked for compaction, as a share of the 1 h prompt cache since the session's last request. The real value is 0.9 (54 min). 0.03 makes it 108 s.
+- `idleCompactMinTokens`: the least context worth compacting. It replaces `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` (200k by default, never under 100k), and may go below the floor.
+
+Answers every override now in force: `{value: {idleCompactFraction: 0.03}}`.
+
+Every idle check leaves one line in the tab's `stream_tail`: `{"type":"octo_idle_compact","outcome","contextTokens","lateMs","minTokens"}`. `minTokens` is what the settings say, before any override. `outcome` is `started` when it sent `/compact`, else why it didn't, checked in this order: `compaction_off` (`autoCompactEnabled` false, or `DISABLE_COMPACT` / `DISABLE_AUTO_COMPACT` set), `idle_compaction_off` (`idleCompaction` false), `model_changed` (the tab's model differs from the last turn's), `lapsed` (the timer fired over 60 s late, as after sleep), `small`, `rate_unknown` (no `rate_limit_event` has come yet, as with an API key login), `near_limit` (the rate-limit status isn't `allowed`), `busy`, `present` (the prompt box changed in the last 60 s), or `settings_unreadable`. `lateMs` is measured after the settings are read, just before deciding. A turn that starts while they're being read cancels the check, with no line. The settings come from the profile's `.claude.json` and `settings.json`, then the project's `.claude/settings.json` and `.claude/settings.local.json`, later files winning. Either way the check doesn't come back until another turn ends.
 
 ### load_storage `{key, value}`
 

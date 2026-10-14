@@ -473,14 +473,24 @@ function ContextUsageView({ used, window, categories }: NonNullable<AgentCommand
 
 /** The conversation was compacted: how much it held before and after. */
 export function AgentCompactBlockView({ block }: { block: AgentCompactBlock }) {
+  const title = `${block.before.toLocaleString()} → ${block.after.toLocaleString()} tokens`;
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-edge bg-card px-3 py-1.5 text-xs">
-      <span className="font-semibold text-accent">
-        {block.trigger === "auto" ? "Compacted automatically" : "Compacted"}
-      </span>
-      <span className="tabular-nums text-gray-200" title={`${block.before.toLocaleString()} → ${block.after.toLocaleString()} tokens`}>
-        {fmtTokens(block.before)} → {fmtTokens(block.after)} tokens
-      </span>
+      {block.trigger === "idle" ? (
+        <span className="text-gray-200" title={`${title}. A prompt sent after the cache expired would have re-sent all of it.`}>
+          <span className="font-semibold text-accent">Compacted while idle, before the cache expired</span>{" "}
+          <span className="tabular-nums">({fmtTokens(block.before)} → {fmtTokens(block.after)})</span>
+        </span>
+      ) : (
+        <>
+          <span className="font-semibold text-accent">
+            {block.trigger === "auto" ? "Compacted automatically" : "Compacted"}
+          </span>
+          <span className="tabular-nums text-gray-200" title={title}>
+            {fmtTokens(block.before)} → {fmtTokens(block.after)} tokens
+          </span>
+        </>
+      )}
       {block.durationMs !== undefined && <span className="text-muted">in {fmtDuration(block.durationMs)}</span>}
       <span className="text-muted">{fmtTime(block.startedAt)}</span>
     </div>

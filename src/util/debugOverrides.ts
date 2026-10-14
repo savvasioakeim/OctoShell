@@ -1,0 +1,11 @@
+// Values only the test bridge sets (its `debug_set` op), so a verifier can make
+// something a person waits an hour for happen in a minute or two. The bridge
+// exists only in the OctoShell Test build, so everywhere else this stays empty
+// and every reader falls back to the real value.
+
+export const debugOverrides: {
+  /** Replaces idle compaction's 0.9 share of the cache's hour. */
+  idleCompactFraction?: number;
+  /** Replaces idle compaction's minimum context, below the CLI's 100k floor too. */
+  idleCompactMinTokens?: number;
+} = {};

@@ -450,6 +450,9 @@ export interface NormEvent {
    *  (occupancy per request, window size only in the final result), so each is
    *  optional and the controller merges them — never treat a missing half as 0. */
   context?: { used?: number; window?: number };
+  /** How long the prompt cache keeps what this request wrote, from its
+   *  `cache_creation` split. Absent when the request wrote nothing new. */
+  cacheTtl?: "1h" | "5m";
   /** A slash command the CLI ran itself, with what it printed. */
   local?: { command: string; args: string; text: string; uuid?: string; context?: ContextUsage };
   /** The CLI compacted the conversation: token counts before and after. */
@@ -465,6 +468,8 @@ export interface NormEvent {
    *  (`rate_limit_info.status == "rejected"`): then `rateReset` is when the
    *  paused turn can go again. */
   rateRejected?: boolean;
+  /** The rate_limit_event's `status`: "allowed", "allowed_warning" or "rejected". */
+  rateStatus?: string;
   /** Each MCP server's status as the turn starts (Claude's init event). Only a
    *  hint: the details, errors included, come from `agent_mcp_status`. */
   mcp?: { name: string; status: string }[];
@@ -630,7 +635,9 @@ function parseClaude(ev: any): NormEvent[] {
     }
   } else if (ev?.type === "rate_limit_event") {
     const r = ev.rate_limit_info?.resetsAt;
-    if (typeof r === "number") out.push({ rateReset: r, rateRejected: ev.rate_limit_info?.status === "rejected" });
+    const status = ev.rate_limit_info?.status;
+    if (typeof r === "number") out.push({ rateReset: r, rateRejected: status === "rejected" });
+    if (typeof status === "string") out.push({ rateStatus: status });
   } else if (ev?.type === "stream_event") {
     const se = ev.event;
     if (se?.type === "content_block_delta" && se.delta?.type === "text_delta" && se.delta.text) {
@@ -647,7 +654,7 @@ function parseClaude(ev: any): NormEvent[] {
       const u = se.message.usage;
       const used =
         (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
-      if (used > 0) out.push({ context: { used } });
+      if (used > 0) out.push({ context: { used }, cacheTtl: cacheTtlOf(u) });
     }
     // message_stop and content_block_start/stop → ignore.
   } else if (ev?.type === "assistant") {
@@ -712,6 +719,15 @@ function parseClaude(ev: any): NormEvent[] {
     if (window > 0) out.push({ context: { window } });
   }
   return out;
+}
+
+/** Which cache a request wrote to. The 1 h cache is what a subscription gets;
+ *  a request that only read from the cache says nothing either way. */
+function cacheTtlOf(u: any): "1h" | "5m" | undefined {
+  const c = u?.cache_creation;
+  if ((c?.ephemeral_1h_input_tokens ?? 0) > 0) return "1h";
+  if ((c?.ephemeral_5m_input_tokens ?? 0) > 0) return "5m";
+  return undefined;
 }
 
 /** `/context`'s `context_usage`, checked just enough to render. */
