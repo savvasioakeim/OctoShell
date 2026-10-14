@@ -32,6 +32,7 @@ import {
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
 import { terminalResumeScript } from "../platform/shellScripts";
 import { firstSentence, recapTurnMs, statusLine, waitingOn, type TurnRecord } from "../recaps/recaps";
+import { pastSessionBlocks, pastSessionLines, reopenSession, sessionLabel, type PastSession } from "./pastSessions";
 import {
   claudeCli,
   claudeContextSettings,
@@ -65,6 +66,8 @@ const TERMINAL_PENDING = "pending";
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
+/** A tab name is a label and a `--name`, not a sentence. */
+const MAX_TAB_NAME = 60;
 
 /** The CLI's native task-tracker tools (this build's replacement for TodoWrite).
  *  Their calls drive the trace progress bar and are hidden from the feed. */
@@ -430,6 +433,8 @@ export interface ShellSnapshot {
    *  prompt starts a fresh context window. Exposed so the UI can offer (and only
    *  offer) a reset when there is actually something to reset. */
   agentSessionId: string | null;
+  /** The name you gave this tab, or null. Claude turns run under it (`--name`). */
+  tabName: string | null;
   /** True while that conversation runs as `claude --resume` in this tab's
    *  terminal ("Open in terminal"). No stream process runs meanwhile. */
   agentInTerminal: boolean;
@@ -503,6 +508,11 @@ export class ShellController {
   /** Human-readable project name, set by the host (used in notifications). */
   displayName = "";
 
+  /** What this tab is called: the name you gave it, else the host's. */
+  private get shownName(): string {
+    return this.tabName ?? this.displayName;
+  }
+
   /** Worktree branch, set by the host from its git poll. Notifications name it,
    *  because "an agent has a question" is useless when six are running. */
   branchName = "";
@@ -524,7 +534,7 @@ export class ShellController {
    *  the tab a click on its banner opens. */
   private notifyContext(): NotifyContext {
     return {
-      project: this.displayName || undefined,
+      project: this.shownName || undefined,
       branch: this.branchName || undefined,
       task: this.taskLine() || undefined,
       tab: this.sessionId,
@@ -603,6 +613,8 @@ export class ShellController {
   private declSeen = 0;
   /** claude session id, for `--resume` across turns. */
   private agentSessionId: string | null = null;
+  /** The name you gave this tab (see `setTabName`). */
+  private tabName: string | null = null;
   /** The last prompt sent to the agent — replayed if a `--resume` turns out stale. */
   private lastAgentPrompt: string | null = null;
   /** Guards the one-shot fresh-session retry so a real failure can't loop. */
@@ -665,6 +677,9 @@ export class ShellController {
   /** Bumped when the session, account or provider changes, so a status reading
    *  that lands afterwards is dropped instead of showing the old one's numbers. */
   private statusGen = 0;
+  /** Bumped whenever a turn starts, so a past session picked before it (see
+   *  `openPastSession`) never lands on the session that turn ran in. */
+  private turnGen = 0;
   /** Re-asks `mcp_status` while a server is still starting. */
   private mcpTimer: ReturnType<typeof setTimeout> | null = null;
   // Idle compaction (see idleCompact.ts): one check per idle stretch, armed
@@ -767,6 +782,7 @@ export class ShellController {
     agentTokens: null,
     agentContext: null,
     agentSessionId: null,
+    tabName: null,
     agentInTerminal: false,
     agentProgress: null,
     agentApiKey: false,
@@ -933,6 +949,7 @@ export class ShellController {
       agentTokens: this.agentTokens,
       agentContext: this.agentContext,
       agentSessionId: this.agentSessionId,
+      tabName: this.tabName,
       agentInTerminal: this.terminalBlockId !== null,
       // "Off" shows no bar, whatever the agent sends.
       agentProgress: this.progressSteps() === "off" ? null : this.agentProgress,
@@ -1104,6 +1121,7 @@ export class ShellController {
     this.peers = loadJSON<PeerLink[]>(KEY.peers(this.sessionId), []);
     this.declSeen = loadJSON<number>(KEY.declSeen(this.sessionId), 0);
     this.agentSessionId = loadJSON<string | null>(KEY.agent(this.sessionId), null);
+    this.tabName = loadJSON<string | null>(KEY.tabName(this.sessionId), null);
     this.sessionRulesOwed = this.agentSessionId !== null && loadJSON<boolean>(KEY.rulesOwed(this.sessionId), false);
     this.agentModel = loadJSON<string | null>(KEY.model(this.sessionId), d.model);
     this.agentEffort = loadJSON<string | null>(KEY.effort(this.sessionId), null);
@@ -1114,7 +1132,7 @@ export class ShellController {
     // No stored choice means this project has never been toggled, so it takes
     // the workspace default, which asks. Turning approvals off is deliberate.
     this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
-    if (this.agentSessionId || this.agentModel || this.agentConfigDir) this.emit();
+    if (this.agentSessionId || this.tabName || this.agentModel || this.agentConfigDir) this.emit();
     void this.refreshContextCli();
     void this.hydrateBlocks();
   }
@@ -1183,6 +1201,7 @@ export class ShellController {
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
     void saveBlocksDb(this.sessionId, JSON.stringify(this.settledBlocks()), Date.now());
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
+    saveJSON(KEY.tabName(this.sessionId), this.tabName);
     saveJSON(KEY.rulesOwed(this.sessionId), this.sessionRulesOwed);
     saveJSON(KEY.model(this.sessionId), this.agentModel);
     saveJSON(KEY.effort(this.sessionId), this.agentEffort);
@@ -1588,6 +1607,7 @@ export class ShellController {
     void deleteBlocksDb(this.sessionId);
     removeKey(KEY.blocks(this.sessionId)); // legacy localStorage history, if any
     removeKey(KEY.agent(this.sessionId));
+    removeKey(KEY.tabName(this.sessionId));
     removeKey(KEY.rulesOwed(this.sessionId));
     removeKey(KEY.model(this.sessionId));
     removeKey(KEY.provider(this.sessionId));
@@ -1691,6 +1711,78 @@ export class ShellController {
   private backFromTerminal(): void {
     this.mode = "agent";
     this.releaseTerminal("Back from the terminal. The next prompt continues the same session.");
+  }
+
+  /** Name this tab, or pass null (or nothing but spaces) to drop the name. Its
+   *  Claude turns run with `--name`, so the session shows under it in `/resume`
+   *  and in Past sessions, and other sessions can address it by it. Applies
+   *  from the next turn. */
+  setTabName(name: string | null): void {
+    const n = name?.trim().slice(0, MAX_TAB_NAME) || null;
+    if (n === this.tabName) return;
+    this.tabName = n;
+    saveJSON(KEY.tabName(this.sessionId), n);
+    this.emit();
+  }
+
+  /** Reopen one of this folder's past Claude sessions, as `/resume` does: the
+   *  next turn continues it, its messages are added to the feed, and its name
+   *  (or none) becomes this tab's. */
+  async openPastSession(s: PastSession): Promise<void> {
+    if (this.agentBusy || this.terminalBlockId || this.agentProvider !== "claude" || s.id === this.agentSessionId) return;
+    const was = { cwd: this.cwd, configDir: this.agentConfigDir };
+    // Anything that moves the tab on during either wait drops the pick: a turn
+    // (even one that started and ended meanwhile), another reopen or New
+    // session, a switch of account, provider or folder, "Open in terminal", or
+    // the tab closing.
+    await reopenSession({
+      guard: () => ({
+        turn: this.turnGen,
+        status: this.statusGen,
+        session: this.agentSessionId,
+        cwd: this.cwd,
+        configDir: this.agentConfigDir,
+        provider: this.agentProvider,
+        busy: this.agentBusy,
+        terminal: this.terminalBlockId !== null,
+        disposed: this.disposed,
+      }),
+      read: () => pastSessionLines(was.cwd, was.configDir, s.id),
+      // Closing makes the next turn start a process that resumes this session.
+      closeLive: () => invoke("agent_close", { id: this.sessionId }).then(() => {}, () => {}),
+      failed: (err) => {
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role: "assistant", text: `⚠️ Couldn't reopen that session: ${err}`, startedAt: Date.now() });
+        this.emit();
+      },
+      adopt: (lines) => {
+        // A pause belongs to the conversation it stopped. Its resume timer would
+        // otherwise send "continue" into this one.
+        this.clearHalt();
+        this.movedAccount = false;
+        this.agentSessionId = s.id;
+        this.agentTokens = null;
+        this.agentContext = null;
+        this.statusGen++;
+        this.clearIdleCompact();
+        this.resumeRetried = false;
+        saveJSON(KEY.agent(this.sessionId), s.id);
+        this.dropRulesOwed();
+        // The tab takes the session's name, or none: kept, an old name would be
+        // sent as `--name` and stamped on this session too.
+        this.setTabName(s.name);
+        this.blocks.push(
+          {
+            id: crypto.randomUUID(),
+            kind: "agentText",
+            role: "assistant",
+            text: `🕘 Reopened "${sessionLabel(s)}". Its messages so far are below, and the next task continues it.`,
+            startedAt: Date.now(),
+          },
+          ...pastSessionBlocks(lines, this.agentProvider, (tool) => TASK_TOOLS.has(tool) || tool === PROGRESS_TOOL),
+        );
+        this.emit();
+      },
+    });
   }
 
   /** Clear the visible feed (keeps the agent conversation thread alive). */
@@ -2039,6 +2131,7 @@ export class ShellController {
     // "QA this worktree" hands the orchestrator as "what was this work".
     taskJournal.addPrompt(this.cwd, text, opts?.orchestrated ? "orchestrator" : opts?.via ?? "user");
     this.agentBusy = true;
+    this.turnGen++;
     // A new turn starts with no reasoning of its own.
     this.agentThought = "";
     this.agentStartedAt = Date.now();
@@ -2208,6 +2301,7 @@ export class ShellController {
       // the CLI's arguments.
       strictMcp: !!projectConfigStore.get(this.cwd).strictMcp,
       uuid: crypto.randomUUID(),
+      name: this.agentProvider === "claude" ? this.tabName : null,
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
       // with a non-zero code so the error block actually renders.
@@ -2290,6 +2384,7 @@ export class ShellController {
     if (this.agentBusy) return;
     this.clearIdleCompact();
     this.agentBusy = true;
+    this.turnGen++;
     this.notifiedThisTurn.clear();
     this.waiting = null;
     this.agentStartedAt = Date.now();
@@ -2705,7 +2800,7 @@ export class ShellController {
     // away in the app.
     // The scope setting and the mute are about being interrupted, and a phone
     // is the most interrupting of the two, so `notifyEvent` holds it to both.
-    const where = this.displayName || "OctoShell";
+    const where = this.shownName || "OctoShell";
     const title = failed ? `🐙 ${where}: the agent stopped` : `🐙 ${where}: the agent finished`;
     if (failed) {
       this.notify("agentFailed", "🛑", "The agent stopped early", error ?? "", {
@@ -2751,6 +2846,7 @@ export class ShellController {
     const timer = setTimeout(() => this.cancelAgent(), RECAP_TIMEOUT_MS);
     this.recapRun = { kind, promise, resolve, text: null, timer };
     this.agentBusy = true;
+    this.turnGen++;
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
     this.emit();
@@ -2915,6 +3011,7 @@ export class ShellController {
   private startIdleCompact(): void {
     this.idleCompacting = true;
     this.agentBusy = true;
+    this.turnGen++;
     this.notifiedThisTurn.clear();
     this.agentThought = "";
     this.agentStartedAt = Date.now();
@@ -2952,7 +3049,7 @@ export class ShellController {
     this.haltTurn = { orchestrated, model: this.lastTurnModel, effort: this.lastTurnEffort };
     const halt = { kind, until: null, since: Date.now() };
     this.agentHalt = halt;
-    const where = this.displayName || "OctoShell";
+    const where = this.shownName || "OctoShell";
     if (kind === "login") {
       this.pushNote("⏸ Paused: this agent's account is not logged in. Log in (run `/login` in a terminal with this profile) or switch the tab to another account; switching resumes the task.");
       this.notify("agentFailed", "🔑", `${where}: the agent needs a login`, "Switch the account or log in, then it carries on.");
@@ -2991,7 +3088,7 @@ export class ShellController {
 
   /** Wait out a limit: resume at the reset time when one can be found. */
   private scheduleLimitResume(halt: AgentHalt, kindOf: "claude" | "codex", text: string): void {
-    const where = this.displayName || "OctoShell";
+    const where = this.shownName || "OctoShell";
     const now = Date.now() / 1000;
     const known = [resetFromText(text), this.rateRejectedReset].find((t): t is number => !!t && t > now) ?? null;
     void (known !== null ? Promise.resolve(known) : limitResetFor(kindOf, this.agentConfigDir)).then((until) => {

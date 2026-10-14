@@ -83,7 +83,7 @@ function useAllSnapshots(tabs: ProjectTab[]): Map<string, ShellSnapshot> {
       let s = "";
       for (const t of tabs) {
         const x = t.controller.getSnapshot();
-        s += `${t.id}:${x.busy ? 1 : 0}${x.agentBusy ? 1 : 0}${x.agentOrchestrated ? 1 : 0};`;
+        s += `${t.id}:${x.busy ? 1 : 0}${x.agentBusy ? 1 : 0}${x.agentOrchestrated ? 1 : 0}${x.tabName ?? ""};`;
       }
       return s;
     };
@@ -361,7 +361,10 @@ export function ProjectSidebar(props: Props) {
               <path d="M18 9a9 9 0 0 1-9 9" />
             </svg>
           )}
-          <span className="min-w-0 truncate">{t.name}</span>
+          {/* A tab you named shows that name; the folder stays on hover. */}
+          <span className="min-w-0 truncate" title={snaps.get(t.id)?.tabName ? t.name : undefined}>
+            {snaps.get(t.id)?.tabName ?? t.name}
+          </span>
           {toggle && (
             <button
               onClick={(e) => { e.stopPropagation(); toggle.onToggle(); }}
@@ -800,7 +803,7 @@ function Board({
         onClick={() => onSelect(t.id)}
         onContextMenu={(e) => openCtx(e, "project", t.id)}
       >
-        <title>{`${t.name} — ${LABEL[st]}${orch ? " · orchestrator" : ""}${g ? ` · ${g.name}` : ""}`}</title>
+        <title>{`${snaps.get(t.id)?.tabName ?? t.name} · ${LABEL[st]}${orch ? " · orchestrator" : ""}${g ? ` · ${g.name}` : ""}`}</title>
       </circle>
     );
   }
@@ -898,6 +901,9 @@ function ContextMenu({
   setRename: (s: string) => void;
 }) {
   const [task, setTask] = useState("");
+  const [tabName, setTabName] = useState(() =>
+    ctx.kind === "project" ? tabs.find((t) => t.id === ctx.id)?.controller.getSnapshot().tabName ?? "" : "",
+  );
   const newGroup = (assignTo?: string) => {
     const id = onCreateGroup(`Group ${groups.length + 1}`);
     if (assignTo) onAssign(assignTo, id);
@@ -1006,6 +1012,26 @@ function ContextMenu({
                 ⌨ Open in terminal
               </button>
             )}
+            <div className="my-1 border-t border-edge" />
+            <div
+              className="px-3 py-0.5 text-[10px] uppercase tracking-wider text-muted"
+              title="Claude runs under this name. The session is listed under it in Past sessions and /resume, and other sessions can message the tab by it. Leave it empty to go back to the folder name."
+            >
+              Name
+            </div>
+            <div className="px-2 py-1">
+              <input
+                value={tabName}
+                onChange={(e) => setTabName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { projTab?.controller.setTabName(tabName); close(); }
+                  else if (e.key === "Escape") close();
+                }}
+                placeholder="Name this tab"
+                aria-label="Name this tab"
+                className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/60"
+              />
+            </div>
             <div className="my-1 border-t border-edge" />
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"

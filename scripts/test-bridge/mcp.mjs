@@ -196,7 +196,9 @@ async function waitFor(args) {
     check = async () => {
       const s = await call("state", { blocks: Number(args.blocks) || 5 });
       const want = args.tab;
-      const tab = s.tabs.find((t) => (want ? t.id === want || t.name === want : t.id === s.activeTab));
+      const tab = want
+        ? s.tabs.find((t) => t.id === want) ?? s.tabs.find((t) => t.name === want) ?? s.tabs.find((t) => t.tabName === want)
+        : s.tabs.find((t) => t.id === s.activeTab);
       // A tab that isn't there yet makes `tab.x` throw: that's "not yet".
       try {
         return pred(s, tab) ? { matched: args.state, tab: tab ?? null } : null;

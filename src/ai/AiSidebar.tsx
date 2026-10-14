@@ -248,6 +248,12 @@ function isWorktreeCwd(cwd: string): boolean {
   return /\.octoshell[\\/]worktrees[\\/]/i.test(cwd);
 }
 
+/** Did you name this tab `lc` (lower case)? A named tab answers to its name as
+ *  well as its folder's. */
+function namedAs(p: ProjectRef, lc: string): boolean {
+  return p.controller.getSnapshot().tabName?.toLowerCase().trim() === lc;
+}
+
 /** Is this tab the worktree of `project` on `branch`? Worktree tabs are named
  *  after the sanitized branch, and never the base checkout. */
 function isWorktreeOf(p: ProjectRef, project: string, branch: string): boolean {
@@ -861,7 +867,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               : "pending";
           reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
         }
-        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}${dupes}\n${body}${reportLine}${reviewLine}`;
+        const named = snap?.tabName ? ` (named "${snap.tabName}")` : "";
+        const digest = `## ${p.name}${named} — ${snap?.cwd || "(home)"} [${status}]${activeMark}${dupes}\n${body}${reportLine}${reviewLine}`;
         // Cap each project's digest so one chatty project can't dominate the budget.
         return { name: p.name, text: truncate(digest, PROJECT_DIGEST_CAP) };
     });
@@ -1357,7 +1364,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const resolveProject = useCallback(
     (name: string, want: "idle" | "running"): ProjectRef | undefined => {
       const lc = name.toLowerCase().trim();
-      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === lc);
+      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === lc || namedAs(p, lc));
       const pool = exact.length ? exact : tabs.filter((p) => p.name.toLowerCase().includes(lc));
       if (!pool.length) return undefined;
       const byState = pool.find((p) => {
@@ -1402,7 +1409,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           return (n === b || n.includes(b)) && isWorktreeCwd(cwd) && cwd.includes(proj);
         });
       }
-      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === proj);
+      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === proj || namedAs(p, proj));
       return exact.length ? exact : tabs.filter((p) => p.name.toLowerCase().includes(proj));
     },
     [tabs],

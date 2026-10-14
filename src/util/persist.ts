@@ -90,4 +90,5 @@ export const KEY = {
   peers: (id: string) => `octoshell.peers.${id}`,
   declSeen: (id: string) => `octoshell.declseen.${id}`,
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
+  tabName: (id: string) => `octoshell.tabname.${id}`,
 };

@@ -215,6 +215,7 @@ impl AgentManager {
         strict_mcp: bool,
         services_script: Option<String>,
         uuid: Option<String>,
+        name: Option<String>,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         // The whole tree: `kill()` alone ended the CLI and left its MCP sidecar and
@@ -382,6 +383,13 @@ impl AgentManager {
             if !settings.is_empty() {
                 args.push("--settings".into());
                 args.push(serde_json::Value::Object(settings).to_string());
+            }
+            // The tab's name, so the session shows under it in `/resume` and other
+            // sessions can address it. Part of the live key below, so a rename
+            // restarts the process with `--resume` and the new name sticks.
+            if let Some(n) = name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                args.push("--name".into());
+                args.push(n.to_string());
             }
             if live_mode {
                 return self.send_live(app, id, prompt, cwd, resume, model, effort, config_dir, args, uuid);
@@ -966,6 +974,7 @@ pub fn agent_send(
     context_settings: Option<String>,
     strict_mcp: Option<bool>,
     uuid: Option<String>,
+    name: Option<String>,
 ) -> Result<(), String> {
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
@@ -978,6 +987,7 @@ pub fn agent_send(
         strict_mcp.unwrap_or(false),
         bridge.services_script_path(),
         uuid,
+        name,
     )
 }
 

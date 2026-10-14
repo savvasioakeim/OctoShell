@@ -45,12 +45,14 @@ const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 // ─────────────────────────────── tabs ───────────────────────────────
 
-/** A tab by id or name; the active tab when `ref` is empty. */
+/** A tab by id, name or the name you gave it; the active tab when `ref` is empty. */
 function findTab(host: BridgeHost, ref: unknown): BridgeTab {
   const tabs = host.tabs();
   const want = str(ref);
   const tab = want
-    ? tabs.find((t) => t.id === want) ?? tabs.find((t) => t.name === want)
+    ? tabs.find((t) => t.id === want) ??
+      tabs.find((t) => t.name === want) ??
+      tabs.find((t) => t.controller.getSnapshot().tabName === want)
     : tabs.find((t) => t.id === host.activeId());
   if (!tab) throw new BridgeError(want ? `no tab "${want}" (tabs: ${tabs.map((t) => t.name).join(", ") || "none"})` : "no tab is open");
   return tab;
@@ -88,6 +90,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
   return {
     id: t.id,
     name: t.name,
+    tabName: s.tabName,
     cwd: s.cwd || t.cwd,
     active,
     mode: s.mode,

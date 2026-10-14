@@ -20,6 +20,7 @@ mod platform;
 mod push;
 mod pty;
 mod service;
+mod sessions;
 mod shells;
 mod sound;
 mod status_row;
@@ -337,6 +338,8 @@ pub fn run() {
             status_row::agent_plan_usage,
             status_row::machine_pressure,
             idle_compact::claude_compact_settings,
+            sessions::claude_sessions,
+            sessions::claude_session_history,
             idle_compact::codex_compact_settings,
             idle_compact::idle_compact_note,
             approval::approval_respond,

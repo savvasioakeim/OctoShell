@@ -63,7 +63,7 @@ QA opens in a window of its own, "OctoShell · QA", which runs the bridge too. A
 
 ## Tools
 
-`tab` is a tab id or tab name everywhere. Without it, the tool uses the active tab. A tab is a project folder. Shell and agent are the two modes of its prompt box.
+`tab` is a tab id, tab name, or the name given to the tab (`tabName` in `state`) everywhere. Without it, the tool uses the active tab. A tab is a project folder. Shell and agent are the two modes of its prompt box.
 
 ### snapshot `{id?, max_chars?}`
 
@@ -150,7 +150,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   "page": { "visibility": "visible", "focused": false },
   "activeTab": "<id>",
   "tabs": [{
-    "id": "<id>", "name": "t2-shell", "cwd": "/path", "active": true,
+    "id": "<id>", "name": "t2-shell", "tabName": null, "cwd": "/path", "active": true,
     "mode": "shell", "busy": false, "input": "hello",
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
@@ -175,6 +175,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 `agent.waiting` is the watchdog's flag: `{on, at}` when the last turn ended on `STATUS: WAITING` with no background task left running, else null. `on` is what the status line says it waits on, without the brackets (`on the deploy`), or `""` for a bare `WAITING`. `at` is when that turn ended (ms since the epoch). The flag shows as a row in the orchestrator's "Waiting on you" strip, `<tab name> is waiting (<on>) with nothing running to wake it`, and is told once as `agentWaiting` in place of `agentDone`. The tab's next turn or the row's Dismiss clears it.
 
 `agent.progress` is the progress bar over the tab's feed, or null when none shows: one `{text, status}` per step, `status` being `completed`, `in_progress` or `pending`. With Progress steps set to Off (Settings, or the project's own setting) it's always null.
+
+`name` is the name the tab was opened with (the folder's, unless `open_tab` gave one). `tabName` is the name given under Name in the tab's right-click menu, or null. Its Claude turns run with `--name <tabName>`, and `tab` in every tool also finds a tab by it. Reopening a session from the input bar's Past sessions list sets `agent.sessionId` to that session's id and `tabName` to the name it ran under.
 
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, for `/context` a `context` with `used`, `window` and the number of `categories`, and `recap`, which is `away` or `turn` for a `/recap` OctoShell sent itself and null otherwise) and `agentCompact` (`trigger`, `before`, `after`).
 

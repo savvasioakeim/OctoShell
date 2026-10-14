@@ -1,5 +1,6 @@
 import { AgentVitals } from "./Vitals";
 import { McpChip } from "./McpChip";
+import { PastSessionsPill } from "./PastSessionsPill";
 import { StatusRow } from "./StatusRow";
 import { useEffect, useRef, useState } from "react";
 import { useDismiss } from "../util/useDismiss";
@@ -142,7 +143,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const [thoughtOpen, setThoughtOpen] = useState(false);
   // The pill menus (provider / model / effort / profile) share one slot: opening
   // one closes the others, and a click anywhere else or Escape closes them all.
-  type PillMenu = "provider" | "model" | "effort" | "profile" | "mcp";
+  type PillMenu = "provider" | "model" | "effort" | "profile" | "mcp" | "past";
   const [pillMenu, setPillMenu] = useState<PillMenu | null>(null);
   const togglePill = (m: PillMenu) => setPillMenu((o) => (o === m ? null : m));
   const providerMenu = pillMenu === "provider";
@@ -781,6 +782,16 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           >
             ⟲ New session
           </button>
+        )}
+        {agent && agentProvider === "claude" && !agentBusy && cwd && (
+          <PastSessionsPill
+            controller={controller}
+            cwd={cwd}
+            configDir={agentConfigDir}
+            current={agentSessionId}
+            open={pillMenu === "past"}
+            onToggle={() => togglePill("past")}
+          />
         )}
         {agent && !agentApiKey && fmtReset(agentRateReset) && (
           <span
