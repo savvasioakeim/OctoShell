@@ -13,6 +13,7 @@ import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
 import { settingsStore, type SettingsState } from "../settings/settingsStore";
 import { notifyLog, openNotifiedTab } from "../notifications/notify";
 import { debugOverrides } from "../util/debugOverrides";
+import { lastAutoVacuum } from "../util/db";
 import { awayState, cameBack, goneAway } from "../recaps/recaps";
 
 /** A tab as App hands it over. */
@@ -617,6 +618,8 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         notifyLog: notifyLog.slice(-20),
         // The "While you were away" clock and the card on screen, if any.
         away: awayState(),
+        // The last automatic VACUUM (sizes in bytes), or null.
+        vacuum: lastAutoVacuum,
         settings: settingsAt(undefined),
       };
     }
@@ -735,7 +738,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "debug_set": {
       // Each key replaces its override; null drops it.
       const v = (a.value ?? {}) as Record<string, unknown>;
-      for (const key of ["idleCompactFraction", "idleCompactMinTokens", "recapAwayMs", "recapTurnMs"] as const) {
+      for (const key of ["idleCompactFraction", "idleCompactMinTokens", "recapAwayMs", "recapTurnMs", "autoCleanMs"] as const) {
         if (!(key in v)) continue;
         const n = v[key];
         if (n === null) delete debugOverrides[key];

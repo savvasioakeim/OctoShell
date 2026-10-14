@@ -49,6 +49,7 @@ export async function saveBlocksDb(sessionId: string, data: string, at: number):
 export async function deleteBlocksDb(sessionId: string): Promise<void> {
   try {
     await (await db()).execute("DELETE FROM blocks WHERE session_id = $1", [sessionId]);
+    autoVacuumSoon();
   } catch (e) {
     console.warn("deleteBlocksDb failed", e);
   }
@@ -96,12 +97,75 @@ export async function vacuumDb(resultCap = 6000): Promise<VacuumResult> {
       await d.execute("UPDATE blocks SET data = $1 WHERE session_id = $2", [json, row.session_id]);
     }
   }
+  await vacuumAndShrink(d);
+  return { sessions: rows.length, trimmed, before, after };
+}
+
+/** `VACUUM`, then hand the space back to the disk. The database runs in WAL
+ *  mode, where VACUUM writes the rebuilt file into the WAL and the main file
+ *  only shrinks once that is checkpointed, so checkpoint it now, and TRUNCATE
+ *  so the WAL doesn't keep the old size either. */
+async function vacuumAndShrink(d: Database): Promise<boolean> {
   try {
     await d.execute("VACUUM");
   } catch (e) {
     console.warn("VACUUM failed", e);
+    return false;
   }
-  return { sessions: rows.length, trimmed, before, after };
+  try {
+    await d.select("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch (e) {
+    console.warn("wal_checkpoint failed", e);
+  }
+  return true;
+}
+
+export interface AutoVacuumResult {
+  at: number;
+  /** Bytes in free pages before, and the database's size before and after. */
+  freeBytes: number;
+  before: number;
+  after: number;
+}
+
+/** The last automatic VACUUM, for the test bridge's `state`. */
+export let lastAutoVacuum: AutoVacuumResult | null = null;
+
+async function pragmaNumber(d: Database, name: string): Promise<number> {
+  const rows = await d.select<Record<string, number>[]>(`PRAGMA ${name}`);
+  return Number(rows[0]?.[name] ?? 0);
+}
+
+/** VACUUM when enough of the file is free pages to be worth rewriting it: a
+ *  closed project's history is deleted, but SQLite keeps its pages and the file
+ *  never shrinks by itself. At least 256 KB free, and either a quarter of the
+ *  file or 8 MB. Lossless, unlike Settings → System → Compact now, which also
+ *  trims long tool output. Returns null when it didn't run. */
+export async function autoVacuumDb(): Promise<AutoVacuumResult | null> {
+  try {
+    const d = await db();
+    const pageSize = await pragmaNumber(d, "page_size");
+    const pages = await pragmaNumber(d, "page_count");
+    const freeBytes = (await pragmaNumber(d, "freelist_count")) * pageSize;
+    const before = pages * pageSize;
+    if (freeBytes < 256 * 1024 || (freeBytes < before / 4 && freeBytes < 8 * 1024 * 1024)) return null;
+    if (!(await vacuumAndShrink(d))) return null;
+    const after = (await pragmaNumber(d, "page_count")) * pageSize;
+    lastAutoVacuum = { at: Date.now(), freeBytes, before, after };
+    return lastAutoVacuum;
+  } catch (e) {
+    console.warn("auto VACUUM failed", e);
+    return null;
+  }
+}
+
+let autoVacuumTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** `autoVacuumDb` once things settle: 10 s after the last call, so closing
+ *  several projects in a row rewrites the file once. */
+export function autoVacuumSoon(delayMs = 10_000): void {
+  clearTimeout(autoVacuumTimer);
+  autoVacuumTimer = setTimeout(() => void autoVacuumDb(), delayMs);
 }
 
 // ---------------------------------------------------------------------------

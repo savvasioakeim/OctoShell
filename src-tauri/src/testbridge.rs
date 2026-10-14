@@ -102,6 +102,7 @@ pub fn start(app: &AppHandle) {
     let mut buf = [0u8; 16];
     getrandom::fill(&mut buf).expect("OS entropy unavailable");
     let token: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+    put_stub_bin_first();
     if BRIDGE
         .set(Bridge { token: token.clone(), pending: Mutex::default(), tails: Mutex::default() })
         .is_err()
@@ -132,6 +133,27 @@ pub fn start(app: &AppHandle) {
             thread::spawn(move || handle_conn(&app, stream));
         }
     });
+}
+
+/// Where a test puts stand-ins for the CLIs the app runs, such as a `gh` that
+/// answers `gh pr list` for a throwaway repo with no GitHub remote.
+fn stub_bin_dir() -> std::path::PathBuf {
+    crate::platform::cache_dir().join("bin")
+}
+
+/// Put [`stub_bin_dir`] at the front of PATH, so every script the app runs
+/// through `sh -c` finds a stub there before the real tool. An empty or missing
+/// folder changes nothing. Shells in a tab run the user's login files, which
+/// set PATH again, so this reaches the app's own scripts, not what a tab types.
+fn put_stub_bin_first() {
+    let dir = stub_bin_dir();
+    let mut entries = vec![dir.clone()];
+    if let Some(cur) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&cur).filter(|p| *p != dir));
+    }
+    if let Ok(joined) = std::env::join_paths(entries) {
+        std::env::set_var("PATH", joined);
+    }
 }
 
 /// The token is a key to the app, so only this user may read it.

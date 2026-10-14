@@ -12,4 +12,7 @@ export const debugOverrides: {
   recapAwayMs?: number;
   /** Replaces the 5 min a turn runs before it gets a recap under its footer. */
   recapTurnMs?: number;
+  /** Replaces the auto-clean poll's 5 min, and lets it run while the window is
+   *  out of focus (a test build is usually behind other windows). */
+  autoCleanMs?: number;
 } = {};

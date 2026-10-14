@@ -41,9 +41,12 @@ import {
   createWorktreeScript,
   gitProbeScript,
   listWorktreesScript,
+  removeBuildDirsScript,
   removeWorktreeScript,
 } from "./platform/shellScripts";
 import { capture, captureOut, type Captured } from "./util/capture";
+import { autoVacuumSoon } from "./util/db";
+import { debugOverrides } from "./util/debugOverrides";
 
 interface Tab {
   id: string;
@@ -783,10 +786,23 @@ export function App({ initial }: { initial: ShellController }) {
     // keeps the servers you started yourself (the Services panel still lists
     // them) and drops the ones an agent or QA started for it.
     if (tab?.cwd && !sharedByOther) {
-      void serviceStore.stopUnder(tab.cwd, {
+      const stopped = serviceStore.stopUnder(tab.cwd, {
         onlyStartedFor: !(tab.worktree && deleteFromDisk),
         keepUnder: tabs.filter((t) => t.id !== tab.id).map((t) => t.cwd),
       });
+      // A worktree kept on disk loses its build folders (one `.next-e2e` ran to
+      // 862 MB): the next build makes them again, and the checkout stays. Not
+      // while a server you started still serves from it, nor once the folder is
+      // open in a tab again (reopened while the servers were stopping).
+      if (tab.worktree && !deleteFromDisk) {
+        const root = normPath(tab.cwd);
+        const under = (p: string) => normPath(p) === root || normPath(p).startsWith(`${root}/`);
+        void stopped.then(() => {
+          const serving = serviceStore.getSnapshot().some((s) => s.status !== "exited" && under(s.cwd));
+          const reopened = tabsRef.current.some((t) => t.id !== tab.id && under(t.cwd));
+          if (!serving && !reopened) capture(tab.cwd, removeBuildDirsScript()).catch(() => {});
+        });
+      }
     }
     if (tab?.worktree && !sharedByOther && deleteFromDisk) {
       capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});
@@ -816,7 +832,8 @@ export function App({ initial }: { initial: ShellController }) {
   useEffect(() => {
     const tick = async () => {
       if (settingsStore.getSnapshot().workspace.autoClean !== "onMerge") return;
-      // Only while OctoShell is the window you are actually looking at.
+      // Only while OctoShell is the window you are actually looking at. The test
+      // bridge's shorter period skips this: a test build sits behind other windows.
       //
       // `gh` occasionally starts a second `gh` (a token refresh, seen once after
       // hours idle), whose `tzutil` child allocates its own console -- and on a
@@ -826,7 +843,7 @@ export function App({ initial }: { initial: ShellController }) {
       // full-screen game is the moment it is worst. Nothing here is time
       // critical: it decides when an already-finished worktree leaves the
       // sidebar, which nobody is waiting on while looking at something else.
-      if (document.hidden || !document.hasFocus()) return;
+      if (!debugOverrides.autoCleanMs && (document.hidden || !document.hasFocus())) return;
       const trees = tabsRef.current.filter((t) => t.worktree);
       if (!trees.length) return;
 
@@ -862,8 +879,14 @@ export function App({ initial }: { initial: ShellController }) {
       }
     };
     // Five minutes rather than two: this only decides when a finished worktree
-    // disappears, and every tick costs two subprocesses per repository.
-    const iv = setInterval(() => void tick(), 300000);
+    // disappears, and every tick costs two subprocesses per repository. Checked
+    // every 5 s against that, so a test's `debug_set autoCleanMs` applies at once.
+    let last = Date.now();
+    const iv = setInterval(() => {
+      if (Date.now() - last < (debugOverrides.autoCleanMs ?? 300000)) return;
+      last = Date.now();
+      void tick();
+    }, 5000);
     return () => clearInterval(iv);
   }, []);
 
@@ -889,6 +912,8 @@ export function App({ initial }: { initial: ShellController }) {
   useEffect(() => {
     serviceStore.init();
     modStore.start();
+    // Space left by history deleted in an earlier run, once startup is over.
+    autoVacuumSoon(60_000);
   }, []);
 
   // Answer the mobile server's questions about live state. Registered once and

@@ -250,6 +250,28 @@ export function removeWorktreeScript(wtPath: string): string {
   );
 }
 
+/** Folder names that hold build output: framework caches (`.next`, and the
+ *  `.next-e2e` style copies a second build writes), bundler output, Rust's
+ *  `target`, test reports. Matched on the last path segment. */
+const BUILD_DIRS =
+  "\\.next(-[^/]*)?|\\.nuxt|\\.output|\\.svelte-kit|\\.turbo|\\.parcel-cache|\\.vite|\\.angular|\\.expo|" +
+  "dist|build|out|target|coverage|\\.nyc_output|storybook-static|playwright-report|test-results";
+
+/** Delete a kept worktree's build folders, anywhere in it, and print each one
+ *  deleted. Only folders git ignores and doesn't track: `ls-files --ignored
+ *  --directory` lists those, so a committed `dist/` or `build/` stays, and it
+ *  doesn't descend into an ignored folder, so nothing inside `node_modules`
+ *  counts. Run in the worktree. Best-effort. */
+export function removeBuildDirsScript(): string {
+  const list = "git ls-files --others --ignored --exclude-standard --directory";
+  return pick(
+    `${list} 2>$null | Where-Object { $_ -match '(^|/)(${BUILD_DIRS})/$' } | ForEach-Object { ` +
+      "$d=$_.TrimEnd('/'); Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue; Write-Output $d }",
+    `${list} 2>/dev/null | grep -E '(^|/)(${BUILD_DIRS})/$' | ` +
+      'while IFS= read -r d; do rm -rf -- "${d%/}"; printf \'%s\\n\' "${d%/}"; done; true',
+  );
+}
+
 // ───────────────────────────── GitHub (gh) ─────────────────────────────
 
 /** The state (OPEN/MERGED/CLOSED) of the current branch's PR, or nothing. */

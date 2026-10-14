@@ -1317,7 +1317,7 @@ function WorkspaceTab() {
             </p>
           </Field>
           <TrackedPortsField ports={workspace.trackedPorts} onChange={(v) => set({ trackedPorts: v })} />
-          <Field label="Auto-clean — when a worktree is deleted">
+          <Field label="Auto-clean: when a worktree is deleted">
             <Select
               value={workspace.autoClean}
               onChange={(v) => set({ autoClean: v as AutoCleanMode })}
@@ -1327,6 +1327,10 @@ function WorkspaceTab() {
                 { label: "After PR merge/close", value: "onMerge" },
               ]}
             />
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              A worktree you close but keep on disk loses its build folders (.next, dist, target and
+              the like) that git ignores. The next build makes them again.
+            </p>
           </Field>
           <Field label="Base branch for new worktrees">
             <input
@@ -1985,7 +1989,7 @@ function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () =>
 
       <Section
         title="Compact database (Vacuum)"
-        desc="Compacts stored history — trims agents’ heavy intermediate tool-output streams while keeping the essence — and reclaims database space."
+        desc="Trims the long tool output agents leave in stored history, keeps the rest, and gives the space back to the disk. Closing projects frees space too, and OctoShell hands that back by itself without trimming anything."
       >
         <button
           onClick={() => void runVacuum()}

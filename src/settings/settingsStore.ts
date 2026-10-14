@@ -346,7 +346,7 @@ const DEFAULT_MOBILE: MobileSettings = {
 
 const DEFAULT_WORKSPACE: WorkspaceSettings = {
   orchestratorWorktrees: true,
-  autoClean: "off",
+  autoClean: "onMerge",
   baseBranch: "",
   copyEnv: true,
   copyDeps: true,

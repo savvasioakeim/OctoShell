@@ -180,6 +180,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `review` is the tab's review agent (Settings, Review agent): `{active, busy, passes, prompt, verdict}`. `passes` counts the review passes started on the tab since the page loaded. `prompt` is the last pass's opening prompt, which holds the task, the branch and HEAD, and the diff. `verdict` is `{blocking, summary}` once the pass has ended with one, else null. The automatic pass runs after a dispatched turn only when HEAD moved since the folder's last review, or the turn opened a PR with `gh pr create`. The review agent's own stream isn't in `stream_tail`, which holds the tab's coding agent only.
 
+`vacuum` is the last automatic VACUUM since the page loaded, or null: `{at, freeBytes, before, after}`, sizes in bytes. It runs 10 s after a closed project's history is deleted (and once, a minute after launch) when at least 256 KB of the database is free pages and that's a quarter of the file or 8 MB. It then checkpoints the WAL with TRUNCATE, so `octoshell.db` shrinks on disk and `octoshell.db-wal` goes to 0 bytes.
+
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 
 `shell` is the tab controller's own record of the running command. `running` names the command. `freezing` is true between the command's end marker and the moment its output lands in the block, and `readyPending` is a prompt that arrived in that gap. A block stuck at `running` with `freezing` false never received its end marker. Check `pty_tail` to see whether the shell sent one.
@@ -280,6 +282,7 @@ Shortens what a person would wait for, so a test doesn't take an hour. The value
 - `idleCompactMinTokens`: the least context worth compacting. It replaces `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` (200k by default, never under 100k), and may go below the floor.
 - `recapAwayMs`: how long the window must be out of focus before the "While you were away" card shows. The real value is 900000 (15 min).
 - `recapTurnMs`: how long a turn must run before it gets a recap under its footer. The real value is 300000 (5 min).
+- `autoCleanMs`: how often auto-clean (Settings, Workspace, "After PR merge/close") asks `gh` which worktrees' PRs have finished. The real value is 300000 (5 min), and the poll runs only while the window has focus. With this set it runs whether or not the window has focus, checked every 5 s against the new period.
 
 Answers every override now in force: `{value: {idleCompactFraction: 0.03}}`.
 
@@ -288,6 +291,10 @@ Every idle check leaves one line in the tab's `stream_tail`: `{"type":"octo_idle
 ### load_storage `{key, value}`
 
 Writes one localStorage key (a string as is, anything else as JSON) and reloads the page, so the app reads it the way it does on launch. Until the page is back, every tool answers `not ready` and `mcp.mjs` retries. Use it to load a copy of real settings, for example `octoshell.settings.notifications`. The app never reloads its page on its own. In the T9 run, after each reload the restored shell tab showed "The shell keeps exiting right after it starts" and every tab read "error" in the sidebar; the cause hasn't been looked into. So read settings after a `load_storage`, and run anything that needs a working tab before it.
+
+## Stub CLIs
+
+The test build puts `~/Library/Caches/OctoShell-com.octoshell.test/bin` at the front of its PATH at startup. A script the app runs itself (`sh -c`, such as the auto-clean poll's `gh pr list`) finds an executable there before the real one, so a test can stand in for `gh` on a throwaway repo with no GitHub remote. The folder may be missing or empty. Shell tabs run your login files, which set PATH again, so a command typed in a tab still gets the real tool. Agent CLIs the app starts inherit the PATH, so a stub there reaches their tool calls too: remove it when the test ends.
 
 ## MCP stubs
 
