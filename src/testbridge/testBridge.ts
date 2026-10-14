@@ -409,6 +409,24 @@ function target(a: Args): Element {
   return el;
 }
 
+/** The nearest ancestor that scrolls vertically and has something to scroll. */
+function scrollerOf(el: Element): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY;
+    if ((oy === "auto" || oy === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+
+/** A feed by name: the active tab's (the one `.octo-feed` on screen) or the
+ *  orchestrator's chat log. */
+function feedOf(name: string): HTMLElement {
+  const sel = name === "orchestrator" ? '[data-feed="orchestrator"]' : ".octo-feed";
+  const el = Array.from(document.querySelectorAll<HTMLElement>(sel)).find(visible);
+  if (!el) throw new BridgeError(name === "orchestrator" ? "the orchestrator's chat isn't on screen" : "no tab feed on screen (open or select a tab)");
+  return el;
+}
+
 /** A tab's prompt box: the textarea React rendered for that tab's controller. */
 function promptOf(tab: BridgeTab): HTMLTextAreaElement {
   const el = Array.from(document.querySelectorAll("textarea")).find((t) => controllerOf(t) === tab.controller);
@@ -517,6 +535,27 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     }
     case "find":
       return { ok: true, matches: query(a).slice(0, 50).map(describe) };
+    case "scroll": {
+      // `ref` is the same thing as `id`: a snapshot id.
+      const pick: Args = { ...a, id: a.id ?? a.ref };
+      const named = !!(str(pick.id) || str(pick.role) || str(pick.name) || str(pick.text));
+      const to = str(a.to);
+      if (to !== undefined && to !== "top" && to !== "bottom") throw new BridgeError('scroll: "to" is "top" or "bottom"');
+      if (!to) {
+        if (!named) throw new BridgeError("scroll: say which element (ref, role / name / text), or give to: top | bottom");
+        const el = target(pick);
+        el.scrollIntoView({ block: "center", behavior: "instant" });
+        await tick();
+        const box = scrollerOf(el);
+        return { ok: true, scrolled: describe(el), scrollTop: box?.scrollTop ?? null };
+      }
+      // With an element, its own scroll container; else the named feed.
+      const box = named ? scrollerOf(target(pick)) : feedOf(str(a.feed) ?? "tab");
+      if (!box) throw new BridgeError("scroll: that element isn't inside anything that scrolls");
+      box.scrollTo({ top: to === "top" ? 0 : box.scrollHeight, behavior: "instant" });
+      await tick();
+      return { ok: true, to, scrollTop: box.scrollTop, scrollHeight: box.scrollHeight, clientHeight: box.clientHeight };
+    }
     case "click": {
       const el = target(a);
       reachable(el, a, "click");

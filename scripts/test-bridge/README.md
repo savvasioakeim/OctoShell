@@ -87,6 +87,21 @@ Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at i
 { "id": "e12" }
 ```
 
+### scroll `{ref | id | role / name / text, nth?, exact?}` or `{to, feed?}` or `{to, ref | role / name / text}`
+
+Moves a scroll container so a screenshot can see what's in it. Nothing scrolls on its own except a feed jumping to its newest message.
+
+- With an element and no `to`: `scrollIntoView({block: "center"})` on it, so it lands in the middle of whatever scrolls around it (the orchestrator's chat, a tab's feed, a list). `ref` and `id` are the same, a snapshot id. The answer holds the element and the container's new `scrollTop`.
+- With `to: "top"` or `"bottom"` and no element: scrolls a whole feed. `feed` is `tab` (default, the active tab's feed) or `orchestrator` (its chat log).
+- With `to` and an element: scrolls that element's own scroll container to its top or bottom.
+
+Scrolling is instant, not smooth, so a `screenshot` right after shows the new place. Answers `{to, scrollTop, scrollHeight, clientHeight}` for a `to` call.
+
+```json
+{ "text": "pings answered with no action", "nth": 8 }
+{ "to": "bottom", "feed": "orchestrator" }
+```
+
 ### type `{text, tab?, id? / role? / name?, replace?, submit?, force?}`
 
 Types into the tab's prompt box, or into a field you name by id, role or name. `replace` defaults to true; with false the text is appended. `submit: true` presses Enter afterwards. Answers with the field and its new value.
