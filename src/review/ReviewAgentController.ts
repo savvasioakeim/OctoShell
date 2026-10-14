@@ -19,6 +19,7 @@ import {
   prepareOpencodeConfig,
   type AgentProvider,
 } from "../agents/providers";
+import { projectConfigStore } from "../projects/projectConfig";
 import { settingsStore } from "../settings/settingsStore";
 import { headHashScript, prDiffScript, reviewDiffScript, reviewOverviewScript } from "../platform/shellScripts";
 import type { Block } from "../shell/ShellController";
@@ -394,6 +395,7 @@ export class ReviewAgentController {
       provider: this.provider,
       approval: false, // the review agent reads/diffs — no per-tool approval gate
       configDir: this.configDir,
+      strictMcp: !!projectConfigStore.get(this.cwd).strictMcp,
     }).then(() => true, failed);
   }
 

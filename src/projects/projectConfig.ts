@@ -21,6 +21,10 @@ export interface ProjectScripts {
   /** Command that fills the project with test data. Manual testing runs it in
    *  the `<base>-testing` worktree after merging the ready PRs into it. */
   seed?: string;
+  /** Claude agents here start with `--strict-mcp-config` and get only the MCP
+   *  servers the project lists (its `.mcp.json` and its project-scoped config
+   *  entries), not the user-wide ones. Off unless set. */
+  strictMcp?: boolean;
 }
 
 /** Normalise a filesystem path into a stable map key (case- and slash-insensitive
@@ -47,15 +51,30 @@ class ProjectConfigStore {
     return this.map[normKey(cwd)] ?? {};
   }
 
-  /** Set (or clear) one field for a project cwd. Empty string clears it. */
-  set(cwd: string, field: keyof ProjectScripts, value: string): void {
+  /** Set (or clear) one script for a project cwd. Empty string clears it. */
+  set(cwd: string, field: "dev" | "test" | "seed", value: string): void {
+    const v = value.trim();
+    this.update(cwd, (entry) => {
+      if (v) entry[field] = v;
+      else delete entry[field];
+    });
+  }
+
+  /** Turn strict MCP on or off for a project cwd. Off is the default, so it's
+   *  stored only while on. */
+  setStrictMcp(cwd: string, on: boolean): void {
+    this.update(cwd, (entry) => {
+      if (on) entry.strictMcp = true;
+      else delete entry.strictMcp;
+    });
+  }
+
+  private update(cwd: string, edit: (entry: ProjectScripts) => void): void {
     if (!cwd) return;
     const k = normKey(cwd);
     const next: Store = { ...this.map };
     const entry: ProjectScripts = { ...next[k] };
-    const v = value.trim();
-    if (v) entry[field] = v;
-    else delete entry[field];
+    edit(entry);
     if (Object.keys(entry).length) next[k] = entry;
     else delete next[k];
     this.map = next;
