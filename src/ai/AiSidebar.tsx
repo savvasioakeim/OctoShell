@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AiClient, type ChatMessage, type ChatReply } from "./AiClient";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
@@ -18,6 +18,7 @@ import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
 import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
+import { clock, isAppNote, isPing, openQuestions, pingRuns, turnTrigger, type PingRun } from "./chatShape";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
 import { openQaWindow } from "../qa/qaHost";
@@ -881,6 +882,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // A new guide or preference is new rule text: re-send it.
       `pref=${settings.dispatchTiers.preference}`,
       `guide=${guideDate(guideText(settings))?.toISOString() ?? ""}:${guideText(settings).length}`,
+      // The reply sections and tokens: bump when that rule text changes, so a
+      // conversation from before gets it once.
+      "format=2",
     ].join(";");
   }, [autonomy, liveWatch, settings]);
 
@@ -958,8 +962,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         "- TRUST the agents' reported results in the context. Never dispatch a task whose only purpose is to re-verify or re-confirm something an agent already reported done (e.g. don't ask 'did the PR get created?' if the agent said it created it). Read the context, believe it, and only dispatch a genuinely NEW next step.",
         "- You are talking to the USER, not to the agents. Your prose is shown to the user; the agents only ever receive the exact `prompt` text inside a dispatch. So write your replies as updates to the user, and make dispatch prompts fully self-contained.",
         // --- Output style (your replies render as Markdown) ---
-        "- FORMAT plans and multi-task status as a clean Markdown list — never a wall of prose. When you present steps or report progress across several tasks, use a numbered list (for an ordered plan) or bullets (for parallel work), ONE item per step/task. Start each item with a bold label and a status emoji, e.g. `1. **tracking-config-admin** (ridebly-fe) — ✅ done`, `2. **tracking-config-be** — 🔄 in progress`, `3. **client-injection** — ⏳ queued`. Add at most a short half-line of detail after the dash. Use ✅ done · 🔄 in progress · ⏳ pending/queued · ❌ failed.",
-        "- Keep the surrounding prose tight: a one-line intro before the list and a one-line next-step after it. Use `**bold**` for project/branch names and short `code` spans for commands, files and ports so they stand out.",
+        "- SECTIONS: every reply has these four headings, literally and in this order. `## Result`: one or two lines, the answer or the outcome. `## Done`: only what changed since your last message, or \"nothing new\". `## Waiting on you`: a numbered list, each item a self-contained question or decision (name the project, the options and what you recommend), or \"nothing\". OctoShell pins these items above the user's input until they reply, so never ask a question anywhere else, and on a ping list only questions you haven't asked yet (the earlier ones stay pinned). `## Next`: what happens without input, e.g. \"dispatching 1 task, card below\". Repeat a status list only when something in it changed; otherwise write \"unchanged: 3 lanes\".",
+        "- FORMAT status across several tasks as a Markdown list, ONE item per task: a bold label, a status emoji, at most half a line of detail, e.g. `1. **tracking-config-admin** (ridebly-fe): ✅ done`, `2. **tracking-config-be**: 🔄 in progress`. Use ✅ done · 🔄 in progress · ⏳ pending/queued · ❌ failed. Keep prose tight and don't use dashes as punctuation.",
+        "- TOKENS: use `**bold**` ONLY for project and branch names, so they stand out in the accent colour. Write a PR as #123 and a task id as a `code` span (`6a4e2c67`); both get a colour of their own. Use `code` spans for commands, files and ports.",
+        "- The ```octo-actions block (and an ```octo-qa block) goes LAST in the reply, after `## Next`, at most one of each per reply. OctoShell renders it as a card under your text.",
         "- QA MODE: when the tasks you dispatched are DONE and there's something the user should manually verify, ask in prose if they want to QA, and append a separate ```octo-qa fenced block — a JSON array, one object per feature: {\"title\":\"…\",\"branch\":\"<worktree branch>\",\"project\":\"<repo>\",\"startCommand\":\"<command that starts its dev server, e.g. npm run dev>\",\"whatToCheck\":\"<one sentence: what this feature should now do>\",\"steps\":[\"<step 1>\",\"<step 2>\",\"…\"]}. OctoShell shows an \"Open QA Mode\" button that walks the user feature-by-feature (approve/decline + notes) and can start each server for them. You learned the ticket and what changed — put the checks in \"steps\": an ARRAY of strings, one step per element, in the order the user does them. Each step is ONE concrete action and what they should see, e.g. \"Open http://localhost:3000/login\", \"Enter a wrong password 5 times → the 6th attempt shows 'Too many attempts'\". Name the exact page/URL, button or field, the input to use, and the expected result. Never put several steps in one string, never number them yourself, and never write the checks as a paragraph — whatToCheck is only a one-line summary. Emit this block ONLY when there's real, finished work to QA.",
         "- QA BACKEND: if a feature can't be tested without a backend running (e.g. a frontend feature that calls an API), add a \"backend\" field to that item: {\"backend\":{\"project\":\"<backend repo name>\",\"command\":\"<command that starts the backend, e.g. npm run dev>\"}}. The QA window then shows a second \"backend\" start button. OctoShell runs it from the worktree on the SAME branch if one exists, otherwise from the backend repo's base branch — so you only need to name the backend repo and its start command, not a path.",
         "- QA BACKEND BRANCH: CRITICAL when one ticket spans repos on DIFFERENT branch names (e.g. a fe_be ticket where the BE branch is `feat/rental-booking-notes` but the FE branch is `feat/rental-notes`). The backend must run from ITS OWN worktree, not the feature's. Add the backend's real branch: {\"backend\":{\"project\":\"<repo>\",\"command\":\"…\",\"branch\":\"<the BACKEND's branch>\"}}. Without it, OctoShell matches the feature branch, finds no backend worktree, and silently runs the backend from base (dev) — which LACKS the new API, so the QA tests stale code. Always set backend.branch when the backend's branch name differs from the item's branch.",
@@ -981,7 +987,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           : []),
         ...(liveWatch
           ? [
-              "- LIVE WATCH is on: after an agent finishes a turn you'll automatically be pinged to continue. Drive the whole task to completion across turns — each ping, evaluate the latest result and dispatch the NEXT concrete step (e.g. for a PR flow: make the change & open the PR, then on the next turn review/fix, then verify). When everything is truly complete, say so plainly and emit NO actions block — that ends the loop.",
+              "- LIVE WATCH is on: after an agent finishes a turn you'll automatically be pinged to continue. Drive the whole task to completion across turns: each ping, evaluate the latest result and dispatch the NEXT concrete step (e.g. for a PR flow: make the change & open the PR, then on the next turn review/fix, then verify). When everything is truly complete, say so plainly and emit NO actions block, which ends the loop. A ping you answer with no action gets a reply under 80 words; OctoShell folds runs of those into one row.",
             ]
           : []),
         ...(settings.reviewAgent.enabled
@@ -1058,7 +1064,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         setParked(null);
         return;
       }
-      const next = resend ? messages : [...messages, { role: "user" as const, content: userText }];
+      const next = resend ? messages : [...messages, { role: "user" as const, content: userText, at: Date.now() }];
       setMessages(next);
       setParked(null);
       setThinking(true);
@@ -1155,9 +1161,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         }
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
         const handoffNote: ChatMessage[] = tooBig
-          ? [{ role: "assistant", content: `🔁 _(automated system note — not an orchestrator reply)_ The orchestrator's conversation passed ${Math.round((session?.cliContext ?? 0) / 1000)}k tokens, so this turn started a fresh one from a hand-off (recent messages, task journals, live project state).` }]
+          ? [{ role: "assistant", content: `🔁 _(automated system note — not an orchestrator reply)_ The orchestrator's conversation passed ${Math.round((session?.cliContext ?? 0) / 1000)}k tokens, so this turn started a fresh one from a hand-off (recent messages, task journals, live project state).`, at: Date.now() }]
           : [];
-        setMessages([...next, { role: "assistant", content: out.r.reply }, ...handoffNote]);
+        setMessages([...next, { role: "assistant", content: out.r.reply, at: Date.now() }, ...handoffNote]);
         if (resumable) {
           rememberCliSession(chatId, {
             cliSessionId: out.r.sessionId ?? null,
@@ -1211,7 +1217,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           );
           return;
         }
-        setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
+        setMessages([...next, { role: "assistant", content: `⚠️ ${err}`, at: Date.now() }]);
         notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" }, { dot: "error" });
       } finally {
         cancelledReqRef.current.delete(reqId);
@@ -1666,15 +1672,56 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // QA sessions waved out of the strip for this run. They stay in QA history
   // (the header button); this only stops them asking again until restart.
   const [qaHidden, setQaHidden] = useState<Set<string>>(() => new Set());
+  // Questions waved out of the strip the same way, by key.
+  const [askHidden, setAskHidden] = useState<Set<string>>(() => new Set());
   const qaSessions = useQaHistory();
-  const jumpTo = useCallback((i: number) => {
-    const el = logRef.current?.querySelector<HTMLElement>(`[data-msg="${i}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
-    el.classList.remove("octo-flash");
-    void el.offsetWidth; // restart the animation
-    el.classList.add("octo-flash");
-  }, []);
+  // Runs of no-action ping replies fold into one row; these are the runs opened
+  // by a click, as `${chatId}:${start}`, for this run of the app.
+  const pingFolds = useMemo(() => pingRuns(messages), [messages]);
+  const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set());
+  const folded = useMemo(() => {
+    const at = new Map<number, PingRun>();
+    const hidden = new Set<number>();
+    for (const run of pingFolds) {
+      at.set(run.start, run);
+      if (unfolded.has(`${chatId}:${run.start}`)) continue;
+      for (let i = run.start; i < run.end; i++) hidden.add(i);
+    }
+    return { at, hidden };
+  }, [pingFolds, unfolded, chatId]);
+  const foldedRef = useRef(folded);
+  foldedRef.current = folded;
+  const toggleFold = useCallback(
+    (start: number) =>
+      setUnfolded((s) => {
+        const next = new Set(s);
+        const key = `${chatId}:${start}`;
+        if (!next.delete(key)) next.add(key);
+        return next;
+      }),
+    [chatId],
+  );
+  const jumpTo = useCallback(
+    (i: number) => {
+      const flash = () => {
+        const el = logRef.current?.querySelector<HTMLElement>(`[data-msg="${i}"]`);
+        if (!el) return;
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+        el.classList.remove("octo-flash");
+        void el.offsetWidth; // restart the animation
+        el.classList.add("octo-flash");
+      };
+      // A message inside a folded run: open the run first, then find it.
+      if (foldedRef.current.hidden.has(i)) {
+        const run = [...foldedRef.current.at.values()].find((r) => i >= r.start && i < r.end);
+        if (run) toggleFold(run.start);
+        requestAnimationFrame(flash);
+        return;
+      }
+      flash();
+    },
+    [toggleFold],
+  );
 
   /** Resolve the open worktree/project a QA item refers to (by branch, then
    *  project name). Worktree tabs are named after the sanitized branch. */
@@ -1798,7 +1845,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         (dispatched.length ? `\n\n🚀 Dispatched fixes: ${dispatched.join(", ")}.` : "") +
         (failed.length ? `\n\n⚠️ NOT dispatched: ${failed.join(", ")}.` : "") +
         (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "");
-      setMessages((m) => [...m, { role: "assistant", content: summary }]);
+      setMessages((m) => [...m, { role: "assistant", content: summary, at: Date.now() }]);
     },
     [resolveByBranch, watchDispatched, settings.workspace.autoClean, onCloseProject],
   );
@@ -1956,6 +2003,24 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         onDismiss: () => setQaHidden((h) => new Set(h).add(sess.id)),
       });
     }
+    // The questions under "Waiting on you" since you last wrote. Pushed last to
+    // first, because the strip lists newest first and they read in their own
+    // order. The chat id is in the key, so a dismissal stays in its own chat.
+    openQuestions(messages)
+      .map((q) => ({ ...q, key: `ask:${chatId}:${q.msgIdx}:${q.n}` }))
+      .filter(({ key }) => !askHidden.has(key))
+      .reverse()
+      .forEach(({ msgIdx, n, text, key }) =>
+        out.push({
+          key,
+          icon: "❓",
+          label: `${n + 1}. ${text.replace(/\*\*|`/g, "")}`,
+          state: "pending",
+          wrap: true,
+          onJump: () => jumpTo(msgIdx),
+          onDismiss: () => setAskHidden((h) => new Set(h).add(key)),
+        }),
+      );
     if (parked) {
       out.push({
         key: `parked:${parked.text.slice(0, 40)}`,
@@ -1971,7 +2036,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       });
     }
     return out;
-  }, [messages, actionState, actionErr, qaSessions, qaHidden, jumpTo, runAction, dismissAction, startQa, parked, ask]);
+  }, [messages, chatId, actionState, actionErr, qaSessions, qaHidden, askHidden, jumpTo, runAction, dismissAction, startQa, parked, ask]);
 
   // A parked turn goes out again by itself: at the reset time, or as soon as
   // the orchestrator is moved to another account. Once; if that fails the same
@@ -1996,6 +2061,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     for (const item of pendingItems) {
       if (seen.has(item.key) || item.state === "error") continue;
       seen.add(item.key);
+      // A question comes with the reply, and the reply already notified.
+      if (item.key.startsWith("ask:")) continue;
       if (item.key.startsWith("qa:")) {
         notifyEvent("qaReady", "🔍", "QA is ready", item.label, { project: "Orchestrator" });
       } else if (autonomy === "confirm") {
@@ -2021,6 +2088,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           {
             role: "assistant",
             content: `⏹️ Stopped live watch (limit of ${MAX_AUTO_STEPS} automatic steps). Say "continue" if you want more.`,
+            at: Date.now(),
           },
         ]);
         return;
@@ -2032,7 +2100,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // rebuilt system digest below (which never accumulates), so embedding it
       // here would bloat the thread every turn (and overflow the CLI prompt).
       void ask(
-        `👁 (live watch) The agent in "${name}" finished a turn. Read its latest report in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
+        `👁 (live watch) The agent in "${name}" finished a turn. Read its latest report in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step, or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
       );
     },
     [ask, saveWatch],
@@ -2232,7 +2300,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (agg.readyForQa && !reviewReadyRef.current && !thinking) {
       reviewReadyRef.current = true;
       void ask(
-        "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
+        "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA: emit an ```octo-qa block for the finished features.",
       );
     } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
       reviewReadyRef.current = false; // re-arm once reviews are running/gone/blocking
@@ -2294,6 +2362,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         {
           role: "assistant",
           content: `🛑 You hit the session cost limit ($${spendLimit?.toFixed(2)} / session, current $${totalCostUsd.toFixed(2)}). Stopped the orchestrator + agents. Raise or remove the limit in Settings to continue.`,
+          at: Date.now(),
         },
       ]);
     } else if (!overSpend) {
@@ -2629,19 +2698,30 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           </div>
         )}
         {messages.map((m, i) => {
+          const run = folded.at.get(i);
+          const fold = run && (
+            <PingFold run={run} messages={messages} open={!folded.hidden.has(i)} onToggle={() => toggleFold(i)} />
+          );
+          if (folded.hidden.has(i)) return <Fragment key={i}>{fold}</Fragment>;
           if (m.role === "user") {
-            // Live-watch continuations are internal plumbing — collapse them to a
-            // tiny breadcrumb (expandable for debugging) so they aren't noise.
-            if (m.content.startsWith("👁")) {
-              return <WatchTick key={i} content={m.content} />;
+            // Live-watch continuations are internal plumbing: the separator
+            // names them and opens the text, with no bubble of their own.
+            if (isPing(m)) {
+              return (
+                <Fragment key={i}>
+                  {fold}
+                  <TurnSeparator m={m} />
+                </Fragment>
+              );
             }
             return (
-              <div
-                key={i}
-                className="whitespace-pre-wrap break-words rounded-lg bg-edge/35 px-3 py-2"
-              >
-                {m.content}
-              </div>
+              <Fragment key={i}>
+                {fold}
+                <TurnSeparator m={m} />
+                <div className="whitespace-pre-wrap break-words rounded-lg bg-edge/35 px-3 py-2 leading-relaxed">
+                  {m.content}
+                </div>
+              </Fragment>
             );
           }
           const parsed = parseActions(m.content);
@@ -2649,48 +2729,54 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           const clean = qa.clean;
           const actions = parsed.actions;
           const pending = actions.filter((_, j) => !actionState[`${i}:${j}`]);
+          // The app's own notes (a hand-off, a QA summary) read muted, under a
+          // separator of their own.
+          const note = isAppNote(m);
           return (
-            <div key={i} data-msg={i} className="rounded-sm px-0.5 leading-relaxed">
-              {clean && <Markdown text={clean} />}
-              {qa.items.length > 0 && (
-                <button
-                  onClick={() => startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }))}
-                  className="mt-2 w-full rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
-                >
-                  🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
-                </button>
-              )}
-              {actions.length > 0 && (
-                <div className="mt-2 space-y-1.5">
-                  {actions.map((a, j) => {
-                    const key = `${i}:${j}`;
-                    return (
-                      <ActionCard
-                        key={key}
-                        action={a}
-                        state={actionState[key]}
-                        reason={actionErr[key]}
-                        onConfirm={() => runAction(key, a)}
-                        onDismiss={() => dismissAction(key)}
-                      />
-                    );
-                  })}
-                  {pending.length > 1 && (
-                    <button
-                      onClick={() =>
-                        actions.forEach((a, j) => {
-                          const key = `${i}:${j}`;
-                          if (!actionState[key]) runAction(key, a);
-                        })
-                      }
-                      className="w-full rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
-                    >
-                      ▶ Run all ({pending.length})
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+            <Fragment key={i}>
+              {note && <TurnSeparator m={m} />}
+              <div data-msg={i} className="rounded-sm px-0.5 leading-relaxed">
+                {clean && <Markdown text={clean} tokens={!note} className={note ? "text-sm text-muted" : undefined} />}
+                {qa.items.length > 0 && (
+                  <button
+                    onClick={() => startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }))}
+                    className="mt-2 w-full rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
+                  >
+                    🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
+                  </button>
+                )}
+                {actions.length > 0 && (
+                  <div className="mt-2 space-y-1.5">
+                    {actions.map((a, j) => {
+                      const key = `${i}:${j}`;
+                      return (
+                        <ActionCard
+                          key={key}
+                          action={a}
+                          state={actionState[key]}
+                          reason={actionErr[key]}
+                          onConfirm={() => runAction(key, a)}
+                          onDismiss={() => dismissAction(key)}
+                        />
+                      );
+                    })}
+                    {pending.length > 1 && (
+                      <button
+                        onClick={() =>
+                          actions.forEach((a, j) => {
+                            const key = `${i}:${j}`;
+                            if (!actionState[key]) runAction(key, a);
+                          })
+                        }
+                        className="w-full rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
+                      >
+                        ▶ Run all ({pending.length})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </Fragment>
           );
         })}
         {thinking && (
@@ -2919,23 +3005,55 @@ function SystemPane({ height }: { height: number }) {
   );
 }
 
-function WatchTick({ content }: { content: string }) {
+/** The line above a turn: when it came in and what started it (you, a live-watch
+ *  ping and the tab it watched, the review agents, or OctoShell's own note). A
+ *  ping has no bubble, so its line opens what the app sent. */
+function TurnSeparator({ m }: { m: ChatMessage }) {
   const [open, setOpen] = useState(false);
+  const ping = isPing(m);
+  const label = [m.at ? clock(m.at) : "", isAppNote(m) ? "OctoShell" : turnTrigger(m)].filter(Boolean).join(" · ");
   return (
-    <div className="px-1">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="text-[10px] text-muted/60 hover:text-muted"
-        title="Internal live-watch step — click for details"
-      >
-        👁 live watch · continuation {open ? "▾" : "▸"}
-      </button>
+    <div>
+      <div className="flex items-center gap-2 text-[10px] text-muted/70">
+        {ping ? (
+          <button
+            onClick={() => setOpen((o) => !o)}
+            className="shrink-0 hover:text-muted"
+            title="What OctoShell sent the orchestrator. Click for the text."
+          >
+            👁 {label} {open ? "▾" : "▸"}
+          </button>
+        ) : (
+          <span className="shrink-0">{label}</span>
+        )}
+        <span className="h-px flex-1 bg-edge/70" />
+      </div>
       {open && (
         <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted/70">
-          {content}
+          {m.content}
         </div>
       )}
     </div>
+  );
+}
+
+/** One row for a run of pings that were answered with no action. Open, it stays
+ *  as the run's header so the run can fold again. */
+function PingFold({ run, messages, open, onToggle }: { run: PingRun; messages: ChatMessage[]; open: boolean; onToggle: () => void }) {
+  const times = messages.slice(run.start, run.end).flatMap((m) => (m.at ? [m.at] : []));
+  const span = times.length ? ` · ${clock(times[0])} to ${clock(times[times.length - 1])}` : "";
+  return (
+    <button
+      onClick={onToggle}
+      data-ping-fold={run.count}
+      className="flex w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left text-[10px] text-muted/70 hover:bg-edge/40 hover:text-muted"
+      title={open ? "Fold these pings again" : "Show these pings and their replies"}
+    >
+      <span className="shrink-0">
+        👁 {run.count} pings answered with no action{span} {open ? "▾" : "▸"}
+      </span>
+      <span className="h-px flex-1 bg-edge/70" />
+    </button>
   );
 }
 

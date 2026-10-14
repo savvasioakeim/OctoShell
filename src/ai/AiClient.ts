@@ -4,6 +4,9 @@ import { acpCommandFor, isAcp, type AgentProvider } from "../agents/providers";
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** When it was added (epoch ms), for the separator above a turn. Chats saved
+   *  before this have none. */
+  at?: number;
 }
 
 /** Flatten a conversation into one labelled transcript (mirrors ai.rs

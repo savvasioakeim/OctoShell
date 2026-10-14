@@ -227,7 +227,7 @@ const TOOLS = [
   { name: "click_notification", description: "Do what a click on a notification's banner does: open the tab it is about. Answers the active tab after.", inputSchema: S("", { seq: num("The notification's seq, from notify_log.") }, ["seq"]) },
   { name: "simulate_focus", description: "Do what the window losing (focused: false) or getting back (focused: true) focus does for the \"While you were away\" card, without touching the real window. Answers the away clock and the card.", inputSchema: S("", { focused: bool("false: the window went away. true: it is back.") }, ["focused"]) },
   { name: "debug_set", description: "Shorten what a person would wait for, in this page until it reloads. value: {idleCompactFraction?, idleCompactMinTokens?, recapAwayMs?, recapTurnMs?}, each a positive number, or null to drop it. recapAwayMs: ms out of focus before the \"While you were away\" card (default 900000); recapTurnMs: ms a turn runs before it gets a recap (default 300000). Answers every override now in force.", inputSchema: S("", { value: { description: "Overrides to set, e.g. {\"idleCompactFraction\": 0.03, \"idleCompactMinTokens\": 40000}." } }, ["value"]) },
-  { name: "load_storage", description: "Write one localStorage key of the test build (value: a string, or JSON that is stringified) and reload the page so the app reads it as on launch.", inputSchema: S("", { key: str("localStorage key, e.g. octoshell.settings.notifications."), value: { description: "String or JSON value." } }, ["key", "value"]) },
+  { name: "load_storage", description: "Write one localStorage key of the test build (value: a string, or JSON that is stringified; or value_file: a file whose text is the value) and reload the page so the app reads it as on launch.", inputSchema: S("", { key: str("localStorage key, e.g. octoshell.settings.notifications."), value: { description: "String or JSON value." }, value_file: str("Absolute path of a file whose whole text is the value, for one too big to pass inline (a saved chat).") }, ["key"]) },
 ];
 
 async function callTool(name, args) {
@@ -237,6 +237,10 @@ async function callTool(name, args) {
     case "stream_tail":
     case "pty_tail":
       return call(name, { tab: await tabId(args.tab), lines: args.lines, since_seq: args.since_seq });
+    case "load_storage":
+      if (args.value_file) return call(name, { key: args.key, value: fs.readFileSync(args.value_file, "utf8") });
+      if (args.value === undefined) throw new ToolError("load_storage needs value or value_file");
+      return call(name, args);
     default:
       if (!TOOLS.some((t) => t.name === name)) throw new ToolError(`unknown tool ${name}`);
       return call(name, args);

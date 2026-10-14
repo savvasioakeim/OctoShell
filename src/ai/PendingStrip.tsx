@@ -18,6 +18,8 @@ export interface PendingItem {
   /** May "Run all" include this? False for anything that needs a person at the
    *  screen (a QA pass). */
   batchable?: boolean;
+  /** Show the whole label over several lines: a question is no use cut off. */
+  wrap?: boolean;
   onJump: () => void;
   onConfirm?: () => void;
   onDismiss?: () => void;
@@ -67,12 +69,12 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
             <button
               onClick={it.onJump}
               title="Show this in the conversation"
-              className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1.5 py-1 text-left hover:bg-edge/60 ${
+              className={`flex min-w-0 flex-1 gap-1.5 rounded-sm px-1.5 py-1 text-left hover:bg-edge/60 ${it.wrap ? "items-start" : "items-center"} ${
                 it.state === "error" ? "text-red-300" : "text-gray-200"
               }`}
             >
               <span className="shrink-0">{it.icon}</span>
-              <span className="truncate">{it.label}</span>
+              <span className={it.wrap ? "min-w-0 break-words" : "truncate"}>{it.label}</span>
               <span className="ml-auto shrink-0 text-[10px] text-muted">↑</span>
             </button>
             {it.state === "pending" && it.onConfirm && (
