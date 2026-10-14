@@ -22,6 +22,7 @@ import {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   type NotifyScope,
+  type ProgressSteps,
   type SttEngine,
   type TraceSpeed,
 } from "./settingsStore";
@@ -78,6 +79,20 @@ const COLUMN_LABELS: { id: ColumnId; label: string }[] = [
 ];
 
 const POSITIONS = ["First (left)", "Second (middle)", "Third (right)"];
+
+const PROGRESS_OPTIONS: { label: string; value: ProgressSteps }[] = [
+  { label: "Always", value: "always" },
+  { label: "Only for bigger tasks", value: "bigger" },
+  { label: "Off", value: "off" },
+];
+
+const PROGRESS_DESC: Record<ProgressSteps, string> = {
+  always:
+    "Every task starts with a plan of 3 to 7 steps that fills the progress bar over the feed, a one-line errand included.",
+  bigger:
+    "An errand of 1 to 3 obvious actions, like a question or a one-line edit, runs without steps. Anything bigger gets the plan and the bar.",
+  off: "Agents get no steps to follow and no progress bar shows.",
+};
 
 /** Monospace fonts offered for the terminal/feed ("" = the app's theme default). */
 /** Monospace families worth offering, in rough order of how likely a developer
@@ -223,7 +238,8 @@ function AiTab({
   onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
   const [applied, setApplied] = useState<ApplyProfileResult | null>(null);
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, orchestratorReadonly } = useSettings();
+  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, orchestratorReadonly, progressSteps } =
+    useSettings();
 
   const addProfile = async (kind: AccountKind) => {
     const dir = await open({
@@ -349,6 +365,24 @@ function AiTab({
             onChange={(v) => settingsStore.setAgentDefaults({ approval: v })}
           />
         </div>
+        <details className="mt-3 rounded-lg border border-edge px-3 py-2">
+          <summary className="cursor-pointer text-sm text-gray-200">Advanced: progress steps</summary>
+          <div className="mt-3 space-y-2">
+            <Field label="Progress steps">
+              <Select
+                ariaLabel="Progress steps"
+                value={progressSteps}
+                onChange={(v) => settingsStore.setProgressSteps(v as ProgressSteps)}
+                options={PROGRESS_OPTIONS}
+              />
+            </Field>
+            <p className="text-xs leading-relaxed text-muted">{PROGRESS_DESC[progressSteps]}</p>
+            <p className="text-xs leading-relaxed text-muted">
+              For Claude and Codex agents in every project. A project can have its own in Project scripts. Applies from
+              the next message.
+            </p>
+          </div>
+        </details>
       </Section>
 
       <SmartDispatchSection />
@@ -2188,7 +2222,8 @@ function ProjectScriptRow({
   worktree?: boolean;
 }) {
   const scripts = useProjectScripts(project.cwd);
-  const configured = !!(scripts.dev || scripts.test || scripts.strictMcp);
+  const globalSteps = useSettings().progressSteps;
+  const configured = !!(scripts.dev || scripts.test || scripts.strictMcp || scripts.progressSteps);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -2250,6 +2285,28 @@ function ProjectScriptRow({
           </span>
         </span>
       </label>
+      <div className="mt-3 space-y-1">
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] uppercase tracking-wider text-muted">Progress steps</span>
+          <Select
+            ariaLabel={`Progress steps for ${project.name}`}
+            value={scripts.progressSteps ?? ""}
+            onChange={(v) => projectConfigStore.setProgressSteps(project.cwd, v ? (v as ProgressSteps) : null)}
+            options={[
+              {
+                label: `Same as Settings (${PROGRESS_OPTIONS.find((o) => o.value === globalSteps)?.label})`,
+                value: "",
+              },
+              ...PROGRESS_OPTIONS,
+            ]}
+          />
+        </label>
+        <p className="text-xs text-muted">
+          {scripts.progressSteps
+            ? `${PROGRESS_DESC[scripts.progressSteps]} Only in this folder. Applies from the next message.`
+            : "Follows Settings, Profiles & AI, Agents. Pick one here to give this folder its own."}
+        </p>
+      </div>
     </div>
   );
 }
@@ -2871,16 +2928,20 @@ export function Select({
   onChange,
   options,
   title,
+  ariaLabel,
 }: {
   value: string;
   onChange: (v: string) => void;
   options: { label: string; value: string }[];
   title?: string;
+  /** For a select whose visible label repeats elsewhere on the page. */
+  ariaLabel?: string;
 }) {
   return (
     <select
       value={value}
       title={title}
+      aria-label={ariaLabel}
       onChange={(e) => onChange(e.target.value)}
       className="rounded-lg border border-edge bg-well px-2.5 py-1.5 text-sm text-gray-100 outline-hidden transition-colors hover:border-accent/40 focus:border-accent"
     >

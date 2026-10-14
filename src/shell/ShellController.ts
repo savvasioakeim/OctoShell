@@ -11,7 +11,7 @@ import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifica
 import type { NotifyEventId } from "../notifications/events";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
-import { accountKindFor, profilesFor, settingsStore, type AccountKind } from "../settings/settingsStore";
+import { accountKindFor, profilesFor, settingsStore, type AccountKind, type ProgressSteps } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { rankAccounts } from "../ai/dispatchChoice";
 import { usageStore, type Usage } from "../ai/usageStore";
@@ -80,6 +80,27 @@ const LIMITS_MIN_GAP_MS = 60_000;
  *  the trace bar above it IS the result -- so it is consumed and not rendered. */
 const PROGRESS_TOOL = "mcp__octo_services__set_task_steps";
 
+/** The lines of the step protocol that change with Settings, Agents, "Progress
+ *  steps" ("off" sends no protocol at all). "always" is the protocol as it
+ *  always was. "bigger" exempts an errand of 1 to 3 obvious actions, so a
+ *  one-line ask doesn't open with a plan. */
+const STEP_MODE = {
+  always: {
+    title: "<<OCTOSHELL TASK STEPS — MANDATORY>>",
+    scope: "This applies to EVERY task you are given (typed directly or dispatched by the orchestrator), including ones already phrased as \"do these steps\".",
+    simple: "Do this even if the task looks simple or sequential — do NOT just describe the steps in prose.",
+    why: "This is the ONLY thing that drives the user's live progress bar, so it must exist and stay accurate from the first action to the last.",
+    acpWhy: "This plan is the ONLY thing that drives the user's live progress bar, so it must exist and stay accurate from the first action to the last.",
+  },
+  bigger: {
+    title: "<<OCTOSHELL TASK STEPS>>",
+    scope: "This applies to a task (typed directly or dispatched by the orchestrator) that takes more than 3 actions or whose steps aren't obvious. An errand of 1 to 3 obvious actions, such as answering a question, running one command or a one-line edit, gets no steps at all: skip everything below and just do it.",
+    simple: "Do NOT just describe the steps in prose.",
+    why: "When a task gets steps, they are the ONLY thing that drives the user's live progress bar, so keep them accurate from the first action to the last.",
+    acpWhy: "When a task gets a plan, it is the ONLY thing that drives the user's live progress bar, so keep it accurate from the first action to the last.",
+  },
+} as const;
+
 /** Injected on every Claude turn so the app gets a reliable task-step signal.
  *
  *  This used to ask for the CLI's own task list (TaskCreate/TaskUpdate). Those
@@ -87,17 +108,20 @@ const PROGRESS_TOOL = "mcp__octo_services__set_task_steps";
  *  whole stored history not one call to them exists -- so the trace bar simply
  *  never filled. It now asks for OUR tool, which comes from the MCP server we
  *  attach ourselves and is therefore always there. */
-const STEP_PROTOCOL = [
-  "<<OCTOSHELL TASK STEPS — MANDATORY>>",
-  "This applies to EVERY task you are given (typed directly or dispatched by the orchestrator), including ones already phrased as \"do these steps\".",
-  "1. Before doing anything else, call the set_task_steps tool (from the octo_services MCP server) with an ordered list of 3–7 concrete, user-meaningful steps, and current = 1. Do this even if the task looks simple or sequential — do NOT just describe the steps in prose.",
-  "2. Each time you finish a step, call set_task_steps again with the SAME steps array and current set to the step you have just moved on to.",
-  "3. When everything is done, call it once more with current set to steps.length + 1.",
-  "4. Phrase each step as a short outcome (e.g. \"Create todo.txt\", \"Write the tests\"), not internal chatter.",
-  "This is the ONLY thing that drives the user's live progress bar, so it must exist and stay accurate from the first action to the last.",
-  "If set_task_steps is genuinely not available to you, fall back to the CLI's own task list (TaskCreate/TaskUpdate) if you have it.",
-  "<</OCTOSHELL TASK STEPS>>",
-].join("\n");
+function stepProtocol(mode: keyof typeof STEP_MODE): string {
+  const m = STEP_MODE[mode];
+  return [
+    m.title,
+    m.scope,
+    `1. Before doing anything else, call the set_task_steps tool (from the octo_services MCP server) with an ordered list of 3–7 concrete, user-meaningful steps, and current = 1. ${m.simple}`,
+    "2. Each time you finish a step, call set_task_steps again with the SAME steps array and current set to the step you have just moved on to.",
+    "3. When everything is done, call it once more with current set to steps.length + 1.",
+    "4. Phrase each step as a short outcome (e.g. \"Create todo.txt\", \"Write the tests\"), not internal chatter.",
+    m.why,
+    "If set_task_steps is genuinely not available to you, fall back to the CLI's own task list (TaskCreate/TaskUpdate) if you have it.",
+    "<</OCTOSHELL TASK STEPS>>",
+  ].join("\n");
+}
 
 // The ACP equivalent: ACP agents don't have OctoShell's TaskCreate/TaskUpdate
 // tools — they expose their OWN planning/todo tool, which the adapter forwards to
@@ -146,15 +170,18 @@ const WORK_RULES = [
   "<</WORK RULES>>",
 ].join("\n");
 
-const ACP_STEP_PROTOCOL = [
-  "<<OCTOSHELL TASK STEPS — MANDATORY>>",
-  "This applies to EVERY task you are given (typed directly or dispatched by the orchestrator), including ones already phrased as \"do these steps\".",
-  "1. Before doing anything else, use your planning / todo tool to lay out the task as a short ordered list of concrete, user-meaningful steps (aim for 3–7). Do this even if the task looks simple or sequential — do NOT just describe the steps in prose.",
-  "2. Keep that plan updated as you work: exactly ONE step in-progress at a time, and mark each step completed the moment it's done, before starting the next.",
-  "3. Phrase each step's subject as a short outcome (e.g. \"Create todo.txt\", \"Write the tests\"), not internal chatter.",
-  "This plan is the ONLY thing that drives the user's live progress bar, so it must exist and stay accurate from the first action to the last.",
-  "<</OCTOSHELL TASK STEPS>>",
-].join("\n");
+function acpStepProtocol(mode: keyof typeof STEP_MODE): string {
+  const m = STEP_MODE[mode];
+  return [
+    m.title,
+    m.scope,
+    `1. Before doing anything else, use your planning / todo tool to lay out the task as a short ordered list of concrete, user-meaningful steps (aim for 3–7). ${m.simple}`,
+    "2. Keep that plan updated as you work: exactly ONE step in-progress at a time, and mark each step completed the moment it's done, before starting the next.",
+    "3. Phrase each step's subject as a short outcome (e.g. \"Create todo.txt\", \"Write the tests\"), not internal chatter.",
+    m.acpWhy,
+    "<</OCTOSHELL TASK STEPS>>",
+  ].join("\n");
+}
 
 export type BlockStatus = "running" | "success" | "error";
 
@@ -907,7 +934,8 @@ export class ShellController {
       agentContext: this.agentContext,
       agentSessionId: this.agentSessionId,
       agentInTerminal: this.terminalBlockId !== null,
-      agentProgress: this.agentProgress,
+      // "Off" shows no bar, whatever the agent sends.
+      agentProgress: this.progressSteps() === "off" ? null : this.agentProgress,
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
       agentMcp: this.agentMcp,
@@ -2036,6 +2064,11 @@ export class ShellController {
     return true;
   }
 
+  /** Settings, Agents, "Progress steps", unless this project has its own. */
+  private progressSteps(): ProgressSteps {
+    return projectConfigStore.get(this.cwd).progressSteps ?? settingsStore.getSnapshot().progressSteps;
+  }
+
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
    *  fresh session without re-pushing the user's message. */
   private sendToAgent(prompt: string, resume: string | null, live?: SentWith): void {
@@ -2058,13 +2091,16 @@ export class ShellController {
     // tool (forwarded as ACP `plan` updates). Gemini's native CLI has neither, so
     // it gets nothing. Otherwise a continuation/orchestrated turn would skip it and
     // the agent falls back to ad-hoc "STEP 1… STEP 2…" prose we can't parse.
-    const stepRule = slash
-      ? ""
-      : this.agentProvider === "claude"
-        ? STEP_PROTOCOL
-        : isAcp(this.agentProvider)
-          ? ACP_STEP_PROTOCOL
-          : "";
+    // Settings (or this project's own setting) can turn it off.
+    const steps = this.progressSteps();
+    const stepRule =
+      slash || steps === "off"
+        ? ""
+        : this.agentProvider === "claude"
+          ? stepProtocol(steps)
+          : isAcp(this.agentProvider)
+            ? acpStepProtocol(steps)
+            : "";
     // The dev-server rule only reaches agents that actually get the tools (native
     // claude and ACP), and only once per session like the global rules.
     const devRule = fresh && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";

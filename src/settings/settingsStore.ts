@@ -45,6 +45,11 @@ export function profilesFor(profiles: Profile[], provider: AgentProvider): Profi
   return kind ? profiles.filter((p) => accountKind(p) === kind) : profiles;
 }
 
+/** When agents get OctoShell's task-steps protocol, which drives the progress
+ *  bar over a tab's feed. "bigger" lets an errand of 1 to 3 obvious actions go
+ *  without one; "off" sends no protocol and shows no bar. */
+export type ProgressSteps = "always" | "bigger" | "off";
+
 export interface AgentDefaults {
   provider: AgentProvider;
   model: string | null;
@@ -310,6 +315,8 @@ export interface SettingsState {
   contextStrategy: ContextStrategy;
   /** Per account and model, keyed by `contextKey`. */
   contextOverrides: Record<string, ContextOverride>;
+  /** Task-steps protocol for every project; a project's own setting wins. */
+  progressSteps: ProgressSteps;
 }
 
 export interface MemorySettings {
@@ -515,6 +522,7 @@ class SettingsStore {
       envVars: loadJSON<string[]>(KEY.envVars, []),
       contextStrategy: loadJSON<ContextStrategy>(KEY.contextStrategy, "default"),
       contextOverrides: loadJSON<Record<string, ContextOverride>>(KEY.contextOverrides, {}),
+      progressSteps: loadJSON<ProgressSteps>(KEY.progressSteps, "always"),
     };
     // Push the persisted sandbox flag to the backend once at startup so the ACP
     // terminal routing matches the UI from the first turn (fire-and-forget).
@@ -567,11 +575,16 @@ class SettingsStore {
     saveJSON(KEY.mobileSettings, next.mobile);
     saveJSON(KEY.contextStrategy, next.contextStrategy);
     saveJSON(KEY.contextOverrides, next.contextOverrides);
+    saveJSON(KEY.progressSteps, next.progressSteps);
     this.listeners.forEach((l) => l());
   }
 
   setContextStrategy(strategy: ContextStrategy): void {
     this.commit({ ...this.state, contextStrategy: strategy });
+  }
+
+  setProgressSteps(mode: ProgressSteps): void {
+    this.commit({ ...this.state, progressSteps: mode });
   }
 
   /** Change one account and model's overrides; an undefined field goes back to

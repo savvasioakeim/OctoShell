@@ -12,6 +12,7 @@
 
 import { useSyncExternalStore } from "react";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
+import type { ProgressSteps } from "../settings/settingsStore";
 
 export interface ProjectScripts {
   /** Command that starts this project's dev server (used by QA / managed run). */
@@ -22,6 +23,9 @@ export interface ProjectScripts {
    *  servers the project lists (its `.mcp.json` and its project-scoped config
    *  entries), not the user-wide ones. Off unless set. */
   strictMcp?: boolean;
+  /** This project's task-steps protocol, over the global one in Settings,
+   *  Agents. Unset follows the global setting. */
+  progressSteps?: ProgressSteps;
 }
 
 /** Normalise a filesystem path into a stable map key (case- and slash-insensitive
@@ -63,6 +67,15 @@ class ProjectConfigStore {
     this.update(cwd, (entry) => {
       if (on) entry.strictMcp = true;
       else delete entry.strictMcp;
+    });
+  }
+
+  /** Give a project its own progress steps mode, or null to follow the global
+   *  setting again. */
+  setProgressSteps(cwd: string, mode: ProgressSteps | null): void {
+    this.update(cwd, (entry) => {
+      if (mode) entry.progressSteps = mode;
+      else delete entry.progressSteps;
     });
   }
 

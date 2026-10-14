@@ -149,7 +149,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
                "sessionId": null, "inTerminal": false, "context": null, "limits": null, "liveModel": null, "branch": "",
-               "tokens": null, "halt": null, "waiting": null, "queue": [], "mcp": [] },
+               "tokens": null, "halt": null, "waiting": null, "progress": null, "queue": [], "mcp": [] },
     "shell": { "freezing": false, "readyPending": false, "running": null },
     "blockCount": 3,
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
@@ -167,6 +167,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 `agent.limits` is what the status row shows for the plan: `{session, week}`, each `{usedPercent, resetsAt}` (epoch seconds), read from the live Claude session with `get_usage` after a turn. `agent.liveModel` is the session's model id from `get_context_usage`, and `agent.branch` is the tab's git branch. After each Claude turn `stream_tail` holds one `{"type":"octo_status","request":"get_context_usage",...}` line and, at most once a minute, one for `get_usage`, with what the row was given.
 
 `agent.waiting` is the watchdog's flag: `{on, at}` when the last turn ended on `STATUS: WAITING` with no background task left running, else null. `on` is what the status line says it waits on, without the brackets (`on the deploy`), or `""` for a bare `WAITING`. `at` is when that turn ended (ms since the epoch). The flag shows as a row in the orchestrator's "Waiting on you" strip, `<tab name> is waiting (<on>) with nothing running to wake it`, and is told once as `agentWaiting` in place of `agentDone`. The tab's next turn or the row's Dismiss clears it.
+
+`agent.progress` is the progress bar over the tab's feed, or null when none shows: one `{text, status}` per step, `status` being `completed`, `in_progress` or `pending`. With Progress steps set to Off (Settings, or the project's own setting) it's always null.
 
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, for `/context` a `context` with `used`, `window` and the number of `categories`, and `recap`, which is `away` or `turn` for a `/recap` OctoShell sent itself and null otherwise) and `agentCompact` (`trigger`, `before`, `after`).
 
@@ -244,7 +246,7 @@ Returns the test build's settings, or one value by dotted path such as `agent.mo
 Changes settings through the app's own store, the same code path the Settings page uses.
 
 - Sections that take a partial object: `agent`, `orchestrator`, `dispatchTiers`, `workspace`, `appearance`, `notifications`, `system`, `reviewAgent`, `ollama`, `memory`, `mobile`.
-- Sections that take the whole new value: `globalRules`, `spendLimitUsd`, `questionTimeoutMin`, `sttEngine`, `autoUpdateCheck`, `orchestratorReadonly`, `envVars`, `contextStrategy` (`default`, `save` or `keep`).
+- Sections that take the whole new value: `globalRules`, `spendLimitUsd`, `questionTimeoutMin`, `sttEngine`, `autoUpdateCheck`, `orchestratorReadonly`, `envVars`, `contextStrategy` (`default`, `save` or `keep`), `progressSteps` (`always`, `bigger` or `off`).
 - `profiles` takes `{name, configDir, provider?}`, adds that profile, and answers its id as `result`.
 
 ```json

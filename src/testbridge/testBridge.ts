@@ -110,6 +110,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       tokens: s.agentTokens,
       halt: s.agentHalt,
       waiting: s.agentWaiting,
+      progress: s.agentProgress,
       mcp: s.agentMcp,
       queue: s.blocks.flatMap((b) => (b.kind === "agentText" && b.queued ? [b.text] : [])),
     },
@@ -183,6 +184,7 @@ const SETTERS: Record<string, (v: never) => unknown> = {
   orchestratorReadonly: (v: boolean) => settingsStore.setOrchestratorReadonly(v),
   envVars: (v: string[]) => settingsStore.setEnvVars(v),
   contextStrategy: (v: SettingsState["contextStrategy"]) => settingsStore.setContextStrategy(v),
+  progressSteps: (v: SettingsState["progressSteps"]) => settingsStore.setProgressSteps(v),
   /** Adds an account: `{ name, configDir, provider? }`. Answers with its id. */
   profiles: (v: { name: string; configDir: string; provider?: "claude" | "codex" }) =>
     settingsStore.addProfile(v.name, v.configDir, v.provider).id,
