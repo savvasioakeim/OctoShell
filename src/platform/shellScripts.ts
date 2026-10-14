@@ -43,12 +43,34 @@ export function gitStatusAndDiffScript(): string {
   return "git status --porcelain=v1; git diff --stat HEAD";
 }
 
-/** "BRANCH: …\nHEAD: <hash> <subject>" — the review agent's pointer to the change. */
-export function reviewOverviewScript(): string {
+/** The full hash of HEAD. Empty when not a repo or before the first commit
+ *  (stderr isn't part of a capture's answer, so no redirect is needed). */
+export function headHashScript(): string {
+  return "git rev-parse HEAD";
+}
+
+/** The diff a review reads, up to the fixed revision `head` (a hash, or "HEAD"
+ *  when there is none), so a commit landing meanwhile stays out of it. With a
+ *  base: the commits since it, a stat and the patch. Without one: `head`'s own
+ *  commit. Shell-neutral, like the status probe. */
+export function reviewDiffScript(base: string | null, head: string): string {
+  return base
+    ? `git log --format='%h %s' ${base}..${head}; git diff --stat ${base} ${head}; git diff ${base} ${head}`
+    : `git show --format='%h %s' --stat --patch ${head}`;
+}
+
+/** A pull request's diff, for a review a new PR started on commits already reviewed. */
+export function prDiffScript(url: string): string {
+  return `gh pr diff '${url}'`;
+}
+
+/** "BRANCH: …\nHEAD: <hash> <subject>" — the review agent's pointer to the change.
+ *  `head` is the revision under review (default: the live HEAD). */
+export function reviewOverviewScript(head = "HEAD"): string {
   return pick(
     '"BRANCH: " + (git rev-parse --abbrev-ref HEAD 2>$null);' +
-      '"HEAD: " + (git log -1 --format=\'%h %s\' 2>$null)',
-    `printf 'BRANCH: %s\\nHEAD: %s' "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" "$(git log -1 --format='%h %s' 2>/dev/null)"`,
+      `"HEAD: " + (git log -1 --format='%h %s' ${head} 2>$null)`,
+    `printf 'BRANCH: %s\\nHEAD: %s' "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" "$(git log -1 --format='%h %s' ${head} 2>/dev/null)"`,
   );
 }
 

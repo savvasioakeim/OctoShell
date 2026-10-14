@@ -411,11 +411,11 @@ function AiTab({
 
       <Section
         title="Review agent"
-        desc="An automated agent that reviews each coding agent's diff (with the orchestrator's task context) BEFORE it's offered for QA. Findings appear in the project's Review view; the orchestrator only offers QA once all reviews pass."
+        desc="An automated agent that reviews a coding agent's diff (with the orchestrator's task context) BEFORE it's offered for QA. It runs when a dispatched task makes a new commit or opens a PR, reads that diff, and doesn't run the tests again. Findings appear in the project's Review view; the orchestrator only offers QA once all reviews pass."
       >
         <ToggleRow
           label="Use a review agent"
-          desc="When on, each dispatched coding agent's work is auto-reviewed before QA. Off = straight to QA as before."
+          desc="When on, a dispatched task that makes a new commit or opens a PR gets a review before QA. A task that commits nothing gets none. Off = straight to QA as before."
           checked={reviewAgent.enabled}
           onChange={(v) => settingsStore.setReviewAgent({ enabled: v })}
         />

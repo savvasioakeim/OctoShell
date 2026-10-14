@@ -986,7 +986,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           : []),
         ...(settings.reviewAgent.enabled
           ? [
-              "- REVIEW AGENT is enabled: after a coding agent finishes a dispatched task, OctoShell automatically runs an independent review agent over its diff BEFORE any QA. Therefore do NOT emit an ```octo-qa block on your own initiative. When every review has passed with no blocking issues, OctoShell pings you with `👁 (review agents)` — ONLY then offer QA. If a review finds a blocking problem, the user resolves it with the review agent first; just keep driving the plan and don't offer QA.",
+              "- REVIEW AGENT is enabled: after a dispatched task ends with a new commit or a new PR, OctoShell automatically runs an independent review agent over its diff BEFORE any QA. A task that commits nothing gets no review. Therefore do NOT emit an ```octo-qa block on your own initiative. When every review has passed with no blocking issues, OctoShell pings you with `👁 (review agents)` — ONLY then offer QA. If a review finds a blocking problem, the user resolves it with the review agent first; just keep driving the plan and don't offer QA.",
               '- You can ALSO trigger that review agent yourself when the automatic pass didn\'t run (e.g. a finished task whose review never started): {"action":"review","project":"<name>"}. It launches the SAME independent reviewer (its own fresh agent, not the coding agent) on that project\'s current diff. Use it sparingly — normally the automatic pass covers it.',
             ]
           : []),

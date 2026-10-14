@@ -121,8 +121,23 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     // Settings → Context strategy: each value with its source, and the keys
     // the CLI was last started with (`flags.claude` / `flags.codex`).
     context: t.controller.contextInfo(),
+    // The tab's review agent: passes started, the last pass's opening prompt
+    // and its verdict.
+    review: reviewState(t.controller),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
+  };
+}
+
+function reviewState(c: ShellController): Reply {
+  const r = c.review.getSnapshot();
+  const first = r.blocks.find((b) => b.kind === "agentText" && b.role === "user");
+  return {
+    active: r.active,
+    busy: r.busy,
+    passes: c.review.passCount(),
+    prompt: first && first.kind === "agentText" ? first.text : null,
+    verdict: r.verdict,
   };
 }
 

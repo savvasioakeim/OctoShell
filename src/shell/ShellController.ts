@@ -20,7 +20,15 @@ import { taskJournal } from "../tasks/taskJournal";
 import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
 import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
-import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
+import {
+  ReviewAgentController,
+  buildReviewPrompt,
+  fetchReviewDiff,
+  fetchReviewOverview,
+  openedPr,
+  seedReviewBase,
+  withReviewClaim,
+} from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
 import { terminalResumeScript } from "../platform/shellScripts";
 import { firstSentence, recapTurnMs, statusLine, type TurnRecord } from "../recaps/recaps";
@@ -1999,6 +2007,9 @@ export class ShellController {
     this.agentLastEventAt = null;
     this.turnTools = 0;
     this.agentOrchestrated = !!opts?.orchestrated;
+    // A review reads the commits since the last one; the first dispatched turn
+    // in a folder records the HEAD that starts from.
+    if (this.agentOrchestrated && this.cwd && settingsStore.getSnapshot().reviewAgent.enabled) void seedReviewBase(this.cwd);
     this.turnModel = opts?.model ?? null;
     this.turnEffort = opts?.effort ?? null;
     this.inputValue = "";
@@ -2629,10 +2640,11 @@ export class ShellController {
       return;
     }
 
-    // A dispatched task just finished cleanly — kick off the automated review pass
-    // (when enabled). The review agent vets the diff before QA is ever offered.
+    // A dispatched task just finished cleanly: review it (when enabled) if it
+    // made a new commit or opened a PR. A turn that only answered, or ran an
+    // errand, has nothing to review. The review agent vets the diff before QA.
     if (!failed && wasOrchestrated && this.cwd && settingsStore.getSnapshot().reviewAgent.enabled) {
-      void this.startReviewPass();
+      void this.startReviewPass(true, turnStart ? openedPr(this.blocks, turnStart) : null);
     }
 
     // Ping the user if they've tabbed away — "fan out & walk away".
@@ -2970,21 +2982,32 @@ export class ShellController {
   }
 
   /** Assemble and launch a review pass for the work just completed: the
-   *  orchestrator's task prompt as context + a compact git orientation. Best-effort;
-   *  an orientation-fetch failure still starts the review (the agent inspects git). */
-  private async startReviewPass(): Promise<void> {
-    const context = this.lastAgentPrompt ?? "";
-    const overview = await fetchReviewOverview(this.cwd);
-    const prompt = buildReviewPrompt(context, overview);
-    await this.review.start({ contextPrompt: context, prompt, cwd: this.cwd });
+   *  orchestrator's task prompt as context, the branch and the claimed revision,
+   *  and the diff since the last review up to that revision. `onlyIfNew` is the
+   *  automatic pass, which runs only when HEAD moved or the turn opened `pr`. The
+   *  folder's queue holds until the launch is known, and a failed launch leaves
+   *  those commits due. Best-effort otherwise: a failed git call still starts the
+   *  review (the agent can read the commit itself). */
+  private async startReviewPass(onlyIfNew: boolean, pr: string | null = null): Promise<void> {
+    const cwd = this.cwd;
+    await withReviewClaim(cwd, pr, onlyIfNew, async (claim) => {
+      const context = this.lastAgentPrompt ?? "";
+      const [overview, diff] = await Promise.all([
+        fetchReviewOverview(cwd, claim.head),
+        fetchReviewDiff(cwd, { base: claim.base, head: claim.head, moved: claim.moved, pr }),
+      ]);
+      const prompt = buildReviewPrompt(context, overview, diff);
+      return this.review.start({ contextPrompt: context, prompt, cwd });
+    });
   }
 
   /** Manually (re)start the independent review agent on this session's diff — used
    *  by the orchestrator's `review` action and any "review this now" affordance.
-   *  Same pass as the automatic one; no-op without a cwd (nothing to inspect). */
+   *  Same pass as the automatic one, minus the new-commit rule; no-op without a
+   *  cwd (nothing to inspect). */
   async requestReview(): Promise<void> {
     if (!this.cwd) return;
-    await this.startReviewPass();
+    await this.startReviewPass(false);
   }
 
   getBlocks(): Block[] {
