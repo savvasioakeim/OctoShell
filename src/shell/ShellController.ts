@@ -23,7 +23,7 @@ import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
 import { terminalResumeScript } from "../platform/shellScripts";
-import { firstSentence, recapTurnMs, statusLine, type TurnRecord } from "../recaps/recaps";
+import { firstSentence, recapTurnMs, statusLine, waitingOn, type TurnRecord } from "../recaps/recaps";
 import {
   claudeCli,
   claudeContextSettings,
@@ -422,6 +422,11 @@ export interface ShellSnapshot {
    *  here: a limit pause resumes itself (`until`, or an account switch), a login
    *  one waits for someone to log in. */
   agentHalt: AgentHalt | null;
+  /** The last turn ended on `STATUS: WAITING` with no background task left
+   *  running, so nothing will start the next turn but you. `on` is what it
+   *  waits on ("on the deploy", or ""), `at` when the turn ended. Cleared by
+   *  the next turn or a dismiss. */
+  agentWaiting: { on: string; at: number } | null;
   /** True while the running command is in the terminal's alternate screen
    *  buffer (vim, htop, less, a REPL, `git rebase -i`…). The running block then
    *  becomes a full interactive terminal. */
@@ -555,6 +560,8 @@ export class ShellController {
   private turnTools = 0;
   /** Background tasks the agent left running when its last turn ended. */
   private backgroundAtEnd = 0;
+  /** See `ShellSnapshot.agentWaiting`. */
+  private waiting: { on: string; at: number } | null = null;
   /** Worktrees this task is tied to (from the orchestrator's dispatch). */
   private peers: PeerLink[] = [];
   /** The newest contract change already shown to this session. */
@@ -734,6 +741,7 @@ export class ShellController {
     agentLiveModel: null,
     branch: "",
     agentHalt: null,
+    agentWaiting: null,
   };
 
   /** This session's automated review agent (own conversation; see option β). Idle
@@ -899,6 +907,7 @@ export class ShellController {
       agentLiveModel: this.agentLiveModel,
       branch: this.branchName,
       agentHalt: this.agentHalt,
+      agentWaiting: this.waiting,
     };
     this.listeners.forEach((l) => l());
     this.scheduleSave();
@@ -1980,6 +1989,7 @@ export class ShellController {
     this.clearIdleCompact();
     this.rateRejectedReset = null;
     this.notifiedThisTurn.clear();
+    this.waiting = null;
 
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -2231,6 +2241,7 @@ export class ShellController {
     this.clearIdleCompact();
     this.agentBusy = true;
     this.notifiedThisTurn.clear();
+    this.waiting = null;
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
     this.agentThought = "";
@@ -2650,9 +2661,22 @@ export class ShellController {
         push: { title, body: "It stopped early. Open OctoShell to see why." },
       });
     } else {
-      this.notify("agentDone", "🐙", "The agent finished its turn", "", {
-        push: { title, body: "Open OctoShell to read the report." },
-      });
+      // The watchdog: a turn that says it is waiting, with nothing left
+      // running that would start the next one, sits idle until someone looks.
+      // It goes in the orchestrator's "Waiting on you" strip and is told once,
+      // in place of the finished banner.
+      const on = record && this.backgroundAtEnd === 0 ? waitingOn(record.status) : undefined;
+      if (record && on !== undefined) {
+        this.waiting = { on, at: record.finishedAt };
+        this.emit();
+        this.notify("agentWaiting", "⏳", "The agent is waiting and nothing is running to wake it", on, {
+          push: { title: `🐙 ${where}: the agent is waiting`, body: "Nothing is running to wake it. Open OctoShell to see what it needs." },
+        });
+      } else {
+        this.notify("agentDone", "🐙", "The agent finished its turn", "", {
+          push: { title, body: "Open OctoShell to read the report." },
+        });
+      }
       // A long turn gets the CLI's recap under its footer, as in the terminal.
       if (record && record.finishedAt - record.startedAt >= recapTurnMs() && settingsStore.getSnapshot().notifications.recaps) {
         void this.recap("turn");
@@ -2689,6 +2713,13 @@ export class ShellController {
   /** A recap is fetching, which shows the tab busy without it working. */
   recapping(): boolean {
     return this.recapRun !== null;
+  }
+
+  /** Drop the watchdog's flag from the strip without starting a turn. */
+  dismissWaiting(): void {
+    if (!this.waiting) return;
+    this.waiting = null;
+    this.emit();
   }
 
   getTurnLog(): readonly TurnRecord[] {

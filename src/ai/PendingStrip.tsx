@@ -18,6 +18,8 @@ export interface PendingItem {
   /** May "Run all" include this? False for anything that needs a person at the
    *  screen (a QA pass). */
   batchable?: boolean;
+  /** Hover text for the row, when the jump goes somewhere other than a card. */
+  title?: string;
   onJump: () => void;
   onConfirm?: () => void;
   onDismiss?: () => void;
@@ -66,7 +68,7 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
           <li key={it.key} className="flex items-center gap-1.5">
             <button
               onClick={it.onJump}
-              title="Show this in the conversation"
+              title={it.title ?? "Show this in the conversation"}
               className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1.5 py-1 text-left hover:bg-edge/60 ${
                 it.state === "error" ? "text-red-300" : "text-gray-200"
               }`}

@@ -1903,13 +1903,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   );
 
   /** Everything the orchestrator is waiting on you for: unanswered action
-   *  cards, actions that failed, and a QA offer not yet opened. Recomputed from
-   *  the chat, nothing extra is stored. */
+   *  cards, actions that failed, a QA offer not yet opened, and agent tabs the
+   *  watchdog flagged (waiting, with nothing running to wake them). Recomputed
+   *  from the chat and the tabs, nothing extra is stored. */
   // What the strip showed last render, so a newly-arrived item announces itself
   // once. Keyed, not counted: dismissing one and gaining another is not "new".
   const announcedRef = useRef<Set<string>>(new Set());
 
-  const pendingItems = useMemo<PendingItem[]>(() => {
+  const chatItems = useMemo<PendingItem[]>(() => {
     const out: PendingItem[] = [];
     messages.forEach((m, i) => {
       if (m.role !== "assistant") return;
@@ -1973,6 +1974,30 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return out;
   }, [messages, actionState, actionErr, qaSessions, qaHidden, jumpTo, runAction, dismissAction, startQa, parked, ask]);
 
+  // Tabs the watchdog flagged. `snaps` is new on every render, so the rows are
+  // rebuilt only when the set of flags (or a flagged tab's name) changes. The
+  // tab told you itself (agentWaiting), so these never announce here.
+  const waiting = tabs.flatMap((t) => {
+    const w = snaps.get(t.id)?.agentWaiting;
+    return w ? [{ t, w }] : [];
+  });
+  const waitingSig = waiting.map(({ t, w }) => `${t.id}:${w.at}:${t.name}`).join("|");
+  const waitingItems = useMemo<PendingItem[]>(
+    () =>
+      waiting.map(({ t, w }) => ({
+        key: `wait:${t.id}:${w.at}`,
+        icon: "⏳",
+        label: `${t.name} is waiting${w.on ? ` (${w.on})` : ""} with nothing running to wake it`,
+        state: "pending" as const,
+        title: `Open ${t.name}`,
+        onJump: () => onSelect(t.id),
+        onDismiss: () => t.controller.dismissWaiting(),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [waitingSig, onSelect],
+  );
+  const pendingItems = useMemo(() => [...chatItems, ...waitingItems], [chatItems, waitingItems]);
+
   // A parked turn goes out again by itself: at the reset time, or as soon as
   // the orchestrator is moved to another account. Once; if that fails the same
   // way it parks again with the new reset time.
@@ -1996,6 +2021,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     for (const item of pendingItems) {
       if (seen.has(item.key) || item.state === "error") continue;
       seen.add(item.key);
+      if (item.key.startsWith("wait:")) continue;
       if (item.key.startsWith("qa:")) {
         notifyEvent("qaReady", "🔍", "QA is ready", item.label, { project: "Orchestrator" });
       } else if (autonomy === "confirm") {

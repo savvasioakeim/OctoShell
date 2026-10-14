@@ -123,7 +123,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
                "sessionId": null, "inTerminal": false, "context": null, "limits": null, "liveModel": null, "branch": "",
-               "tokens": null, "halt": null, "queue": [], "mcp": [] },
+               "tokens": null, "halt": null, "waiting": null, "queue": [], "mcp": [] },
     "shell": { "freezing": false, "readyPending": false, "running": null },
     "blockCount": 3,
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
@@ -139,6 +139,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 `agent.mcp` lists the MCP servers of the tab's live Claude session that failed or need a login, as the MCP chip shows them: `{name, status, error}`, with `status` either `failed` or `needs-auth`.
 
 `agent.limits` is what the status row shows for the plan: `{session, week}`, each `{usedPercent, resetsAt}` (epoch seconds), read from the live Claude session with `get_usage` after a turn. `agent.liveModel` is the session's model id from `get_context_usage`, and `agent.branch` is the tab's git branch. After each Claude turn `stream_tail` holds one `{"type":"octo_status","request":"get_context_usage",...}` line and, at most once a minute, one for `get_usage`, with what the row was given.
+
+`agent.waiting` is the watchdog's flag: `{on, at}` when the last turn ended on `STATUS: WAITING` with no background task left running, else null. `on` is what the status line says it waits on, without the brackets (`on the deploy`), or `""` for a bare `WAITING`. `at` is when that turn ended (ms since the epoch). The flag shows as a row in the orchestrator's "Waiting on you" strip, `<tab name> is waiting (<on>) with nothing running to wake it`, and is told once as `agentWaiting` in place of `agentDone`. The tab's next turn or the row's Dismiss clears it.
 
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, for `/context` a `context` with `used`, `window` and the number of `categories`, and `recap`, which is `away` or `turn` for a `/recap` OctoShell sent itself and null otherwise) and `agentCompact` (`trigger`, `before`, `after`).
 
@@ -224,7 +226,7 @@ Changes settings through the app's own store, the same code path the Settings pa
 
 Every `notifyEvent` call since the page loaded, oldest first, at most 200: `{entries: [{seq, at, id, tab, fired, wantSound, wantBanner, sound, banner, reason?, error?, dot, push, title, body}]}`. An entry is written when the call is over, so read it a moment after the event.
 
-- `id` is the event (`agentQuestion`, `agentApproval`, `agentFailed`, `agentDone`, `orchestratorDone`, ...). `tab` is the tab id it's about, or null for the orchestrator.
+- `id` is the event (`agentQuestion`, `agentApproval`, `agentWaiting`, `agentFailed`, `agentDone`, `orchestratorDone`, ...). `tab` is the tab id it's about, or null for the orchestrator.
 - `fired` is true when the settings let the event through. When they don't, `reason` is `muted`, `scope` (the "Notify me about" setting), `off` (the event's row says Nothing), `in view` (the window is focused and the tab is the one showing) or `dot only` (an orchestrator turn that only paints the taskbar dot).
 - `wantSound` and `wantBanner` are what the event's row asked for. `sound` and `banner` are what went out: `sound` once the sound started, `banner` once macOS took the banner (on other platforms, once the plugin was called). A wanted one that failed leaves its flag false and says why in `error`, for example `banner: notification permission not granted`.
 - `dot` is the taskbar dot the call painted (`done`, `error`) or null. Only the orchestrator's turns paint it.

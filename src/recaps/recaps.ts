@@ -44,6 +44,14 @@ export function statusLine(text: string): string | undefined {
   return found?.replace(/[*_`]+\s*$/, "").trim() || undefined;
 }
 
+/** What a `WAITING (on the deploy)` status waits on: "on the deploy", "" for
+ *  a bare `WAITING`, undefined for any other status. */
+export function waitingOn(status: string | undefined): string | undefined {
+  const m = status?.match(/^waiting\b[\s:.-]*(.*)$/i);
+  if (!m) return undefined;
+  return m[1].replace(/^\((.*)\)\.?$/, "$1").trim();
+}
+
 /** The first sentence of a reply as plain text, leaving out its STATUS line. */
 export function firstSentence(text: string, max = 160): string | undefined {
   let code = false;

@@ -16,6 +16,7 @@ export type NotifyEventId =
   | "orchestratorFailed"
   | "agentQuestion"
   | "agentApproval"
+  | "agentWaiting"
   | "agentDone"
   | "agentFailed"
   | "reviewBlocking"
@@ -62,6 +63,14 @@ export const NOTIFY_EVENTS: NotifyEventDef[] = [
     id: "agentApproval",
     label: "An agent needs approval",
     desc: "A tool call is waiting for your ✓ (Confirm mode).",
+    group: "Needs you",
+    action: "both",
+    sound: "bundled:notification",
+  },
+  {
+    id: "agentWaiting",
+    label: "An agent is waiting and nothing will wake it",
+    desc: "Its turn ended on STATUS: WAITING with no background task left running, so it stays idle until you step in. Replaces the finished banner for that turn.",
     group: "Needs you",
     action: "both",
     sound: "bundled:notification",

@@ -108,6 +108,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       branch: s.branch,
       tokens: s.agentTokens,
       halt: s.agentHalt,
+      waiting: s.agentWaiting,
       mcp: s.agentMcp,
       queue: s.blocks.flatMap((b) => (b.kind === "agentText" && b.queued ? [b.text] : [])),
     },
