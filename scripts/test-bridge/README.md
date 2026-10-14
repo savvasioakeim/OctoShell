@@ -71,6 +71,8 @@ Returns the visible window as one line per element, indented by nesting:
 
 Each line reads `role "name" [id] flags: value`. Roles come from ARIA where the markup has it, else from the tag (`button`, `textbox`, `link`, `checkbox`, `heading`, `img`, `combobox`). `clickable` is any element with a React click handler. `terminal` is a running command's xterm canvas, whose text isn't in the DOM, so read command output from `state` instead. Flags are `checked`, `pressed`, `selected`, `expanded`, `disabled`, `focused` and `covered`. `covered` means another element sits on top of this one's centre, so a person couldn't click it. A textbox shows its value after the colon, with new lines as `\n`.
 
+A link's name is its text, so `the T14 docs` for `[the T14 docs](https://example.com/t14)`. A link with no text falls back to `aria-label`, then `title`, then `href`.
+
 Ids stay the same across snapshots for as long as the element exists. Hidden tabs and other `display: none` content are left out. `id` limits the tree to one element's subtree. `max_chars` defaults to 40000, and a cut tree ends with `(truncated)`.
 
 ### find `{role?, name?, text?, exact?}`

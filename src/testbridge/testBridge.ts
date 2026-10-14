@@ -258,6 +258,13 @@ const NAME_CAP = 80;
 
 /** Name roughly as an accessibility tree would give it. */
 function nameOf(el: Element, role: string): string {
+  // A link is named by what it says. Its title often repeats the href (the
+  // Markdown renderer puts the target there for hover), and a test looks a
+  // link up by the words a person sees.
+  if (role === "link") {
+    const named = el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("href") || "";
+    return cap(squash(named), NAME_CAP);
+  }
   const labelledBy = el.getAttribute("aria-labelledby");
   const fromIds = labelledBy
     ?.split(/\s+/)
