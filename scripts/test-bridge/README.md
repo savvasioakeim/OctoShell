@@ -71,15 +71,17 @@ Returns the visible window as one line per element, indented by nesting:
 
 Each line reads `role "name" [id] flags: value`. Roles come from ARIA where the markup has it, else from the tag (`button`, `textbox`, `link`, `checkbox`, `heading`, `img`, `combobox`). `clickable` is any element with a React click handler. `terminal` is a running command's xterm canvas, whose text isn't in the DOM, so read command output from `state` instead. Flags are `checked`, `pressed`, `selected`, `expanded`, `disabled`, `focused` and `covered`. `covered` means another element sits on top of this one's centre, so a person couldn't click it. A textbox shows its value after the colon, with new lines as `\n`.
 
+A link's name is its text, so `the T14 docs` for `[the T14 docs](https://example.com/t14)`. A link with no text falls back to `aria-label`, then `title`, then `href`.
+
 Ids stay the same across snapshots for as long as the element exists. Hidden tabs and other `display: none` content are left out. `id` limits the tree to one element's subtree. `max_chars` defaults to 40000, and a cut tree ends with `(truncated)`.
 
 ### find `{role?, name?, text?, exact?}`
 
 Lists up to 50 visible matches as `{id, role, name}`. `name` and `text` match a part of the text, ignoring case, unless `exact` is true. `text` picks the innermost element that holds the text.
 
-### click `{id | role / name / text, nth?, exact?, force?}`
+### click `{id | role / name / text, nth?, exact?, force?, button?}`
 
-Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at its centre. `nth` picks among several matches, counting from 0.
+Clicks the element: pointerdown, mousedown, pointerup, mouseup, then click, at its centre. `nth` picks among several matches, counting from 0. `button: "right"` sends a right click instead, ending in `contextmenu` rather than `click`, which opens a project's tab menu in the sidebar.
 
 ```json
 { "role": "button", "name": "Agent" }
@@ -120,22 +122,27 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "mode": "shell", "busy": false, "input": "hello",
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
-               "sessionId": null, "context": null, "limits": null, "liveModel": null, "branch": "",
+               "sessionId": null, "inTerminal": false, "context": null, "limits": null, "liveModel": null, "branch": "",
                "tokens": null, "halt": null, "queue": [], "mcp": [] },
     "shell": { "freezing": false, "readyPending": false, "running": null },
     "blockCount": 3,
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
   }],
   "notifyLog": [{ "seq": 7, "id": "orchestratorDone", "tab": null, "fired": true, "dot": "done", "...": "the last 20 notify_log entries" }],
+  "away": { "awaySince": null, "card": null, "timing": { "awayMs": 900000, "turnMs": 300000 } },
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
+
+`agent.inTerminal` is true while the tab's session runs as `claude --resume` in its terminal ("Open in terminal" in the tab menu). Then `mode` is `shell` and `shell.running` holds that command.
 
 `agent.mcp` lists the MCP servers of the tab's live Claude session that failed or need a login, as the MCP chip shows them: `{name, status, error}`, with `status` either `failed` or `needs-auth`.
 
 `agent.limits` is what the status row shows for the plan: `{session, week}`, each `{usedPercent, resetsAt}` (epoch seconds), read from the live Claude session with `get_usage` after a turn. `agent.liveModel` is the session's model id from `get_context_usage`, and `agent.branch` is the tab's git branch. After each Claude turn `stream_tail` holds one `{"type":"octo_status","request":"get_context_usage",...}` line and, at most once a minute, one for `get_usage`, with what the row was given.
 
-`agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, and for `/context` a `context` with `used`, `window` and the number of `categories`) and `agentCompact` (`trigger`, `before`, `after`).
+`agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, for `/context` a `context` with `used`, `window` and the number of `categories`, and `recap`, which is `away` or `turn` for a `/recap` OctoShell sent itself and null otherwise) and `agentCompact` (`trigger`, `before`, `after`).
+
+`away` is the "While you were away" state. `awaySince` is when the window went away (ms since the epoch), or null while it's in focus. `card` is the card on screen, or null: `{since, back, tabs}`, where each tab is `{id, name, turns, waiting, workedMs, running, recap?}`. `turns` are the turns that finished while away, each `{startedAt, finishedAt, failed, error?, status?, sentence?, tools, recap?}`. `waiting` holds one line per pending question or approval. `recap` is missing for a tab that gets none, null while its `/recap` is on its way, and the text once it's in. `timing` holds the two thresholds in force, which `debug_set` (`recapAwayMs`, `recapTurnMs`) can shorten.
 
 `idleCompact` is the tab's idle-compaction check: `fireAt` (epoch ms) while one is armed, else null; `lastRequestAt`, the start of the session's last API request; `cacheTtl` (`1h`, `5m` or null), the prompt cache that request wrote to; `rateStatus`, the last `rate_limit_event` status; and `lastModel`, the model the last turn ran on.
 
@@ -229,12 +236,20 @@ A tab announces each event at most once per turn, so a repeat in the same turn i
 
 Does what a click on that notification's banner does: opens the tab it's about, through the same function the click from macOS reaches. Answers `{activeTab}` once the selection has landed, waiting up to 2 s for the render. It fails for a notification that showed no banner or isn't about a tab. The macOS half (the banner noticing the click and raising the window) needs a real click, so only the P8 pass covers it.
 
+### simulate_focus `{focused}`
+
+Runs what the window's own `blur` (`focused: false`) and `focus` (`focused: true`) events run for the "While you were away" card. The real window keeps its focus, and the rest of the app (notifications, `state.page.focused`) still sees the real one. Answers `{away}`, the same object as `state.away`.
+
+Only the first `false` starts the away clock. `true` shows the card if the window was away for at least `timing.awayMs` (shorten it with `debug_set`), Recaps is on (Settings, Notifications, Advanced), and some project tab finished a turn, has a question or approval pending, or is still working. A tab that finished a turn with a tool call, on a Claude session, also gets one `/recap`. Its stream shows a line with `"local_command_run":{"command":"recap"`. A real focus change in between counts the same as a simulated one.
+
 ### debug_set `{value}`
 
 Shortens what a person would wait for, so a test doesn't take an hour. The values live in the page, so a reload (`load_storage`, a relaunch) drops them. `value` takes these keys, each a positive number, or null to drop it:
 
 - `idleCompactFraction`: when an idle tab is checked for compaction, as a share of the 1 h prompt cache since the session's last request. The real value is 0.9 (54 min). 0.03 makes it 108 s.
 - `idleCompactMinTokens`: the least context worth compacting. It replaces `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` (200k by default, never under 100k), and may go below the floor.
+- `recapAwayMs`: how long the window must be out of focus before the "While you were away" card shows. The real value is 900000 (15 min).
+- `recapTurnMs`: how long a turn must run before it gets a recap under its footer. The real value is 300000 (5 min).
 
 Answers every override now in force: `{value: {idleCompactFraction: 0.03}}`.
 

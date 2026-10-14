@@ -8,4 +8,8 @@ export const debugOverrides: {
   idleCompactFraction?: number;
   /** Replaces idle compaction's minimum context, below the CLI's 100k floor too. */
   idleCompactMinTokens?: number;
+  /** Replaces the 15 min out of focus before the "While you were away" card. */
+  recapAwayMs?: number;
+  /** Replaces the 5 min a turn runs before it gets a recap under its footer. */
+  recapTurnMs?: number;
 } = {};

@@ -991,6 +991,15 @@ function ContextMenu({
                 ✕ Cancel agent
               </button>
             )}
+            {projTab?.controller.canOpenInTerminal() && (
+              <button
+                className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                title="Continue this Claude session in the tab's terminal, for /mcp logins and anything else that needs the real CLI. Quit it there and the tab picks the session back up."
+                onClick={() => { void projTab.controller.openInTerminal(); onSelect(projTab.id); close(); }}
+              >
+                ⌨ Open in terminal
+              </button>
+            )}
             <div className="my-1 border-t border-edge" />
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"

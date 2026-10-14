@@ -220,6 +220,9 @@ export interface NotificationSettings {
    *  neither). Checked before the per-event row; the phone push and the
    *  taskbar dot answer to it too. */
   scope: NotifyScope;
+  /** The "While you were away" card after 15 min out of focus, and a recap
+   *  under any turn that ran over 5 min. Each recap is one `/recap` call. */
+  recaps: boolean;
 }
 export interface SystemSettings {
   /** Max terminal output lines kept per command block before trimming. */
@@ -391,6 +394,7 @@ const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   // Everything, as before this setting existed: a workspace that never touches
   // it keeps the behaviour it already had.
   scope: "all",
+  recaps: true,
 };
 const NOTIFY_SCOPES: NotifyScope[] = ["all", "agents", "orchestrator", "off"];
 

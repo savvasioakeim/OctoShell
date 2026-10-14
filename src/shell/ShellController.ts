@@ -22,6 +22,8 @@ import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
+import { terminalResumeScript } from "../platform/shellScripts";
+import { firstSentence, recapTurnMs, statusLine, type TurnRecord } from "../recaps/recaps";
 import {
   claudeCli,
   claudeContextSettings,
@@ -40,6 +42,18 @@ interface ContextFlags {
   claude?: Record<string, unknown> | null;
   codex?: Record<string, unknown> | null;
 }
+
+/** What a native send went out with, so a recap can go out on exactly the same. */
+interface SentWith {
+  model: string | null;
+  effort: string | null;
+  /** The Context strategy keys in `--settings`, null when none. */
+  contextSettings: Record<string, unknown> | null;
+}
+
+/** `terminalBlockId` while "Open in terminal" waits for the stream process to
+ *  close: the session is taken, but no command block runs yet. */
+const TERMINAL_PENDING = "pending";
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
@@ -260,6 +274,9 @@ export interface AgentCommandBlock extends BaseBlock {
   uuid?: string;
   /** /context's own breakdown, when the CLI sent one. */
   context?: ContextUsage;
+  /** A /recap OctoShell asked for itself: on coming back after being away, or
+   *  under a long turn. Shown as one line, not a card. */
+  recap?: "away" | "turn";
 }
 
 /** The CLI compacted the conversation, on /compact or by itself when full. */
@@ -279,6 +296,11 @@ export type Block = CommandBlock | AgentTextBlock | AgentToolBlock | AgentApprov
  *  unknown `/foo`): it must reach the CLI exactly as typed, since anything in
  *  front of it turns it into plain text. `/Users/x` style paths don't match. */
 const SLASH_COMMAND = /^\/[A-Za-z][\w:.-]*(?:\s|$)/;
+
+/** Finished turns kept per tab for the away card. */
+const TURN_LOG_CAP = 100;
+/** A /recap answers in about 1.5 s. One that takes this long is stuck. */
+const RECAP_TIMEOUT_MS = 60_000;
 
 /** The AskUserQuestion input, validated just enough to render. Anything
  *  malformed falls back to the generic approval card (raw JSON + ✓/✕). */
@@ -373,6 +395,9 @@ export interface ShellSnapshot {
    *  prompt starts a fresh context window. Exposed so the UI can offer (and only
    *  offer) a reset when there is actually something to reset. */
   agentSessionId: string | null;
+  /** True while that conversation runs as `claude --resume` in this tab's
+   *  terminal ("Open in terminal"). No stream process runs meanwhile. */
+  agentInTerminal: boolean;
   /** Task progress from the agent's todo list (TodoWrite): the ordered planned
    *  steps with status. Null until the agent writes a plan. Drives the trace bar. */
   agentProgress: AgentStep[] | null;
@@ -504,6 +529,30 @@ export class ShellController {
    *  and run this one once it ends (so the user can always take over the agent,
    *  without two concurrent turns racing the backend). */
   private pendingUserPrompt: string | null = null;
+  /** The /recap OctoShell is fetching between turns, if any. */
+  private recapRun: {
+    kind: "away" | "turn";
+    promise: Promise<string | null>;
+    resolve: (text: string | null) => void;
+    text: string | null;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  /** Prompts that arrived while that recap ran. They start once it ends. */
+  private afterRecap: { prompt: string; opts?: Parameters<ShellController["runAgent"]>[1] }[] = [];
+  /** The command block running `claude --resume` for "Open in terminal",
+   *  `TERMINAL_PENDING` while the stream process closes, or null. While it's
+   *  set the terminal owns the session. */
+  private terminalBlockId: string | null = null;
+  /** Prompts that arrived while the terminal held the session. They start
+   *  once it closes. */
+  private afterTerminal: { prompt: string; opts?: Parameters<ShellController["runAgent"]>[1] }[] = [];
+  /** This session's finished turns, newest last, for the away card. */
+  private turnLog: TurnRecord[] = [];
+  /** The model, effort and Context strategy keys the last native send went
+   *  out with, as passed to the CLI (null = its default). Null until the first send. */
+  private sentWith: SentWith | null = null;
+  /** Tool calls in the turn in flight, leaving out step tracking. */
+  private turnTools = 0;
   /** Background tasks the agent left running when its last turn ended. */
   private backgroundAtEnd = 0;
   /** Worktrees this task is tied to (from the orchestrator's dispatch). */
@@ -676,6 +725,7 @@ export class ShellController {
     agentTokens: null,
     agentContext: null,
     agentSessionId: null,
+    agentInTerminal: false,
     agentProgress: null,
     agentApiKey: false,
     agentRateReset: null,
@@ -840,6 +890,7 @@ export class ShellController {
       agentTokens: this.agentTokens,
       agentContext: this.agentContext,
       agentSessionId: this.agentSessionId,
+      agentInTerminal: this.terminalBlockId !== null,
       agentProgress: this.agentProgress,
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
@@ -1534,6 +1585,69 @@ export class ShellController {
     this.emit();
   }
 
+  /** "Open in terminal": hand this Claude session to the tab's own terminal,
+   *  for what the stream can't do (an `/mcp` login, a picker). The stream
+   *  process is closed first, so only one process holds the conversation; the
+   *  tab switches to its shell and runs `claude --resume <id>` with the tab's
+   *  profile. When that command ends the tab is an agent again and the next
+   *  prompt resumes the same session. False when there's nothing to hand over
+   *  or the stream process couldn't be closed. */
+  async openInTerminal(): Promise<boolean> {
+    const id = this.agentSessionId;
+    if (!id || !this.canOpenInTerminal()) return false;
+    // Reserve the session before the await: from here prompts are held and
+    // recaps refused, so nothing restarts the stream while it closes.
+    this.terminalBlockId = TERMINAL_PENDING;
+    this.clearIdleCompact();
+    this.emit();
+    try {
+      await invoke("agent_close", { id: this.sessionId });
+    } catch (e) {
+      this.releaseTerminal(`⚠️ Couldn't close the agent's process, so the session stays here: ${e}`);
+      return false;
+    }
+    // The tab may have moved on while the close ran.
+    if (this.disposed) return false;
+    if (this.agentSessionId !== id || this.busy) {
+      this.releaseTerminal(this.busy ? "The terminal is busy with another command, so the session stays here." : null);
+      return false;
+    }
+    this.mode = "shell";
+    this.submit(terminalResumeScript(id, this.agentConfigDir));
+    this.terminalBlockId = this.current?.id ?? null;
+    this.emit();
+    return true;
+  }
+
+  /** Give the session back without opening the terminal, with a note when
+   *  there's something to say, and run whatever was held meanwhile. */
+  private releaseTerminal(note: string | null): void {
+    this.terminalBlockId = null;
+    if (note) {
+      this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role: "assistant", text: note, startedAt: Date.now() });
+    }
+    this.emit();
+    const waiting = this.afterTerminal;
+    this.afterTerminal = [];
+    for (const w of waiting) this.runAgent(w.prompt, w.opts);
+  }
+
+  /** Whether "Open in terminal" applies now: a Claude session on the host,
+   *  between turns, with the terminal free. */
+  canOpenInTerminal(): boolean {
+    if (!this.agentSessionId || this.agentProvider !== "claude") return false;
+    if (this.agentBusy || this.busy || this.terminalBlockId) return false;
+    // A sandboxed run keeps its session inside the container.
+    return !settingsStore.getSnapshot().system.sandboxAgentCommands;
+  }
+
+  /** The terminal's `claude --resume` ended: back to the agent, and run
+   *  whatever arrived meanwhile. */
+  private backFromTerminal(): void {
+    this.mode = "agent";
+    this.releaseTerminal("Back from the terminal. The next prompt continues the same session.");
+  }
+
   /** Clear the visible feed (keeps the agent conversation thread alive). */
   clear(): void {
     if (this.busy || this.agentBusy) return; // don't drop a running block
@@ -1612,6 +1726,7 @@ export class ShellController {
     const block = this.current;
     if (!block) return;
     this.freezing = true;
+    if (block.id === this.terminalBlockId) this.backFromTerminal();
 
     // xterm parses `write()` data asynchronously, so the bytes of a command that
     // finished a moment ago may not be in the buffer yet — and a fast command
@@ -1820,6 +1935,35 @@ export class ShellController {
   ): boolean {
     const text = prompt.trim();
     if (!text) return false;
+    // The terminal has the session: a second process on it would fork the
+    // conversation. A dispatch is refused like one to a busy agent; anything
+    // else runs once the terminal closes.
+    if (this.terminalBlockId) {
+      if (opts?.orchestrated) return false;
+      if (!this.afterTerminal.length) {
+        this.blocks.push({
+          id: crypto.randomUUID(),
+          kind: "agentText",
+          role: "assistant",
+          text: "The session is open in the terminal. This message is sent when you quit it there.",
+          startedAt: Date.now(),
+        });
+      }
+      this.afterTerminal.push({ prompt: text, opts });
+      this.inputValue = "";
+      this.emit();
+      return true;
+    }
+    // A recap takes a second or two and is nobody's turn: whatever arrives
+    // meanwhile runs right after it. A dispatch only as the first in line,
+    // since the ones behind it join that turn and a dispatch can't.
+    if (this.recapRun) {
+      if (opts?.orchestrated && this.afterRecap.length) return false;
+      this.afterRecap.push({ prompt: text, opts });
+      this.inputValue = "";
+      this.emit();
+      return true;
+    }
     if (this.agentBusy) {
       // A turn is in flight. The orchestrator never preempts (it dispatches to
       // idle agents) — refused, and the CALLER must handle the false (silently
@@ -1853,6 +1997,7 @@ export class ShellController {
     this.agentThought = "";
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
+    this.turnTools = 0;
     this.agentOrchestrated = !!opts?.orchestrated;
     this.turnModel = opts?.model ?? null;
     this.turnEffort = opts?.effort ?? null;
@@ -1872,7 +2017,7 @@ export class ShellController {
 
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
    *  fresh session without re-pushing the user's message. */
-  private sendToAgent(prompt: string, resume: string | null): void {
+  private sendToAgent(prompt: string, resume: string | null, live?: SentWith): void {
     this.streamingTextId = null;
     // A slash command goes to the CLI as typed, with nothing in front of it, as
     // in the terminal. Rules owed from the session's start wait for the next
@@ -1961,7 +2106,7 @@ export class ShellController {
     const contextRead = this.agentProvider === "claude" ? this.refreshContextCli() : Promise.resolve();
     const gen = this.sendGen;
     void contextRead.then(() => {
-      if (this.sendStillWanted(gen)) this.sendNative(full, resume);
+      if (this.sendStillWanted(gen)) this.sendNative(full, resume, live);
     });
   }
 
@@ -1976,21 +2121,27 @@ export class ShellController {
   }
 
   /** The native (claude, gemini) half of {@link sendToAgent}. */
-  private sendNative(full: string, resume: string | null): void {
-    const context = this.contextEffective();
-    const contextSettings = context && claudeContextSettings(context);
+  private sendNative(full: string, resume: string | null, live?: SentWith): void {
+    // `live` pins the model and effort the session last ran on (a recap);
+    // otherwise this turn's tier, else the tab's own picker.
+    const model = live ? live.model : this.turnModel ?? this.agentModel;
+    const effort = supportsEffort(this.agentProvider) ? (live ? live.effort : this.turnEffort ?? this.agentEffort) : null;
+    // A recap reuses the Context strategy keys too: worked out again from the
+    // current settings, a preset changed meanwhile would restart the CLI.
+    const context = live ? null : this.contextEffective(this.contextCli, model);
+    const contextSettings = live ? live.contextSettings : context && claudeContextSettings(context);
     if (this.agentProvider === "claude") this.contextFlags = { claude: contextSettings };
-
+    this.sentWith = { model, effort, contextSettings };
     invoke("agent_send", {
       id: this.sessionId,
       prompt: full,
       cwd: this.cwd,
       resume,
-      model: this.turnModel ?? this.agentModel,
+      model,
       provider: this.agentProvider,
       approval: this.agentApproval,
       configDir: this.agentConfigDir,
-      effort: supportsEffort(this.agentProvider) ? (this.turnEffort ?? this.agentEffort) : null,
+      effort,
       // Read at dispatch time, not cached: toggling a skill in Settings should
       // apply to the next turn without restarting anything.
       skillsOff: settingsStore.getSnapshot().skillsOff,
@@ -2038,7 +2189,8 @@ export class ShellController {
         // The turn ended just before the message got there: run it next.
         if (inTurn) return;
         this.blocks = this.blocks.filter((b) => b !== block);
-        if (this.agentBusy) {
+        // A recap that started meanwhile queues it through runAgent.
+        if (this.agentBusy && !this.recapRun) {
           this.pendingUserPrompt = text;
           this.emit();
         } else {
@@ -2082,6 +2234,7 @@ export class ShellController {
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
     this.agentThought = "";
+    this.turnTools = 0;
     this.emit();
   }
 
@@ -2091,6 +2244,7 @@ export class ShellController {
   stop(): void {
     if (!this.agentBusy) return;
     this.pendingUserPrompt = null;
+    this.afterRecap = [];
     this.onUserStopped();
     this.cancelAgent();
   }
@@ -2151,6 +2305,8 @@ export class ShellController {
           // parsed arguments; nothing to render here.
         } else {
           const id = crypto.randomUUID();
+          // Looking up a deferred tool is not work done.
+          if (e.tool.name !== "ToolSearch") this.turnTools++;
           this.agentTools.set(e.tool.id, id);
           this.blocks.push({ id, kind: "agentTool", toolName: e.tool.name, toolInput: e.tool.input, status: "running", startedAt: now });
         }
@@ -2172,7 +2328,9 @@ export class ShellController {
         if (uuid && this.blocks.some((b) => b.kind === "agentCommand" && b.uuid === uuid)) continue;
         this.streamingTextId = null;
         const { command, args, text, context } = e.local;
-        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCommand", command, args, text, uuid, context, startedAt: now });
+        const recap = command === "recap" && this.recapRun ? this.recapRun.kind : undefined;
+        if (recap && this.recapRun) this.recapRun.text = text;
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCommand", command, args, text, uuid, context, recap, startedAt: now });
         // /context counts exactly what the gauge estimates.
         if (context) this.agentContext = { used: context.used, window: context.window };
       } else if (e.compact) {
@@ -2350,6 +2508,10 @@ export class ShellController {
   }
 
   private onAgentDone(error?: string, code = 0): void {
+    if (this.recapRun) {
+      this.endRecap(code === 0 ? this.recapRun.text : null);
+      return;
+    }
     // A stale `--resume` (the stored session vanished — e.g. the profile/account
     // was switched, or tokens ran out under the old account) fails with "No
     // conversation found". Recover transparently: drop the dead session id and
@@ -2375,6 +2537,7 @@ export class ShellController {
     // Capture before the reset below: was the turn we just finished an orchestrated
     // dispatch? (Only those get an automated review pass.)
     const wasOrchestrated = this.agentOrchestrated;
+    const turnStart = this.agentStartedAt;
     // The idle /compact is OctoShell's, not a task: no footer, no ping, and no
     // second try (one attempt per idle stretch).
     const idle = this.idleCompacting;
@@ -2411,6 +2574,22 @@ export class ShellController {
     // Only surface stderr as an error block on a real failure — many CLIs (e.g.
     // gemini) print harmless warnings to stderr while exiting 0.
     const failed = code !== 0;
+    let record: TurnRecord | undefined;
+    // The idle /compact isn't a turn of anyone's: it stays out of the away card.
+    if (turnStart && !idle) {
+      const final = this.lastAssistantText() ?? "";
+      record = {
+        startedAt: turnStart,
+        finishedAt: Date.now(),
+        failed,
+        error: failed ? error?.trim().split("\n")[0] || undefined : undefined,
+        status: statusLine(final),
+        sentence: firstSentence(final),
+        tools: this.turnTools,
+      };
+      this.turnLog.push(record);
+      if (this.turnLog.length > TURN_LOG_CAP) this.turnLog.shift();
+    }
     if (failed && error) {
       this.blocks.push({
         id: crypto.randomUUID(),
@@ -2442,6 +2621,10 @@ export class ShellController {
     const haltText = [error ?? "", ...warnings].join("\n");
     const halt = failed || endedOnWarning ? haltKind(haltText) : null;
     if (halt) {
+      if (record) {
+        record.failed = true;
+        record.error ??= haltText.trim().split("\n")[0] || undefined;
+      }
       this.startHalt(halt, haltText, wasOrchestrated);
       return;
     }
@@ -2470,7 +2653,67 @@ export class ShellController {
       this.notify("agentDone", "🐙", "The agent finished its turn", "", {
         push: { title, body: "Open OctoShell to read the report." },
       });
+      // A long turn gets the CLI's recap under its footer, as in the terminal.
+      if (record && record.finishedAt - record.startedAt >= recapTurnMs() && settingsStore.getSnapshot().notifications.recaps) {
+        void this.recap("turn");
+      }
     }
+  }
+
+  /** Ask the CLI for its one line `/recap` of this conversation, outside any
+   *  turn of the user's: no "/recap" message in the feed, no footer and no
+   *  notification. Claude only, between turns of a session that exists. A
+   *  second call while one runs gets the same answer. Null when there is none. */
+  recap(kind: "away" | "turn"): Promise<string | null> {
+    if (this.recapRun) return this.recapRun.promise;
+    if (this.disposed || this.agentBusy || this.agentProvider !== "claude" || !this.agentSessionId || this.agentHalt || this.terminalBlockId) {
+      return Promise.resolve(null);
+    }
+    let resolve: (text: string | null) => void = () => {};
+    const promise = new Promise<string | null>((r) => (resolve = r));
+    // A CLI that never answers must not hold the tab: end the run, which
+    // reports back through onAgentDone like any stopped turn.
+    const timer = setTimeout(() => this.cancelAgent(), RECAP_TIMEOUT_MS);
+    this.recapRun = { kind, promise, resolve, text: null, timer };
+    this.agentBusy = true;
+    this.agentStartedAt = Date.now();
+    this.agentLastEventAt = null;
+    this.emit();
+    // On exactly what the last send ran on, nulls included: anything else
+    // restarts the CLI, and with it any background task the agent left
+    // running. A picker change made since then waits for the next real turn.
+    this.sendToAgent("/recap", this.agentSessionId, this.sentWith ?? undefined);
+    return promise;
+  }
+
+  /** A recap is fetching, which shows the tab busy without it working. */
+  recapping(): boolean {
+    return this.recapRun !== null;
+  }
+
+  getTurnLog(): readonly TurnRecord[] {
+    return this.turnLog;
+  }
+
+  private endRecap(text: string | null): void {
+    const run = this.recapRun;
+    if (!run) return;
+    clearTimeout(run.timer);
+    this.recapRun = null;
+    this.agentBusy = false;
+    this.agentStartedAt = null;
+    this.streamingTextId = null;
+    if (run.kind === "turn" && text) {
+      const last = this.turnLog[this.turnLog.length - 1];
+      if (last) last.recap = text;
+    }
+    this.emit();
+    run.resolve(text);
+    // A take-over set while it ran (a nudge) goes first: it was there before.
+    const waiting = this.pendingUserPrompt ? [{ prompt: this.pendingUserPrompt }, ...this.afterRecap] : this.afterRecap;
+    this.pendingUserPrompt = null;
+    this.afterRecap = [];
+    for (const w of waiting) this.runAgent(w.prompt, w.opts);
   }
 
   /** After a Claude turn, schedule the idle check for just before the session's
@@ -2486,10 +2729,12 @@ export class ShellController {
 
   /** Settings → Context strategy for this tab's account and model. Null for
    *  agents it doesn't reach: it applies to native Claude and Codex only. */
-  private contextEffective(cli: CliContext | null = this.contextCli): EffectiveContext | null {
+  private contextEffective(
+    cli: CliContext | null = this.contextCli,
+    model: string | null = this.contextKind() === "claude" ? (this.turnModel ?? this.agentModel) : this.agentModel,
+  ): EffectiveContext | null {
     const kind = this.contextKind();
     if (!kind) return null;
-    const model = kind === "claude" ? (this.turnModel ?? this.agentModel) : this.agentModel;
     const window = windowFor(kind, model, cli?.model, kind === "claude" ? this.agentLiveModel : null);
     const s = settingsStore.getSnapshot();
     return resolveContext({
@@ -2762,6 +3007,16 @@ export class ShellController {
     this.clearHalt();
     this.clearIdleCompact();
     this.disposed = true;
+    // A recap in flight hears nothing once the listeners go: answer it now,
+    // and start nothing it was holding.
+    this.afterRecap = [];
+    this.afterTerminal = [];
+    const run = this.recapRun;
+    if (run) {
+      clearTimeout(run.timer);
+      this.recapRun = null;
+      run.resolve(null);
+    }
     if (this.mcpTimer) clearTimeout(this.mcpTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());

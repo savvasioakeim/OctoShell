@@ -265,6 +265,23 @@ export function pushBranchScript(branch: string, setUpstream: boolean): string {
   return pick(`git push ${flag}origin ${branch} 2>&1`, `git push ${flag}origin ${shq(branch)} 2>&1`);
 }
 
+// ───────────────────────────── agent ─────────────────────────────
+
+/** "Open in terminal": typed into the tab's own terminal, not run through
+ *  `run_capture`. Resumes a Claude session with the tab's profile, the same
+ *  CLAUDE_CONFIG_DIR rule the stream process gets (agent.rs): the profile's
+ *  folder, or none at all. `env` skips any `claude` alias the user's shell has,
+ *  as the stream process does; PowerShell puts the variable back afterwards. */
+export function terminalResumeScript(sessionId: string, configDir: string | null): string {
+  if (isWindows()) {
+    const dir = configDir ? `'${configDir.replace(/'/g, "''")}'` : "$null";
+    const id = `'${sessionId.replace(/'/g, "''")}'`;
+    return `$o=$env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_CONFIG_DIR=${dir}; claude --resume ${id} } finally { $env:CLAUDE_CONFIG_DIR=$o }`;
+  }
+  const env = configDir ? `CLAUDE_CONFIG_DIR=${shq(configDir)}` : "-u CLAUDE_CONFIG_DIR";
+  return `env ${env} claude --resume ${shq(sessionId)}`;
+}
+
 // ───────────────────────────── stacks ─────────────────────────────
 
 /** One-liner that reports which marker files exist in the cwd and, when there's

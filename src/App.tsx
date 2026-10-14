@@ -32,6 +32,8 @@ import { primeNotifications, routeNotificationClicks, setVisibleTab } from "./no
 import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
+import { AwayCard } from "./recaps/AwayCard";
+import { startAwayWatch } from "./recaps/recaps";
 import { hasModKey, platform } from "./platform/platform";
 import {
   copyDependencyDirsScript,
@@ -893,6 +895,10 @@ export function App({ initial }: { initial: ShellController }) {
   // reading tabs through the ref, so it never re-subscribes as projects change.
   useEffect(() => startMobileBridge(() => tabsRef.current), []);
 
+  // "While you were away": watches the window's focus and sums up the project
+  // tabs on the way back.
+  useEffect(() => startAwayWatch(() => tabsRef.current.filter((t) => t.id !== initial.sessionId)), [initial.sessionId]);
+
   // The unattended run's test driver (src/testbridge). Only a debug build has
   // `__TEST_BRIDGE__` set (vite.config.ts), so a release bundle drops this block
   // and the module with it. It starts once the saved projects are restored, so
@@ -1030,6 +1036,7 @@ export function App({ initial }: { initial: ShellController }) {
       {!onboarding && preloading && <StartupOverlay progress={preloadProgress} count={tabs.length} />}
       <Titlebar />
       <div className="relative flex flex-1 flex-col overflow-hidden bg-well">
+        <AwayCard onOpen={(id) => { if (tabsRef.current.some((t) => t.id === id)) setActiveId(id); }} />
         <div className="relative flex flex-1 overflow-hidden p-2">
           {columns.map((id, i) => (
             <Fragment key={id}>

@@ -13,6 +13,7 @@ import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
 import { settingsStore, type SettingsState } from "../settings/settingsStore";
 import { notifyLog, openNotifiedTab } from "../notifications/notify";
 import { debugOverrides } from "../util/debugOverrides";
+import { awayState, cameBack, goneAway } from "../recaps/recaps";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -72,6 +73,7 @@ function wireBlock(b: Block): Reply {
         args: b.args,
         text: cap(b.text, 2000),
         context: b.context ? { used: b.context.used, window: b.context.window, categories: b.context.categories.length } : null,
+        recap: b.recap ?? null,
       };
     case "agentCompact":
       return { kind: b.kind, trigger: b.trigger, before: b.before, after: b.after };
@@ -99,6 +101,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       configDir: s.agentConfigDir,
       approval: s.agentApproval,
       sessionId: s.agentSessionId,
+      inTerminal: s.agentInTerminal,
       context: s.agentContext,
       limits: s.agentLimits,
       liveModel: s.agentLiveModel,
@@ -260,6 +263,13 @@ const NAME_CAP = 80;
 
 /** Name roughly as an accessibility tree would give it. */
 function nameOf(el: Element, role: string): string {
+  // A link is named by what it says. Its title often repeats the href (the
+  // Markdown renderer puts the target there for hover), and a test looks a
+  // link up by the words a person sees.
+  if (role === "link") {
+    const named = el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("href") || "";
+    return cap(squash(named), NAME_CAP);
+  }
   const labelledBy = el.getAttribute("aria-labelledby");
   const fromIds = labelledBy
     ?.split(/\s+/)
@@ -423,14 +433,17 @@ function describe(el: Element): Reply {
   return { id: idOf(el), role, name: nameOf(el, role) };
 }
 
-function click(el: Element): void {
+function click(el: Element, right = false): void {
   const r = el.getBoundingClientRect();
-  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, view: window };
-  el.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerId: 1, isPrimary: true, buttons: 1 }));
-  el.dispatchEvent(new MouseEvent("mousedown", { ...at, buttons: 1 }));
+  const button = right ? 2 : 0;
+  const buttons = right ? 2 : 1;
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button, view: window };
+  el.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerId: 1, isPrimary: true, buttons }));
+  el.dispatchEvent(new MouseEvent("mousedown", { ...at, buttons }));
   el.dispatchEvent(new PointerEvent("pointerup", { ...at, pointerId: 1, isPrimary: true }));
   el.dispatchEvent(new MouseEvent("mouseup", at));
-  el.dispatchEvent(new MouseEvent("click", at));
+  // A right click opens the context menu instead of clicking, as in WebKit.
+  el.dispatchEvent(new MouseEvent(right ? "contextmenu" : "click", at));
 }
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
@@ -510,6 +523,8 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         // The last notify calls too, so `wait_for state` can wait on one (the
         // orchestrator has no tab whose state would show its turn landing).
         notifyLog: notifyLog.slice(-20),
+        // The "While you were away" clock and the card on screen, if any.
+        away: awayState(),
         settings: settingsAt(undefined),
       };
     }
@@ -523,7 +538,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "click": {
       const el = target(a);
       reachable(el, a, "click");
-      click(el);
+      click(el, a.button === "right");
       await tick();
       return { ok: true, clicked: describe(el) };
     }
@@ -595,10 +610,19 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       for (let i = 0; i < 40 && host.activeId() !== entry.tab; i++) await new Promise((r) => setTimeout(r, 50));
       return { ok: true, activeTab: host.activeId() };
     }
+    case "simulate_focus": {
+      // What the window's own blur and focus events call. The real window
+      // keeps whatever focus it has.
+      if (typeof a.focused !== "boolean") throw new BridgeError("simulate_focus needs focused: true or false");
+      if (a.focused) cameBack();
+      else goneAway();
+      await tick();
+      return { ok: true, away: awayState() };
+    }
     case "debug_set": {
       // Each key replaces its override; null drops it.
       const v = (a.value ?? {}) as Record<string, unknown>;
-      for (const key of ["idleCompactFraction", "idleCompactMinTokens"] as const) {
+      for (const key of ["idleCompactFraction", "idleCompactMinTokens", "recapAwayMs", "recapTurnMs"] as const) {
         if (!(key in v)) continue;
         const n = v[key];
         if (n === null) delete debugOverrides[key];
