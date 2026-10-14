@@ -203,12 +203,13 @@ Changes settings through the app's own store, the same code path the Settings pa
 
 ### notify_log `{since_seq?}`
 
-Every `notifyEvent` call since the page loaded, oldest first, at most 200: `{entries: [{seq, at, id, tab, fired, wantSound, wantBanner, sound, banner, reason?, error?, dot, title, body}]}`. An entry is written when the call is over, so read it a moment after the event.
+Every `notifyEvent` call since the page loaded, oldest first, at most 200: `{entries: [{seq, at, id, tab, fired, wantSound, wantBanner, sound, banner, reason?, error?, dot, push, title, body}]}`. An entry is written when the call is over, so read it a moment after the event.
 
 - `id` is the event (`agentQuestion`, `agentApproval`, `agentFailed`, `agentDone`, `orchestratorDone`, ...). `tab` is the tab id it's about, or null for the orchestrator.
 - `fired` is true when the settings let the event through. When they don't, `reason` is `muted`, `scope` (the "Notify me about" setting), `off` (the event's row says Nothing), `in view` (the window is focused and the tab is the one showing) or `dot only` (an orchestrator turn that only paints the taskbar dot).
 - `wantSound` and `wantBanner` are what the event's row asked for. `sound` and `banner` are what went out: `sound` once the sound started, `banner` once macOS took the banner (on other platforms, once the plugin was called). A wanted one that failed leaves its flag false and says why in `error`, for example `banner: notification permission not granted`.
 - `dot` is the taskbar dot the call painted (`done`, `error`) or null. Only the orchestrator's turns paint it.
+- `push` is true when the call sent the phone push (`push_notify`). Only an agent tab's turn end asks for one. The mute and the scope stop it, the event's row and `in view` don't. It's sent whether or not a phone is subscribed, so a true here doesn't mean a phone got it.
 
 A tab announces each event at most once per turn, so a repeat in the same turn isn't called at all and isn't logged. Only a test-bridge build records these. The banner itself still goes to macOS as usual. `state` carries the last 20 entries as `notifyLog`, so `wait_for {state: "state.notifyLog.some(e => e.seq > 6 && e.dot === 'done')"}` can wait for one.
 

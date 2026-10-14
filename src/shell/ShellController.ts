@@ -7,9 +7,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
-import { notifyEvent, type NotifyContext } from "../notifications/notify";
+import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
-import { notifyAllowed } from "../util/notify";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
 import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
@@ -436,10 +435,10 @@ export class ShellController {
   /** Announce an event for this tab at most once per turn: three approvals in
    *  one turn are one banner, and a failure is told once however many paths
    *  see it. */
-  private notify(id: NotifyEventId, icon: string, what: string, detail: string): void {
+  private notify(id: NotifyEventId, icon: string, what: string, detail: string, opts?: NotifyOptions): void {
     if (this.notifiedThisTurn.has(id)) return;
     this.notifiedThisTurn.add(id);
-    notifyEvent(id, icon, what, detail, this.notifyContext());
+    notifyEvent(id, icon, what, detail, this.notifyContext(), opts);
   }
 
   private liveTerm: Terminal;
@@ -2269,26 +2268,22 @@ export class ShellController {
     }
 
     // Ping the user if they've tabbed away — "fan out & walk away".
-    const where = this.displayName || "OctoShell";
-    const title = failed ? `🐙 ${where}: the agent stopped` : `🐙 ${where}: the agent finished`;
-    if (failed) {
-      this.notify("agentFailed", "🛑", "The agent stopped early", error ?? "");
-    } else {
-      this.notify("agentDone", "🐙", "The agent finished its turn", "");
-    }
     // ...and their phone, if one is subscribed. The desktop notification only
     // reaches someone at the desk, which is the one place this event is already
     // visible. Says WHAT happened and WHERE, never the report: the payload is
     // encrypted, but it still lands on a lock screen, and the detail is one tap
     // away in the app.
-    // The scope setting is about being interrupted, and a phone is the most
-    // interrupting of the two, so it answers to the same switch.
-    if (notifyAllowed("agent")) {
-      void invoke("push_notify", {
-        title,
-        body: failed ? "It stopped early — open OctoShell to see why." : "Open OctoShell to read the report.",
-      }).catch(() => {
-        /* nothing subscribed, or no network — never worth interrupting the turn */
+    // The scope setting and the mute are about being interrupted, and a phone
+    // is the most interrupting of the two, so `notifyEvent` holds it to both.
+    const where = this.displayName || "OctoShell";
+    const title = failed ? `🐙 ${where}: the agent stopped` : `🐙 ${where}: the agent finished`;
+    if (failed) {
+      this.notify("agentFailed", "🛑", "The agent stopped early", error ?? "", {
+        push: { title, body: "It stopped early. Open OctoShell to see why." },
+      });
+    } else {
+      this.notify("agentDone", "🐙", "The agent finished its turn", "", {
+        push: { title, body: "Open OctoShell to read the report." },
       });
     }
   }

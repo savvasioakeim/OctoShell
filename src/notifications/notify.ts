@@ -106,6 +106,8 @@ export interface NotifyLogEntry {
   error?: string;
   /** The taskbar dot this call painted, if any. */
   dot: "done" | "error" | null;
+  /** Whether this call sent the phone push. */
+  push: boolean;
   title: string;
   body: string;
 }
@@ -142,6 +144,10 @@ export interface NotifyOptions {
   /** False: only the dot, no banner or sound. For a turn that landed with
    *  nothing to tell you, such as one that dispatched agents. */
   announce?: boolean;
+  /** Also send this to the subscribed phones. It answers to the mute and the
+   *  scope, never to the event's row or to the tab being in view: the phone is
+   *  for someone away from the desk. */
+  push?: { title: string; body: string };
 }
 
 /**
@@ -169,16 +175,25 @@ export function notifyEvent(
     const text = body(`${what}${detail ? `: ${detail}` : ""}`, ctx);
     const tab = ctx?.tab ?? null;
     const dot = opts?.dot ?? null;
+    let push = false;
     const none = { wantSound: false, wantBanner: false, sound: false, banner: false, dot };
-    const skip = (reason: string) => record({ id, tab, fired: false, ...none, reason, title, body: text });
+    const skip = (reason: string) => record({ id, tab, fired: false, ...none, push, reason, title, body: text });
 
     if (opts?.announce === false) return skip("dot only");
     const s = settingsStore.getSnapshot().notifications;
+    // The mute covers the phone push too. The dot, painted above, is status
+    // rather than an alert, so it stays.
     if (s.muted) return skip("muted");
     // The scope setting: which side may interrupt at all. Agent events are the
     // dispatched agents; the rest (questions, actions, QA, reviews) come from
     // the orchestrator's sidebar.
     if (!notifyAllowed(id.startsWith("agent") ? "agent" : "orchestrator")) return skip("scope");
+    if (opts?.push) {
+      push = true;
+      void invoke("push_notify", opts.push).catch(() => {
+        /* nothing subscribed, or no network: never worth interrupting the turn */
+      });
+    }
     const cfg = s.events[id];
     if (!cfg || cfg.action === "none") return skip("off");
 
@@ -225,6 +240,6 @@ export function notifyEvent(
         }
       }
     }
-    record({ id, tab, fired: true, wantSound, wantBanner, sound, banner, dot, ...(errors.length ? { error: errors.join("; ") } : {}), title, body: text });
+    record({ id, tab, fired: true, wantSound, wantBanner, sound, banner, dot, push, ...(errors.length ? { error: errors.join("; ") } : {}), title, body: text });
   })();
 }

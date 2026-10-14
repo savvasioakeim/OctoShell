@@ -1205,9 +1205,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               ? until ? `It resends its turn at ${fmtResume(until)}, or when you switch its account.` : "Switch its account to carry on."
               : "Log in or switch its account; the turn goes out again then.",
             { project: "Orchestrator" },
-            // Green, as before this went through here: whether a parked turn
-            // should be red is an open question.
-            { dot: "done" },
+            // Red: nothing moves until someone switches the account or logs in.
+            { dot: "error" },
           );
           return;
         }
@@ -1266,9 +1265,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // The taskbar dot. The agents finishing one by one is not the event worth
   // leaving the window for; the orchestrator landing is, so that is what the
   // app icon reports: pulsing blue while it thinks, a green dot when the turn
-  // lands, red when it failed. The settled colours are painted by `ask` through
-  // `notifyEvent`, in the same call as the banner for that turn, so the two
-  // can't disagree or fire twice. Here: the pulse, and stopping a turn
+  // lands, red when it failed or parked. The settled colours are painted by
+  // `ask` through `notifyEvent`, in the same call as the banner for that turn,
+  // so the two can't disagree or fire twice. Here: the pulse, and stopping a turn
   // yourself, which is not a result, so it clears instead (the flag is a ref
   // because `stopTurn` runs before the effect below sees `thinking` go false).
   const turnCancelledRef = useRef(false);

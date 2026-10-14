@@ -61,6 +61,13 @@ export interface SettingsProject {
   parentId?: string;
 }
 
+/** How many open projects took the profile, and how many run an agent that
+ *  can't use it and were left alone. */
+export interface ApplyProfileResult {
+  applied: number;
+  skipped: number;
+}
+
 /** What each column is called in the layout picker, and the order the picker
  *  offers them in. The ids are the stored ones (see ColumnOrder). */
 const COLUMN_LABELS: { id: ColumnId; label: string }[] = [
@@ -146,10 +153,11 @@ export function SettingsPage({
   initialTab?: string;
   focusProjectCwd?: string;
   projects?: SettingsProject[];
-  /** Push the default profile onto every project that is already open. Without
-   *  it the default only reaches projects created from here on, which reads as
-   *  the setting not working. */
-  onApplyProfileToAll?: (profileId: string | null) => void;
+  /** Push the default profile onto every project that is already open and can
+   *  use it, and say how many took it and how many were skipped. Without it the
+   *  default only reaches projects created from here on, which reads as the
+   *  setting not working. */
+  onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
   const [tab, setTab] = useState<TabId>((initialTab as TabId) || "ai");
 
@@ -211,9 +219,9 @@ function AiTab({
   onApplyProfileToAll,
 }: {
   projects: SettingsProject[];
-  onApplyProfileToAll?: (profileId: string | null) => void;
+  onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
-  const [applied, setApplied] = useState(false);
+  const [applied, setApplied] = useState<ApplyProfileResult | null>(null);
   const { profiles, agent, orchestrator, globalRules, spendLimitUsd, questionTimeoutMin, reviewAgent, orchestratorReadonly } = useSettings();
 
   const addProfile = async (kind: AccountKind) => {
@@ -314,9 +322,8 @@ function AiTab({
           <div className="mt-3 flex items-center gap-3">
             <button
               onClick={() => {
-                onApplyProfileToAll(agent.profileId);
-                setApplied(true);
-                setTimeout(() => setApplied(false), 2500);
+                setApplied(onApplyProfileToAll(agent.profileId));
+                setTimeout(() => setApplied(null), 5000);
               }}
               className="rounded-lg border border-edge px-3 py-1.5 text-xs text-gray-200 transition-colors hover:bg-edge"
             >
@@ -324,7 +331,11 @@ function AiTab({
             </button>
             <span className="text-xs text-muted">
               {applied
-                ? `Applied to ${projects.length} ${projects.length === 1 ? "project" : "projects"}.`
+                ? `Applied to ${applied.applied} ${applied.applied === 1 ? "project" : "projects"}. Skipped ${
+                    applied.skipped === 0
+                      ? "none"
+                      : `${applied.skipped} that ${applied.skipped === 1 ? "runs" : "run"} another kind of agent`
+                  }.`
                 : "Otherwise the profile above only applies to projects opened from now on."}
             </span>
           </div>
@@ -1427,7 +1438,7 @@ function NotificationsTab() {
           </p>
           <ToggleRow
             label="Mute everything"
-            desc="No banners and no sounds, whatever the scope and the rows under Advanced say."
+            desc="No banners, no sounds and no phone push, whatever the scope and the rows under Advanced say. The dot on the taskbar icon still shows."
             checked={notifications.muted}
             onChange={(v) => settingsStore.setNotifications({ muted: v })}
           />

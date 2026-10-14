@@ -21,6 +21,8 @@ import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
 import {
+  accountKind,
+  accountKindFor,
   settingsStore,
   useSettings,
   type ColumnId,
@@ -1056,8 +1058,23 @@ export function App({ initial }: { initial: ShellController }) {
               focusProjectCwd={settingsInit?.focusCwd}
               projects={tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId }))}
             onApplyProfileToAll={(profileId) => {
+              // Only onto the projects whose agent logs in with that kind of
+              // account: a Claude profile goes to Claude tabs, a Codex account
+              // to Codex tabs. "Default" is the default provider's own, so it
+              // goes to tabs of that provider's kind. A provider with no account
+              // kind (OpenCode, Cursor, Copilot, Gemini) is skipped.
+              const { profiles, agent } = settingsStore.getSnapshot();
+              const profile = profiles.find((p) => p.id === profileId);
+              const kind = profile ? accountKind(profile) : accountKindFor(agent.provider);
               const dir = settingsStore.configDirFor(profileId);
-              for (const t of tabs) t.controller.setAgentConfigDir(dir);
+              let applied = 0;
+              for (const t of projects) {
+                const tabKind = accountKindFor(t.controller.getSnapshot().agentProvider);
+                if (!kind || tabKind !== kind) continue;
+                t.controller.setAgentConfigDir(dir);
+                applied++;
+              }
+              return { applied, skipped: projects.length - applied };
             }}
               onClose={() => setSettingsOpen(false)}
               onShowOnboarding={() => {
