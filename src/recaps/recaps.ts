@@ -7,10 +7,15 @@
 import { useSyncExternalStore } from "react";
 import type { ShellController } from "../shell/ShellController";
 import { settingsStore } from "../settings/settingsStore";
+import { debugOverrides } from "../util/debugOverrides";
 
-/** How long out of focus counts as away, and how long a turn runs before it
- *  gets a recap of its own. Only the test bridge changes these. */
-export const recapTiming = { awayMs: 15 * 60_000, turnMs: 5 * 60_000 };
+/** How long out of focus counts as away. */
+const AWAY_MS = 15 * 60_000;
+/** How long a turn runs before it gets a recap of its own. */
+const TURN_MS = 5 * 60_000;
+
+const recapAwayMs = () => debugOverrides.recapAwayMs ?? AWAY_MS;
+export const recapTurnMs = () => debugOverrides.recapTurnMs ?? TURN_MS;
 
 /** One finished agent turn, as the away card needs it. */
 export interface TurnRecord {
@@ -110,8 +115,8 @@ export function dismissAwayCard(): void {
 }
 
 /** For the test bridge's `state`. */
-export function awayState(): { awaySince: number | null; card: AwayCard | null; timing: typeof recapTiming } {
-  return { awaySince, card, timing: { ...recapTiming } };
+export function awayState(): { awaySince: number | null; card: AwayCard | null; timing: { awayMs: number; turnMs: number } } {
+  return { awaySince, card, timing: { awayMs: recapAwayMs(), turnMs: recapTurnMs() } };
 }
 
 /** The window lost focus. Only the first loss counts: a second blur while
@@ -125,7 +130,7 @@ export function goneAway(at = Date.now()): void {
 export function cameBack(at = Date.now()): void {
   const since = awaySince;
   awaySince = null;
-  if (since === null || at - since < recapTiming.awayMs) return;
+  if (since === null || at - since < recapAwayMs()) return;
   if (!settingsStore.getSnapshot().notifications.recaps) return;
   const tabs = tabsOf().flatMap((t) => awayTab(t, since, at) ?? []);
   if (!tabs.length) return;

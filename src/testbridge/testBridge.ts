@@ -12,7 +12,8 @@ import { statusOf } from "../shell/agentStatus";
 import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
 import { settingsStore, type SettingsState } from "../settings/settingsStore";
 import { notifyLog, openNotifiedTab } from "../notifications/notify";
-import { awayState, cameBack, goneAway, recapTiming } from "../recaps/recaps";
+import { debugOverrides } from "../util/debugOverrides";
+import { awayState, cameBack, goneAway } from "../recaps/recaps";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -37,10 +38,6 @@ type Reply = Record<string, unknown>;
 class BridgeError extends Error {}
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
-function msArg(v: unknown, name: string): number {
-  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new BridgeError(`${name} must be a number of milliseconds, 0 or more`);
-  return v;
-}
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 // ─────────────────────────────── tabs ───────────────────────────────
@@ -105,6 +102,9 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       approval: s.agentApproval,
       sessionId: s.agentSessionId,
       context: s.agentContext,
+      limits: s.agentLimits,
+      liveModel: s.agentLiveModel,
+      branch: s.branch,
       tokens: s.agentTokens,
       halt: s.agentHalt,
       mcp: s.agentMcp,
@@ -115,6 +115,8 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     // output is being frozen into the block; `ready` is a prompt that arrived
     // meanwhile. A block stuck at "running" with freezing false never got its end.
     shell: shellInternals(t.controller),
+    // `fireAt` (epoch ms) is set while an idle-compaction check is armed.
+    idleCompact: t.controller.idleCompactInfo(),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
   };
@@ -589,10 +591,17 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       await tick();
       return { ok: true, away: awayState() };
     }
-    case "debug_override": {
-      if (a.recap_away_ms !== undefined) recapTiming.awayMs = msArg(a.recap_away_ms, "recap_away_ms");
-      if (a.recap_turn_ms !== undefined) recapTiming.turnMs = msArg(a.recap_turn_ms, "recap_turn_ms");
-      return { ok: true, recap: { ...recapTiming } };
+    case "debug_set": {
+      // Each key replaces its override; null drops it.
+      const v = (a.value ?? {}) as Record<string, unknown>;
+      for (const key of ["idleCompactFraction", "idleCompactMinTokens", "recapAwayMs", "recapTurnMs"] as const) {
+        if (!(key in v)) continue;
+        const n = v[key];
+        if (n === null) delete debugOverrides[key];
+        else if (typeof n === "number" && Number.isFinite(n) && n > 0) debugOverrides[key] = n;
+        else throw new BridgeError(`debug_set ${key} must be a positive number or null`);
+      }
+      return { ok: true, value: { ...debugOverrides } };
     }
     case "load_storage": {
       const key = str(a.key);

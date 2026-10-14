@@ -117,7 +117,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
     "mode": "shell", "busy": false, "input": "hello",
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
-               "sessionId": null, "context": null, "tokens": null, "halt": null, "queue": [], "mcp": [] },
+               "sessionId": null, "context": null, "limits": null, "liveModel": null, "branch": "",
+               "tokens": null, "halt": null, "queue": [], "mcp": [] },
     "shell": { "freezing": false, "readyPending": false, "running": null },
     "blockCount": 3,
     "blocks": [{ "kind": "command", "command": "echo hi", "status": "success", "exitCode": 0, "output": "hi" }]
@@ -130,9 +131,13 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `agent.mcp` lists the MCP servers of the tab's live Claude session that failed or need a login, as the MCP chip shows them: `{name, status, error}`, with `status` either `failed` or `needs-auth`.
 
+`agent.limits` is what the status row shows for the plan: `{session, week}`, each `{usedPercent, resetsAt}` (epoch seconds), read from the live Claude session with `get_usage` after a turn. `agent.liveModel` is the session's model id from `get_context_usage`, and `agent.branch` is the tab's git branch. After each Claude turn `stream_tail` holds one `{"type":"octo_status","request":"get_context_usage",...}` line and, at most once a minute, one for `get_usage`, with what the row was given.
+
 `agent.status` is one of `idle`, `active`, `quiet`, `stuck`, `done` or `error`, the same value the sidebar shows. `queue` lists messages typed during a turn that the agent hasn't read yet. `blocks` holds each tab's last 5 blocks by default. The block kinds are `command`, `agentText` (`role`, `text`, `queued`), `agentTool` (`tool`, `input`, `status`, `isError`), `agentApproval`, `agentCommand` (a slash command the CLI ran itself: `command`, `args`, `text`, for `/context` a `context` with `used`, `window` and the number of `categories`, and `recap`, which is `away` or `turn` for a `/recap` OctoShell sent itself and null otherwise) and `agentCompact` (`trigger`, `before`, `after`).
 
-`away` is the "While you were away" state. `awaySince` is when the window went away (ms since the epoch), or null while it's in focus. `card` is the card on screen, or null: `{since, back, tabs}`, where each tab is `{id, name, turns, waiting, workedMs, running, recap?}`. `turns` are the turns that finished while away, each `{startedAt, finishedAt, failed, error?, status?, sentence?, tools, recap?}`. `waiting` holds one line per pending question or approval. `recap` is missing for a tab that gets none, null while its `/recap` is on its way, and the text once it's in. `timing` holds the two thresholds `debug_override` changes.
+`away` is the "While you were away" state. `awaySince` is when the window went away (ms since the epoch), or null while it's in focus. `card` is the card on screen, or null: `{since, back, tabs}`, where each tab is `{id, name, turns, waiting, workedMs, running, recap?}`. `turns` are the turns that finished while away, each `{startedAt, finishedAt, failed, error?, status?, sentence?, tools, recap?}`. `waiting` holds one line per pending question or approval. `recap` is missing for a tab that gets none, null while its `/recap` is on its way, and the text once it's in. `timing` holds the two thresholds in force, which `debug_set` (`recapAwayMs`, `recapTurnMs`) can shorten.
+
+`idleCompact` is the tab's idle-compaction check: `fireAt` (epoch ms) while one is armed, else null; `lastRequestAt`, the start of the session's last API request; `cacheTtl` (`1h`, `5m` or null), the prompt cache that request wrote to; `rateStatus`, the last `rate_limit_event` status; and `lastModel`, the model the last turn ran on.
 
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 
@@ -224,11 +229,20 @@ Does what a click on that notification's banner does: opens the tab it's about, 
 
 Runs what the window's own `blur` (`focused: false`) and `focus` (`focused: true`) events run for the "While you were away" card. The real window keeps its focus, and the rest of the app (notifications, `state.page.focused`) still sees the real one. Answers `{away}`, the same object as `state.away`.
 
-Only the first `false` starts the away clock. `true` shows the card if the window was away for at least `timing.awayMs`, Recaps is on (Settings, Notifications, Advanced), and some project tab finished a turn, has a question or approval pending, or is still working. A tab that finished a turn with a tool call, on a Claude session, also gets one `/recap`. Its stream shows a line with `"local_command_run":{"command":"recap"`. A real focus change in between counts the same as a simulated one.
+Only the first `false` starts the away clock. `true` shows the card if the window was away for at least `timing.awayMs` (shorten it with `debug_set`), Recaps is on (Settings, Notifications, Advanced), and some project tab finished a turn, has a question or approval pending, or is still working. A tab that finished a turn with a tool call, on a Claude session, also gets one `/recap`. Its stream shows a line with `"local_command_run":{"command":"recap"`. A real focus change in between counts the same as a simulated one.
 
-### debug_override `{recap_away_ms?, recap_turn_ms?}`
+### debug_set `{value}`
 
-Shortens the app's timers for a test. `recap_away_ms` is how long the window must be away before the card shows (default 900000, 15 min). `recap_turn_ms` is how long a turn must run before it gets a recap under its footer (default 300000, 5 min). Answers the values now in force. They last until the page reloads.
+Shortens what a person would wait for, so a test doesn't take an hour. The values live in the page, so a reload (`load_storage`, a relaunch) drops them. `value` takes these keys, each a positive number, or null to drop it:
+
+- `idleCompactFraction`: when an idle tab is checked for compaction, as a share of the 1 h prompt cache since the session's last request. The real value is 0.9 (54 min). 0.03 makes it 108 s.
+- `idleCompactMinTokens`: the least context worth compacting. It replaces `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` (200k by default, never under 100k), and may go below the floor.
+- `recapAwayMs`: how long the window must be out of focus before the "While you were away" card shows. The real value is 900000 (15 min).
+- `recapTurnMs`: how long a turn must run before it gets a recap under its footer. The real value is 300000 (5 min).
+
+Answers every override now in force: `{value: {idleCompactFraction: 0.03}}`.
+
+Every idle check leaves one line in the tab's `stream_tail`: `{"type":"octo_idle_compact","outcome","contextTokens","lateMs","minTokens"}`. `minTokens` is what the settings say, before any override. `outcome` is `started` when it sent `/compact`, else why it didn't, checked in this order: `compaction_off` (`autoCompactEnabled` false, or `DISABLE_COMPACT` / `DISABLE_AUTO_COMPACT` set), `idle_compaction_off` (`idleCompaction` false), `model_changed` (the tab's model differs from the last turn's), `lapsed` (the timer fired over 60 s late, as after sleep), `small`, `rate_unknown` (no `rate_limit_event` has come yet, as with an API key login), `near_limit` (the rate-limit status isn't `allowed`), `busy`, `present` (the prompt box changed in the last 60 s), or `settings_unreadable`. `lateMs` is measured after the settings are read, just before deciding. A turn that starts while they're being read cancels the check, with no line. The settings come from the profile's `.claude.json` and `settings.json`, then the project's `.claude/settings.json` and `.claude/settings.local.json`, later files winning. Either way the check doesn't come back until another turn ends.
 
 ### load_storage `{key, value}`
 

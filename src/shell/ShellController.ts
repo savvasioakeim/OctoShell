@@ -14,14 +14,15 @@ import { describeToolActivity } from "./agentStatus";
 import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { rankAccounts } from "../ai/dispatchChoice";
-import { usageStore } from "../ai/usageStore";
+import { usageStore, type Usage } from "../ai/usageStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
 import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
-import { firstSentence, recapTiming, statusLine, type TurnRecord } from "../recaps/recaps";
+import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
+import { firstSentence, recapTurnMs, statusLine, type TurnRecord } from "../recaps/recaps";
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
@@ -32,6 +33,9 @@ const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
 
 /** How far back `currentActivity` looks for the running tool block. */
 const ACTIVITY_SCAN = 40;
+
+/** The status row asks a tab's session for the plan limits at most this often. */
+const LIMITS_MIN_GAP_MS = 60_000;
 
 /** Our own progress tool (octo_services). The call itself is noise in the feed --
  *  the trace bar above it IS the result -- so it is consumed and not rendered. */
@@ -247,7 +251,8 @@ export interface AgentCommandBlock extends BaseBlock {
 /** The CLI compacted the conversation, on /compact or by itself when full. */
 export interface AgentCompactBlock extends BaseBlock {
   kind: "agentCompact";
-  /** "manual" for /compact, "auto" when the CLI did it on its own. */
+  /** "manual" for /compact, "auto" when the CLI did it on its own, "idle" for
+   *  OctoShell's own /compact before an idle tab's cache expired. */
   trigger: string;
   before: number;
   after: number;
@@ -370,6 +375,14 @@ export interface ShellSnapshot {
   /** MCP servers of the live Claude session that failed or need a login. Empty
    *  when all is well or the tab has no live session. */
   agentMcp: McpProblem[];
+  /** The plan's 5-hour and weekly windows as the live Claude session reported
+   *  them after its last turn (`get_usage`). Null until then, or off-Claude. */
+  agentLimits: Usage | null;
+  /** The model the live Claude session runs on (`claude-opus-5-5`), from
+   *  `get_context_usage`: what "Default" in the picker turned out to be. */
+  agentLiveModel: string | null;
+  /** The tab's git branch, from the host's poll. Empty outside a repo. */
+  branch: string;
   /** The last turn stopped on a usage limit or a lost login, not on a real
    *  failure. Null otherwise. While set, the orchestrator must not re-dispatch
    *  here: a limit pause resumes itself (`until`, or an account switch), a login
@@ -419,6 +432,12 @@ export class ShellController {
   /** Worktree branch, set by the host from its git poll. Notifications name it,
    *  because "an agent has a question" is useless when six are running. */
   branchName = "";
+
+  setBranch(name: string): void {
+    if (name === this.branchName) return;
+    this.branchName = name;
+    this.emit();
+  }
 
   /** What a notification should say this agent is working on: the first line of
    *  its current task, short enough for a banner body. */
@@ -554,8 +573,37 @@ export class ShellController {
   private rateRejectedReset: number | null = null;
   /** See {@link ShellSnapshot.agentMcp}. */
   private agentMcp: McpProblem[] = [];
+  /** See {@link ShellSnapshot.agentLimits}. */
+  private agentLimits: Usage | null = null;
+  /** See {@link ShellSnapshot.agentLiveModel}. */
+  private agentLiveModel: string | null = null;
+  /** When `get_usage` was last asked, so a burst of short turns asks once. */
+  private limitsAskedAt = 0;
+  /** Bumped when the session, account or provider changes, so a status reading
+   *  that lands afterwards is dropped instead of showing the old one's numbers. */
+  private statusGen = 0;
   /** Re-asks `mcp_status` while a server is still starting. */
   private mcpTimer: ReturnType<typeof setTimeout> | null = null;
+  // Idle compaction (see idleCompact.ts): one check per idle stretch, armed
+  // when a turn ends and dropped when anything else happens first.
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the armed check is due. */
+  private idleFireAt: number | null = null;
+  /** Bumped whenever the check is dropped, so one already reading the
+   *  settings when a turn starts gives up instead of compacting after it. */
+  private idleGen = 0;
+  /** When the session's last API request started (its message_start). */
+  private lastRequestAt: number | null = null;
+  /** Which prompt cache the session writes to. Only the 1 h one is compacted. */
+  private agentCacheTtl: "1h" | "5m" | null = null;
+  /** The last rate_limit_event's status. */
+  private agentRateStatus: string | null = null;
+  /** The model the last turn ran on. */
+  private idleModel: string | null = null;
+  /** When the prompt box last changed. */
+  private lastInputAt = 0;
+  /** The running turn is the idle `/compact`. */
+  private idleCompacting = false;
   /** See {@link ShellSnapshot.agentHalt}. */
   private agentHalt: AgentHalt | null = null;
   /** Set when a limit moved the task to another account: the next resume sends
@@ -631,6 +679,9 @@ export class ShellController {
     agentApiKey: false,
     agentRateReset: null,
     agentMcp: [],
+    agentLimits: null,
+    agentLiveModel: null,
+    branch: "",
     agentHalt: null,
   };
 
@@ -792,6 +843,9 @@ export class ShellController {
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
       agentMcp: this.agentMcp,
+      agentLimits: this.agentLimits,
+      agentLiveModel: this.agentLiveModel,
+      branch: this.branchName,
       agentHalt: this.agentHalt,
     };
     this.listeners.forEach((l) => l());
@@ -1371,6 +1425,10 @@ export class ShellController {
     this.agentConfigDir = configDir;
     // Switching accounts invalidates the old session — start fresh next turn.
     this.agentSessionId = null;
+    this.agentLimits = null;
+    this.limitsAskedAt = 0;
+    this.statusGen++;
+    this.clearIdleCompact();
     saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
     saveJSON(KEY.agent(this.sessionId), null);
     this.dropRulesOwed();
@@ -1401,6 +1459,11 @@ export class ShellController {
     this.agentTokens = null; // usage resets with the session
     this.agentContext = null;
     this.agentMcp = [];
+    this.agentLimits = null;
+    this.agentLiveModel = null;
+    this.limitsAskedAt = 0;
+    this.statusGen++;
+    this.clearIdleCompact();
     // An account belongs to one CLI: a Claude profile handed to Codex would be
     // CODEX_HOME=~/.claude-a, a folder Codex has no login in. Fall back to the
     // provider's default account instead.
@@ -1447,6 +1510,8 @@ export class ShellController {
     this.agentSessionId = null;
     this.agentTokens = null;
     this.agentContext = null;
+    this.statusGen++;
+    this.clearIdleCompact();
     this.resumeRetried = false;
     saveJSON(KEY.agent(this.sessionId), null);
     this.dropRulesOwed();
@@ -1659,6 +1724,7 @@ export class ShellController {
 
   setInput(value: string): void {
     this.inputValue = value;
+    this.lastInputAt = Date.now();
     this.emit();
   }
 
@@ -1768,6 +1834,7 @@ export class ShellController {
     // Any new turn ends a pause: it is either the resume itself or someone
     // deciding what happens next.
     this.clearHalt();
+    this.clearIdleCompact();
     this.rateRejectedReset = null;
     this.notifiedThisTurn.clear();
 
@@ -1978,6 +2045,7 @@ export class ShellController {
    *  it is reporting on it): show the agent as working again. */
   private onAgentTurnStarted(): void {
     if (this.agentBusy) return;
+    this.clearIdleCompact();
     this.agentBusy = true;
     this.notifiedThisTurn.clear();
     this.agentStartedAt = Date.now();
@@ -2084,7 +2152,8 @@ export class ShellController {
         if (context) this.agentContext = { used: context.used, window: context.window };
       } else if (e.compact) {
         this.streamingTextId = null;
-        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCompact", ...e.compact, startedAt: now });
+        const trigger = this.idleCompacting ? "idle" : e.compact.trigger;
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentCompact", ...e.compact, trigger, startedAt: now });
         // The window now holds only the summary, until the next request reports.
         const prev = this.agentContext;
         this.agentContext = { used: e.compact.after, window: prev?.window ?? 0 };
@@ -2097,6 +2166,8 @@ export class ShellController {
           costUsd: t.costUsd + (e.usage.costUsd ?? 0),
         };
       } else if (e.context) {
+        if (e.context.used !== undefined) this.lastRequestAt = now;
+        if (e.cacheTtl) this.agentCacheTtl = e.cacheTtl;
         // Merge, don't replace: occupancy arrives on every message_start and the
         // window size only on the final result, so each event carries one half.
         // Replacing wholesale would blank the other half every time.
@@ -2110,6 +2181,8 @@ export class ShellController {
       } else if (e.rateReset !== undefined) {
         this.agentRateReset = e.rateReset;
         if (e.rateRejected) this.rateRejectedReset = e.rateReset;
+      } else if (e.rateStatus !== undefined) {
+        this.agentRateStatus = e.rateStatus;
       } else if (e.mcp) {
         // All connected: nothing to show, and no need to ask for details.
         if (e.mcp.every((s) => s.status === "connected" || s.status === "disabled")) {
@@ -2127,6 +2200,36 @@ export class ShellController {
     this.mcpTimer = null;
     this.agentMcp = problems;
     this.emit();
+  }
+
+  /** After a Claude turn, read the status row's numbers from the live session:
+   *  the context as `/context` counts it, and the plan limits as `/usage` shows
+   *  them. A failure (no live session, an API-key login) keeps the last reading. */
+  private async refreshStatusRow(): Promise<void> {
+    if (this.agentProvider !== "claude" || !settingsStore.getSnapshot().appearance.statusRow) return;
+    const gen = this.statusGen;
+    const stale = () => this.disposed || gen !== this.statusGen;
+    try {
+      const c = await invoke<{ used: number; window: number; model: string | null }>("agent_context_usage", { id: this.sessionId });
+      if (stale()) return;
+      this.agentContext = { used: c.used, window: c.window };
+      if (c.model) this.agentLiveModel = c.model;
+      this.emit();
+    } catch {
+      /* no live session: the stream's own reading stands */
+    }
+    // The limits are the account's, and a busy tab ends a turn every few
+    // seconds; the usage endpoint answers 429 when asked that often.
+    if (stale() || Date.now() - this.limitsAskedAt < LIMITS_MIN_GAP_MS) return;
+    this.limitsAskedAt = Date.now();
+    try {
+      const u = await invoke<Usage>("agent_plan_usage", { id: this.sessionId });
+      if (stale()) return;
+      this.agentLimits = u;
+      this.emit();
+    } catch {
+      /* no live session, or no plan limits on this login */
+    }
   }
 
   /** Ask the live session which MCP servers failed or need a login. A server
@@ -2252,8 +2355,13 @@ export class ShellController {
     // dispatch? (Only those get an automated review pass.)
     const wasOrchestrated = this.agentOrchestrated;
     const turnStart = this.agentStartedAt;
+    // The idle /compact is OctoShell's, not a task: no footer, no ping, and no
+    // second try (one attempt per idle stretch).
+    const idle = this.idleCompacting;
+    this.idleCompacting = false;
+    if (!idle) this.idleModel = this.turnModel ?? this.agentModel;
     // "Worked 4m 12s, finished 14:32" under the turn's last reply.
-    if (this.agentStartedAt) {
+    if (this.agentStartedAt && !idle) {
       const last = [...this.blocks].reverse().find((b) => b.kind === "agentText");
       if (last && last.kind === "agentText" && last.role === "assistant") {
         last.finishedAt = Date.now();
@@ -2278,11 +2386,14 @@ export class ShellController {
       if (b.kind === "agentApproval" && b.status === "pending") b.status = "denied";
     }
     this.agentTools.clear();
+    void this.refreshStatusRow();
+    if (!idle) this.armIdleCompact();
     // Only surface stderr as an error block on a real failure — many CLIs (e.g.
     // gemini) print harmless warnings to stderr while exiting 0.
     const failed = code !== 0;
     let record: TurnRecord | undefined;
-    if (turnStart) {
+    // The idle /compact isn't a turn of anyone's: it stays out of the away card.
+    if (turnStart && !idle) {
       const final = this.lastAssistantText() ?? "";
       record = {
         startedAt: turnStart,
@@ -2316,6 +2427,7 @@ export class ShellController {
       this.runAgent(p);
       return;
     }
+    if (idle) return;
 
     // A usage limit or a lost login: pause, never fail into a retry. The CLI
     // reports both as a synthetic "⚠️ …" message, sometimes with exit 0.
@@ -2359,7 +2471,7 @@ export class ShellController {
         push: { title, body: "Open OctoShell to read the report." },
       });
       // A long turn gets the CLI's recap under its footer, as in the terminal.
-      if (record && record.finishedAt - record.startedAt >= recapTiming.turnMs && settingsStore.getSnapshot().notifications.recaps) {
+      if (record && record.finishedAt - record.startedAt >= recapTurnMs() && settingsStore.getSnapshot().notifications.recaps) {
         void this.recap("turn");
       }
     }
@@ -2419,6 +2531,78 @@ export class ShellController {
     this.pendingUserPrompt = null;
     this.afterRecap = [];
     for (const w of waiting) this.runAgent(w.prompt, w.opts);
+  }
+
+  /** After a Claude turn, schedule the idle check for just before the session's
+   *  1 h prompt cache expires. A 5 min cache isn't worth compacting for. */
+  private armIdleCompact(): void {
+    this.clearIdleCompact();
+    if (this.agentProvider !== "claude" || !this.agentSessionId) return;
+    if (this.agentCacheTtl !== "1h" || this.lastRequestAt === null) return;
+    const fireAt = idleCompactAt(this.lastRequestAt);
+    this.idleFireAt = fireAt;
+    this.idleTimer = setTimeout(() => void this.checkIdleCompact(fireAt), Math.max(0, fireAt - Date.now()));
+  }
+
+  /** The idle check's state, for the test bridge. */
+  idleCompactInfo(): { fireAt: number | null; lastRequestAt: number | null; cacheTtl: string | null; rateStatus: string | null; lastModel: string | null } {
+    return { fireAt: this.idleFireAt, lastRequestAt: this.lastRequestAt, cacheTtl: this.agentCacheTtl, rateStatus: this.agentRateStatus, lastModel: this.idleModel };
+  }
+
+  private clearIdleCompact(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    this.idleFireAt = null;
+    this.idleGen++;
+  }
+
+  /** The timer fired: compact now if every rule allows it, else let it go.
+   *  Either way it doesn't come back until the next turn ends. */
+  private async checkIdleCompact(fireAt: number): Promise<void> {
+    this.idleTimer = null;
+    this.idleFireAt = null;
+    const gen = this.idleGen;
+    let settings: CompactSettings | null = null;
+    try {
+      settings = await invoke<CompactSettings>("claude_compact_settings", { configDir: this.agentConfigDir, cwd: this.cwd });
+    } catch {
+      // Unreadable settings could be the ones that switch this off.
+    }
+    if (this.disposed || gen !== this.idleGen) return;
+    // Measured after the settings read, which can take a while itself.
+    const now = Date.now();
+    const lateMs = Math.max(0, now - fireAt);
+    const contextTokens = this.agentContext?.used ?? 0;
+    const outcome = settings
+      ? (idleCompactRefusal({
+          settings,
+          lateMs,
+          contextTokens,
+          model: this.agentModel,
+          lastModel: this.idleModel,
+          rateStatus: this.agentRateStatus,
+          busy: this.agentBusy || this.pendingUserPrompt !== null || this.agentHalt !== null,
+          lastInputAt: this.lastInputAt,
+          now,
+        }) ?? "started")
+      : "settings_unreadable";
+    invoke("idle_compact_note", { id: this.sessionId, note: { outcome, contextTokens, lateMs, minTokens: settings?.minTokens ?? null } }).catch(() => {});
+    if (outcome === "started") this.startIdleCompact();
+  }
+
+  /** Send a bare `/compact`: the same compaction Claude Code runs when idle.
+   *  It shows as a working turn, so a message typed meanwhile queues. */
+  private startIdleCompact(): void {
+    this.idleCompacting = true;
+    this.agentBusy = true;
+    this.notifiedThisTurn.clear();
+    this.agentThought = "";
+    this.agentStartedAt = Date.now();
+    this.agentLastEventAt = null;
+    // A stale session isn't worth a fresh one: this is the only attempt.
+    this.resumeRetried = true;
+    this.emit();
+    this.sendToAgent("/compact", this.agentSessionId);
   }
 
   /** The newest assistant text in the feed. */
@@ -2583,6 +2767,7 @@ export class ShellController {
   dispose(): void {
     // A pause's resume timer must not fire into a closed tab.
     this.clearHalt();
+    this.clearIdleCompact();
     this.disposed = true;
     // A recap in flight hears nothing once the listeners go: answer it now,
     // and start nothing it was holding.

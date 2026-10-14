@@ -8,6 +8,7 @@ mod banner;
 mod completion;
 mod docker;
 mod embed;
+mod idle_compact;
 mod jobctl;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -21,6 +22,7 @@ mod pty;
 mod service;
 mod shells;
 mod sound;
+mod status_row;
 mod skills;
 mod sysstats;
 #[cfg(all(debug_assertions, test_bridge))]
@@ -330,6 +332,11 @@ pub fn run() {
             agent_mcp::agent_mcp_status,
             agent_mcp::agent_mcp_reconnect,
             agent_mcp::agent_mcp_authenticate,
+            status_row::agent_context_usage,
+            status_row::agent_plan_usage,
+            status_row::machine_pressure,
+            idle_compact::claude_compact_settings,
+            idle_compact::idle_compact_note,
             approval::approval_respond,
             approval::services_respond,
             service::service_start,

@@ -16,6 +16,7 @@ import { isOpen as isQaOpen, qaHistory, qaKey, tally as qaTally, useQaHistory } 
 import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
+import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
@@ -24,7 +25,7 @@ import type { QaItem, QaResult } from "../qa/qaTypes";
 import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
-import { supportsProfile } from "../agents/providers";
+import { modelsFor, supportsProfile } from "../agents/providers";
 import { accountsForPrompt, resolveChoice } from "./dispatchChoice";
 import { guideDate, guideForPrompt, guideText } from "./modelGuide";
 import { usageStore } from "./usageStore";
@@ -2335,6 +2336,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={180_000} stuckMs={420_000} compact />
             </span>
           )}
+          <OrchestratorStatus
+            provider={aiProvider}
+            profile={supportsProfile(aiProvider) ? activeProfile : null}
+            model={modelsFor(aiProvider).find((m) => m.value === aiModel)?.label ?? aiModel ?? "Default"}
+          />
         </div>
         {/* One panel split by a single centre divider: Strategy (the primary
             planning entry) on the left, the run-controls cluster on the right,
