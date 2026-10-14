@@ -1630,6 +1630,15 @@ function AppearanceTab() {
         </Field>
       </Section>
 
+      <Section title="Status row" desc="A thin line under each tab's input, and a short one in the orchestrator header.">
+        <ToggleRow
+          label="Status row"
+          desc="Shows the model, effort, how full the context is, the plan's 5-hour and weekly limits, the git branch and how loaded the machine is. Hover a part for its details."
+          checked={appearance.statusRow}
+          onChange={(v) => set({ statusRow: v })}
+        />
+      </Section>
+
       <Section
         title="Notifications"
         desc="Which side may interrupt you while the window is not in front. Agents means every dispatched agent, each one finishing and each approval it waits on. Orchestrator means the turn in the sidebar landing, which on a fanned-out run is one ping instead of five, and it is also what the dot on the taskbar icon follows."

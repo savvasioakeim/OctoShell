@@ -365,7 +365,7 @@ export function App({ initial }: { initial: ShellController }) {
   // ...and its branch, from the same poll the sidebar badges use, so a banner
   // can say WHICH worktree wants something.
   useEffect(() => {
-    tabs.forEach((t) => { t.controller.branchName = gitStats.get(t.id)?.branch ?? ""; });
+    tabs.forEach((t) => t.controller.setBranch(gitStats.get(t.id)?.branch ?? ""));
   }, [tabs, gitStats]);
 
   // Project groups (workspace-global), persisted.

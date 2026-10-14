@@ -14,7 +14,7 @@ import { describeToolActivity } from "./agentStatus";
 import { accountKindFor, profilesFor, settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { rankAccounts } from "../ai/dispatchChoice";
-import { usageStore } from "../ai/usageStore";
+import { usageStore, type Usage } from "../ai/usageStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
@@ -31,6 +31,9 @@ const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
 
 /** How far back `currentActivity` looks for the running tool block. */
 const ACTIVITY_SCAN = 40;
+
+/** The status row asks a tab's session for the plan limits at most this often. */
+const LIMITS_MIN_GAP_MS = 60_000;
 
 /** Our own progress tool (octo_services). The call itself is noise in the feed --
  *  the trace bar above it IS the result -- so it is consumed and not rendered. */
@@ -361,6 +364,14 @@ export interface ShellSnapshot {
   /** MCP servers of the live Claude session that failed or need a login. Empty
    *  when all is well or the tab has no live session. */
   agentMcp: McpProblem[];
+  /** The plan's 5-hour and weekly windows as the live Claude session reported
+   *  them after its last turn (`get_usage`). Null until then, or off-Claude. */
+  agentLimits: Usage | null;
+  /** The model the live Claude session runs on (`claude-opus-5-5`), from
+   *  `get_context_usage`: what "Default" in the picker turned out to be. */
+  agentLiveModel: string | null;
+  /** The tab's git branch, from the host's poll. Empty outside a repo. */
+  branch: string;
   /** The last turn stopped on a usage limit or a lost login, not on a real
    *  failure. Null otherwise. While set, the orchestrator must not re-dispatch
    *  here: a limit pause resumes itself (`until`, or an account switch), a login
@@ -410,6 +421,12 @@ export class ShellController {
   /** Worktree branch, set by the host from its git poll. Notifications name it,
    *  because "an agent has a question" is useless when six are running. */
   branchName = "";
+
+  setBranch(name: string): void {
+    if (name === this.branchName) return;
+    this.branchName = name;
+    this.emit();
+  }
 
   /** What a notification should say this agent is working on: the first line of
    *  its current task, short enough for a banner body. */
@@ -514,6 +531,15 @@ export class ShellController {
   private rateRejectedReset: number | null = null;
   /** See {@link ShellSnapshot.agentMcp}. */
   private agentMcp: McpProblem[] = [];
+  /** See {@link ShellSnapshot.agentLimits}. */
+  private agentLimits: Usage | null = null;
+  /** See {@link ShellSnapshot.agentLiveModel}. */
+  private agentLiveModel: string | null = null;
+  /** When `get_usage` was last asked, so a burst of short turns asks once. */
+  private limitsAskedAt = 0;
+  /** Bumped when the session, account or provider changes, so a status reading
+   *  that lands afterwards is dropped instead of showing the old one's numbers. */
+  private statusGen = 0;
   /** Re-asks `mcp_status` while a server is still starting. */
   private mcpTimer: ReturnType<typeof setTimeout> | null = null;
   /** See {@link ShellSnapshot.agentHalt}. */
@@ -591,6 +617,9 @@ export class ShellController {
     agentApiKey: false,
     agentRateReset: null,
     agentMcp: [],
+    agentLimits: null,
+    agentLiveModel: null,
+    branch: "",
     agentHalt: null,
   };
 
@@ -752,6 +781,9 @@ export class ShellController {
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
       agentMcp: this.agentMcp,
+      agentLimits: this.agentLimits,
+      agentLiveModel: this.agentLiveModel,
+      branch: this.branchName,
       agentHalt: this.agentHalt,
     };
     this.listeners.forEach((l) => l());
@@ -1331,6 +1363,9 @@ export class ShellController {
     this.agentConfigDir = configDir;
     // Switching accounts invalidates the old session — start fresh next turn.
     this.agentSessionId = null;
+    this.agentLimits = null;
+    this.limitsAskedAt = 0;
+    this.statusGen++;
     saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
     saveJSON(KEY.agent(this.sessionId), null);
     this.dropRulesOwed();
@@ -1361,6 +1396,10 @@ export class ShellController {
     this.agentTokens = null; // usage resets with the session
     this.agentContext = null;
     this.agentMcp = [];
+    this.agentLimits = null;
+    this.agentLiveModel = null;
+    this.limitsAskedAt = 0;
+    this.statusGen++;
     // An account belongs to one CLI: a Claude profile handed to Codex would be
     // CODEX_HOME=~/.claude-a, a folder Codex has no login in. Fall back to the
     // provider's default account instead.
@@ -1407,6 +1446,7 @@ export class ShellController {
     this.agentSessionId = null;
     this.agentTokens = null;
     this.agentContext = null;
+    this.statusGen++;
     this.resumeRetried = false;
     saveJSON(KEY.agent(this.sessionId), null);
     this.dropRulesOwed();
@@ -2064,6 +2104,36 @@ export class ShellController {
     this.emit();
   }
 
+  /** After a Claude turn, read the status row's numbers from the live session:
+   *  the context as `/context` counts it, and the plan limits as `/usage` shows
+   *  them. A failure (no live session, an API-key login) keeps the last reading. */
+  private async refreshStatusRow(): Promise<void> {
+    if (this.agentProvider !== "claude" || !settingsStore.getSnapshot().appearance.statusRow) return;
+    const gen = this.statusGen;
+    const stale = () => this.disposed || gen !== this.statusGen;
+    try {
+      const c = await invoke<{ used: number; window: number; model: string | null }>("agent_context_usage", { id: this.sessionId });
+      if (stale()) return;
+      this.agentContext = { used: c.used, window: c.window };
+      if (c.model) this.agentLiveModel = c.model;
+      this.emit();
+    } catch {
+      /* no live session: the stream's own reading stands */
+    }
+    // The limits are the account's, and a busy tab ends a turn every few
+    // seconds; the usage endpoint answers 429 when asked that often.
+    if (stale() || Date.now() - this.limitsAskedAt < LIMITS_MIN_GAP_MS) return;
+    this.limitsAskedAt = Date.now();
+    try {
+      const u = await invoke<Usage>("agent_plan_usage", { id: this.sessionId });
+      if (stale()) return;
+      this.agentLimits = u;
+      this.emit();
+    } catch {
+      /* no live session, or no plan limits on this login */
+    }
+  }
+
   /** Ask the live session which MCP servers failed or need a login. A server
    *  still starting is asked about again a few times, so a failure that lands
    *  after the turn began still shows. */
@@ -2208,6 +2278,7 @@ export class ShellController {
       if (b.kind === "agentApproval" && b.status === "pending") b.status = "denied";
     }
     this.agentTools.clear();
+    void this.refreshStatusRow();
     // Only surface stderr as an error block on a real failure — many CLIs (e.g.
     // gemini) print harmless warnings to stderr while exiting 0.
     const failed = code !== 0;

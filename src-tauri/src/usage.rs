@@ -51,7 +51,7 @@ pub struct Usage {
     pub free_resets: Option<i64>,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
@@ -103,7 +103,7 @@ fn claude_token(config_dir: Option<&str>) -> Result<String, String> {
 }
 
 /// `{ "utilization": 42.0, "resets_at": "2026-09-23T15:00:00Z" }` → a window.
-fn claude_window(v: Option<&serde_json::Value>) -> Option<UsageWindow> {
+pub(crate) fn claude_window(v: Option<&serde_json::Value>) -> Option<UsageWindow> {
     let v = v?;
     let used = v.get("utilization")?.as_f64()?;
     let resets_at = v
