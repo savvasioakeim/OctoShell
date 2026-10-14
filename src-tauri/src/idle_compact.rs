@@ -45,14 +45,14 @@ pub struct CompactSettings {
 
 /// Where a profile keeps its config: `CLAUDE_CONFIG_DIR`, or `~/.claude` with
 /// `~/.claude.json` beside it for the Default profile.
-fn config_paths(config_dir: Option<&str>) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn config_paths(config_dir: Option<&str>) -> Option<(PathBuf, PathBuf)> {
     match config_dir.filter(|d| !d.is_empty()) {
         Some(dir) => Some((Path::new(dir).join("settings.json"), Path::new(dir).join(".claude.json"))),
         None => crate::platform::home_dir().map(|h| (h.join(".claude").join("settings.json"), h.join(".claude.json"))),
     }
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
 }
 

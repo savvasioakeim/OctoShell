@@ -212,6 +212,7 @@ impl AgentManager {
         skills_off: Vec<String>,
         guard_protected_folders: bool,
         context_settings: Option<String>,
+        strict_mcp: bool,
         services_script: Option<String>,
         uuid: Option<String>,
     ) -> Result<(), String> {
@@ -318,8 +319,17 @@ impl AgentManager {
             // Sandboxed runs get nothing: these are host definitions (local stdio
             // commands, host paths), and the container can reach neither them nor
             // the approval sidecar.
+            //
+            // A project set to "Load only the MCP servers this project lists"
+            // (Settings → Project Scripts) runs with `--strict-mcp-config`, so the
+            // CLI loads no server on its own and only the project's servers, plus
+            // OctoShell's own two below, are passed in. A sandboxed run keeps its
+            // container's own config, as before.
             let mut servers = if sandboxed {
                 serde_json::Map::new()
+            } else if strict_mcp {
+                args.push("--strict-mcp-config".into());
+                crate::ai::project_mcp_servers_map(config_dir.as_deref(), &cwd)
             } else {
                 crate::ai::mcp_servers_map(config_dir.as_deref(), std::slice::from_ref(&cwd))
             };
@@ -954,6 +964,7 @@ pub fn agent_send(
     skills_off: Option<Vec<String>>,
     guard_protected_folders: Option<bool>,
     context_settings: Option<String>,
+    strict_mcp: Option<bool>,
     uuid: Option<String>,
 ) -> Result<(), String> {
     manager.send(
@@ -964,6 +975,7 @@ pub fn agent_send(
         // protection, which is the safe way round for a permission guard.
         guard_protected_folders.unwrap_or(true),
         context_settings,
+        strict_mcp.unwrap_or(false),
         bridge.services_script_path(),
         uuid,
     )

@@ -2184,7 +2184,7 @@ function ProjectScriptRow({
   worktree?: boolean;
 }) {
   const scripts = useProjectScripts(project.cwd);
-  const configured = !!(scripts.dev || scripts.test);
+  const configured = !!(scripts.dev || scripts.test || scripts.strictMcp);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -2230,6 +2230,22 @@ function ProjectScriptRow({
           />
         </label>
       </div>
+      <label className="mt-3 flex cursor-pointer items-start gap-2">
+        <input
+          type="checkbox"
+          aria-label="Load only the MCP servers this project lists"
+          checked={!!scripts.strictMcp}
+          onChange={(e) => projectConfigStore.setStrictMcp(project.cwd, e.target.checked)}
+          className="mt-0.5 accent-accent"
+        />
+        <span>
+          <span className="text-sm text-gray-100">Load only the MCP servers this project lists</span>
+          <span className="mt-0.5 block text-xs text-muted">
+            Claude agents in this folder get the servers in its .mcp.json and the ones added for this folder, plus
+            OctoShell’s own. Your user-wide and plugin servers don’t load. Applies from the next message.
+          </span>
+        </span>
+      </label>
     </div>
   );
 }

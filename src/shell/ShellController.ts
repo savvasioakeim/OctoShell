@@ -2168,6 +2168,9 @@ export class ShellController {
       skillsOff: settingsStore.getSnapshot().skillsOff,
       guardProtectedFolders: settingsStore.getSnapshot().workspace.guardProtectedFolders,
       contextSettings: contextSettings ? JSON.stringify(contextSettings) : null,
+      // Changing it restarts the live session on the next turn: it's part of
+      // the CLI's arguments.
+      strictMcp: !!projectConfigStore.get(this.cwd).strictMcp,
       uuid: crypto.randomUUID(),
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
