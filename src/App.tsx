@@ -838,7 +838,7 @@ export function App({ initial }: { initial: ShellController }) {
         onlyStartedFor: !(tab.worktree && deleteFromDisk),
         keepUnder: tabs.filter((t) => t.id !== tab.id).map((t) => t.cwd),
       });
-      // A worktree kept on disk loses its build folders (one `.next-e2e` ran to
+      // A worktree kept on disk loses its framework caches (one `.next-e2e` ran to
       // 862 MB): the next build makes them again, and the checkout stays. Not
       // while a server you started still serves from it, nor once the folder is
       // open in a tab again (reopened while the servers were stopping).

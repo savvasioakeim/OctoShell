@@ -1362,8 +1362,9 @@ function WorkspaceTab() {
               ]}
             />
             <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              A worktree you close but keep on disk loses its build folders (.next, dist, target and
-              the like) that git ignores. The next build makes them again.
+              A worktree you close but keep on disk loses the framework caches git ignores (.next,
+              .nuxt, .svelte-kit, .turbo, .vite, .parcel-cache, .angular). The next build makes them
+              again. Other build output stays.
             </p>
           </Field>
           <Field label="Base branch for new worktrees">
