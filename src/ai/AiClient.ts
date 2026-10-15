@@ -4,6 +4,13 @@ import { acpCommandFor, isAcp, type AgentProvider } from "../agents/providers";
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Set on a message typed while a turn ran: the uuid it went in under (see
+   *  `AiClient.steer`). It stays when the message is read. Also set on a reply
+   *  that landed mid-turn, so auto-run can find it. */
+  id?: string;
+  /** Typed while a turn ran and not read yet. Cleared when the CLI reads it or
+   *  the turn ends. */
+  queued?: boolean;
 }
 
 /** Flatten a conversation into one labelled transcript (mirrors ai.rs
@@ -109,6 +116,24 @@ export class AiClient {
       resume: opts?.resume ?? null,
       web: opts?.web ?? null,
     });
+  }
+
+  /** Whether a turn with these settings can take a message while it runs.
+   *  Only the claude CLI can; the others take the turn over instead. */
+  async liveInput(provider: string, configDir: string | null): Promise<boolean> {
+    return await invoke<boolean>("ai_live_input", { provider, configDir }).catch(() => false);
+  }
+
+  /** A message typed while a turn runs. True: it joined that turn, and the CLI
+   *  reads it at its next step, or at once with `now`. False: no claude turn is
+   *  open under that id, so send it as the next turn. */
+  async steer(requestId: string, prompt: string, uuid: string, now: boolean): Promise<boolean> {
+    return await invoke<boolean>("ai_steer", { requestId, prompt, uuid, now });
+  }
+
+  /** Send now: end the turn's current step so it reads its queue at once. */
+  async sendNow(requestId: string): Promise<void> {
+    await invoke("ai_send_now", { requestId }).catch(() => {});
   }
 
   /** Kill an in-flight orchestrator turn by its id. Fires both cancels (best-

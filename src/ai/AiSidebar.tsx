@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { AiClient, type ChatMessage, type ChatReply } from "./AiClient";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
@@ -112,6 +113,25 @@ function loadSessions(): ChatSession[] {
 }
 
 const client = new AiClient();
+
+/** A message without its "queued" mark. Its id stays. */
+function read(x: ChatMessage): ChatMessage {
+  return x.id ? { role: x.role, content: x.content, id: x.id } : { role: x.role, content: x.content };
+}
+
+/** The messages without their "queued" marks: the turn they were typed into
+ *  has read them, or has ended. */
+function unqueued(m: ChatMessage[]): ChatMessage[] {
+  return m.some((x) => x.queued) ? m.map((x) => (x.queued ? read(x) : x)) : m;
+}
+
+/** The chat a turn's answer goes into: the one on screen, which holds what the
+ *  turn sent plus whatever was typed meanwhile. If the chat was switched under
+ *  the turn, it's what the turn sent, as before. */
+function landing(cur: ChatMessage[], sent: ChatMessage[]): ChatMessage[] {
+  const at = sent.length - 1;
+  return unqueued(cur[at] === sent[at] ? cur : sent);
+}
 
 /** An agent that has not started a conversation yet. Smart dispatch sets up
  *  only these: switching one mid-conversation would throw its context away. */
@@ -370,9 +390,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const [chatId, setChatId] = useState<string>(() => sessions[0].id);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>(() => sessions[0].messages);
+  // A chat saved mid-turn can hold "queued" marks no turn will clear: drop them on load.
+  const [messages, setMessages] = useState<ChatMessage[]>(() => unqueued(sessions[0].messages));
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
+  // Messages that missed the turn they were typed into, asked once it's over
+  // (see sendDuringTurn). Stop empties it.
+  const [nextTurn, setNextTurn] = useState<string[]>([]);
   // A turn stopped by a usage limit or a lost login, waiting to go out again
   // (see ask's catch). `profileId` is the orchestrator account it failed on.
   const [parked, setParked] = useState<{
@@ -500,7 +524,19 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // The in-flight orchestrator turn's id (so Stop can cancel it), and the set of
   // ids the user cancelled (so their late-arriving result/error is discarded).
   const currentReqRef = useRef<string | null>(null);
+  /** The chat the turn in flight belongs to: its mid-turn events go nowhere
+   *  once another chat is on screen. */
+  const reqChatRef = useRef<string | null>(null);
+  /** Replies that landed mid-turn above a queued message, for auto-run: it
+   *  otherwise only looks at the last message. */
+  const freshRepliesRef = useRef(new Set<string>());
   const cancelledReqRef = useRef<Set<string>>(new Set());
+  // Whether the in-flight turn can take a message typed meanwhile (the claude
+  // CLI can; the API and the other transports can't). Null until known.
+  const liveRef = useRef<{ reqId: string; live: boolean } | null>(null);
+  // Counts Stop presses, so a send still in flight when Stop was pressed knows
+  // not to queue anything afterwards.
+  const stopsRef = useRef(0);
   // Latest "over the spend limit" flag, read inside the stable runAction to block
   // new dispatches once the brake has tripped.
   const overSpendRef = useRef(false);
@@ -643,7 +679,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           // Only adopt the stored messages when this chat is still untouched, so a
           // message typed during the read is never thrown away.
           if (messagesRef.current.length < active.messages.length) {
-            setMessages(active.messages);
+            setMessages(unqueued(active.messages));
             setActionState(active.actionState ?? {});
           }
         }
@@ -728,7 +764,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       const target = sessions.find((s) => s.id === id);
       if (!target) return;
       setChatId(id);
-      setMessages(target.messages);
+      setMessages(unqueued(target.messages));
       setActionState(target.actionState);
     },
     [chatId, sessions],
@@ -747,7 +783,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         if (id === chatId) {
           const f = next[0];
           setChatId(f.id);
-          setMessages(f.messages);
+          setMessages(unqueued(f.messages));
           setActionState(f.actionState);
         }
         return next;
@@ -1065,6 +1101,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       setThinkingSince(Date.now());
       const reqId = crypto.randomUUID();
       currentReqRef.current = reqId;
+      reqChatRef.current = chatIdRef.current;
+      liveRef.current = aiProvider === "claude" ? null : { reqId, live: false };
+      if (aiProvider === "claude") {
+        void client.liveInput(aiProvider, activeProfile?.configDir ?? null).then((live) => {
+          if (currentReqRef.current === reqId) liveRef.current = { reqId, live };
+        });
+      }
       // Recall BEFORE the turn: every orchestrator transport takes one flattened
       // prompt string (see AiClient), so there is no tool the model could call
       // mid-turn to look something up. Pre-retrieval is what makes memory work
@@ -1157,7 +1200,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         const handoffNote: ChatMessage[] = tooBig
           ? [{ role: "assistant", content: `🔁 _(automated system note — not an orchestrator reply)_ The orchestrator's conversation passed ${Math.round((session?.cliContext ?? 0) / 1000)}k tokens, so this turn started a fresh one from a hand-off (recent messages, task journals, live project state).` }]
           : [];
-        setMessages([...next, { role: "assistant", content: out.r.reply }, ...handoffNote]);
+        setMessages((cur) => {
+          const base = landing(cur, next);
+          // Already shown: the answer to a message read mid-turn was the turn's last text.
+          const last = base[base.length - 1];
+          const shown = last?.role === "assistant" && last.content.trim() === out.r.reply.trim();
+          return [...base, ...(shown ? [] : [{ role: "assistant" as const, content: out.r.reply }]), ...handoffNote];
+        });
         if (resumable) {
           rememberCliSession(chatId, {
             cliSessionId: out.r.sessionId ?? null,
@@ -1211,10 +1260,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           );
           return;
         }
-        setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
+        setMessages((cur) => [...landing(cur, next), { role: "assistant", content: `⚠️ ${err}` }]);
         notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" }, { dot: "error" });
       } finally {
         cancelledReqRef.current.delete(reqId);
+        // Anything still marked queued was never read (the turn was stopped).
+        // A turn that took this one over has its own marks.
+        if (currentReqRef.current === reqId || currentReqRef.current === null) setMessages(unqueued);
         if (currentReqRef.current === reqId) {
           currentReqRef.current = null;
           setThinking(false);
@@ -1250,6 +1302,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       void client.cancel(id);
       currentReqRef.current = null;
     }
+    // Stop means nothing starts again on its own, the messages waiting for the
+    // next turn included.
+    stopsRef.current += 1;
+    setNextTurn([]);
     turnCancelledRef.current = true;
     setThinking(false);
   }, []);
@@ -1298,6 +1354,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         view: () => ({
           messages: messagesRef.current.map((m) => ({ role: m.role, content: m.content })),
           thinking: thinkingRef.current,
+          queue: thinkingRef.current ? messagesRef.current.filter((m) => m.queued).map((m) => m.content) : [],
           chats: sessionsRef.current.map((c) => ({
             id: c.id,
             title: c.title,
@@ -1324,6 +1381,70 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     void ask(text);
   }, [pendingPlan, ask, saveWatch]);
 
+  useEffect(() => {
+    // Parked on a limit: sending now would hit it again and clear the park.
+    if (thinking || parked || nextTurn.length === 0) return;
+    setNextTurn(nextTurn.slice(1));
+    void ask(nextTurn[0]);
+  }, [thinking, parked, nextTurn, ask]);
+  // A message typed while the orchestrator thinks, as in an agent tab. The
+  // claude CLI takes it into the running turn: at its next step, or at once
+  // with `now`. The API and the other transports can't take input mid-turn,
+  // so the running turn is cancelled and asked again with this message added.
+  // Until the turn's transport is known (a few ms after it starts), the
+  // message waits for the next turn.
+  const sendDuringTurn = (text: string, now: boolean) => {
+    const reqId = currentReqRef.current;
+    const live = reqId && liveRef.current?.reqId === reqId ? liveRef.current.live : null;
+    if (!reqId || live === null) {
+      setNextTurn((q) => [...q, text]);
+      return;
+    }
+    if (!live) {
+      cancelledReqRef.current.add(reqId);
+      void client.cancel(reqId);
+      currentReqRef.current = null;
+      void ask(text);
+      return;
+    }
+    const uuid = crypto.randomUUID();
+    setMessages((m) => [...m, { role: "user", content: text, id: uuid, queued: true }]);
+    const stops = stopsRef.current;
+    // The turn ended just before the message got there: it goes out next. If
+    // Stop was pressed meanwhile, it stays in the chat unread and nothing starts.
+    const runNext = () => {
+      if (stopsRef.current !== stops) return;
+      setMessages((m) => m.filter((x) => x.id !== uuid));
+      setNextTurn((q) => [...q, text]);
+    };
+    client.steer(reqId, text, uuid, now).then((inTurn) => !inTurn && runNext(), runNext);
+  };
+  // Send now on a queued message: end the turn's current step so it reads it.
+  const sendNow = () => {
+    const id = currentReqRef.current;
+    if (id) void client.sendNow(id);
+  };
+  // The CLI read a queued message: drop its mark. An answer it gave before
+  // reading one goes above it, so the chat reads in the order things happened.
+  useEffect(() => {
+    const offs = [
+      listen<{ requestId: string; uuid: string }>("ai://delivered", ({ payload }) => {
+        if (payload.requestId !== currentReqRef.current || reqChatRef.current !== chatIdRef.current) return;
+        setMessages((m) => m.map((x) => (x.queued && x.id === payload.uuid ? read(x) : x)));
+      }),
+      listen<{ requestId: string; reply: string }>("ai://reply", ({ payload }) => {
+        if (payload.requestId !== currentReqRef.current || reqChatRef.current !== chatIdRef.current) return;
+        const reply: ChatMessage = { role: "assistant", content: payload.reply, id: crypto.randomUUID() };
+        freshRepliesRef.current.add(reply.id!);
+        setMessages((m) => {
+          const at = m.findIndex((x) => x.queued);
+          return at < 0 ? [...m, reply] : [...m.slice(0, at), reply, ...m.slice(at)];
+        });
+      }),
+    ];
+    return () => offs.forEach((off) => void off.then((f) => f()));
+  }, []);
+
   /** Emergency stop — like hitting Escape on the whole workspace. Cancels the
    *  orchestrator's in-flight turn AND every running agent, and stops the live-
    *  watch loop so nothing auto-continues. */
@@ -1334,6 +1455,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       void client.cancel(id);
       currentReqRef.current = null;
     }
+    // Stop means nothing starts again on its own, the messages waiting for the
+    // next turn included.
+    stopsRef.current += 1;
+    setNextTurn([]);
     turnCancelledRef.current = true;
     setThinking(false);
     // Halt the autonomy loop so a finished agent can't re-ping the orchestrator.
@@ -2109,20 +2234,26 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // Auto-run proposed actions (when enabled) and detect plan completion. Runs on
   // every new assistant message; each action fires at most once (autoRanRef).
   useEffect(() => {
-    const i = messages.length - 1;
-    const m = messages[i];
-    if (!m || m.role !== "assistant") return;
-    const { actions } = parseActions(m.content);
-
-    if (autoRun) {
-      actions.forEach((a, j) => {
+    const runFrom = (i: number) => {
+      const m = messages[i];
+      if (!m || m.role !== "assistant" || !autoRun) return;
+      parseActions(m.content).actions.forEach((a, j) => {
         const key = `${i}:${j}`;
         if (!actionState[key] && !autoRanRef.current.has(key)) {
           autoRanRef.current.add(key);
           runAction(key, a);
         }
       });
-    }
+    };
+    // A reply that landed mid-turn above a still-queued message isn't last.
+    messages.forEach((x, i) => {
+      if (x.id && freshRepliesRef.current.delete(x.id)) runFrom(i);
+    });
+    const i = messages.length - 1;
+    const m = messages[i];
+    if (!m || m.role !== "assistant") return;
+    const { actions } = parseActions(m.content);
+    runFrom(i);
 
     // A watch continuation that proposes no new step usually just means "nothing
     // more to dispatch right now". Only treat it as plan-complete when NO watched
@@ -2669,6 +2800,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 className="whitespace-pre-wrap break-words rounded-lg bg-edge/35 px-3 py-2"
               >
                 {m.content}
+                {m.queued && thinking && (
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <span className="rounded-sm border border-edge px-1 text-[10px] text-muted" title="The orchestrator reads this at its next step">
+                      queued
+                    </span>
+                    <button
+                      onClick={sendNow}
+                      className="rounded-sm bg-edge/80 px-1.5 text-[10px] text-gray-300 hover:bg-accent/40"
+                      title="End the orchestrator's current step so it reads this now"
+                    >
+                      Send now
+                    </button>
+                  </div>
+                )}
               </div>
             );
           }
@@ -2795,12 +2940,33 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 const v = withDrops(input.trim());
-                if (v) { history.push(input); autoStepsRef.current = 0; saveWatch(); void ask(v); setInput(""); setDrops([]); }
+                // While a turn runs, Enter queues the message for its next step
+                // and Ctrl+Enter (or Cmd+Enter) has it read now. On an empty
+                // input, Ctrl+Enter sends the queue. Shift+Enter is a new line.
+                const now = e.metaKey || e.ctrlKey;
+                if (!v) {
+                  if (thinking && now && messages.some((m) => m.queued)) sendNow();
+                  return;
+                }
+                history.push(input);
+                autoStepsRef.current = 0;
+                saveWatch();
+                if (thinking) sendDuringTurn(v, now);
+                else void ask(v);
+                setInput("");
+                setDrops([]);
               } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
                 history.onArrow(e, input, setInput);
               }
             }}
-            placeholder="Ask about all your projects…"
+            aria-label="Message the orchestrator"
+            placeholder={
+              !thinking
+                ? "Ask about all your projects…"
+                : aiProvider === "claude"
+                  ? "Enter = the orchestrator reads it at its next step · Cmd+Enter = read it now"
+                  : "Enter = stop this turn and ask again with this added"
+            }
             className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
           />
         </div>

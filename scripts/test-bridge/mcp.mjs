@@ -138,8 +138,10 @@ async function screenshot(args) {
   return { ok: true, path: file, bytes: size, window: win, frontmost };
 }
 
-/** A tab reference (id or name, or the active tab) to the tab's id. */
+/** A tab reference (id or name, or the active tab) to the tab's id. The
+ *  orchestrator's CLI lines are kept under "orchestrator". */
 async function tabId(tab) {
+  if (tab === "orchestrator") return tab;
   const s = await call("state", { tab: tab || undefined, blocks: 0 });
   if (tab) return s.tabs[0].id;
   if (!s.activeTab || !s.tabs.some((t) => t.id === s.activeTab)) throw new ToolError("no tab is open");
@@ -242,7 +244,7 @@ const TOOLS = [
   { name: "wait_for", description: "Wait until a text is on screen (text), a tab's agent printed a stream line containing a string (stream), or a JS expression over `state` and `tab` is true (state).", inputSchema: S("", { window: WINDOW, text: str("Text in any visible element's whole text, a textbox's value, or the snapshot (case-sensitive)."), gone: bool("text: wait until the text is no longer on screen."), stream: str("Substring of a raw stream line printed after this call (or after since_seq)."), state: str("JS expression, e.g. `tab.agent.status === \"idle\"` or `state.tabs.length === 2`."), tab: TAB, since_seq: num("stream: count lines after this seq instead (from stream_tail), to catch one that may already be out."), timeout_ms: num("Default 30000."), interval_ms: num("Poll interval. Default 300.") }) },
   { name: "pty_tail", description: "The last events of a tab's shell, as the backend saw them: `in \"...\"` (bytes written to the PTY), `out \"...\"` (output of a running command), `end <code>`, `ready` (a prompt), `cwd <path>`, and `closed` when output stopped reaching the window. Each has a seq.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only events after this seq.") }) },
   { name: "logs", description: "Errors and warnings the page logged since the bridge started (console.error, console.warn, uncaught errors, unhandled rejections), newest last, each with a seq.", inputSchema: S("", { lines: num("Default 50, max 200."), since_seq: num("Only entries after this seq.") }) },
-  { name: "stream_tail", description: "The last raw stdout lines of a tab's agent CLI (stream-json for Claude, ACP updates for Codex), including the CLI's replays of our own messages. Each has a seq.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only lines after this seq.") }) },
+  { name: "stream_tail", description: "The last raw stdout lines of a tab's agent CLI (stream-json for Claude, ACP updates for Codex), including the CLI's replays of our own messages. Each has a seq. tab \"orchestrator\" reads the orchestrator's claude CLI.", inputSchema: S("", { tab: TAB, lines: num("Default 20, max 2000."), since_seq: num("Only lines after this seq.") }) },
   { name: "open_tab", description: "Open a folder as a project tab and set it up. Focuses it.", inputSchema: S("", { cwd: str("Folder, absolute."), name: str("Tab name. Default: the folder's name."), kind: str("shell (default) or agent: the prompt box's mode."), provider: str("claude, codex, gemini, or any provider id."), model: str("Model id, e.g. claude-haiku-5-5 or gpt-6-luna."), effort: str("Effort level."), profile: str("Account profile id or name from settings."), config_dir: str("Account folder (CLAUDE_CONFIG_DIR / CODEX_HOME) instead of a profile."), approval: bool("Ask before tools.") }, ["cwd"]) },
   { name: "select_tab", description: "Bring a tab to the front inside the app (the app itself is not activated).", inputSchema: S("", { tab: TAB }, ["tab"]) },
   { name: "settings_get", description: "The test build's settings (secrets blanked), or one value by dotted path like `agent.model`.", inputSchema: S("", { path: str("Dotted path.") }) },

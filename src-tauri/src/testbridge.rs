@@ -176,6 +176,10 @@ pub fn record(id: &str, line: &str) {
     }
 }
 
+/// The `stream_tail` key for the `claude` turns of `ai_chat` (the orchestrator,
+/// and Strategy Mode and macros, which share that path).
+pub const ORCHESTRATOR: &str = "orchestrator";
+
 /// Keep one event of a tab's shell for `pty_tail` (see pty.rs). Kept apart from
 /// the agent's lines under a `pty:` key.
 pub fn record_pty(id: &str, line: &str) {

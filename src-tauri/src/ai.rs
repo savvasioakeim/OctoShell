@@ -8,13 +8,13 @@
 //!      the user is already logged into. No key required.
 
 use std::collections::HashMap;
-use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::platform;
 
@@ -96,9 +96,134 @@ fn parse_cli_reply(provider: &str, out: &str) -> Result<ChatReply, String> {
     Ok(ChatReply::stateless(out.trim().to_string()))
 }
 
+/// The text blocks of an `assistant` stream line, joined, or None when it has
+/// none (a tool call, thinking).
+fn assistant_text(v: &serde_json::Value) -> Option<String> {
+    let text: Vec<&str> = v["message"]["content"]
+        .as_array()?
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    (!text.is_empty()).then(|| text.join("\n\n"))
+}
+
+/// Which texts of a claude orchestrator turn go out as replies of their own
+/// before the turn's final `result`.
+///
+/// A message read "now" (Ctrl+Enter, Send now) first ends the running step
+/// with a `result` that has no answer, then the CLI starts again from the
+/// message(s). The answer is the next text, which the final `result` (only the
+/// last text) would drop. A message queued with Enter is read at a step inside
+/// the turn, and the final `result` covers it.
+#[derive(Default)]
+struct MidTurnReplies {
+    /// A step ended with no answer while messages still waited.
+    cut_short: bool,
+    /// The next text answers messages read after such a cut.
+    answer_next: bool,
+    /// The text last sent since the previous `result`, so a `result`
+    /// repeating it isn't sent twice.
+    last_sent: Option<String>,
+}
+
+impl MidTurnReplies {
+    /// The CLI echoed a message typed during the turn. Several can be read
+    /// after one cut, in one echo or one each: any of them keeps the flag.
+    fn on_read(&mut self) {
+        self.answer_next |= self.cut_short;
+        self.cut_short = false;
+    }
+
+    /// An `assistant` line: its text, when it answers messages read now.
+    fn on_assistant(&mut self, v: &serde_json::Value) -> Option<String> {
+        if !self.answer_next {
+            return None;
+        }
+        let reply = assistant_text(v)?;
+        self.answer_next = false;
+        self.last_sent = Some(reply.clone());
+        Some(reply)
+    }
+
+    /// A `result` while messages still wait: its text, unless it repeats the
+    /// one just sent. One with no answer is a step cut short.
+    fn on_early_result(&mut self, v: &serde_json::Value) -> Option<String> {
+        match early_reply(v) {
+            Some(reply) if self.last_sent.as_deref() != Some(reply.as_str()) => Some(reply),
+            Some(_) => None,
+            None => {
+                self.cut_short = true;
+                None
+            }
+        }
+    }
+
+    /// After any `result`.
+    fn on_result(&mut self) {
+        self.last_sent = None;
+    }
+}
+
+/// The text of a `result` that came in while a message typed meanwhile still
+/// waits. An interrupted step (Send now, or a message sent to be read now) ends
+/// with an error or with no text, and is no answer to show.
+fn early_reply(v: &serde_json::Value) -> Option<String> {
+    let text = v["result"].as_str()?.trim();
+    (v["is_error"].as_bool() != Some(true) && !text.is_empty()).then(|| text.to_string())
+}
+
 #[cfg(test)]
 mod reply_tests {
-    use super::parse_cli_reply;
+    use super::{early_reply, parse_cli_reply};
+
+    #[test]
+    fn two_messages_read_after_a_cut_still_get_their_reply() {
+        let mut r = super::MidTurnReplies::default();
+        let cut = serde_json::json!({ "type": "result", "subtype": "success", "result": "" });
+        assert_eq!(r.on_early_result(&cut), None);
+        r.on_result();
+        r.on_read();
+        r.on_read();
+        let tool = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "name": "Bash" }] } });
+        assert_eq!(r.on_assistant(&tool), None);
+        let answer = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "CHARLIE" }] } });
+        assert_eq!(r.on_assistant(&answer).as_deref(), Some("CHARLIE"));
+        // The next text is narration again, and a result repeating the reply isn't sent twice.
+        let more = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "Now listing" }] } });
+        assert_eq!(r.on_assistant(&more), None);
+        let repeat = serde_json::json!({ "type": "result", "subtype": "success", "result": "CHARLIE" });
+        assert_eq!(r.on_early_result(&repeat), None);
+    }
+
+    #[test]
+    fn a_message_queued_with_enter_gets_no_early_reply() {
+        let mut r = super::MidTurnReplies::default();
+        r.on_read();
+        let narration = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "Checking" }] } });
+        assert_eq!(r.on_assistant(&narration), None);
+    }
+
+    #[test]
+    fn assistant_text_joins_text_blocks_only() {
+        let v = serde_json::json!({ "type": "assistant", "message": { "content": [
+            { "type": "thinking", "thinking": "hmm" }, { "type": "text", "text": " CHARLIE " }, { "type": "tool_use", "name": "Bash" } ] } });
+        assert_eq!(super::assistant_text(&v).as_deref(), Some("CHARLIE"));
+        let tool_only = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "name": "Bash" }] } });
+        assert_eq!(super::assistant_text(&tool_only), None);
+    }
+
+    #[test]
+    fn an_interrupted_step_is_no_early_reply() {
+        let answered = serde_json::json!({ "type": "result", "is_error": false, "result": " FIRST-DONE " });
+        assert_eq!(early_reply(&answered).as_deref(), Some("FIRST-DONE"));
+        let read_now = serde_json::json!({ "type": "result", "is_error": false, "result": "" });
+        assert_eq!(early_reply(&read_now), None);
+        let interrupted = serde_json::json!({ "type": "result", "subtype": "error_during_execution", "is_error": true });
+        assert_eq!(early_reply(&interrupted), None);
+    }
 
     #[test]
     fn context_is_the_last_request_not_the_turn_sum() {
@@ -132,14 +257,59 @@ mod reply_tests {
 #[derive(Default, Clone)]
 pub struct AiManager {
     runs: Arc<Mutex<HashMap<String, Child>>>,
+    /// The open stdin of each running `claude` turn, by request id, so a message
+    /// typed meanwhile joins that turn (`ai_steer`) instead of starting a second
+    /// process.
+    inputs: Arc<Mutex<HashMap<String, Arc<Mutex<TurnInput>>>>>,
+}
+
+/// A running orchestrator turn's way in. `stdin` goes to None once the turn's
+/// last `result` is in: the CLI then sees EOF and exits, and a message that
+/// arrives after that has to start a turn of its own.
+struct TurnInput {
+    stdin: Option<ChildStdin>,
+    /// Messages written that the CLI hasn't echoed back yet, in the order they
+    /// were written, with their text. A `result` while any are left is not the
+    /// end: the CLI answers them next. Send now queues them again from here.
+    pending: Vec<crate::agent::Queued>,
+    /// The uuid of the turn's own prompt. Send now never sends it again, and
+    /// nothing typed meanwhile is read ahead of it.
+    opening: String,
+}
+
+impl TurnInput {
+    /// The CLI hasn't read the turn's own prompt yet (it is still starting).
+    fn task_unread(&self) -> bool {
+        self.pending.iter().any(|q| q.uuid == self.opening)
+    }
+
+    /// The CLI echoed message `uuid`: drop it from `pending` and return the
+    /// uuid the window knows it by. None when it wasn't one of ours (or was
+    /// already taken, or is the echo of a message Send now withdrew).
+    fn take_pending(&mut self, uuid: &str) -> Option<String> {
+        let at = self.pending.iter().position(|q| q.uuid == uuid)?;
+        Some(self.pending.remove(at).shown)
+    }
+
+    fn write(&mut self, value: serde_json::Value) -> Result<(), String> {
+        let stdin = self.stdin.as_mut().ok_or("the turn is over")?;
+        let mut line = value.to_string();
+        line.push('\n');
+        stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+    }
 }
 
 impl AiManager {
     pub fn cancel(&self, id: &str) {
+        self.inputs.lock().unwrap().remove(id);
         if let Some(mut child) = self.runs.lock().unwrap().remove(id) {
             platform::kill_tree(child.id());
             let _ = child.kill();
         }
+    }
+
+    fn input(&self, id: &str) -> Option<Arc<Mutex<TurnInput>>> {
+        self.inputs.lock().unwrap().get(id).cloned()
     }
 }
 
@@ -153,6 +323,7 @@ impl AiManager {
 /// must not silently override the account the user picked).
 #[tauri::command]
 pub async fn ai_chat(
+    app: AppHandle,
     manager: State<'_, AiManager>,
     request_id: String,
     provider: Option<String>,
@@ -191,32 +362,96 @@ pub async fn ai_chat(
 ) -> Result<ChatReply, String> {
     let web = web.unwrap_or(false);
     let provider = provider.as_deref().unwrap_or("claude").to_string();
-    let has_profile = config_dir.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
     // Local models (acp-ollama): the orchestrator is a pure planner (no tools), so
     // it talks straight to Ollama's HTTP chat API — no OpenCode/ACP needed.
     if provider == "acp-ollama" {
         chat_via_ollama(messages, system, model, base_url, num_ctx, temperature)
             .await
             .map(ChatReply::stateless)
-    } else if provider == "claude" && !has_profile && !web && std::env::var("ANTHROPIC_API_KEY").is_ok() {
+    } else if uses_api(&provider, config_dir.as_deref(), web) {
         // The Anthropic API path is claude-only; gemini always shells out to its CLI.
         chat_via_api(messages, system, model).await.map(ChatReply::stateless)
     } else {
         // The CLI call is blocking; keep it off the async runtime threads. The
         // child is registered under `request_id` so `ai_cancel` can kill it.
-        let runs = manager.runs.clone();
+        let manager = manager.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, web)
+            chat_via_cli(app, manager, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, web)
         })
         .await
         .map_err(|e| e.to_string())?
     }
 }
 
+/// Whether `ai_chat` sends this turn to the Anthropic API instead of a CLI:
+/// claude with a key in the environment and no profile picked.
+fn uses_api(provider: &str, config_dir: Option<&str>, web: bool) -> bool {
+    let has_profile = config_dir.is_some_and(|s| !s.is_empty());
+    provider == "claude" && !has_profile && !web && std::env::var("ANTHROPIC_API_KEY").is_ok()
+}
+
+/// Whether an orchestrator turn with these settings can take a message while
+/// it runs (`ai_steer`). Only the `claude` CLI can; the API, gemini, Ollama and
+/// the ACP one-shot can't, so a message typed meanwhile takes the turn over.
+#[tauri::command]
+pub fn ai_live_input(provider: String, config_dir: Option<String>) -> bool {
+    provider == "claude" && !uses_api(&provider, config_dir.as_deref(), false)
+}
+
 #[tauri::command]
 pub fn ai_cancel(manager: State<'_, AiManager>, request_id: String) -> Result<(), String> {
     manager.cancel(&request_id);
     Ok(())
+}
+
+/// A message typed while an orchestrator turn runs. `Ok(true)`: it went into
+/// that turn, and the CLI reads it at its next step, or at once with `now`.
+/// `Ok(false)`: no `claude` turn is open under that id (it just ended, or this
+/// transport can't take input mid-turn), so the caller sends it as the next turn.
+#[tauri::command]
+pub fn ai_steer(manager: State<'_, AiManager>, request_id: String, prompt: String, uuid: String, now: Option<bool>) -> Result<bool, String> {
+    let Some(input) = manager.input(&request_id) else { return Ok(false) };
+    let mut input = input.lock().unwrap();
+    if input.stdin.is_none() {
+        return Ok(false);
+    }
+    // Before the CLI has read the task, "now" would put this ahead of it.
+    let now = now.unwrap_or(false) && !input.task_unread();
+    input.pending.push(crate::agent::Queued::new(&uuid, &prompt));
+    for line in crate::agent::steer_lines(&uuid, &prompt, now) {
+        input.write(line)?;
+    }
+    Ok(true)
+}
+
+/// Send now on a queued message: have the CLI read the queue at once and keep
+/// the earlier work (see `agent::read_now`).
+#[tauri::command]
+pub fn ai_send_now(manager: State<'_, AiManager>, request_id: String) -> bool {
+    let Some(input) = manager.input(&request_id) else { return false };
+    let mut input = input.lock().unwrap();
+    // No step runs before the task is read, and the queue is read at the first.
+    if input.task_unread() {
+        return true;
+    }
+    let lines = crate::agent::read_now(&mut input.pending);
+    lines.into_iter().all(|line| input.write(line).is_ok())
+}
+
+#[derive(Clone, Serialize)]
+struct AiDelivered {
+    #[serde(rename = "requestId")]
+    request_id: String,
+    uuid: String,
+}
+
+/// An answer the CLI gave before the turn's last one: it finished a message
+/// while another typed meanwhile was still waiting.
+#[derive(Clone, Serialize)]
+struct AiReply {
+    #[serde(rename = "requestId")]
+    request_id: String,
+    reply: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -682,7 +917,8 @@ fn build_transcript(messages: &[ChatMessage]) -> String {
 }
 
 fn chat_via_cli(
-    runs: Arc<Mutex<HashMap<String, Child>>>,
+    app: AppHandle,
+    manager: AiManager,
     request_id: String,
     provider: String,
     messages: Vec<ChatMessage>,
@@ -696,8 +932,7 @@ fn chat_via_cli(
     resume: Option<String>,
     web: bool,
 ) -> Result<ChatReply, String> {
-    use std::io::Write;
-
+    let runs = manager.runs.clone();
     let transcript = build_transcript(&messages);
 
     // Everything goes over STDIN, not argv. Windows caps a process command line at
@@ -764,10 +999,18 @@ fn chat_via_cli(
         if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--model").arg(m);
         }
-        // JSON output carries the CLI's session id next to the answer, which is
-        // what lets the next turn resume this conversation instead of replaying
-        // it. A resumed turn still gets its prompt over stdin like a fresh one.
-        cmd.arg("--output-format").arg("json");
+        // The result line carries the CLI's session id next to the answer, which
+        // is what lets the next turn resume this conversation instead of
+        // replaying it. A resumed turn still gets its prompt over stdin like a
+        // fresh one. Stream-json both ways keeps stdin open for the whole turn,
+        // so a message typed meanwhile joins it (`ai_steer`); the CLI echoes each
+        // message as it reads it, which is how we know it did.
+        cmd.args([
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--replay-user-messages",
+        ]);
         if let Some(r) = resume.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--resume").arg(r);
         }
@@ -877,16 +1120,28 @@ fn chat_via_cli(
     crate::jobctl::add(child.id());
 
     // Take the pipes BEFORE registering the child, so the registry only holds the
-    // process handle (enough to kill it). Write the prompt, then drop stdin so
-    // claude sees EOF and proceeds.
-    let mut stdout = child.stdout.take().ok_or("could not open CLI stdout")?;
+    // process handle (enough to kill it). gemini gets the prompt and EOF at once.
+    // claude gets it as the turn's first message and keeps stdin open until its
+    // last answer, for the messages typed meanwhile.
+    let stdout = child.stdout.take().ok_or("could not open CLI stdout")?;
     let stderr = child.stderr.take().ok_or("could not open CLI stderr")?;
-    {
-        let mut stdin = child.stdin.take().ok_or("could not open CLI stdin")?;
+    let mut stdin = child.stdin.take().ok_or("could not open CLI stdin")?;
+    let input = if is_gemini {
         stdin
             .write_all(prompt.as_bytes())
             .map_err(|e| format!("failed writing prompt to the {provider} CLI: {e}"))?;
-    }
+        drop(stdin);
+        None
+    } else {
+        let uuid = crate::agent::new_uuid();
+        let mut input = TurnInput { stdin: Some(stdin), pending: vec![crate::agent::Queued::new(&uuid, &prompt)], opening: uuid.clone() };
+        input
+            .write(crate::agent::user_message(&uuid, &prompt, false))
+            .map_err(|e| format!("failed writing prompt to the {provider} CLI: {e}"))?;
+        let input = Arc::new(Mutex::new(input));
+        manager.inputs.lock().unwrap().insert(request_id.clone(), input.clone());
+        Some(input)
+    };
 
     // Register so `ai_cancel(request_id)` can kill this turn mid-flight.
     runs.lock().unwrap().insert(request_id.clone(), child);
@@ -898,8 +1153,62 @@ fn chat_via_cli(
         let _ = r.read_to_string(&mut s);
         s
     });
+    // gemini: the whole output is the answer. claude: the turn's last `result`
+    // line is, and everything before it is progress.
     let mut out_s = String::new();
-    let _ = stdout.read_to_string(&mut out_s);
+    let mut last_result: Option<String> = None;
+    // Any `result` seen, for when the CLI exits without a final one.
+    let mut any_result: Option<String> = None;
+    let mut replies = MidTurnReplies::default();
+    for line in BufReader::new(stdout).lines() {
+        let Ok(l) = line else { break };
+        let Some(input) = &input else {
+            out_s.push_str(&l);
+            out_s.push('\n');
+            continue;
+        };
+        if l.trim().is_empty() {
+            continue;
+        }
+        #[cfg(all(debug_assertions, test_bridge))]
+        crate::testbridge::record(crate::testbridge::ORCHESTRATOR, &l);
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&l) else {
+            out_s.push_str(&l);
+            out_s.push('\n');
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("user") if v["isReplay"].as_bool() == Some(true) => {
+                let uuid = v["uuid"].as_str().unwrap_or_default();
+                let mut input = input.lock().unwrap();
+                if let Some(shown) = input.take_pending(uuid) {
+                    if uuid != input.opening {
+                        replies.on_read();
+                    }
+                    let _ = app.emit("ai://delivered", AiDelivered { request_id: request_id.clone(), uuid: shown });
+                }
+            }
+            Some("assistant") => {
+                if let Some(reply) = replies.on_assistant(&v) {
+                    let _ = app.emit("ai://reply", AiReply { request_id: request_id.clone(), reply });
+                }
+            }
+            Some("result") => {
+                let mut input = input.lock().unwrap();
+                any_result = Some(l.clone());
+                if input.pending.is_empty() {
+                    // The last answer: close stdin so the CLI exits.
+                    input.stdin = None;
+                    last_result = Some(l);
+                } else if let Some(reply) = replies.on_early_result(&v) {
+                    let _ = app.emit("ai://reply", AiReply { request_id: request_id.clone(), reply });
+                }
+                replies.on_result();
+            }
+            _ => {}
+        }
+    }
+    manager.inputs.lock().unwrap().remove(&request_id);
     let err_s = err_handle.join().unwrap_or_default();
 
     // Reap. If the child is gone from the registry, `ai_cancel` removed+killed it.
@@ -907,6 +1216,9 @@ fn chat_via_cli(
         Some(mut c) => c.wait().ok(),
         None => return Err("cancelled".into()),
     };
+    if let Some(r) = last_result.or(any_result) {
+        out_s = r;
+    }
     match status {
         Some(st) if st.success() => parse_cli_reply(&provider, &out_s),
         Some(st) => {

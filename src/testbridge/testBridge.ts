@@ -17,6 +17,7 @@ import { debugOverrides } from "../util/debugOverrides";
 import { lastAutoVacuum } from "../util/db";
 import { awayState, cameBack, goneAway } from "../recaps/recaps";
 import { manualTests } from "../qa/manualTesting";
+import { orchestratorView } from "../strategy/orchestratorBridge";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -602,6 +603,19 @@ function fieldFor(host: BridgeHost, a: Args, byText: boolean): Element {
   return str(pick.id) || str(pick.role) || str(pick.name) || str(pick.text) ? target(pick) : promptOf(findTab(host, a.tab));
 }
 
+/** The orchestrator panel: whether a turn runs, what's typed into it and not
+ *  read yet, and its last `n` messages. Null when the panel isn't mounted. */
+function orchestratorState(n: number): Reply | null {
+  const v = orchestratorView();
+  if (!v) return null;
+  return {
+    thinking: v.thinking,
+    queue: v.queue,
+    messageCount: v.messages.length,
+    messages: n > 0 ? v.messages.slice(-n).map((m) => ({ role: m.role, text: cap(m.content) })) : [],
+  };
+}
+
 // ─────────────────────────────── ops ───────────────────────────────
 
 async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
@@ -626,6 +640,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         vacuum: lastAutoVacuum,
         // Every manual-testing pass: its testing worktree and each PR's ticks.
         manualTesting: manualTests.all(),
+        orchestrator: orchestratorState(blocks),
         settings: settingsAt(undefined),
       };
     }

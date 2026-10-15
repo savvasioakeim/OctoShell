@@ -162,6 +162,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   }],
   "notifyLog": [{ "seq": 7, "id": "orchestratorDone", "tab": null, "fired": true, "dot": "done", "...": "the last 20 notify_log entries" }],
   "away": { "awaySince": null, "card": null, "timing": { "awayMs": 900000, "turnMs": 300000 } },
+  "orchestrator": { "thinking": true, "queue": ["also say hi"], "messageCount": 4,
+                    "messages": [{ "role": "user", "text": "count the files" }] },
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
@@ -192,6 +194,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 
 `vacuum` is the last automatic VACUUM since the page loaded, or null: `{at, freeBytes, before, after}`, sizes in bytes. It runs 10 s after a closed project's history is deleted (and once, a minute after launch) when at least 256 KB of the database is free pages and that's a quarter of the file or 8 MB. It then checkpoints the WAL with TRUNCATE, so `octoshell.db` shrinks on disk and `octoshell.db-wal` goes to 0 bytes.
 
+`orchestrator` is the orchestrator panel, or null when it isn't open. `thinking` is true while a turn runs. `queue` lists messages typed during that turn that it hasn't read yet, oldest first. `messages` holds the chat's last 5 messages by default (`blocks` sets how many), and `messageCount` all of them.
+
 `page.visibility` is `hidden` when the window is minimized or fully covered. WebKit then slows the page's timers and stops its animation frames, so record it next to a step that times out. `page.focused` is false whenever another app is in front.
 
 `shell` is the tab controller's own record of the running command. `running` names the command. `freezing` is true between the command's end marker and the moment its output lands in the block, and `readyPending` is a prompt that arrived in that gap. A block stuck at `running` with `freezing` false never received its end marker. Check `pty_tail` to see whether the shell sent one.
@@ -214,6 +218,8 @@ A timeout is a tool error that names the condition. A `state` expression that th
 ### stream_tail `{tab?, lines?, since_seq?}`
 
 Returns the last stdout lines of the tab's agent CLI, 20 by default and at most 2000: `{lines: [{seq, line}]}`. For Claude these are the raw stream-json lines, including the `"isReplay": true` echoes of our own messages, which the app itself doesn't forward to the UI. For Codex they're the ACP session updates as JSON, plus a line for each request OctoShell sends about the running turn: `{"sent":"_session/steering","outcome":"injected"}` for a message typed mid-turn (the outcome is the adapter's answer, or `error: …`), and `{"sent":"session/cancel"}` for Stop. The bridge keeps each tab's last 2000 lines and cuts any line at 20000 characters. Use the last `seq` as `since_seq` to see only what comes next.
+
+`tab: "orchestrator"` reads the `claude` CLI of the orchestrator's turns instead, and `wait_for {stream}` takes it too. Strategy Mode and macros run through the same path, so their lines land there as well.
 
 ### pty_tail `{tab?, lines?, since_seq?}`
 

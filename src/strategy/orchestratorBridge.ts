@@ -61,6 +61,8 @@ export interface OrchestratorView {
   messages: { role: "user" | "assistant"; content: string }[];
   /** A turn is in flight. Outside callers must not start another. */
   thinking: boolean;
+  /** Messages typed during that turn that it hasn't read yet, oldest first. */
+  queue: string[];
   chats: OrchestratorChat[];
 }
 
