@@ -2449,6 +2449,10 @@ export class ShellController {
         // transcript looking like a claim. It accumulates for the live view and
         // dies with the turn.
         this.agentThought += e.thought;
+      } else if (e.messageStart) {
+        // Text streamed after this is a new message: after a step cut short
+        // (Ctrl+Enter), it would otherwise run on from the interrupted one.
+        this.streamingTextId = null;
       } else if (e.text !== undefined) {
         const open = this.blocks.find((b) => b.id === this.streamingTextId);
         if (e.delta && open && open.kind === "agentText") {

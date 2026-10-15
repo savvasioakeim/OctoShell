@@ -431,6 +431,9 @@ export interface NormEvent {
    *  complete message (claude). */
   text?: string;
   delta?: boolean;
+  /** A new model message starts (claude `message_start`): streamed text after
+   *  it is a new block, not more of the last one. */
+  messageStart?: boolean;
   /** The model's own reasoning, when the provider streams it. Kept separate from
    *  `text` because it is NOT the answer: it is working-out, it can be wrong or
    *  contradict the final reply, and showing it inline would read as if the agent
@@ -670,7 +673,9 @@ function parseClaude(ev: any): NormEvent[] {
       out.push({ text: se.delta.text, delta: true });
     } else if (se?.type === "content_block_delta" && se.delta?.type === "thinking_delta" && se.delta.thinking) {
       out.push({ thought: se.delta.thinking });
-    } else if (se?.type === "message_start" && se.message?.usage) {
+    } else if (se?.type === "message_start") {
+      out.push({ messageStart: true });
+      if (!se.message?.usage) return out;
       // THE context reading. Each message_start carries the prompt size of THAT
       // single API request, so the last one in a turn is the live occupancy.
       // The `result` event's usage is the turn's SUM across every request, which
