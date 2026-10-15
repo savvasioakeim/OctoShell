@@ -110,3 +110,105 @@ mod imp {
 }
 
 pub use imp::{add, init, shutdown};
+
+/// A Job Object of its own for one process tree, so a one-shot script's
+/// leftovers can be ended without its leader: Windows has no process group, and
+/// `taskkill /T` finds a tree only through a leader that is still alive. Ended
+/// by [`TreeJob::kill`] or on drop. (Unix uses the script's process group.)
+#[cfg(windows)]
+pub struct TreeJob(isize);
+
+#[cfg(windows)]
+impl TreeJob {
+    /// Put `child`, which must have been started with `CREATE_SUSPENDED`, in a
+    /// new job, then let it run. So everything it starts is in the job from its
+    /// first instruction. An error when Windows refuses any step: the child is
+    /// then still suspended (or already ended with the job), for the caller to kill.
+    pub fn adopt(child: &std::process::Child) -> Result<Self, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        let os = |what: &str| format!("{what} failed: {}", std::io::Error::last_os_error());
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(os("CreateJobObject"));
+            }
+            // From here on an early return drops the job, which ends the child.
+            let tree = Self(job as isize);
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) == 0
+            {
+                return Err(os("SetInformationJobObject"));
+            }
+            if AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) == 0 {
+                return Err(os("AssignProcessToJobObject"));
+            }
+            resume_threads(child.id())?;
+            Ok(tree)
+        }
+    }
+
+    /// End every process still in the job.
+    pub fn kill(&self) {
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0 as windows_sys::Win32::Foundation::HANDLE, 1);
+        }
+    }
+}
+
+/// Let `pid`, started suspended, run. std hands out no handle to its main
+/// thread, so the thread is found through a snapshot of the system's threads.
+#[cfg(windows)]
+unsafe fn resume_threads(pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if snap == INVALID_HANDLE_VALUE {
+        return Err(format!("CreateToolhelp32Snapshot failed: {}", std::io::Error::last_os_error()));
+    }
+    let mut entry: THREADENTRY32 = std::mem::zeroed();
+    entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+    let mut resumed = 0;
+    let mut more = Thread32First(snap, &mut entry) != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+            if !thread.is_null() {
+                if ResumeThread(thread) != u32::MAX {
+                    resumed += 1;
+                }
+                CloseHandle(thread);
+            }
+        }
+        more = Thread32Next(snap, &mut entry) != 0;
+    }
+    CloseHandle(snap);
+    if resumed == 0 {
+        return Err("no thread of the script could be resumed".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+impl Drop for TreeJob {
+    fn drop(&mut self) {
+        self.kill();
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0 as windows_sys::Win32::Foundation::HANDLE);
+        }
+    }
+}

@@ -16,9 +16,17 @@ export interface Captured {
 }
 
 /** Run a script and get both streams plus the exit status. Use when a failure
- *  needs explaining to the user: `stderr` is what the tool said went wrong. */
-export function capture(cwd: string, command: string): Promise<Captured> {
-  return invoke<Captured>("run_capture", { cwd, command });
+ *  needs explaining to the user: `stderr` is what the tool said went wrong.
+ *  With `timeoutMs`, a script still running then is stopped with everything it
+ *  started, and comes back with a null code. `captureId` (timed runs only)
+ *  lets `cancelCapture` stop it the same way. */
+export function capture(cwd: string, command: string, timeoutMs?: number, captureId?: string): Promise<Captured> {
+  return invoke<Captured>("run_capture", { cwd, command, timeoutMs: timeoutMs ?? null, captureId: captureId ?? null });
+}
+
+/** Stop a timed `capture` started with this id, with everything it started. */
+export function cancelCapture(captureId: string): void {
+  invoke("cancel_capture", { id: captureId }).catch(() => {});
 }
 
 /** A script's ANSWER: stdout, trimmed. stderr is deliberately not included — a

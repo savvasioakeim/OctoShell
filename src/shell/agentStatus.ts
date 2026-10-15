@@ -41,6 +41,10 @@ export function statusOf(s?: ShellSnapshot, now = Date.now()): AgentStatus {
     return "active";
   }
   if (s.busy) return "active";
+  // The Done gate: its Tests command is still work on the turn, and a failure
+  // is the turn's outcome, whatever the last tool did.
+  if (s.agentDoneGate?.state === "running") return "active";
+  if (s.agentDoneGate?.state === "failed") return "error";
   for (let i = s.blocks.length - 1; i >= 0; i--) {
     const b = s.blocks[i];
     // The agent's turn decides, once one has ended in this session: a tool call

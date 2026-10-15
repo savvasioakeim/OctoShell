@@ -452,8 +452,9 @@ export class ReviewAgentController {
     this.emit();
   }
 
-  /** The latest assistant text in the feed (the review agent's conclusion). */
-  private lastAssistantText(): string {
+  /** The latest assistant text in the feed (the review agent's conclusion).
+   *  Auto-QA runs its verifier on this controller and reads its answer here. */
+  lastAssistantText(): string {
     for (let i = this.blocks.length - 1; i >= 0; i--) {
       const b = this.blocks[i];
       if (b.kind === "agentText" && b.role === "assistant") return b.text;
@@ -476,6 +477,12 @@ export class ReviewAgentController {
       verdict: this.verdict,
     };
     this.listeners.forEach((l) => l());
+  }
+
+  /** End the agent's CLI process. A live Claude one otherwise stays up between
+   *  turns, waiting for a reply that a one-off run (Auto-QA) never sends. */
+  close(): void {
+    if (!isAcp(this.provider)) invoke("agent_close", { id: this.reviewId }).catch(() => {});
   }
 
   dispose(): void {

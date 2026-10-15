@@ -5,6 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
   QA,
+  type AutoQaPoint,
+  type QaAutoQaPayload,
   type QaItem,
   type QaLoadPayload,
   type QaPrMergePayload,
@@ -54,6 +56,18 @@ export function QaWindow() {
       const { id, merge } = e.payload;
       setItems((list) => list.map((it) => (it.id === id && it.pr ? { ...it, pr: { ...it.pr, merge } } : it)));
     }).then((u) => unsubs.push(u));
+    // Auto-QA's ticks join whatever was ticked here. It never decides a
+    // verdict: that stays a person's tick or Accept.
+    void listen<QaAutoQaPayload>(QA.autoQa, (e) => {
+      const { id, auto, checked } = e.payload;
+      setItems((list) => list.map((it) => (it.id === id && it.pr ? { ...it, pr: { ...it.pr, auto } } : it)));
+      setResults((r) => {
+        const cur = r[id];
+        const next = checked.map((c, i) => c || !!cur?.checked?.[i]);
+        return { ...r, [id]: { ...cur, id, verdict: cur?.verdict ?? null, notes: cur?.notes ?? "", checked: next } };
+      });
+    }).then((u) => unsubs.push(u));
+    void listen<string[]>(QA.notices, (e) => setNotices(e.payload)).then((u) => unsubs.push(u));
     void listen<QaServerPayload>(QA.server, (e) => {
       setServers((s) => ({ ...s, [`${e.payload.id}:${e.payload.role}`]: e.payload }));
     }).then((u) => unsubs.push(u));
@@ -130,10 +144,11 @@ export function QaWindow() {
     if (r) void emit(QA.result, r);
   };
   // A pull request's tab has a box per step. Accepting it ticks them all, and
-  // ticking the last one by hand counts as accepting it.
+  // ticking the last one by hand counts as accepting it. Boxes Auto-QA ticked
+  // alone don't: the tab is tested once a person accepts it.
   const steps = item ? stepsOf(item) : [];
   const checked = steps.map((_, i) => !!result?.checked?.[i]);
-  const tested = !!item?.pr && steps.length > 0 && checked.every(Boolean) && result?.verdict !== "decline";
+  const tested = !!item?.pr && steps.length > 0 && checked.every(Boolean) && result?.verdict === "approve";
   const toggleStep = (i: number) => {
     if (!item) return;
     const cur = resultsRef.current[item.id];
@@ -324,6 +339,7 @@ export function QaWindow() {
                             {step}
                           </span>
                         </label>
+                        {item.pr?.auto?.[i] && <AutoQaNote point={item.pr.auto[i]} />}
                       </li>
                     ))}
                   </ul>
@@ -507,5 +523,31 @@ function VerdictBtn({
     >
       {children}
     </button>
+  );
+}
+
+/** What Auto-QA found for one point: the check that proved it, or failed,
+ *  with its output, or why it's left for a person. Outside the box's label, so
+ *  the checkbox keeps the point's text as its name. */
+function AutoQaNote({ point }: { point: AutoQaPoint }) {
+  if (point.state === "eyes") {
+    return (
+      <p className="ml-5.5 mt-0.5 text-[11px] leading-snug text-amber-300">
+        👁 Needs your eyes{point.why ? `: ${point.why}` : ""}
+      </p>
+    );
+  }
+  const proved = point.state === "proved";
+  return (
+    <details className="ml-5.5 mt-0.5 text-[11px] leading-snug">
+      <summary className={`cursor-pointer ${proved ? "text-emerald-300" : "text-red-300"}`}>
+        {proved ? "✓ Proved by Auto-QA" : "✗ Auto-QA check failed"}
+      </summary>
+      <div className="mt-1 rounded-md border border-edge bg-card/60 p-1.5 font-mono text-[10.5px] text-gray-300">
+        <div className="whitespace-pre-wrap break-all">$ {point.command}</div>
+        <div className="text-muted">{point.code == null ? "stopped at the time limit" : `exit ${point.code}`}</div>
+        {point.output && <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all">{point.output}</pre>}
+      </div>
+    </details>
   );
 }

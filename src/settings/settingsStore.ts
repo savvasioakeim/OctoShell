@@ -253,6 +253,13 @@ export interface ReviewAgentSettings {
   /** Selected profile (a Claude Code CLAUDE_CONFIG_DIR account); null = home
    *  default. Lets the reviewer run under a different account than the coder. */
   profileId: string | null;
+  /** A turn that ends on `STATUS: DONE` counts as done only once the project's
+   *  Tests command (Project scripts) passes in its folder. Off by default. */
+  doneGate: boolean;
+  /** After a manual-testing pass is built, an agent on this provider and model
+   *  turns each PR's points into checks, OctoShell runs them, and ticks the
+   *  points they prove. Never marks a PR tested. Off by default. */
+  autoQa: boolean;
 }
 
 /** Local LLM (Ollama) integration: the base endpoint plus the shared generation
@@ -443,7 +450,14 @@ export function normalizeColumns(saved: unknown): ColumnOrder {
 }
 const DEFAULT_SYSTEM: SystemSettings = { scrollback: 1000, sandboxAgentCommands: false };
 const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, topK: 6 };
-const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { enabled: false, provider: "claude", model: null, profileId: null };
+const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = {
+  enabled: false,
+  provider: "claude",
+  model: null,
+  profileId: null,
+  doneGate: false,
+  autoQa: false,
+};
 const DEFAULT_OLLAMA: OllamaSettings = {
   baseUrl: "http://localhost:11434",
   contextWindow: 8192,

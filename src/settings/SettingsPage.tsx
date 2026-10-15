@@ -464,7 +464,21 @@ function AiTab({
           checked={reviewAgent.enabled}
           onChange={(v) => settingsStore.setReviewAgent({ enabled: v })}
         />
-        {reviewAgent.enabled && (
+        <div className="mt-2 space-y-2">
+          <ToggleRow
+            label="Done gate"
+            desc="When an agent ends its turn on STATUS: DONE, OctoShell runs the project's Tests command (Project scripts) in its folder. The done counts only if it passes. Until then there's no review and no finished banner. If it fails, the agent's tab and the orchestrator get the output, and you get a failure banner. A project with no Tests command has no gate."
+            checked={reviewAgent.doneGate}
+            onChange={(v) => settingsStore.setReviewAgent({ doneGate: v })}
+          />
+          <ToggleRow
+            label="Auto-QA"
+            desc={'After "Merge ready PRs for testing", an agent on the provider and model below turns each PR\'s points into checks a script can prove: HTTP status, page text, API responses, exit codes. OctoShell runs every check itself and ticks only the points that pass, with the command and its output as proof. Anything about looks, feel or taste stays unticked and says "Needs your eyes". It never marks a PR tested: your tick on the last box, or Accept, does that. With the Done gate on, the Tests command runs first, and if it fails nothing is checked.'}
+            checked={reviewAgent.autoQa}
+            onChange={(v) => settingsStore.setReviewAgent({ autoQa: v })}
+          />
+        </div>
+        {(reviewAgent.enabled || reviewAgent.autoQa) && (
           <div className="mt-3 grid grid-cols-2 gap-3">
             <Field label="Provider">
               <Select
@@ -2203,7 +2217,7 @@ function ProjectScriptsTab({ projects, focusCwd }: { projects: SettingsProject[]
   return (
     <Section
       title="Project scripts"
-      desc="Pin the exact dev-server and test commands per project. When set, OctoShell uses these instead of guessing, so QA and managed-run stop falling back to the wrong npm script. Leave a field blank to keep auto-detection. Seed test data runs only for manual testing, and a worktree without its own uses its repo's."
+      desc="Pin the exact dev-server and test commands per project. When set, OctoShell uses these instead of guessing, so QA and managed-run stop falling back to the wrong npm script. Leave a field blank to keep auto-detection. Seed test data runs only for manual testing, and a worktree without its own uses its repo's. With the Done gate on (Profiles & AI, Review agent), Tests is the command that must pass before an agent's done counts, and a worktree without its own uses its repo's."
     >
       {rows.length === 0 ? (
         <p className="text-xs text-muted">No open projects.</p>
@@ -2278,6 +2292,7 @@ function ProjectScriptRow({
           <input
             defaultValue={scripts.dev ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "dev", e.target.value)}
+            aria-label={`Dev server for ${project.name}`}
             placeholder="e.g. npm run dev · npm start"
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />
@@ -2287,6 +2302,7 @@ function ProjectScriptRow({
           <input
             defaultValue={scripts.test ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "test", e.target.value)}
+            aria-label={`Tests for ${project.name}`}
             placeholder="e.g. npm test"
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />

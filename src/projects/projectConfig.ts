@@ -13,6 +13,8 @@
 import { useSyncExternalStore } from "react";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { ProgressSteps } from "../settings/settingsStore";
+import { captureOut } from "../util/capture";
+import { listWorktreesScript } from "../platform/shellScripts";
 
 export interface ProjectScripts {
   /** Command that starts this project's dev server (used by QA / managed run). */
@@ -102,4 +104,15 @@ export const projectConfigStore = new ProjectConfigStore();
 export function useProjectScripts(cwd: string): ProjectScripts {
   const map = useSyncExternalStore(projectConfigStore.subscribe, projectConfigStore.getSnapshot);
   return cwd ? map[normKey(cwd)] ?? {} : {};
+}
+
+/** The Tests command for a folder: its own, else the one set on its repo's
+ *  main checkout, so a worktree runs what the project has. Empty when neither
+ *  has one. */
+export async function testCommandFor(cwd: string): Promise<string> {
+  const own = projectConfigStore.get(cwd).test?.trim();
+  if (own) return own;
+  const list = await captureOut(cwd, listWorktreesScript()).catch(() => "");
+  const main = list.match(/^worktree (.+)$/m)?.[1]?.trim();
+  return main ? (projectConfigStore.get(main).test ?? "").trim() : "";
 }

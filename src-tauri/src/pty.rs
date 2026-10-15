@@ -24,6 +24,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -709,14 +710,26 @@ pub fn dir_exists(path: String) -> bool {
 /// runs on the main (UI) thread, so a slow/hanging child (e.g. `git worktree
 /// remove` blocking on a locked file) would freeze the whole app. Off-loading to
 /// a blocking worker keeps the UI responsive no matter how long the child takes.
+///
+/// `timeout_ms` is for a script nobody watches (the Done gate, an Auto-QA
+/// check): see [`capture_with_timeout`]. Without it the call waits as long as
+/// the child runs. With it, `capture_id` lets [`cancel_capture`] stop the run.
 #[tauri::command]
-pub async fn run_capture(cwd: String, command: String) -> Result<Captured, String> {
+pub async fn run_capture(cwd: String, command: String, timeout_ms: Option<u64>, capture_id: Option<String>) -> Result<Captured, String> {
     tokio::task::spawn_blocking(move || {
         let mut cmd = platform::script_command(&command);
         if !cwd.is_empty() {
             cmd.current_dir(&cwd);
         }
         platform::hide_console(&mut cmd);
+        if let Some(ms) = timeout_ms {
+            let Some(id) = capture_id else {
+                return capture_with_timeout(cmd, Duration::from_millis(ms), &AtomicBool::new(false));
+            };
+            let r = capture_with_timeout(cmd, Duration::from_millis(ms), &capture_flag(&id));
+            CAPTURES.lock().unwrap().retain(|(k, _)| k != &id);
+            return r;
+        }
 
         let out = cmd.output().map_err(|e| e.to_string())?;
         Ok(Captured {
@@ -727,6 +740,109 @@ pub async fn run_capture(cwd: String, command: String) -> Result<Captured, Strin
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The cancel flag of each timed capture with an id, while it runs. A cancel
+/// that comes before its capture starts leaves the flag set for it.
+static CAPTURES: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+fn capture_flag(id: &str) -> Arc<AtomicBool> {
+    let mut all = CAPTURES.lock().unwrap();
+    if let Some((_, f)) = all.iter().find(|(k, _)| k == id) {
+        return f.clone();
+    }
+    let f = Arc::new(AtomicBool::new(false));
+    all.push((id.to_string(), f.clone()));
+    f
+}
+
+/// Stop the timed capture `id` with everything it started, as its time limit
+/// would (a Done gate the next turn replaced, a stale Auto-QA pass).
+#[tauri::command]
+pub fn cancel_capture(id: String) {
+    capture_flag(&id).store(true, Ordering::SeqCst);
+}
+
+/// Run `cmd` in its own process group (a Job Object of its own on Windows) and
+/// end all of it when it outlives `limit`, or when its leader exits and leaves
+/// something behind (a check that started a server with `&`). Either would
+/// otherwise hold the output pipes open, and the caller would wait forever.
+/// Setting `cancel` ends it the same way. A killed run has no exit code and
+/// says so on stderr.
+///
+/// On Windows the script starts suspended and runs only once it's in its job,
+/// so nothing it starts can slip out first. If Windows won't put it there, the
+/// script is killed before it runs and the capture fails.
+fn capture_with_timeout(mut cmd: std::process::Command, limit: Duration, cancel: &AtomicBool) -> Result<Captured, String> {
+    use std::process::Stdio;
+    let cancelled = || Captured { stdout: String::new(), stderr: "(cancelled)".into(), code: None };
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(cancelled());
+    }
+    platform::own_process_group(&mut cmd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        // Replaces hide_console's flags, so it keeps CREATE_NO_WINDOW.
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let tree = match crate::jobctl::TreeJob::adopt(&child) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("couldn't contain the script, so it didn't run: {e}"));
+        }
+    };
+    let end_tree = |pid: u32| {
+        platform::kill_group(pid);
+        #[cfg(windows)]
+        tree.kill();
+    };
+    let pipe = |r: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    };
+    let out = pipe(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let err = pipe(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            end_tree(child.id());
+            break Some(s);
+        }
+        if cancel.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            platform::kill_tree(child.id());
+            end_tree(child.id());
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    // Something that left the group (setsid) can still hold a pipe: give up on
+    // the rest of its output rather than on the answer.
+    let take = |rx: mpsc::Receiver<Vec<u8>>| String::from_utf8_lossy(&rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()).into_owned();
+    let stdout = take(out);
+    let mut stderr = take(err);
+    if status.is_none() {
+        if cancel.load(Ordering::SeqCst) {
+            stderr.push_str(&format!("\n{}", cancelled().stderr));
+        } else {
+            stderr.push_str(&format!("\n(stopped after {} s)", limit.as_secs()));
+        }
+    }
+    Ok(Captured { stdout, stderr, code: status.and_then(|s| s.code()) })
 }
 
 /// Tab completion for the input bar — see `completion.rs` for the engines and
@@ -967,5 +1083,77 @@ mod tests {
         assert_eq!(ends, vec![0]);
         assert_eq!(cwds, 2);
         assert_eq!(readies, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_capture_with_a_limit_ends_what_outlives_it() {
+        let started = Instant::now();
+        let go = AtomicBool::new(false);
+        let r = capture_with_timeout(platform::script_command("'one'; Start-Sleep 30"), Duration::from_millis(1500), &go).unwrap();
+        assert_eq!(r.code, None);
+        assert_eq!(r.stdout.trim(), "one");
+        // The script ends at once; the ping it started would hold stdout open
+        // for 30 s, and outlive the capture, without the capture's own job.
+        let r = capture_with_timeout(
+            platform::script_command("$p = Start-Process -NoNewWindow -PassThru ping -ArgumentList '-n','30','127.0.0.1'; 'two'; $p.Id"),
+            Duration::from_secs(20),
+            &go,
+        )
+        .unwrap();
+        assert_eq!(r.code, Some(0));
+        let mut lines = r.stdout.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Pinging") && !l.starts_with("Reply"));
+        assert_eq!(lines.next(), Some("two"));
+        let ping: u32 = lines.next().and_then(|l| l.parse().ok()).expect("the ping's pid");
+        let probe = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {ping}"), "/NH"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&probe.stdout).contains(&ping.to_string()), "the ping outlived the capture");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_capture_with_a_limit_ends_what_outlives_it() {
+        let started = Instant::now();
+        let go = AtomicBool::new(false);
+        let r = capture_with_timeout(platform::script_command("echo one; sleep 30"), Duration::from_millis(300), &go).unwrap();
+        assert_eq!(r.code, None);
+        assert_eq!(r.stdout.trim(), "one");
+        assert!(r.stderr.contains("(stopped after"), "{}", r.stderr);
+        // The leader exits at once, but what it left in the background would
+        // hold stdout open for 30 s.
+        let r = capture_with_timeout(platform::script_command("sleep 30 & echo two $!"), Duration::from_secs(20), &go).unwrap();
+        assert_eq!(r.code, Some(0));
+        let (word, pid) = r.stdout.trim().split_once(' ').unwrap();
+        assert_eq!(word, "two");
+        // And it doesn't outlive the capture.
+        let pid: i32 = pid.parse().unwrap();
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the sleep outlived the capture");
+        let r = capture_with_timeout(platform::script_command("exit 3"), Duration::from_secs(20), &go).unwrap();
+        assert_eq!(r.code, Some(3));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_capture_ends_what_it_started() {
+        let started = Instant::now();
+        let flag = capture_flag("test-cancel");
+        let canceller = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(300));
+            cancel_capture("test-cancel".into());
+        });
+        let r = capture_with_timeout(platform::script_command("sleep 30 & echo $!; sleep 30"), Duration::from_secs(20), &flag).unwrap();
+        canceller.join().unwrap();
+        assert_eq!(r.code, None);
+        assert!(r.stderr.contains("(cancelled)"), "{}", r.stderr);
+        let pid: i32 = r.stdout.trim().parse().unwrap();
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the sleep outlived the cancel");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // A cancel that arrives before its capture starts: the script never runs.
+        cancel_capture("test-early".into());
+        let r = capture_with_timeout(platform::script_command("echo ran"), Duration::from_secs(20), &capture_flag("test-early")).unwrap();
+        assert_eq!(r.code, None);
+        assert_eq!(r.stdout, "");
+        CAPTURES.lock().unwrap().retain(|(k, _)| !k.starts_with("test-"));
     }
 }

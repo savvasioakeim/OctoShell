@@ -8,6 +8,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import {
   QA,
+  type QaAutoQaPayload,
   type QaItem,
   type QaPrMergePayload,
   type QaResult,
@@ -230,4 +231,22 @@ async function openQaWindowInner(
 export function showQaPrMerge(p: QaPrMergePayload): void {
   liveItems = liveItems.map((it) => (it.id === p.id && it.pr ? { ...it, pr: { ...it.pr, merge: p.merge } } : it));
   void emitTo("qa", QA.prMerge, p);
+}
+
+/** Tell the open QA window what Auto-QA found for an item and which boxes it
+ *  ticked, and keep both so a reload of the window shows them too. */
+export function showQaAutoQa(p: QaAutoQaPayload): void {
+  if (!liveItems.some((it) => it.id === p.id)) return;
+  liveItems = liveItems.map((it) => (it.id === p.id && it.pr ? { ...it, pr: { ...it.pr, auto: p.auto } } : it));
+  const cur = liveResults?.find((r) => r.id === p.id);
+  liveResults = mergeResults(liveResults, [{ id: p.id, verdict: cur?.verdict ?? null, notes: cur?.notes ?? "", ...cur, checked: p.checked }]);
+  void emitTo("qa", QA.autoQa, p);
+}
+
+/** Replace the lines above the items, while the window shows items `owns`
+ *  claims (another pass's window keeps its own lines). */
+export function showQaNotices(notices: string[], owns: (id: string) => boolean): void {
+  if (!liveItems.some((it) => owns(it.id))) return;
+  liveNotices = notices;
+  void emitTo("qa", QA.notices, notices);
 }

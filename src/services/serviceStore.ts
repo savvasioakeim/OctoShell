@@ -49,6 +49,9 @@ export interface ServiceEntry {
   blockedMessage?: string;
   /** The port asked for at start, kept so a restart asks for it again. */
   portHint?: number;
+  /** When OctoShell last started (or restarted) it, so a caller can tell a
+   *  server older than the code under it (Auto-QA, after a rebuild). */
+  startedAt?: number;
 }
 
 /** Read the backend's `port-busy:<port>:<id>:<message>` refusal. */
@@ -117,6 +120,7 @@ class ServiceStore {
       logs: [],
       startedBy: meta.startedBy,
       portHint: meta.portHint,
+      startedAt: Date.now(),
     });
     this.emit();
     try {
@@ -181,7 +185,7 @@ class ServiceStore {
     if (!s) return {};
     // The backend stops this id's run itself, after its port check: a restart
     // refused because another checkout took the port keeps the server it had.
-    const before = { status: s.status, pid: s.pid, port: s.port, url: s.url, exitCode: s.exitCode, logs: s.logs };
+    const before = { status: s.status, pid: s.pid, port: s.port, url: s.url, exitCode: s.exitCode, logs: s.logs, startedAt: s.startedAt };
     this.patch(id, (e) => {
       e.status = "starting";
       e.exitCode = undefined;
@@ -191,6 +195,7 @@ class ServiceStore {
       e.blockedBy = undefined;
       e.blockedMessage = undefined;
       e.logs = [];
+      e.startedAt = Date.now();
     });
     try {
       const port = await startService(id, s.cwd, s.command, s.portHint);

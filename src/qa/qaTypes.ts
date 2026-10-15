@@ -63,6 +63,22 @@ export interface QaPr {
   sha: string;
   /** What happened when OctoShell tried to merge it on GitHub, if it did. */
   merge?: QaPrMerge;
+  /** What Auto-QA found for each point, by index, once it ran on this head. */
+  auto?: AutoQaPoint[];
+}
+
+/** Auto-QA's answer for one point. `proved`: OctoShell ran the check and it
+ *  exited 0, so the box is ticked. `failed`: it ran and didn't. `eyes`: no
+ *  script can prove it (how it looks, how it feels, or unclear), so it's left
+ *  for a person. */
+export interface AutoQaPoint {
+  state: "proved" | "failed" | "eyes";
+  /** The check OctoShell ran, with its exit code and the end of its output. */
+  command?: string;
+  code?: number | null;
+  output?: string;
+  /** Why a person has to look. */
+  why?: string;
 }
 
 export interface QaPrMerge {
@@ -98,6 +114,10 @@ export const QA = {
   closed: "qa://closed",
   /** main → qa: a pull request's merge on GitHub started, landed or failed. */
   prMerge: "qa://pr-merge",
+  /** main → qa: Auto-QA's findings for a pull request, and the boxes it ticked. */
+  autoQa: "qa://auto-qa",
+  /** main → qa: the lines above the items changed. */
+  notices: "qa://notices",
 } as const;
 
 export interface QaLoadPayload {
@@ -112,6 +132,12 @@ export interface QaLoadPayload {
 export interface QaPrMergePayload {
   id: string;
   merge: QaPrMerge;
+}
+/** main → qa: Auto-QA ran on an item. `checked` is the item's boxes after it. */
+export interface QaAutoQaPayload {
+  id: string;
+  auto: AutoQaPoint[];
+  checked: boolean[];
 }
 /** qa → main: start this item's server of the given role. */
 export interface QaStartServerPayload {

@@ -26,7 +26,7 @@ import {
   trackedChangesScript,
 } from "../platform/shellScripts";
 import { openQaWindow, showQaPrMerge } from "./qaHost";
-import type { QaItem, QaPrMerge, QaResult } from "./qaTypes";
+import type { AutoQaPoint, QaItem, QaPrMerge, QaResult } from "./qaTypes";
 
 /** One PR in a testing branch, and how far its manual test got. */
 export interface ManualPr {
@@ -44,6 +44,8 @@ export interface ManualPr {
   /** When the last box was ticked; null while it isn't manually tested. */
   testedAt: number | null;
   merge?: QaPrMerge & { at: number };
+  /** What Auto-QA found per point on this head, once it ran. */
+  auto?: AutoQaPoint[];
 }
 
 /** One `<base>-testing` worktree and the PRs merged into it. */
@@ -59,6 +61,9 @@ export interface ManualRun {
   /** The last "Seed test data" run, or null when the project has none. */
   seed: { command: string; code: number | null; output: string } | null;
   prs: ManualPr[];
+  /** Auto-QA's last run on this pass (Settings, Review), shown under the
+   *  notices. */
+  autoQa?: { state: "running" | "done" | "stopped"; note: string; at: number };
 }
 
 interface GhPr {
@@ -286,8 +291,11 @@ export async function buildTestingBranch(opts: {
 
 // The tested commit is part of the id, so a tab from before a rebuild that
 // moved its PR to a new head never stands for the new head.
-const itemPrefix = (run: ManualRun) => `manual:${normKey(run.worktree)}#`;
-const itemId = (run: ManualRun, p: ManualPr) => `${itemPrefix(run)}${p.number}@${p.sha}`;
+export const itemPrefix = (run: ManualRun) => `manual:${normKey(run.worktree)}#`;
+export const itemId = (run: ManualRun, p: ManualPr) => `${itemPrefix(run)}${p.number}@${p.sha}`;
+
+/** The lines above a pass's QA tabs: what the build left out, then Auto-QA's. */
+export const noticesOf = (run: ManualRun) => [...run.notices, ...(run.autoQa ? [run.autoQa.note] : [])];
 
 /** Open the QA window with a tab per PR of this testing branch. */
 export function openManualTesting(run: ManualRun): Promise<void> {
@@ -301,7 +309,7 @@ export function openManualTesting(run: ManualRun): Promise<void> {
     startCommand: dev() || undefined,
     whatToCheck: "",
     steps: p.points,
-    pr: { number: p.number, url: p.url, sha: p.sha, ...(p.merge ? { merge: p.merge } : {}) },
+    pr: { number: p.number, url: p.url, sha: p.sha, ...(p.merge ? { merge: p.merge } : {}), ...(p.auto ? { auto: p.auto } : {}) },
   }));
   const results: QaResult[] = run.prs.map((p) => ({
     id: itemId(run, p),
@@ -338,17 +346,19 @@ export function openManualTesting(run: ManualRun): Promise<void> {
     },
     results,
     // A rebuild replaces this pass's tabs and notices in an open window.
-    { notices: run.notices, replaces: (id) => id.startsWith(itemPrefix(run)) },
+    { notices: noticesOf(run), replaces: (id) => id.startsWith(itemPrefix(run)) },
   );
 }
 
 /** Save a tab's ticks and verdict. The tick that completes it marks the PR
- *  manually tested, and merges it on GitHub when the setting allows. */
+ *  manually tested, and merges it on GitHub when the setting allows. It takes
+ *  a person's "approve" (Accept, or their tick on the last box): boxes that
+ *  Auto-QA ticked never complete a tab on their own. */
 function recordResult(worktree: string, id: string, number: number, sha: string, r: QaResult): void {
   let became = false;
   const pr = manualTests.editPr(worktree, number, sha, (p) => {
     const checked = r.checked ? p.points.map((_, i) => !!r.checked?.[i]) : p.checked;
-    const tested = p.points.length > 0 && checked.every(Boolean) && r.verdict !== "decline";
+    const tested = p.points.length > 0 && checked.every(Boolean) && r.verdict === "approve";
     became = tested && p.testedAt === null;
     // A PR merged on GitHub stays tested: the merge can't be taken back.
     const testedAt = tested ? (p.testedAt ?? Date.now()) : p.merge?.state === "merged" ? p.testedAt : null;

@@ -49,6 +49,7 @@ import { capture, captureOut, type Captured } from "./util/capture";
 import { autoVacuumSoon } from "./util/db";
 import { debugOverrides } from "./util/debugOverrides";
 import { buildTestingBranch, openManualTesting, testingBranchFor } from "./qa/manualTesting";
+import { runAutoQa } from "./qa/autoQa";
 
 interface Tab {
   id: string;
@@ -771,6 +772,8 @@ export function App({ initial }: { initial: ShellController }) {
       }
       setActiveId(wt.id);
       await openManualTesting(run);
+      // A first pass over the new tabs, which ticks only what it proves.
+      if (settingsStore.getSnapshot().reviewAgent.autoQa) void runAutoQa(run.worktree);
     } catch (e) {
       fail(String(e));
     } finally {

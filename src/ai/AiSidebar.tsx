@@ -133,6 +133,12 @@ function landing(cur: ChatMessage[], sent: ChatMessage[]): ChatMessage[] {
   return unqueued(cur[at] === sent[at] ? cur : sent);
 }
 
+/** A turn the live watch still waits on: the agent is working, or its Done
+ *  gate (Settings, Review) is still deciding whether its done counts. */
+function inFlight(s: ShellSnapshot | undefined): boolean {
+  return !!s?.agentBusy || s?.agentDoneGate?.state === "running";
+}
+
 /** An agent that has not started a conversation yet. Smart dispatch sets up
  *  only these: switching one mid-conversation would throw its context away. */
 function isNewAgent(c: ShellController): boolean {
@@ -560,7 +566,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // Turning watch on mid-flight: adopt any agent that's already running, so a
       // task dispatched before flipping the toggle still gets followed.
       for (const p of tabs) {
-        if (p.controller.getSnapshot().agentBusy) {
+        if (inFlight(p.controller.getSnapshot())) {
           watchedRef.current.add(p.id);
           prevBusyRef.current.set(p.id, true);
         }
@@ -585,7 +591,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     let finished: ProjectRef | undefined;
     for (const p of tabs) {
       if (!saved.ids.includes(p.id)) continue;
-      const busy = !!p.controller.getSnapshot().agentBusy;
+      const busy = inFlight(p.controller.getSnapshot());
       watchedRef.current.add(p.id);
       prevBusyRef.current.set(p.id, busy);
       // Idle + still in the watch set = its completion was never consumed.
@@ -897,7 +903,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               : "pending";
           reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
         }
-        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}${dupes}\n${body}${reportLine}${reviewLine}`;
+        // The Done gate (Settings, Review): a done counts only once it passed.
+        const gate = snap?.agentDoneGate;
+        const gateLine = !gate
+          ? ""
+          : gate.state === "running"
+            ? `\n🚦 Done gate: running ${gate.command || "the Tests command"}; the done doesn't count yet, wait for it.`
+            : gate.state === "failed"
+              ? `\n🚦 Done gate: ❌ FAILED (${gate.command}); the task is NOT done, its last report says why.`
+              : `\n🚦 Done gate: ✅ passed (${gate.command}).`;
+        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}${dupes}\n${body}${reportLine}${gateLine}${reviewLine}`;
         // Cap each project's digest so one chatty project can't dominate the budget.
         return { name: p.name, text: truncate(digest, PROJECT_DIGEST_CAP) };
     });
@@ -2267,7 +2282,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // report must still ping when it lands.
         const stillRunning = [...watchedRef.current].some((id) => {
           const snap = tabs.find((t) => t.id === id)?.controller.getSnapshot();
-          return !!snap?.agentBusy || !!snap?.agentHalt;
+          return inFlight(snap) || !!snap?.agentHalt;
         });
         if (!stillRunning) {
           watchedRef.current.clear();
@@ -2292,7 +2307,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // dispatch was immediately followed by a continuation about the PREVIOUS
       // turn ("the dispatch didn't execute, re-sending" → "couldn't dispatch:
       // agent busy"). The orchestrator was permanently one step behind.
-      const busy = !!p.controller.getSnapshot().agentBusy;
+      // A turn whose Done gate is still running hasn't settled: its done
+      // counts, or turns into a failure, only once the gate answers.
+      const busy = inFlight(p.controller.getSnapshot());
       const prev = prevBusyRef.current.get(p.id) ?? false;
       // Preserve a busy→idle edge we can't act on yet: while the orchestrator is
       // mid-turn (thinking) we can't fire a continuation, so DON'T overwrite prev
@@ -2430,7 +2447,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   // How many watched agents are currently working — the compact live status.
   const watchingNow = liveWatch
-    ? tabs.filter((p) => watchedRef.current.has(p.id) && snaps.get(p.id)?.agentBusy).length
+    ? tabs.filter((p) => watchedRef.current.has(p.id) && inFlight(snaps.get(p.id))).length
     : 0;
   const watchStep = autoStepsRef.current;
   // Anything in flight to stop: the orchestrator is thinking or any agent is busy.

@@ -20,7 +20,8 @@ import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
 import { contractStore, formatChanges, normCwd } from "../agents/contracts";
-import { projectConfigStore } from "../projects/projectConfig";
+import { projectConfigStore, testCommandFor } from "../projects/projectConfig";
+import { cancelCapture, capture } from "../util/capture";
 import {
   ReviewAgentController,
   buildReviewPrompt,
@@ -203,6 +204,19 @@ interface BaseBlock {
   startedAt: number;
 }
 
+/** The Done gate of a turn that ended on `STATUS: DONE` (Settings, Review):
+ *  the project's Tests command, run in the tab's folder. */
+export interface DoneGate {
+  state: "running" | "passed" | "failed";
+  command: string;
+  /** Exit code; null while running, or when it was stopped at the time limit. */
+  code: number | null;
+  /** The end of what it printed, stdout then stderr. */
+  output: string;
+  /** When the turn ended. */
+  at: number;
+}
+
 /** Why an agent is paused. `until` is epoch seconds, null when unknown. */
 export interface AgentHalt {
   kind: HaltKind;
@@ -340,6 +354,10 @@ const SLASH_COMMAND = /^\/[A-Za-z][\w:.-]*(?:\s|$)/;
 
 /** Finished turns kept per tab for the away card. */
 const TURN_LOG_CAP = 100;
+/** How long the Done gate's Tests command may run before it's stopped. */
+const DONE_GATE_MS = 10 * 60_000;
+/** Lines of the gate's output kept for the feed and the test bridge. */
+const GATE_OUTPUT_LINES = 40;
 /** A /recap answers in about 1.5 s. One that takes this long is stuck. */
 const RECAP_TIMEOUT_MS = 60_000;
 
@@ -478,6 +496,10 @@ export interface ShellSnapshot {
    *  waits on ("on the deploy", or ""), `at` when the turn ended. Cleared by
    *  the next turn or a dismiss. */
   agentWaiting: { on: string; at: number } | null;
+  /** The Done gate of the last turn that ended on `STATUS: DONE`. While it
+   *  runs or after it failed, that done doesn't count. Null when the gate is
+   *  off, the project has no Tests command, or the next turn started. */
+  agentDoneGate: DoneGate | null;
   /** True while the running command is in the terminal's alternate screen
    *  buffer (vim, htop, less, a REPL, `git rebase -i`…). The running block then
    *  becomes a full interactive terminal. */
@@ -618,6 +640,14 @@ export class ShellController {
   private backgroundAtEnd = 0;
   /** See `ShellSnapshot.agentWaiting`. */
   private waiting: { on: string; at: number } | null = null;
+  /** See `ShellSnapshot.agentDoneGate`. */
+  private doneGate: DoneGate | null = null;
+  /** The turn whose Done gate hasn't answered yet. It joins `turnLog` once the
+   *  gate does, as a failure if the gate failed, so the away card never shows
+   *  a done that didn't count. */
+  private gatedTurn: TurnRecord | null = null;
+  /** The capture id of the Done gate's running Tests command, to stop it. */
+  private gateCapture: string | null = null;
   /** Worktrees this task is tied to (from the orchestrator's dispatch). */
   private peers: PeerLink[] = [];
   /** The newest contract change already shown to this session. */
@@ -810,6 +840,7 @@ export class ShellController {
     branch: "",
     agentHalt: null,
     agentWaiting: null,
+    agentDoneGate: null,
   };
 
   /** This session's automated review agent (own conversation; see option β). Idle
@@ -978,6 +1009,7 @@ export class ShellController {
       branch: this.branchName,
       agentHalt: this.agentHalt,
       agentWaiting: this.waiting,
+      agentDoneGate: this.doneGate,
     };
     this.listeners.forEach((l) => l());
     this.scheduleSave();
@@ -2082,6 +2114,7 @@ export class ShellController {
     this.rateRejectedReset = null;
     this.notifiedThisTurn.clear();
     this.waiting = null;
+    this.supersedeGate();
 
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -2394,6 +2427,7 @@ export class ShellController {
     this.agentBusy = true;
     this.notifiedThisTurn.clear();
     this.waiting = null;
+    this.supersedeGate();
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
     this.agentThought = "";
@@ -2766,6 +2800,10 @@ export class ShellController {
     // A turn you stopped isn't a failed one, though the CLI ends it as an error.
     if (!idle) this.lastTurnFailed = failed && !stopped;
     let record: TurnRecord | undefined;
+    // The Done gate (Settings, Review): a turn that says it's done counts once
+    // the project's Tests command passes. A queued message starts the next turn
+    // at once, before a gate could run, so that done is logged as unverified.
+    let gated = false;
     // The idle /compact isn't a turn of anyone's: it stays out of the away card.
     if (turnStart && !idle) {
       const final = this.lastAssistantText() ?? "";
@@ -2778,8 +2816,14 @@ export class ShellController {
         sentence: firstSentence(final),
         tools: this.turnTools,
       };
-      this.turnLog.push(record);
-      if (this.turnLog.length > TURN_LOG_CAP) this.turnLog.shift();
+      const wantsGate =
+        !failed && /^DONE\b/i.test(record.status ?? "") && !!this.cwd && settingsStore.getSnapshot().reviewAgent.doneGate;
+      gated = wantsGate && !this.pendingUserPrompt;
+      if (gated) this.gatedTurn = record;
+      else {
+        this.logTurn(record);
+        if (wantsGate) void this.markUngated(record, this.cwd);
+      }
     }
     if (failed && error) {
       this.blocks.push({
@@ -2817,10 +2861,62 @@ export class ShellController {
         record.failed = true;
         record.error ??= haltText.trim().split("\n")[0] || undefined;
       }
+      this.settleGatedTurn(record);
       this.startHalt(halt, haltText, wasOrchestrated);
       return;
     }
 
+    // Until the gate answers there's no review pass and no banner.
+    if (gated && record) {
+      void this.runDoneGate(record, wasOrchestrated, turnStart);
+      return;
+    }
+    this.afterTurn(failed, error, record, wasOrchestrated, turnStart);
+  }
+
+  private logTurn(record: TurnRecord): void {
+    this.turnLog.push(record);
+    if (this.turnLog.length > TURN_LOG_CAP) this.turnLog.shift();
+  }
+
+  /** Log the turn held back for its Done gate, as a failure when `failure`
+   *  says why. Only that turn: a later one has its own record. */
+  private settleGatedTurn(record: TurnRecord | null | undefined, failure?: string): void {
+    if (!record || this.gatedTurn !== record) return;
+    this.gatedTurn = null;
+    if (failure) {
+      record.failed = true;
+      record.error = failure;
+    }
+    this.logTurn(record);
+  }
+
+  /** The next turn started: the Done gate of the last one no longer counts.
+   *  Its Tests command is stopped, so it doesn't run on next to the new turn. */
+  private supersedeGate(): void {
+    this.doneGate = null;
+    if (this.gateCapture) cancelCapture(this.gateCapture);
+    this.gateCapture = null;
+    this.settleGatedTurn(this.gatedTurn, "The next turn started before the Done gate finished.");
+  }
+
+  /** A `STATUS: DONE` the gate never ran on, since a queued message started
+   *  the next turn first. With a Tests command to run, it isn't a success. */
+  private async markUngated(record: TurnRecord, cwd: string): Promise<void> {
+    if (!(await testCommandFor(cwd))) return;
+    record.failed = true;
+    record.error = "Unverified: the next turn started before the Done gate could run.";
+    this.emit();
+  }
+
+  /** What a finished turn sets off: the review pass, the banner, the recap. */
+  private afterTurn(
+    failed: boolean,
+    error: string | undefined,
+    record: TurnRecord | undefined,
+    wasOrchestrated: boolean,
+    turnStart: number | null,
+  ): void {
     // A dispatched task just finished cleanly: review it (when enabled) if it
     // made a new commit or opened a PR. A turn that only answered, or ran an
     // errand, has nothing to review. The review agent vets the diff before QA.
@@ -2864,6 +2960,62 @@ export class ShellController {
         void this.recap("turn");
       }
     }
+  }
+
+  /** Run the project's Tests command for a turn that ended on `STATUS: DONE`.
+   *  A pass lets the turn finish as usual. A failure goes in the feed as the
+   *  tab's latest report, so the orchestrator reads it instead of the done, and
+   *  is told like a failed turn. A project with no Tests command has no gate. */
+  private async runDoneGate(record: TurnRecord, wasOrchestrated: boolean, turnStart: number | null): Promise<void> {
+    const cwd = this.cwd;
+    const at = record.finishedAt;
+    // Set before anything is awaited, so the orchestrator's live watch never
+    // sees this turn as settled while the gate is still to run.
+    this.doneGate = { state: "running", command: "", code: null, output: "", at };
+    this.emit();
+    // A new turn or closing the tab clears it.
+    const current = () => !this.disposed && this.doneGate?.at === at;
+    const command = await testCommandFor(cwd);
+    if (!current()) return;
+    if (!command) {
+      this.doneGate = null;
+      this.settleGatedTurn(record);
+      this.emit();
+      this.afterTurn(false, undefined, record, wasOrchestrated, turnStart);
+      return;
+    }
+    this.doneGate = { ...this.doneGate!, command };
+    this.emit();
+    const id = crypto.randomUUID();
+    this.gateCapture = id;
+    const r = await capture(cwd, command, DONE_GATE_MS, id).catch((e) => ({ stdout: "", stderr: String(e), code: null }));
+    if (this.gateCapture === id) this.gateCapture = null;
+    if (!current()) return;
+    const output = `${r.stdout}${r.stderr}`.trim().split(/\r?\n/).slice(-GATE_OUTPUT_LINES).join("\n");
+    if (r.code === 0) {
+      this.doneGate = { state: "passed", command, code: 0, output, at };
+      this.settleGatedTurn(record);
+      this.emit();
+      this.afterTurn(false, undefined, record, wasOrchestrated, turnStart);
+      return;
+    }
+    this.doneGate = { state: "failed", command, code: r.code, output, at };
+    const how = r.code === null ? `was stopped after ${DONE_GATE_MS / 60_000} minutes` : `exited ${r.code}`;
+    this.settleGatedTurn(record, `Done gate failed: ${command} ${how}`);
+    const fence = "`".repeat(Math.max(3, ...[...output.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+    this.blocks.push({
+      id: crypto.randomUUID(),
+      kind: "agentText",
+      role: "assistant",
+      text: `⛔ Done gate failed, so this STATUS: DONE doesn't count. \`${command}\` ${how}.${output ? `\n\n${fence}\n${output}\n${fence}` : ""}`,
+      startedAt: Date.now(),
+      provider: this.agentProvider,
+    });
+    this.emit();
+    const where = this.displayName || "OctoShell";
+    this.notify("agentFailed", "⛔", "The Done gate failed", `${command} ${how}`, {
+      push: { title: `🐙 ${where}: the Done gate failed`, body: "The agent said it was done, but the tests didn't pass." },
+    });
   }
 
   /** Ask the CLI for its one line `/recap` of this conversation, outside any
@@ -3250,6 +3402,11 @@ export class ShellController {
     this.clearIdleCompact();
     this.disposed = true;
     this.stops++;
+    // A Done gate still running answers to no one now: stop its Tests command.
+    if (this.gateCapture) cancelCapture(this.gateCapture);
+    this.gateCapture = null;
+    this.doneGate = null;
+    this.gatedTurn = null;
     // A recap in flight hears nothing once the listeners go: answer it now,
     // and start nothing it was holding.
     this.afterRecap = [];
