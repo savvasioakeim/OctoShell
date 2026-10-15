@@ -1860,8 +1860,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             const cwd = tab.controller.getCwd();
             // A user-pinned dev command wins over the orchestrator's guess.
             const command = projectConfigStore.get(cwd).dev || item.backend.command;
-            const { id: svc, url, reused } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command, startedBy: "QA" });
+            const { id: svc, url, reused, refused } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command, startedBy: "QA" });
             if (!reused) qaServers.add(svc);
+            if (refused) throw new Error(refused);
             // LOUD fallback: a branch was expected but we resolved to a base checkout.
             const warning =
               wantBranch && !isWorktreeCwd(cwd)
@@ -1884,8 +1885,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               `No start command for "${item.title}". Set a dev script (right-click the project → Project scripts) or add startCommand to the QA block.`,
             );
           }
-          const { id: svc, url, reused } = await serviceStore.start({ name: tab.name, cwd, command, startedBy: "QA" });
+          const { id: svc, url, reused, refused } = await serviceStore.start({ name: tab.name, cwd, command, startedBy: "QA" });
           if (!reused) qaServers.add(svc);
+          if (refused) throw new Error(refused);
           const warning =
             item.branch && !isWorktreeCwd(cwd)
               ? `⚠️ Started from the BASE checkout (${tab.name}), not a worktree for "${item.branch}". You may be testing stale code — open the feature's worktree, then restart this server.`

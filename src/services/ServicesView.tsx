@@ -43,6 +43,13 @@ export function ServicesView() {
 }
 
 function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onToggle: () => void }) {
+  const services = useServices();
+  const [switching, setSwitching] = useState(false);
+  // Refused because another folder's server holds the port, and that one still runs.
+  const holder =
+    s.status === "exited" && s.blockedBy
+      ? services.find((x) => x.id === s.blockedBy && x.status !== "exited")
+      : undefined;
   return (
     <div className={`rounded-md border ${open ? "border-accent/50 bg-accent/[0.06]" : "border-edge bg-card"}`}>
       <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs">
@@ -105,6 +112,28 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
               PID: {s.pid}
             </span>
           )}
+        </div>
+      )}
+      {holder && (
+        <div className="flex items-center gap-2 px-2 pb-1.5 text-[10px]">
+          <span className="min-w-0 flex-1 truncate text-amber-300/90" title={holder.cwd}>
+            {holder.name}
+            {holder.port ? ` has port ${holder.port}` : " has its port"}.
+          </span>
+          <button
+            disabled={switching}
+            onClick={() => {
+              setSwitching(true);
+              void serviceStore
+                .stop(holder.id)
+                .then(() => serviceStore.restart(s.id))
+                .finally(() => setSwitching(false));
+            }}
+            title={`Stop the server in ${holder.cwd}, then start this one`}
+            className="shrink-0 rounded-sm border border-edge px-1.5 py-px text-gray-200 hover:border-accent hover:text-accent disabled:opacity-50"
+          >
+            Stop it and start this
+          </button>
         </div>
       )}
       {open && <LogPanel service={s} />}

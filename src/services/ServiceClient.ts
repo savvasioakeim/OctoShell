@@ -21,6 +21,8 @@ export interface ServiceLog {
 export interface ServiceExit {
   id: string;
   code: number;
+  /** The process that ended. */
+  pid: number;
 }
 
 /** Start a managed service. `id` is caller-chosen (one service per id; starting

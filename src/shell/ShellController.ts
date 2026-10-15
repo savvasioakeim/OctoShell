@@ -1300,9 +1300,26 @@ export class ShellController {
           // The whole point of asking OctoShell: no second copy fighting for the port.
           return { ok: true, reused: true, server: this.describeService(live) };
         }
+        // Another folder's server holding the port: say so, never "check the logs".
+        const failure = (e: ServiceEntry) => {
+          if (!e.blockedMessage) return "the server exited while starting -- see logs";
+          const holder = e.blockedBy ? find(e.blockedBy) : undefined;
+          const whose = holder ? ` It belongs to ${holder.name}, another folder's work.` : "";
+          return `${e.blockedMessage}${whose} Don't stop it: ask the user, or work without a server of your own`;
+        };
         if (live && args.restart) {
-          await serviceStore.restart(live.id);
-          return { ok: true, restarted: true, server: this.describeService(await this.settle(live.id)) };
+          const { refused } = await serviceStore.restart(live.id);
+          if (refused) {
+            // Refused before anything stopped: the old server still runs.
+            return { ok: false, restarted: false, server: this.describeService(live), error: failure({ ...live, blockedMessage: refused }) };
+          }
+          const settled = await this.settle(live.id);
+          return {
+            ok: settled.status !== "exited",
+            restarted: settled.status !== "exited",
+            server: this.describeService(settled),
+            ...(settled.status === "exited" ? { error: failure(settled), logs: settled.logs.slice(-20) } : {}),
+          };
         }
         const command =
           (typeof args.command === "string" && args.command.trim()) ||
@@ -1321,7 +1338,7 @@ export class ShellController {
           ok: settled.status !== "exited",
           server: this.describeService(settled),
           logs: settled.logs.slice(-20),
-          ...(settled.status === "exited" ? { error: "the server exited while starting -- see logs" } : {}),
+          ...(settled.status === "exited" ? { error: failure(settled) } : {}),
         };
       }
 

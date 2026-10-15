@@ -323,8 +323,11 @@ export function openManualTesting(run: ManualRun): Promise<void> {
         if (!command) {
           throw new Error(`No dev server command for ${run.project}. Set one in Project scripts, then retry.`);
         }
-        const { id, url, reused } = await serviceStore.start({ name: run.branch, cwd: run.worktree, command, startedBy: "QA" });
+        const { id, url, reused, refused } = await serviceStore.start({ name: run.branch, cwd: run.worktree, command, startedBy: "QA" });
+        // A refused row is tracked too: "Stop it and start this" in Services
+        // can bring it up later, and closing QA must stop it then.
         if (!reused) servers.add(id);
+        if (refused) throw new Error(refused);
         return { url };
       },
       onResult: apply,
