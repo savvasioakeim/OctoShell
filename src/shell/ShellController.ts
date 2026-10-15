@@ -449,7 +449,8 @@ export interface ShellSnapshot {
    *  terminal ("Open in terminal"). No stream process runs meanwhile. */
   agentInTerminal: boolean;
   /** Task progress from the agent's todo list (TodoWrite): the ordered planned
-   *  steps with status. Null until the agent writes a plan. Drives the trace bar. */
+   *  steps with status. Null until the agent writes a plan, and after the turn
+   *  ends unless every step is done. Drives the trace bar. */
   agentProgress: AgentStep[] | null;
   /** True when the agent bills per-token (API key) → cost is shown. On a
    *  subscription it's false and cost is hidden. */
@@ -968,7 +969,7 @@ export class ShellController {
       agentSessionId: this.agentSessionId,
       agentInTerminal: this.terminalBlockId !== null,
       // "Off" shows no bar, whatever the agent sends.
-      agentProgress: this.progressSteps() === "off" ? null : this.agentProgress,
+      agentProgress: this.shownProgress(),
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
       agentMcp: this.agentMcp,
@@ -2656,6 +2657,17 @@ export class ShellController {
       return; // TaskList / TaskGet are reads — no state change
     }
     this.rederiveProgress();
+  }
+
+  /** The progress bar's steps. It's a live bar: once the turn has ended, steps
+   *  the agent left unfinished would read as work still going, so the bar only
+   *  stays when every step is done. */
+  private shownProgress(): AgentStep[] | null {
+    if (this.progressSteps() === "off" || !this.agentProgress) return null;
+    // A recap or an idle /compact runs after the turn: the turn is still over.
+    const over = !this.agentBusy || !!this.recapRun || this.idleCompacting;
+    if (over && this.agentProgress.some((s) => s.status !== "completed")) return null;
+    return this.agentProgress;
   }
 
   /** Build the ordered `agentProgress` steps from the task counters: the first
