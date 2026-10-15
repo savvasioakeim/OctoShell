@@ -27,7 +27,8 @@ export function vitalityOf(lastEventAt: number, now: number, quietMs = QUIET_MS,
 
 /** Derive a project's status from its latest snapshot: running now → active
  *  (or quiet / stuck by how long it has been silent), otherwise the outcome of
- *  the last finished command/tool block. Pass `now` from a ticker so the quiet
+ *  the last finished command, or of the last agent turn when agent output is
+ *  newer (the last tool block before any turn ended this session). Pass `now` from a ticker so the quiet
  *  and stuck states advance while nothing else changes. */
 export function statusOf(s?: ShellSnapshot, now = Date.now()): AgentStatus {
   if (!s) return "idle";
@@ -42,6 +43,11 @@ export function statusOf(s?: ShellSnapshot, now = Date.now()): AgentStatus {
   if (s.busy) return "active";
   for (let i = s.blocks.length - 1; i >= 0; i--) {
     const b = s.blocks[i];
+    // The agent's turn decides, once one has ended in this session: a tool call
+    // that failed inside a turn the agent then finished isn't a failed turn.
+    if (b.kind !== "command" && s.agentLastTurnFailed !== null) {
+      return s.agentLastTurnFailed ? "error" : "done";
+    }
     if (b.kind === "command" || b.kind === "agentTool") {
       if (b.status === "error") return "error";
       if (b.status === "success") return "done";

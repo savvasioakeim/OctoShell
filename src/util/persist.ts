@@ -82,6 +82,7 @@ export const KEY = {
   collapsed: "octoshell.collapsed",
   blocks: (id: string) => `octoshell.blocks.${id}`,
   agent: (id: string) => `octoshell.agent.${id}`,
+  turnFailed: (id: string) => `octoshell.turnFailed.${id}`,
   model: (id: string) => `octoshell.model.${id}`,
   effort: (id: string) => `octoshell.effort.${id}`,
   provider: (id: string) => `octoshell.provider.${id}`,

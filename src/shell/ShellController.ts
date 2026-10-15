@@ -395,6 +395,10 @@ export interface ShellSnapshot {
   mode: Mode;
   /** An agent turn is in flight. */
   agentBusy: boolean;
+  /** Whether the last agent turn that ended in this session failed (a non-zero
+   *  exit, a pause on a limit or login), or null before any ended. A tool call
+   *  that failed inside a turn the agent finished doesn't count. */
+  agentLastTurnFailed: boolean | null;
   /** The in-flight agent turn was dispatched by the orchestrator (not the user),
    *  so the board lights up the whole tentacle route to this agent. */
   agentOrchestrated: boolean;
@@ -720,6 +724,12 @@ export class ShellController {
   /** The auto-resume for a limit pause. Not persisted: after a restart the
    *  pause shows in the feed and the next prompt carries on. */
   private haltTimer: ReturnType<typeof setTimeout> | null = null;
+  /** See {@link ShellSnapshot.agentLastTurnFailed}. Kept across restarts. */
+  private lastTurnFailed: boolean | null = null;
+  /** Set by the input box just before it sends; read once by the feed. */
+  private revealNext = false;
+  /** Stop was pressed on the turn in flight: its interrupted end isn't a failure. */
+  private userStopped = false;
   /** The per-turn model/effort of the turn that just ended (a pause re-uses them). */
   private lastTurnModel: string | null = null;
   private lastTurnEffort: string | null = null;
@@ -769,6 +779,7 @@ export class ShellController {
     touched: false,
     mode: "shell",
     agentBusy: false,
+    agentLastTurnFailed: null,
     agentOrchestrated: false,
     agentModel: null,
     agentEffort: null,
@@ -935,6 +946,7 @@ export class ShellController {
       touched: this.touched,
       mode: this.mode,
       agentBusy: this.agentBusy,
+      agentLastTurnFailed: this.lastTurnFailed,
       agentOrchestrated: this.agentOrchestrated,
       agentModel: this.agentModel,
       agentEffort: this.agentEffort,
@@ -1120,6 +1132,7 @@ export class ShellController {
     this.peers = loadJSON<PeerLink[]>(KEY.peers(this.sessionId), []);
     this.declSeen = loadJSON<number>(KEY.declSeen(this.sessionId), 0);
     this.agentSessionId = loadJSON<string | null>(KEY.agent(this.sessionId), null);
+    this.lastTurnFailed = loadJSON<boolean | null>(KEY.turnFailed(this.sessionId), null);
     this.sessionRulesOwed = this.agentSessionId !== null && loadJSON<boolean>(KEY.rulesOwed(this.sessionId), false);
     this.agentModel = loadJSON<string | null>(KEY.model(this.sessionId), d.model);
     this.agentEffort = loadJSON<string | null>(KEY.effort(this.sessionId), null);
@@ -1200,6 +1213,7 @@ export class ShellController {
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
     void saveBlocksDb(this.sessionId, JSON.stringify(this.settledBlocks()), Date.now());
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
+    saveJSON(KEY.turnFailed(this.sessionId), this.lastTurnFailed);
     saveJSON(KEY.rulesOwed(this.sessionId), this.sessionRulesOwed);
     saveJSON(KEY.model(this.sessionId), this.agentModel);
     saveJSON(KEY.effort(this.sessionId), this.agentEffort);
@@ -1622,6 +1636,7 @@ export class ShellController {
     void deleteBlocksDb(this.sessionId);
     removeKey(KEY.blocks(this.sessionId)); // legacy localStorage history, if any
     removeKey(KEY.agent(this.sessionId));
+    removeKey(KEY.turnFailed(this.sessionId));
     removeKey(KEY.rulesOwed(this.sessionId));
     removeKey(KEY.model(this.sessionId));
     removeKey(KEY.provider(this.sessionId));
@@ -2373,6 +2388,7 @@ export class ShellController {
     this.pendingUserPrompt = null;
     this.afterRecap = [];
     this.stops++;
+    this.userStopped = true;
     this.onUserStopped();
     this.cancelAgent();
   }
@@ -2641,6 +2657,10 @@ export class ShellController {
   }
 
   private onAgentDone(error?: string, code = 0): void {
+    // Read once, first: a recap and the resume retry return early, and a Stop
+    // pressed on them must not carry into a later turn.
+    const stopped = this.userStopped;
+    this.userStopped = false;
     if (this.recapRun) {
       this.endRecap(code === 0 ? this.recapRun.text : null);
       return;
@@ -2707,6 +2727,8 @@ export class ShellController {
     // Only surface stderr as an error block on a real failure — many CLIs (e.g.
     // gemini) print harmless warnings to stderr while exiting 0.
     const failed = code !== 0;
+    // A turn you stopped isn't a failed one, though the CLI ends it as an error.
+    if (!idle) this.lastTurnFailed = failed && !stopped;
     let record: TurnRecord | undefined;
     // The idle /compact isn't a turn of anyone's: it stays out of the away card.
     if (turnStart && !idle) {
@@ -2754,6 +2776,7 @@ export class ShellController {
     const haltText = [error ?? "", ...warnings].join("\n");
     const halt = failed || endedOnWarning ? haltKind(haltText) : null;
     if (halt) {
+      this.lastTurnFailed = true;
       if (record) {
         record.failed = true;
         record.error ??= haltText.trim().split("\n")[0] || undefined;
