@@ -11,6 +11,7 @@ import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifica
 import type { NotifyEventId } from "../notifications/events";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
+import { SteerChain } from "./steerChain";
 import { accountKindFor, profilesFor, settingsStore, type AccountKind, type ProgressSteps } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { rankAccounts } from "../ai/dispatchChoice";
@@ -593,6 +594,11 @@ export class ShellController {
   private sentWith: SentWith | null = null;
   /** Tool calls in the turn in flight, leaving out step tracking. */
   private turnTools = 0;
+  /** Counts Stops and the tab closing. A mid-turn message whose answer comes
+   *  back after one of them is dropped instead of starting a turn. */
+  private stops = 0;
+  /** ACP steers, sent in the order they were typed (see `SteerChain`). */
+  private steerChain = new SteerChain();
   /** Background tasks the agent left running when its last turn ended. */
   private backgroundAtEnd = 0;
   /** See `ShellSnapshot.agentWaiting`. */
@@ -2215,16 +2221,21 @@ export class ShellController {
     });
   }
 
+  /** End the running turn. Codex ends only the turn (`session/cancel`) and keeps
+   *  its conversation for the next message; other ACP agents end the session. */
   cancelAgent(): void {
     this.sendGen++;
-    const cmd = isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
+    const cmd =
+      this.agentProvider === "acp-codex" ? "acp_interrupt" : isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
     invoke(cmd, { id: this.sessionId }).catch(() => {});
   }
 
   /** A message typed while the agent works. Native claude keeps one session
    *  open, so the message goes straight in and the agent reads it at its next
-   *  step (or at once with `now`), as in the terminal. Other agents can't take
-   *  input mid-turn: the running turn is cancelled and this one runs after it. */
+   *  step (or at once with `now`), as in the terminal. An ACP agent that can
+   *  steer (Codex, `_session/steering`) takes it into the running turn at its
+   *  next step, with or without `now`. Other agents can't take input mid-turn:
+   *  the running turn is cancelled and this one runs after it. */
   private steer(text: string, now: boolean, via?: "phone"): void {
     const uuid = crypto.randomUUID();
     const block: AgentTextBlock = { id: crypto.randomUUID(), kind: "agentText", role: "user", text, startedAt: Date.now(), via, queued: uuid };
@@ -2238,28 +2249,54 @@ export class ShellController {
       this.pendingUserPrompt = text;
       this.emit();
     };
-    if (isAcp(this.agentProvider) || this.agentProvider !== "claude") {
+    const stops = this.stops;
+    const runNext = () => {
+      // Stop (or closing the tab) came first: the message goes with the turn.
+      if (stops !== this.stops) {
+        this.blocks = this.blocks.filter((b) => b !== block);
+        this.emit();
+        return;
+      }
+      // A recap that started meanwhile queues it through runAgent.
+      if (this.agentBusy && !this.recapRun) return takeOver();
+      this.blocks = this.blocks.filter((b) => b !== block);
+      this.runAgent(text, { via });
+    };
+    // Rust refuses it for an ACP agent that can't steer, and that one gets the take-over.
+    const send =
+      this.agentProvider === "claude"
+        ? invoke<boolean>("agent_steer", { id: this.sessionId, prompt, uuid, now })
+        : isAcp(this.agentProvider)
+          ? this.steerChain.enqueue(
+              () => stops === this.stops,
+              () => invoke<boolean>("acp_steer", { id: this.sessionId, prompt }),
+            )
+          : null;
+    if (!send) {
       takeOver();
       this.cancelAgent();
       return;
     }
-    invoke<boolean>("agent_steer", { id: this.sessionId, prompt, uuid, now }).then(
+    send.then(
       (inTurn) => {
+        // Stopped while it waited behind an earlier steer: never sent.
+        if (inTurn === null) return runNext();
         taskJournal.addPrompt(this.cwd, text, via ?? "user");
-        // The turn ended just before the message got there: run it next.
-        if (inTurn) return;
-        this.blocks = this.blocks.filter((b) => b !== block);
-        // A recap that started meanwhile queues it through runAgent.
-        if (this.agentBusy && !this.recapRun) {
-          this.pendingUserPrompt = text;
-          this.emit();
-        } else {
-          this.runAgent(text, { via });
+        // The CLI reports delivery later; the ACP adapter only answers once
+        // the turn has the message.
+        if (inTurn) {
+          if (isAcp(this.agentProvider)) this.onDelivered(uuid);
+          return;
         }
+        // The turn ended just before the message got there: run it next.
+        runNext();
       },
       () => {
-        takeOver();
-        this.cancelAgent();
+        // The adapter can answer after the turn has ended, and then there is
+        // nothing left to cancel.
+        const busy = this.agentBusy && stops === this.stops;
+        runNext();
+        if (busy) this.cancelAgent();
       },
     );
   }
@@ -2306,6 +2343,7 @@ export class ShellController {
     if (!this.agentBusy) return;
     this.pendingUserPrompt = null;
     this.afterRecap = [];
+    this.stops++;
     this.onUserStopped();
     this.cancelAgent();
   }
@@ -3100,6 +3138,7 @@ export class ShellController {
     this.clearHalt();
     this.clearIdleCompact();
     this.disposed = true;
+    this.stops++;
     // A recap in flight hears nothing once the listeners go: answer it now,
     // and start nothing it was holding.
     this.afterRecap = [];
@@ -3114,7 +3153,9 @@ export class ShellController {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());
     invoke("close_tab", { id: this.sessionId }).catch(() => {});
-    this.cancelAgent();
+    // Closing ends the whole session, where Stop keeps a Codex one.
+    if (isAcp(this.agentProvider)) this.resetAcpSession();
+    else this.cancelAgent();
     invoke("agent_close", { id: this.sessionId }).catch(() => {});
     this.review.dispose();
     this.offPalette();

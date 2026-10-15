@@ -350,6 +350,8 @@ pub fn run() {
             docker::set_sandbox_enabled,
             acp::acp_send,
             acp::acp_cancel,
+            acp::acp_steer,
+            acp::acp_interrupt,
             acp::acp_oneshot,
             ollama::ollama_version,
             ollama::ollama_tags,

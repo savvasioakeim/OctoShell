@@ -793,7 +793,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         <span className="flex-1" />
         {agent ? (
           agentBusy && (
-            <span className="flex shrink-0 items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2">
               <AgentVitals
                 label={prov.label}
                 startedAt={agentStartedAt ?? Date.now()}
@@ -809,7 +809,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 <button
                   onClick={() => setThoughtOpen((o) => !o)}
                   title="Show what the agent is reasoning about"
-                  className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
+                  className="shrink-0 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
                 >
                   {thoughtOpen ? "▾" : "▸"} thinking
                 </button>
@@ -817,7 +817,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               <button
                 onClick={() => controller.stop()}
                 title="Stop the agent (also releases the orchestrator's live-watch hold)"
-                className="flex items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
+                className="flex shrink-0 items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
               >
                 ■ Stop
               </button>

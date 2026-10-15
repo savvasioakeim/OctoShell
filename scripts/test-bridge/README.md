@@ -213,7 +213,7 @@ A timeout is a tool error that names the condition. A `state` expression that th
 
 ### stream_tail `{tab?, lines?, since_seq?}`
 
-Returns the last stdout lines of the tab's agent CLI, 20 by default and at most 2000: `{lines: [{seq, line}]}`. For Claude these are the raw stream-json lines, including the `"isReplay": true` echoes of our own messages, which the app itself doesn't forward to the UI. For Codex they're the ACP session updates as JSON. The bridge keeps each tab's last 2000 lines and cuts any line at 20000 characters. Use the last `seq` as `since_seq` to see only what comes next.
+Returns the last stdout lines of the tab's agent CLI, 20 by default and at most 2000: `{lines: [{seq, line}]}`. For Claude these are the raw stream-json lines, including the `"isReplay": true` echoes of our own messages, which the app itself doesn't forward to the UI. For Codex they're the ACP session updates as JSON, plus a line for each request OctoShell sends about the running turn: `{"sent":"_session/steering","outcome":"injected"}` for a message typed mid-turn (the outcome is the adapter's answer, or `error: …`), and `{"sent":"session/cancel"}` for Stop. The bridge keeps each tab's last 2000 lines and cuts any line at 20000 characters. Use the last `seq` as `since_seq` to see only what comes next.
 
 ### pty_tail `{tab?, lines?, since_seq?}`
 

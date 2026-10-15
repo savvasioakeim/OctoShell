@@ -84,24 +84,26 @@ export function AgentVitals({
     vitality === "stuck" ? "bg-rose-400" : vitality === "quiet" ? "bg-amber-400 animate-pulse" : "animate-pulse";
 
   return (
-    <span className="flex shrink-0 items-center gap-2" title={`${label} · running ${fmtElapsed(elapsed)} · last output ${fmtElapsed(silent)} ago`}>
+    <span className="flex min-w-0 items-center gap-2" title={`${label} · running ${fmtElapsed(elapsed)} · last output ${fmtElapsed(silent)} ago`}>
       <span
         className={`inline-block h-2 w-2 shrink-0 rounded-full ${dot}`}
         style={vitality === "working" ? { background: activeDot } : undefined}
       />
-      <span className={tone}>
+      {/* A long command shortens to "…" rather than pushing the clock and the
+          buttons out of the row; hovering shows all of it. */}
+      <span className={`min-w-0 truncate ${tone}`} title={doing}>
         {vitality === "stuck"
           ? `No output for ${fmtElapsed(silent)} — stuck?`
           : vitality === "quiet"
             ? `${doing} — quiet for ${fmtElapsed(silent)}`
             : doing}
       </span>
-      <span className="tabular-nums text-muted">{fmtElapsed(elapsed)}</span>
+      <span className="shrink-0 tabular-nums text-muted">{fmtElapsed(elapsed)}</span>
       {!compact && vitality === "stuck" && onNudge && (
         <button
           onClick={onNudge}
           title="End this turn and ask the agent, in the same conversation, where it got to — then it continues"
-          className="rounded-sm border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+          className="shrink-0 rounded-sm border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
         >
           ↻ Nudge
         </button>
@@ -110,7 +112,7 @@ export function AgentVitals({
         <button
           onClick={onStop}
           title="Stop"
-          className="flex items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
+          className="flex shrink-0 items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
         >
           ■ Stop
         </button>
