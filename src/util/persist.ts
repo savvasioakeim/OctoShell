@@ -28,6 +28,9 @@ export function removeKey(key: string): void {
 }
 
 // ---- key helpers (one namespace, per-session suffixes) ----
+/** How many times Send now has been used; the tip about it stops after a few. */
+export const SEND_NOW_USES = "octoshell.tips.sendNowUses";
+
 export const KEY = {
   projects: "octoshell.projects",
   assistant: "octoshell.assistant",

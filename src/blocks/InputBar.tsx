@@ -13,7 +13,7 @@ import { accountKindFor, profilesFor, settingsStore, useSettings } from "../sett
 import { open } from "@tauri-apps/plugin-dialog";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { usePromptHistory } from "../util/promptHistory";
-import { loadJSON, saveJSON } from "../util/persist";
+import { loadJSON, SEND_NOW_USES } from "../util/persist";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
 import attachIcon from "../assets/attach.png";
@@ -119,8 +119,6 @@ export function looksLikeProse(line: string): boolean {
   return true;
 }
 
-/** How many times Send now has been used; the tip about it stops after a few. */
-const SEND_NOW_USES = "octoshell.tips.sendNowUses";
 
 export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval, agentMcp }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -129,14 +127,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   // Up/Down recall: shell commands and agent prompts are separate lists, per
   // folder, like the shell's own history and the CLI's per-project one.
   const history = usePromptHistory(`octoshell.history.${mode === "agent" ? "agent" : "shell"}.${cwd}`);
-  const [sendNowUses, setSendNowUses] = useState(() => loadJSON<number>(SEND_NOW_USES, 0));
-  const sendNow = () => {
-    controller.sendNow();
-    setSendNowUses((n) => {
-      saveJSON(SEND_NOW_USES, n + 1);
-      return n + 1;
-    });
-  };
+  // Counted by the controller (Ctrl+Enter, with or without text, and the
+  // bubble's Send now); read on each render, which every send causes.
+  const sendNowUses = loadJSON<number>(SEND_NOW_USES, 0);
+  const sendNow = () => controller.sendNow();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const [thoughtOpen, setThoughtOpen] = useState(false);
@@ -392,6 +386,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       const composed = compose(value);
       if (!composed.trim()) return;
       history.push(value);
+      controller.markReveal();
       controller.runAgent(composed, now ? { now: true } : undefined);
       setAttachments([]);
       return;
@@ -412,6 +407,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       setProseOffer(v);
       return;
     }
+    controller.markReveal();
     runShell(v);
     setAttachments([]);
   };

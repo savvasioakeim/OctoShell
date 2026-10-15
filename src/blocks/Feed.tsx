@@ -80,13 +80,18 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
     if (near) setNewCount(0);
   }, [isNearBottom]);
 
-  // New blocks: follow if pinned, otherwise bump the "new messages" badge.
+  // New blocks: follow if pinned, otherwise bump the "new messages" badge. A
+  // message or command you just sent from this tab's input always brings you
+  // down to it, as in a chat: scrolled up, its block (and a queued message's
+  // Send now) wouldn't even be mounted. Sends from elsewhere (the orchestrator,
+  // the phone) leave you where you are.
   useLayoutEffect(() => {
     const added = blocks.length - prevLen.current;
     prevLen.current = blocks.length;
-    if (stickRef.current) scrollToBottom();
+    const yours = added > 0 && controller.takeReveal();
+    if (stickRef.current || yours) scrollToBottom();
     else if (added > 0) setNewCount((n) => n + added);
-  }, [blocks.length, scrollToBottom]);
+  }, [blocks.length, scrollToBottom, controller]);
 
   // Live output grows a block's height without changing blocks.length — observe
   // the content box so a pinned viewport keeps following streaming output, while

@@ -5,7 +5,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
-import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
+import { KEY, loadJSON, removeKey, saveJSON, SEND_NOW_USES } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
@@ -384,6 +384,11 @@ export interface McpProblem {
   name: string;
   status: "failed" | "needs-auth";
   error: string | null;
+}
+
+/** One more use of Send now (Ctrl+Enter or the bubble's button), for the tip. */
+function countSendNow(): void {
+  saveJSON(SEND_NOW_USES, loadJSON<number>(SEND_NOW_USES, 0) + 1);
 }
 
 export interface ShellSnapshot {
@@ -2281,6 +2286,7 @@ export class ShellController {
    *  next step, with or without `now`. Other agents can't take input mid-turn:
    *  the running turn is cancelled and this one runs after it. */
   private steer(text: string, now: boolean, via?: "phone"): void {
+    if (now) countSendNow();
     const uuid = crypto.randomUUID();
     const block: AgentTextBlock = { id: crypto.randomUUID(), kind: "agentText", role: "user", text, startedAt: Date.now(), via, queued: uuid };
     this.blocks.push(block);
@@ -2345,6 +2351,19 @@ export class ShellController {
     );
   }
 
+  /** The input box is about to send something: the feed scrolls down to it
+   *  when its block lands, even if you had scrolled up (see Feed). */
+  markReveal(): void {
+    this.revealNext = true;
+  }
+
+  /** Whether the block that just landed was sent from the input box. */
+  takeReveal(): boolean {
+    const r = this.revealNext;
+    this.revealNext = false;
+    return r;
+  }
+
   /** A message typed mid-turn is waiting for the agent's next step. */
   hasQueued(): boolean {
     return this.blocks.some((b) => b.kind === "agentText" && !!b.queued);
@@ -2353,6 +2372,7 @@ export class ShellController {
   /** Send now on a queued message: end the agent's current step so it reads the
    *  queue at once. */
   sendNow(): void {
+    countSendNow();
     invoke("agent_send_now", { id: this.sessionId }).catch(() => {});
   }
 
