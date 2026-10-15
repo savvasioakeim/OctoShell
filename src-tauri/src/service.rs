@@ -49,7 +49,7 @@ impl Service {
         match self.detected.load(Ordering::Relaxed) {
             0 => self.port == port,
             p if p == port => true,
-            _ => self.port == port && TcpListener::bind(("127.0.0.1", port)).is_err(),
+            _ => self.port == port && !port_is_free(port),
         }
     }
 }
@@ -139,13 +139,38 @@ fn service_port(hint: Option<u16>) -> u16 {
     hint.filter(|p| *p != 0).unwrap_or(3000)
 }
 
+/// Whether nothing listens on `port`, on any local address. Binding 127.0.0.1
+/// alone isn't enough: on macOS that bind succeeds while another process
+/// listens on IPv6 `*:port`, which is where most Node servers listen.
+fn port_is_free(port: u16) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let v4 = [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED];
+    let v6 = [Ipv6Addr::LOCALHOST, Ipv6Addr::UNSPECIFIED];
+    // Any refusal counts as taken (Windows reports a reserved or exclusive port
+    // as PermissionDenied), except an address this machine doesn't have.
+    let in_use = |r: std::io::Result<TcpListener>| {
+        matches!(r, Err(e) if !matches!(e.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported))
+    };
+    !v4.iter().any(|a| in_use(TcpListener::bind((*a, port)))) && !v6.iter().any(|a| in_use(TcpListener::bind((*a, port))))
+}
+
+/// Who listens on `port`, for a log line: "pid 123, 456" or "an unknown process".
+fn holders_of(port: u16) -> String {
+    let holders = pids_on_port(port);
+    if holders.is_empty() {
+        "an unknown process".to_string()
+    } else {
+        format!("pid {}", holders.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "))
+    }
+}
+
 /// Make `port` available by killing whatever still listens on it, and say so.
 /// Every kill is announced on the service log — silently taking a port from
 /// another process is exactly the kind of invisible action that costs debugging
 /// time later. Returns the log lines describing what was stopped.
 fn free_port(port: u16) -> Vec<String> {
     let mut notes = Vec::new();
-    if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+    if port_is_free(port) {
         return notes; // already free
     }
     for pid in pids_on_port(port) {
@@ -349,21 +374,16 @@ impl ServiceManager {
     /// returned and the child's bind failure will say the rest.
     fn shift_off_foreign(&self, port: u16) -> (u16, Vec<String>) {
         let mut notes = Vec::new();
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if port_is_free(port) {
             return (port, notes);
         }
-        let holders = pids_on_port(port);
-        let who = if holders.is_empty() {
-            "an unknown process".to_string()
-        } else {
-            format!("pid {}", holders.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "))
-        };
+        let who = holders_of(port);
         let reserved = self.reserved.lock().unwrap().clone();
         for candidate in (port + 1)..=(port.saturating_add(FOREIGN_SHIFT_MAX)) {
             if reserved.contains(&candidate) {
                 continue;
             }
-            if TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
+            if port_is_free(candidate) {
                 notes.push(format!(
                     "octoshell: port {port} is held by {who}, which OctoShell did not start — leaving it alone and using port {candidate} instead"
                 ));
@@ -456,6 +476,28 @@ impl ServiceManager {
         // (move to the next free port, announced) — for people whose own dev
         // server is deliberately on that port, e.g. under manual testing, while a
         // worktree that copied the same `.env` asks for it too.
+        // A port the start script pins (`next dev -p 3000`) can't move: the flag
+        // beats the PORT we inject, so a shifted server would still bind the
+        // held port and die. Say so instead of starting it.
+        let pinned = port_hint.is_none() && script_port_hint(&cwd, &fixed) == Some(port);
+        // Our own run under this id was just stopped: give its socket a moment
+        // to close, or a restart would be refused over our own process.
+        let free_soon = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while !port_is_free(port) {
+                if std::time::Instant::now() >= until {
+                    return false;
+                }
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
+            true
+        };
+        if keep_foreign && pinned && !free_soon() {
+            return Err(format!(
+                "octoshell: port {port} is set in the start script and is held by {}, which OctoShell didn't start. OctoShell left it running. Stop that process (the Ports panel can), or change the port in the script.",
+                holders_of(port)
+            ));
+        }
         let port = if keep_foreign {
             let (chosen, notes) = self.shift_off_foreign(port);
             for line in notes {
@@ -722,12 +764,13 @@ fn capture(program: &str, args: &[&str]) -> Option<String> {
 /// PIDs currently LISTENING on `port` (Windows: parsed from `netstat -ano`).
 #[cfg(windows)]
 fn pids_on_port(port: u16) -> Vec<u32> {
-    let Some(text) = capture("netstat", &["-ano", "-p", "tcp"]) else { return vec![] };
+    // No `-p tcp`: that lists IPv4 only, and most Node servers listen on IPv6.
+    let Some(text) = capture("netstat", &["-ano"]) else { return vec![] };
     let mut pids = Vec::new();
     for line in text.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
         // Proto Local Foreign State PID
-        if f.len() >= 5 && f[3].eq_ignore_ascii_case("LISTENING") {
+        if f.len() >= 5 && f[0].starts_with("TCP") && f[3].eq_ignore_ascii_case("LISTENING") {
             if f[1].rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) == Some(port) {
                 if let Ok(pid) = f[4].parse::<u32>() {
                     if pid != 0 && !pids.contains(&pid) {
@@ -769,12 +812,12 @@ pub fn list_ports() -> Vec<PortInfo> {
                 }
             }
         }
-        let Some(text) = capture("netstat", &["-ano", "-p", "tcp"]) else { return vec![] };
+        let Some(text) = capture("netstat", &["-ano"]) else { return vec![] };
         let mut seen: HashSet<(u16, u32)> = HashSet::new();
         let mut out: Vec<PortInfo> = Vec::new();
         for line in text.lines() {
             let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() >= 5 && f[3].eq_ignore_ascii_case("LISTENING") {
+            if f.len() >= 5 && f[0].starts_with("TCP") && f[3].eq_ignore_ascii_case("LISTENING") {
                 let port = f[1].rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
                 let pid = f[4].parse::<u32>().ok();
                 if let (Some(port), Some(pid)) = (port, pid) {
@@ -830,6 +873,15 @@ pub fn kill_port(port: u16) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_held_on_ipv6_only_is_not_free() {
+        let held = TcpListener::bind(("::", 0)).expect("bind ipv6");
+        let port = held.local_addr().unwrap().port();
+        // 127.0.0.1 alone still binds here on macOS; the check must not stop there.
+        assert!(!port_is_free(port));
+        drop(held);
+    }
 
     #[test]
     fn same_dir_ignores_separators_and_trailing_slash() {

@@ -157,7 +157,8 @@ export interface WorkspaceSettings {
   copyDeps: boolean;
   /** When a project's port is held by a process OctoShell did not start, start
    *  the server on the next free port and say so, instead of stopping that
-   *  process. Off = the original "newest start wins" behaviour. */
+   *  process. On by default, so an agent's server never stops yours or another
+   *  session's. Off = the original "newest start wins" behaviour. */
   keepForeignServers: boolean;
   /** Where new worktrees are created, relative to the repository root. `{repo}`
    *  stands for the repo's folder name, so `../{repo}--wt` puts them in a sibling
@@ -368,7 +369,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   baseBranch: "",
   copyEnv: true,
   copyDeps: true,
-  keepForeignServers: false,
+  keepForeignServers: true,
   worktreeRoot: "",
   postWorktreeCommand: "",
   manualTestAutoMerge: false,
@@ -378,6 +379,22 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   // so a fresh profile on a Mac with pwsh installed doesn't open PowerShell.
   defaultShell: "",
 };
+/** One-time fixes to stored workspace settings. Every settings change saves
+ *  every key, so a stored value can be an old default nobody picked. */
+function migrateWorkspace(w: WorkspaceSettings): WorkspaceSettings {
+  // "Never stop a server OctoShell didn't start" became the default once
+  // OctoShell could see servers on IPv6 (which it would otherwise stop).
+  if (!loadJSON<boolean>(KEEP_FOREIGN_MIGRATED, false)) {
+    saveJSON(KEEP_FOREIGN_MIGRATED, true);
+    if (!w.keepForeignServers) {
+      w = { ...w, keepForeignServers: true };
+      saveJSON(KEY.workspaceSettings, w);
+    }
+  }
+  return w;
+}
+const KEEP_FOREIGN_MIGRATED = "octoshell.migrated.keepForeignServers";
+
 /** Sensible claude aliases; other providers fall back to the tab's own model. */
 const DEFAULT_DISPATCH_TIERS: DispatchTiersSettings = {
   enabled: false,
@@ -506,7 +523,7 @@ class SettingsStore {
       questionTimeoutMin: loadJSON<number | null>(KEY.questionTimeout, null),
       sttEngine: loadJSON<SttEngine>(KEY.sttEngine, "web"),
       // Merge persisted over defaults so a new field added later is filled in.
-      workspace: { ...DEFAULT_WORKSPACE, ...loadJSON<Partial<WorkspaceSettings>>(KEY.workspaceSettings, {}) },
+      workspace: migrateWorkspace({ ...DEFAULT_WORKSPACE, ...loadJSON<Partial<WorkspaceSettings>>(KEY.workspaceSettings, {}) }),
       appearance: (() => {
         const saved = { ...DEFAULT_APPEARANCE, ...loadJSON<Partial<AppearanceSettings>>(KEY.appearanceSettings, {}) };
         // Validate what came off disk: a theme id that no longer exists (Shiki

@@ -177,6 +177,10 @@ export async function runAutoQa(worktree: string): Promise<void> {
         const { refused } = await serviceStore.restart(svc.id);
         url = refused ? undefined : serviceStore.getSnapshot().find((e) => e.id === svc.id)?.url;
       }
+      // Only check a server that stayed up: one that died on start leaves its
+      // URL to whatever else answers there, and that would pass for proof.
+      if (url && !(await serviceStore.waitUp(svc.id))) url = undefined;
+      else if (url) url = serviceStore.getSnapshot().find((e) => e.id === svc.id)?.url ?? url;
     }
     if (!current()) return;
 

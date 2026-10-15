@@ -223,6 +223,20 @@ class ServiceStore {
     return {};
   }
 
+  /** Whether a server just started is up: still running `settleMs` after this
+   *  call, rather than gone (a port it couldn't bind, a crash on start). The
+   *  "ready" event alone comes the moment the process spawns. */
+  async waitUp(id: string, settleMs = 4000): Promise<boolean> {
+    const t0 = Date.now();
+    for (;;) {
+      const e = this.map.get(id);
+      if (!e || e.status === "exited") return false;
+      if (e.status === "running" && Date.now() - t0 >= settleMs) return true;
+      if (Date.now() - t0 > 60_000) return false;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
   /** Drop an entry from the list entirely (e.g. clearing an exited row). */
   remove(id: string): void {
     if (this.map.delete(id)) this.emit();
