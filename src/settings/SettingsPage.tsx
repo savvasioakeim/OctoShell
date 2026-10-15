@@ -176,6 +176,17 @@ export function SettingsPage({
   onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
   const [tab, setTab] = useState<TabId>((initialTab as TabId) || "ai");
+  // Escape closes Settings, unless a dialog inside it (a confirmation, the model
+  // catalog) is on top, or a control already used the key.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector("[data-settings-dialog]")) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   return (
     <div className="flex h-full flex-col bg-well text-gray-100">
@@ -942,7 +953,7 @@ function ConfirmDialog({
   onCancel: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
+    <div data-settings-dialog className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
       <div
         className="w-full max-w-sm rounded-xl border border-edge bg-panel p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -1036,7 +1047,7 @@ function ModelCatalog({
   const families = (lib ?? []).filter((n) => !q || n.includes(q)).slice().sort();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <div data-settings-dialog className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
         className="flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-edge bg-panel shadow-2xl"
         onClick={(e) => e.stopPropagation()}
