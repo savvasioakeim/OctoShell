@@ -49,7 +49,7 @@ Nothing in that sequence needs you to switch branches, find a free port, or expl
 
 **A step list per agent.** An agent writes down its steps before it starts, through a tool OctoShell gives it, and ticks them off as it goes, so you can see where it is without reading the whole log.
 
-**Smart PR button.** Drives a branch through create, check, update and merge, with the agent resolving review comments on update. Needs an authenticated `gh` CLI.
+**Smart PR and Smart Commit.** Both are in a project's right-click menu. Smart PR drives a branch through create, check, update and merge, with the agent resolving review comments on update. Create runs the project's own `create-pr` skill when it has one, and `gh pr create --fill` otherwise. It needs an authenticated `gh` CLI. Smart Commit puts a commit of only the files the agent edited in the input, and never pushes.
 
 **Docker sandbox, if you want it.** An ACP agent can run inside a throwaway container with `--cap-drop=ALL`, memory and pid limits, and only its worktree mounted.
 
@@ -84,7 +84,7 @@ Worth knowing before you install it:
 | Workspace per task with a branch, terminal and dev server | Git worktree per task, with its own terminal and managed dev server |
 | Review diffs and send feedback to the agent from the UI | QA mode: the agent's checklist over the running app, decline with a note that becomes its next task |
 | Built in browser preview | Your own browser, with the QA window floating over it |
-| Open a PR and merge | Smart PR button: create, check, update, merge |
+| Open a PR and merge | Smart PR in the project's menu: create, check, update, merge |
 | Claude Code, Codex, Gemini CLI, Copilot, Cursor, Amp | Claude Code and Gemini CLI directly, the rest over ACP |
 
 What you would lose: the Kanban board, the web UI, Docker self hosting, and Linux. What you would gain: worktrees and terminals that are actually native, agents that can read each other's declared changes, and a planning mode before any code is written.

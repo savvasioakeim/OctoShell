@@ -22,6 +22,8 @@ import { projectConfigStore } from "./projectConfig";
 import { orchestratorReady, requestWorktreeQa } from "../strategy/orchestratorBridge";
 import { taskJournal } from "../tasks/taskJournal";
 import { openManualTesting, useManualRun } from "../qa/manualTesting";
+import { SmartPrButton } from "../macros/SmartPrButton";
+import { SmartCommitItem } from "../macros/SmartCommitItem";
 
 export interface ProjectTab {
   id: string;
@@ -946,6 +948,16 @@ function ContextMenu({
   // arrives asynchronously, so this re-runs) and lift or flip it back on.
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ top: ctx.y, left: ctx.x, maxHeight: undefined as number | undefined });
+  // Smart PR and Smart Commit check git before they show, and print what they
+  // did under their rows, so the menu also grows on its own.
+  const [grown, setGrown] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setGrown((g) => g + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -957,7 +969,7 @@ function ContextMenu({
     const top = Math.max(M, Math.min(ctx.y, vh - M - h));
     const left = Math.max(M, Math.min(ctx.x, vw - M - el.offsetWidth));
     setPos((p) => (p.top === top && p.left === left && p.maxHeight === maxHeight ? p : { top, left, maxHeight }));
-  }, [ctx.x, ctx.y, pr, groups.length, groupMembers.length, projRunning]);
+  }, [ctx.x, ctx.y, pr, groups.length, groupMembers.length, projRunning, grown]);
 
   return (
     <>
@@ -1028,6 +1040,12 @@ function ContextMenu({
             >
               🧩 Open in VS Code
             </button>
+            {projTab && (
+              <>
+                <SmartPrButton controller={projTab.controller} asMenuItem onAgent={() => onSelect(projTab.id)} />
+                <SmartCommitItem controller={projTab.controller} onReady={() => onSelect(projTab.id)} />
+              </>
+            )}
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {

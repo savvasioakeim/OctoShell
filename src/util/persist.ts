@@ -86,6 +86,7 @@ export const KEY = {
   effort: (id: string) => `octoshell.effort.${id}`,
   provider: (id: string) => `octoshell.provider.${id}`,
   approval: (id: string) => `octoshell.approval.${id}`,
+  edits: (id: string) => `octoshell.edits.${id}`,
   pr: (id: string) => `octoshell.pr.${id}`,
   peers: (id: string) => `octoshell.peers.${id}`,
   declSeen: (id: string) => `octoshell.declseen.${id}`,

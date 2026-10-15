@@ -37,10 +37,52 @@ export function currentBranchScript(): string {
   return pick("git rev-parse --abbrev-ref HEAD 2>$null", "git rev-parse --abbrev-ref HEAD 2>/dev/null");
 }
 
-/** `git status` + a diff stat, for the Smart Commit macro. */
-export function gitStatusAndDiffScript(): string {
-  // Shell-neutral: `;` separates commands in both dialects.
-  return "git status --porcelain=v1; git diff --stat HEAD";
+/** Smart Commit's look at the repo, one line each: the repo's top folder, the
+ *  cwd's path inside it, then `git status --porcelain` with every untracked
+ *  file listed and paths unescaped except for quotes, backslashes and control
+ *  characters. `parseCommitProbe` (macros/smartCommit.ts) reads it. */
+export function commitProbeScript(): string {
+  // Both of the first two print a line even when git fails (not a repo), so the
+  // status always starts on line three.
+  const status = "git -c core.quotePath=false status --porcelain=v1 --untracked-files=all";
+  return pick(
+    `"$(git rev-parse --show-toplevel 2>$null)"; "$(git rev-parse --show-prefix 2>$null)"; ${status}`,
+    `printf '%s\\n%s\\n' "$(git rev-parse --show-toplevel 2>/dev/null)" "$(git rev-parse --show-prefix 2>/dev/null)"; ${status}`,
+  );
+}
+
+/** When each of `files` (relative to the cwd) was last committed, in epoch
+ *  seconds, one line per file in the same order. An empty line is a file that
+ *  has never been committed. */
+export function lastCommitTimesScript(files: string[]): string {
+  const log = "git --literal-pathspecs log -1 --format=%ct --";
+  return pick(
+    `foreach ($f in @(${files.map(argq).join(",")})) { "$(${log} $f 2>$null)" }`,
+    `for f in ${files.map(argq).join(" ")}; do printf '%s\\n' "$(${log} "$f" 2>/dev/null)"; done`,
+  );
+}
+
+/** Quote one argument for the tab's own shell: PowerShell on Windows, POSIX `sh`
+ *  rules elsewhere (zsh and bash read them the same). */
+function argq(s: string): string {
+  return isWindows() ? `'${s.replace(/'/g, "''")}'` : shq(s);
+}
+
+/** The diff of a set of files against HEAD, for writing a commit message. Paths
+ *  are relative to the cwd. A new file has no diff; the caller names it. */
+export function filesDiffScript(files: string[]): string {
+  return `git --literal-pathspecs diff HEAD -- ${files.map(argq).join(" ")}`;
+}
+
+/** Smart Commit's command, typed into the tab's input for the user to run:
+ *  stage exactly `files` and commit only them, whatever else is staged, so the
+ *  commit can't pick up a file the agent didn't edit. It never pushes.
+ *  `--literal-pathspecs` keeps a name like `[id].tsx` from matching as a glob. */
+export function commitFilesCommand(files: string[], message: string): string {
+  const list = files.map(argq).join(" ");
+  const add = `git --literal-pathspecs add -- ${list}`;
+  const commit = `git --literal-pathspecs commit -m ${argq(message)} -- ${list}`;
+  return isWindows() ? `${add}; if ($LASTEXITCODE -eq 0) { ${commit} }` : `${add} && ${commit}`;
 }
 
 /** The full hash of HEAD. Empty when not a repo or before the first commit

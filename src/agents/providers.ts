@@ -436,14 +436,17 @@ export interface NormEvent {
    *  contradict the final reply, and showing it inline would read as if the agent
    *  had said it. Always a streaming chunk to append. */
   thought?: string;
-  /** A tool invocation. */
-  tool?: { id: string; name: string; input: string };
+  /** A tool invocation. `files` names what it writes, for an edit tool only:
+   *  Claude's Edit, Write, MultiEdit and NotebookEdit, or an ACP call of kind
+   *  edit, delete or move. Smart Commit stages from these. */
+  tool?: { id: string; name: string; input: string; files?: string[] };
   /** The agent's full plan (ACP `plan` update): the ordered steps with status,
    *  replacing the current progress wholesale. Drives the trace bar for ACP
    *  agents (the equivalent of the native path's TaskCreate/TaskUpdate). */
   steps?: AgentStep[];
-  /** A tool's result, keyed back to the tool's id. */
-  result?: { id: string; content: string; isError: boolean };
+  /** A tool's result, keyed back to the tool's id. `files` adds paths an ACP
+   *  update's diffs name that the call didn't report when it started. */
+  result?: { id: string; content: string; isError: boolean; files?: string[] };
   /** Token usage for the turn (from the provider's final result event). */
   usage?: { input: number; output: number; costUsd?: number };
   /** Current context-window occupancy. Both halves arrive from DIFFERENT events
@@ -528,11 +531,13 @@ function parseAcp(ev: any): NormEvent[] {
     // from rawInput (shape is agent-specific).
     const input =
       ev.rawInput != null ? stringifyInput(ev.rawInput) : acpToolContent(ev.content);
+    const files = ACP_EDIT_KINDS.has(ev.kind) ? acpFiles(ev.locations, ev.content) : [];
     out.push({
       tool: {
         id: String(ev.toolCallId ?? out.length),
         name: String(ev.title ?? ev.kind ?? "tool"),
         input,
+        ...(files.length ? { files } : {}),
       },
     });
   } else if (kind === "tool_call_update") {
@@ -540,11 +545,14 @@ function parseAcp(ev: any): NormEvent[] {
     // the call reaches a terminal status.
     const status = ev.fields?.status ?? ev.status;
     if (status === "completed" || status === "failed") {
+      // A diff in the update is a file the call changed, whatever its kind.
+      const files = acpFiles([], ev.fields?.content ?? ev.content);
       out.push({
         result: {
           id: String(ev.toolCallId ?? ""),
           content: acpToolContent(ev.fields?.content ?? ev.content),
           isError: status === "failed",
+          ...(files.length ? { files } : {}),
         },
       });
     }
@@ -568,6 +576,20 @@ function parseAcp(ev: any): NormEvent[] {
   // usage_update / mode / config updates → ACP v1 has no standardised token
   // usage update, so the meters stay driven by the native path only.
   return out;
+}
+
+/** ACP tool kinds that change files. A `read` or `search` call has locations
+ *  too, but only looks at them. */
+const ACP_EDIT_KINDS = new Set(["edit", "delete", "move"]);
+
+/** The paths an ACP tool call names: its `locations`, plus the `path` of every
+ *  diff in its content. */
+function acpFiles(locations: any, content: any): string[] {
+  const paths = [
+    ...(Array.isArray(locations) ? locations.map((l: any) => l?.path) : []),
+    ...(Array.isArray(content) ? content.filter((c: any) => c?.type === "diff").map((c: any) => c.path) : []),
+  ];
+  return [...new Set(paths.filter((p): p is string => typeof p === "string" && p !== ""))];
 }
 
 /** Extract plain text from an ACP ContentBlock (`{type:"text",text}`), else "". */
@@ -608,6 +630,10 @@ function stringifyInput(raw: any): string {
   if (typeof raw?.command === "string") return raw.command; // shell-style tools
   return JSON.stringify(raw, null, 2);
 }
+
+/** Claude Code's tools that write a file, each naming it in `file_path`
+ *  (`notebook_path` for NotebookEdit). */
+const CLAUDE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 // --- Claude Code (claude --output-format stream-json --include-partial-messages) ---
 // Assistant TEXT arrives token-by-token via `stream_event` text deltas, so the
@@ -689,7 +715,10 @@ function parseClaude(ev: any): NormEvent[] {
           c.name === "Bash" && typeof c.input?.command === "string"
             ? c.input.command
             : JSON.stringify(c.input ?? {}, null, 2);
-        out.push({ tool: { id: c.id, name: c.name ?? "tool", input } });
+        const file = CLAUDE_EDIT_TOOLS.has(c.name) ? c.input?.file_path ?? c.input?.notebook_path : undefined;
+        out.push({
+          tool: { id: c.id, name: c.name ?? "tool", input, ...(typeof file === "string" && file ? { files: [file] } : {}) },
+        });
       }
       // text is skipped here — it already streamed via stream_event deltas.
     }

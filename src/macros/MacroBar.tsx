@@ -3,19 +3,9 @@ import { useDismiss } from "../util/useDismiss";
 import { modStore, useMods } from "../mods/modStore";
 import { buildProbe, parseProbe, testCommandFor, testableStackLabels } from "../projects/stacks";
 import { invoke } from "@tauri-apps/api/core";
-import { AiClient } from "../ai/AiClient";
 import type { ShellController } from "../shell/ShellController";
 import { SmartPrButton } from "./SmartPrButton";
-import { shellLabel } from "../platform/platform";
-import { gitStatusAndDiffScript } from "../platform/shellScripts";
 import { captureOut } from "../util/capture";
-
-const client = new AiClient();
-
-/** Strip ```fences``` and whitespace from an AI reply. */
-function stripFences(s: string): string {
-  return s.replace(/^```[a-zA-Z]*\s*/m, "").replace(/```\s*$/m, "").trim();
-}
 
 interface Macro {
   label: string;
@@ -34,31 +24,6 @@ const MACROS: Macro[] = [
         return;
       }
       await invoke("open_editor", { path: cwd });
-    },
-  },
-  {
-    label: "✨ Git Smart Commit",
-    title: "Analyse git status and propose commit+push in the input field",
-    run: async (controller) => {
-      // Prefer the previous block's output if it was a git status; else capture fresh.
-      const last = controller.getLastCommandBlock();
-      let status = last && /git\s+status/.test(last.command) ? last.outputText : "";
-      if (!status.trim()) {
-        status = await captureOut(controller.getCwd(), gitStatusAndDiffScript());
-      }
-      if (!status.trim()) {
-        controller.setInput("# No changes to commit");
-        return;
-      }
-      const system =
-        `You are a CLI agent. Reply with ONE ${shellLabel()} command line and nothing else (no markdown).`;
-      const prompt =
-        `Working dir: ${controller.getCwd()}\nGit status:\n${status}\n\n` +
-        "Produce a command that stages all changes, commits with a concise " +
-        'Conventional Commits message derived from the diff, then pushes.';
-      const cmd = stripFences(await client.chat([{ role: "user", content: prompt }], system));
-      // Propose into the input field — the user reviews and presses Enter.
-      controller.setInput(cmd);
     },
   },
   {
@@ -134,7 +99,7 @@ export function MacroBar({ controller, active = true }: { controller: ShellContr
             className="absolute right-0 top-full z-30 mt-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg"
             style={{ minWidth: "12rem" }}
           >
-            <SmartPrButton controller={controller} active={active} asMenuItem />
+            <li><SmartPrButton controller={controller} active={active} asMenuItem /></li>
             {[...MACROS, ...modMacros].map((m) => (
               <li key={m.label}>
                 <button

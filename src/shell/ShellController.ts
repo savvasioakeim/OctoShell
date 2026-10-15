@@ -66,6 +66,8 @@ const TERMINAL_PENDING = "pending";
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
+/** How many files the agent-edits record keeps (the newest ones). */
+const MAX_EDITS = 500;
 
 /** The CLI's native task-tracker tools (this build's replacement for TodoWrite).
  *  Their calls drive the trace progress bar and are hidden from the feed. */
@@ -269,6 +271,9 @@ export interface AgentToolBlock extends BaseBlock {
   status: BlockStatus; // running until the tool_result arrives
   result?: string;
   isError?: boolean;
+  /** The files this call writes, as the agent named them (absolute, or relative
+   *  to the tab's folder). Only edit tools have it. */
+  files?: string[];
 }
 
 /** One question the agent put to the user (Claude's AskUserQuestion shape). */
@@ -632,6 +637,11 @@ export class ShellController {
   private agentProvider: AgentProvider = "claude";
   /** Claude Code profile (CLAUDE_CONFIG_DIR) for this project's agent; null = home. */
   private agentConfigDir: string | null = null;
+  /** Every file the agent wrote through an edit tool call that succeeded, as it
+   *  named the file, with the time of its latest such write (epoch ms). Kept
+   *  apart from the feed, which a clear empties and a restart cuts to the last
+   *  blocks, so Smart Commit still knows the agent's files. */
+  private agentEdits: Record<string, number> = {};
   /** Per-tool approval mode (Claude only). */
   private agentApproval = false;
   /** Whether the stored session state has been read back yet. Until it has,
@@ -1120,6 +1130,7 @@ export class ShellController {
     // No stored choice means this project has never been toggled, so it takes
     // the workspace default, which asks. Turning approvals off is deliberate.
     this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
+    this.agentEdits = loadJSON<Record<string, number>>(KEY.edits(this.sessionId), {});
     if (this.agentSessionId || this.agentModel || this.agentConfigDir) this.emit();
     void this.refreshContextCli();
     void this.hydrateBlocks();
@@ -1599,6 +1610,7 @@ export class ShellController {
     removeKey(KEY.provider(this.sessionId));
     removeKey(KEY.agentCfgDir(this.sessionId));
     removeKey(KEY.approval(this.sessionId));
+    removeKey(KEY.edits(this.sessionId));
   }
 
   /** Start the agent's next turn from an EMPTY context window.
@@ -2407,7 +2419,10 @@ export class ShellController {
           // Looking up a deferred tool is not work done.
           if (e.tool.name !== "ToolSearch") this.turnTools++;
           this.agentTools.set(e.tool.id, id);
-          this.blocks.push({ id, kind: "agentTool", toolName: e.tool.name, toolInput: e.tool.input, status: "running", startedAt: now });
+          this.blocks.push({
+            id, kind: "agentTool", toolName: e.tool.name, toolInput: e.tool.input, status: "running", startedAt: now,
+            ...(e.tool.files ? { files: e.tool.files } : {}),
+          });
         }
       } else if (e.result) {
         const block = this.blocks.find((b) => b.id === this.agentTools.get(e.result!.id));
@@ -2415,6 +2430,8 @@ export class ShellController {
           block.result = e.result.content;
           block.isError = e.result.isError;
           block.status = e.result.isError ? "error" : "success";
+          if (e.result.files) block.files = [...new Set([...(block.files ?? []), ...e.result.files])];
+          if (block.files && !e.result.isError) this.recordEdits(block.files, now);
         }
       } else if (e.steps) {
         // ACP plan update: the agent re-sends its whole plan, so replace the
@@ -3120,6 +3137,24 @@ export class ShellController {
 
   getBlocks(): Block[] {
     return this.blocks;
+  }
+  /** Every file this tab's agent wrote through an edit tool call that succeeded,
+   *  as the agent named it, with when it last did (epoch ms). Files it changed
+   *  through a shell command aren't here. */
+  agentEditedFiles(): { file: string; at: number }[] {
+    return Object.entries(this.agentEdits).map(([file, at]) => ({ file, at }));
+  }
+
+  /** Note the files a successful edit call wrote. Only the newest MAX_EDITS
+   *  files are kept, so the record can't grow without end over months of work. */
+  private recordEdits(files: string[], at: number): void {
+    for (const f of files) {
+      delete this.agentEdits[f]; // re-insert, so the newest come last
+      this.agentEdits[f] = at;
+    }
+    const all = Object.keys(this.agentEdits);
+    for (const f of all.slice(0, Math.max(0, all.length - MAX_EDITS))) delete this.agentEdits[f];
+    saveJSON(KEY.edits(this.sessionId), this.agentEdits);
   }
   /** Most recent shell command block (for macros / "Ask AI"). */
   getLastCommandBlock(): CommandBlock | undefined {
