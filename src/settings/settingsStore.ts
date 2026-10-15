@@ -98,7 +98,7 @@ export type AutoCleanMode = "off" | "onApprove" | "onMerge";
  *  (`platform().shells`): "powershell" | "cmd" | "wsl" on Windows, "zsh" |
  *  "bash" | "powershell" on macOS/Linux. The backend resolves an id this
  *  platform doesn't have to its default, so a workspace moved between machines
- *  keeps working. */
+ *  keeps working. Empty (the default) means that platform default. */
 export type DefaultShell = string;
 /** How fast the PCB trace animations flow while agents work. */
 export type TraceSpeed = "fast" | "normal" | "stealth" | "static";
@@ -367,7 +367,9 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   manualTestAutoMerge: false,
   guardProtectedFolders: true,
   trackedPorts: [3000, 5173, 1420, 8080, 4000],
-  defaultShell: "powershell",
+  // Empty: this platform's own default (PowerShell on Windows, zsh on macOS),
+  // so a fresh profile on a Mac with pwsh installed doesn't open PowerShell.
+  defaultShell: "",
 };
 /** Sensible claude aliases; other providers fall back to the tab's own model. */
 const DEFAULT_DISPATCH_TIERS: DispatchTiersSettings = {
