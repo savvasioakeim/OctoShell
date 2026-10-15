@@ -107,7 +107,12 @@ struct LiveState {
     /// Messages written to stdin that the CLI hasn't picked up yet (by uuid; the
     /// CLI echoes each one as it takes it, `--replay-user-messages`). A `result`
     /// while any are left is not the end: the CLI starts another turn for them.
-    pending: HashSet<String>,
+    /// Kept in the order they were written, with their text, so Send now can
+    /// queue them again as "read now" in that same order.
+    pending: Vec<(String, String)>,
+    /// The uuid of the message that opened the current turn. Send now never
+    /// sends it again: it is the task, not a message typed into it.
+    opening: Option<String>,
     background_tasks: usize,
     last_event: Option<Instant>,
     /// Control requests waiting for their `control_response`, by request id
@@ -123,6 +128,14 @@ struct LiveState {
 type Reply = (Option<mpsc::Sender<serde_json::Value>>, serde_json::Value);
 
 impl LiveState {
+    /// The CLI took message `uuid`: drop it from `pending`. False when it wasn't
+    /// one of ours (or was already taken).
+    fn take_pending(&mut self, uuid: &str) -> bool {
+        let before = self.pending.len();
+        self.pending.retain(|(u, _)| u != uuid);
+        self.pending.len() != before
+    }
+
     /// Claim a `control_response` line for `control_call`: `Some` when we sent
     /// the request, whether or not its caller is still waiting.
     fn take_reply(&mut self, line: &serde_json::Value) -> Option<Reply> {
@@ -595,7 +608,8 @@ impl AgentManager {
                         {
                             let mut st = l.state.lock().unwrap();
                             st.in_turn = true;
-                            st.pending.insert(uuid.clone());
+                            st.pending.push((uuid.clone(), prompt.clone()));
+                            st.opening = Some(uuid.clone());
                             st.last_event = Some(Instant::now());
                         }
                         if l.write(user_message(&uuid, &prompt, false)).is_ok() {
@@ -648,7 +662,8 @@ impl AgentManager {
         let stderr = child.stderr.take().ok_or("no stderr pipe")?;
         let state = Arc::new(Mutex::new(LiveState {
             in_turn: true,
-            pending: HashSet::from([uuid.clone()]),
+            pending: vec![(uuid.clone(), prompt.clone())],
+            opening: Some(uuid.clone()),
             background_tasks: 0,
             last_event: Some(Instant::now()),
             replies: HashMap::new(),
@@ -712,7 +727,7 @@ impl AgentManager {
                         (Some("user"), _) if v["isReplay"].as_bool() == Some(true) => {
                             forward = false;
                             if let Some(u) = v["uuid"].as_str() {
-                                if st.pending.remove(u) {
+                                if st.take_pending(u) {
                                     delivered = Some(u.to_string());
                                 }
                             }
@@ -784,14 +799,49 @@ impl AgentManager {
     pub fn steer(&self, id: &str, prompt: &str, uuid: &str, now: bool) -> Result<bool, String> {
         let map = self.live.lock().unwrap();
         let Some(l) = map.get(id) else { return Err("not-live".into()) };
-        {
+        let now = {
             let mut st = l.state.lock().unwrap();
             if !st.in_turn {
                 return Ok(false);
             }
-            st.pending.insert(uuid.to_string());
-        }
+            // Before the CLI has read the task, "now" would put this ahead of it.
+            let task_unread = st.opening.as_ref().is_some_and(|o| st.pending.iter().any(|(u, _)| u == o));
+            st.pending.push((uuid.to_string(), prompt.to_string()));
+            now && !task_unread
+        };
         l.write(user_message(uuid, prompt, now)).map(|_| true)
+    }
+
+    /// Send now: have the agent read its queued messages at once. Each one is
+    /// withdrawn and queued again with the "now" priority, which is what
+    /// Ctrl+Enter with text sends: the CLI ends the running step, reads the
+    /// messages, and the agent carries on with its earlier work. An `interrupt`
+    /// would end the turn as if the user had rejected the step, and the agent
+    /// would drop what it was doing.
+    pub fn send_now(&self, id: &str) -> bool {
+        let map = self.live.lock().unwrap();
+        let Some(l) = map.get(id) else { return false };
+        let queued: Vec<(String, String)> = {
+            let st = l.state.lock().unwrap();
+            if !st.in_turn {
+                return true;
+            }
+            // The task itself hasn't been read yet (the CLI is still starting):
+            // no step runs to cut short, and a "now" message would be read
+            // before the task. The queue is read at the first step anyway.
+            if st.opening.as_ref().is_some_and(|o| st.pending.iter().any(|(u, _)| u == o)) {
+                return true;
+            }
+            st.pending.clone()
+        };
+        let mut ok = true;
+        for (uuid, prompt) in queued {
+            ok &= l
+                .write(control(serde_json::json!({ "subtype": "cancel_async_message", "message_uuid": uuid })))
+                .is_ok();
+            ok &= l.write(user_message(&uuid, &prompt, true)).is_ok();
+        }
+        ok
     }
 
     /// Send a control request to this tab's live session and wait for its
@@ -851,7 +901,7 @@ impl AgentManager {
                 return true;
             }
             if drop_queued {
-                for u in st.pending.drain() {
+                for (u, _) in st.pending.drain(..) {
                     write(control(serde_json::json!({ "subtype": "cancel_async_message", "message_uuid": u })));
                 }
             }
@@ -995,7 +1045,7 @@ pub fn agent_steer(
 /// Send now: end the current step so the queued message is read at once.
 #[tauri::command]
 pub fn agent_send_now(manager: State<'_, AgentManager>, id: String) -> bool {
-    manager.interrupt(&id, false)
+    manager.send_now(&id)
 }
 
 #[tauri::command]
