@@ -45,6 +45,11 @@ export function statusOf(s?: ShellSnapshot, now = Date.now()): AgentStatus {
   // is the turn's outcome, whatever the last tool did.
   if (s.agentDoneGate?.state === "running") return "active";
   if (s.agentDoneGate?.state === "failed") return "error";
+  // Restored history is not this session's outcome. A project you have not
+  // worked in since the app started is idle, whatever its last block says: the
+  // alternative paints every project red on launch, because quitting the app
+  // kills every shell and the exit lands in the history as a failure.
+  if (!s.touched) return "idle";
   for (let i = s.blocks.length - 1; i >= 0; i--) {
     const b = s.blocks[i];
     // The agent's turn decides, once one has ended in this session: a tool call
