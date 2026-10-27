@@ -560,7 +560,7 @@ class SettingsStore {
       envVars: loadJSON<string[]>(KEY.envVars, []),
       contextStrategy: loadJSON<ContextStrategy>(KEY.contextStrategy, "default"),
       contextOverrides: loadJSON<Record<string, ContextOverride>>(KEY.contextOverrides, {}),
-      progressSteps: loadJSON<ProgressSteps>(KEY.progressSteps, "always"),
+      progressSteps: loadJSON<ProgressSteps>(KEY.progressSteps, "bigger"),
     };
     // Push the persisted sandbox flag to the backend once at startup so the ACP
     // terminal routing matches the UI from the first turn (fire-and-forget).
