@@ -52,6 +52,14 @@ export function waitingOn(status: string | undefined): string | undefined {
   return m[1].replace(/^\((.*)\)\.?$/, "$1").trim();
 }
 
+/** Why a `BLOCKED (no access to the repo)` status is blocked: "" for a bare
+ *  `BLOCKED`, undefined for any other status. */
+export function blockedBy(status: string | undefined): string | undefined {
+  const m = status?.match(/^blocked\b[\s:.-]*(.*)$/i);
+  if (!m) return undefined;
+  return m[1].replace(/^\((.*)\)\.?$/, "$1").trim();
+}
+
 /** The first sentence of a reply as plain text, leaving out its STATUS line. */
 export function firstSentence(text: string, max = 160): string | undefined {
   let code = false;

@@ -46,6 +46,7 @@ import {
   STATUS_SHORT,
   STATUS_ORDER,
   isRunning,
+  needsYou,
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
@@ -2487,15 +2488,21 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const agentRows = tabs.map((p) => ({ p, status: statusOf(snaps.get(p.id), rowsNow) }));
   const agentCounts = agentRows.reduce(
     (acc, r) => ((acc[r.status] += 1), acc),
-    { active: 0, quiet: 0, stuck: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
+    { active: 0, quiet: 0, stuck: 0, waiting: 0, blocked: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
   );
   // "Working" covers every running state; quiet and stuck are shades of it.
+  // "Waiting" covers both ends that need you: waiting and blocked.
   const visibleAgents = agentRows
-    .filter((r) => agentFilter === "all" || (agentFilter === "active" ? isRunning(r.status) : r.status === agentFilter))
+    .filter(
+      (r) =>
+        agentFilter === "all" ||
+        (agentFilter === "active" ? isRunning(r.status) : agentFilter === "waiting" ? needsYou(r.status) : r.status === agentFilter),
+    )
     .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
   const agentTabs: { id: AgentStatus | "all"; label: string; count: number }[] = [
     { id: "all", label: "All", count: agentRows.length },
     { id: "active", label: "Working", count: agentCounts.active + agentCounts.quiet + agentCounts.stuck },
+    { id: "waiting", label: "Waiting", count: agentCounts.waiting + agentCounts.blocked },
     { id: "error", label: "Error", count: agentCounts.error },
     { id: "done", label: "Done", count: agentCounts.done },
     { id: "idle", label: "Idle", count: agentCounts.idle },

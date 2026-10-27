@@ -33,7 +33,7 @@ import {
 } from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
 import { terminalResumeScript } from "../platform/shellScripts";
-import { firstSentence, recapTurnMs, statusLine, waitingOn, type TurnRecord } from "../recaps/recaps";
+import { blockedBy, firstSentence, recapTurnMs, statusLine, waitingOn, type TurnRecord } from "../recaps/recaps";
 import {
   claudeCli,
   claudeContextSettings,
@@ -496,6 +496,9 @@ export interface ShellSnapshot {
    *  waits on ("on the deploy", or ""), `at` when the turn ended. Cleared by
    *  the next turn or a dismiss. */
   agentWaiting: { on: string; at: number } | null;
+  /** The last turn ended on `STATUS: BLOCKED`. `why` is its reason ("" for a
+   *  bare `BLOCKED`), `at` when the turn ended. Cleared by the next turn. */
+  agentBlocked: { why: string; at: number } | null;
   /** The Done gate of the last turn that ended on `STATUS: DONE`. While it
    *  runs or after it failed, that done doesn't count. Null when the gate is
    *  off, the project has no Tests command, or the next turn started. */
@@ -640,6 +643,8 @@ export class ShellController {
   private backgroundAtEnd = 0;
   /** See `ShellSnapshot.agentWaiting`. */
   private waiting: { on: string; at: number } | null = null;
+  /** See `ShellSnapshot.agentBlocked`. */
+  private blocked: { why: string; at: number } | null = null;
   /** See `ShellSnapshot.agentDoneGate`. */
   private doneGate: DoneGate | null = null;
   /** The turn whose Done gate hasn't answered yet. It joins `turnLog` once the
@@ -840,6 +845,7 @@ export class ShellController {
     branch: "",
     agentHalt: null,
     agentWaiting: null,
+    agentBlocked: null,
     agentDoneGate: null,
   };
 
@@ -1009,6 +1015,7 @@ export class ShellController {
       branch: this.branchName,
       agentHalt: this.agentHalt,
       agentWaiting: this.waiting,
+      agentBlocked: this.blocked,
       agentDoneGate: this.doneGate,
     };
     this.listeners.forEach((l) => l());
@@ -2114,6 +2121,7 @@ export class ShellController {
     this.rateRejectedReset = null;
     this.notifiedThisTurn.clear();
     this.waiting = null;
+    this.blocked = null;
     this.supersedeGate();
 
     this.blocks.push({
@@ -2427,6 +2435,7 @@ export class ShellController {
     this.agentBusy = true;
     this.notifiedThisTurn.clear();
     this.waiting = null;
+    this.blocked = null;
     this.supersedeGate();
     this.agentStartedAt = Date.now();
     this.agentLastEventAt = null;
@@ -2944,6 +2953,10 @@ export class ShellController {
       // It goes in the orchestrator's "Waiting on you" strip and is told once,
       // in place of the finished banner.
       const on = record && this.backgroundAtEnd === 0 ? waitingOn(record.status) : undefined;
+      // A blocked turn isn't done either, and the agent list says so.
+      const why = record ? blockedBy(record.status) : undefined;
+      this.blocked = record && why !== undefined ? { why, at: record.finishedAt } : null;
+      if (this.blocked) this.emit();
       if (record && on !== undefined) {
         this.waiting = { on, at: record.finishedAt };
         this.emit();

@@ -4,7 +4,7 @@
 
 import type { ShellSnapshot } from "./ShellController";
 
-export type AgentStatus = "idle" | "active" | "quiet" | "stuck" | "done" | "error";
+export type AgentStatus = "idle" | "active" | "quiet" | "stuck" | "waiting" | "blocked" | "done" | "error";
 
 /** A running agent that has produced nothing for this long is "quiet" (amber):
  *  usually a long tool call or a slow model, worth a glance. Deliberately
@@ -49,8 +49,13 @@ export function statusOf(s?: ShellSnapshot, now = Date.now()): AgentStatus {
     const b = s.blocks[i];
     // The agent's turn decides, once one has ended in this session: a tool call
     // that failed inside a turn the agent then finished isn't a failed turn.
+    // A turn that ended on WAITING with nothing left to wake it (the strip's
+    // "Waiting on you"), or on BLOCKED, isn't done either.
     if (b.kind !== "command" && s.agentLastTurnFailed !== null) {
-      return s.agentLastTurnFailed ? "error" : "done";
+      if (s.agentLastTurnFailed) return "error";
+      if (s.agentWaiting) return "waiting";
+      if (s.agentBlocked) return "blocked";
+      return "done";
     }
     if (b.kind === "command" || b.kind === "agentTool") {
       if (b.status === "error") return "error";
@@ -59,6 +64,11 @@ export function statusOf(s?: ShellSnapshot, now = Date.now()): AgentStatus {
     }
   }
   return "idle";
+}
+
+/** Ended its turn on something only you can settle: waiting on you, or blocked. */
+export function needsYou(st: AgentStatus): boolean {
+  return st === "waiting" || st === "blocked";
 }
 
 /** The "is it running" family, for filters that only care about busy vs not. */
@@ -71,6 +81,8 @@ export const STATUS_COLOR: Record<AgentStatus, string> = {
   active: "#82AAFF", // blue  — shell/agent working
   quiet: "#fbbf24", // amber — running, but silent for a while
   stuck: "#fb7185", // rose  — running, silent for too long
+  waiting: "#fbbf24", // amber: the turn ended waiting on you (quiet's colour, the word tells them apart)
+  blocked: "#fbbf24", // amber: the turn ended blocked
   done: "#4ade80", // green — last action succeeded
   error: "#f87171", // red   — last action failed
 };
@@ -80,6 +92,8 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
   active: "working",
   quiet: "working, quiet for a while",
   stuck: "no output for a long time — stuck?",
+  waiting: "waiting on you",
+  blocked: "blocked",
   done: "done",
   error: "error",
 };
@@ -90,18 +104,22 @@ export const STATUS_SHORT: Record<AgentStatus, string> = {
   active: "working",
   quiet: "quiet",
   stuck: "stuck?",
+  waiting: "waiting",
+  blocked: "blocked",
   done: "done",
   error: "error",
 };
 
-/** Sort weight so the panel floats what matters: stuck → working → quiet → error → done → idle. */
+/** Sort weight so the panel floats what matters: stuck → working → quiet → error → waiting/blocked → done → idle. */
 export const STATUS_ORDER: Record<AgentStatus, number> = {
   stuck: 0,
   active: 1,
   quiet: 2,
   error: 3,
-  done: 4,
-  idle: 5,
+  waiting: 4,
+  blocked: 4,
+  done: 5,
+  idle: 6,
 };
 
 // ---- what the agent is doing right now ----
