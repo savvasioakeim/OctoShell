@@ -397,6 +397,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const [chatId, setChatId] = useState<string>(() => sessions[0].id);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
+  /** The chat whose Delete was clicked once; a second click deletes it. */
+  const [armedDelete, setArmedDelete] = useState<string | null>(null);
   // A chat saved mid-turn can hold "queued" marks no turn will clear: drop them on load.
   const [messages, setMessages] = useState<ChatMessage[]>(() => unqueued(sessions[0].messages));
   const [input, setInput] = useState("");
@@ -2658,24 +2660,35 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             <ul className="min-h-0 flex-1 overflow-y-auto py-1">
               {sessions
                 .filter((s) => (s.title || "New chat").toLowerCase().includes(chatSearch.toLowerCase().trim()))
-                .map((s) => (
-                  <li key={s.id} className="flex items-center hover:bg-edge/50">
-                    <button
-                      onClick={() => switchChat(s.id)}
-                      className={`flex-1 truncate px-3 py-2 text-left text-sm ${s.id === chatId ? "text-accent" : "text-gray-200"}`}
-                    >
-                      {s.id === chatId && "● "}
-                      {s.title || "New chat"}
-                    </button>
-                    <button
-                      onClick={() => deleteChat(s.id)}
-                      title="Delete chat"
-                      className="px-3 py-2 text-muted hover:text-red-300"
-                    >
-                      ✕
-                    </button>
-                  </li>
-                ))}
+                .map((s) => {
+                  // Two clicks to delete: a stray click on a row's edge used to
+                  // drop the whole chat, and its ✕ matched the popover's close.
+                  const armed = armedDelete === s.id;
+                  return (
+                    <li key={s.id} className="group flex items-center hover:bg-edge/50" onMouseLeave={() => setArmedDelete(null)}>
+                      <button
+                        onClick={() => switchChat(s.id)}
+                        className={`flex-1 truncate px-3 py-2 text-left text-sm ${s.id === chatId ? "text-accent" : "text-gray-200"}`}
+                      >
+                        {s.id === chatId && "● "}
+                        {s.title || "New chat"}
+                      </button>
+                      <button
+                        onClick={() => (armed ? deleteChat(s.id) : setArmedDelete(s.id))}
+                        onBlur={() => setArmedDelete(null)}
+                        onKeyDown={(e) => e.key === "Escape" && setArmedDelete(null)}
+                        aria-label={armed ? `Click again to delete "${s.title || "New chat"}"` : `Delete "${s.title || "New chat"}"`}
+                        className={`mx-2 shrink-0 rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${
+                          armed
+                            ? "border border-red-400/40 bg-red-500/10 text-red-300 hover:bg-red-500/20"
+                            : "border border-transparent text-muted opacity-0 transition-opacity hover:text-red-300 focus:opacity-100 group-hover:opacity-100"
+                        }`}
+                      >
+                        {armed ? "Delete?" : "Delete"}
+                      </button>
+                    </li>
+                  );
+                })}
               {sessions.filter((s) => (s.title || "New chat").toLowerCase().includes(chatSearch.toLowerCase().trim())).length === 0 && (
                 <li className="px-3 py-6 text-center text-xs text-muted">No matching chats.</li>
               )}
