@@ -5,7 +5,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
-import { KEY, loadJSON, removeKey, saveJSON, SEND_NOW_USES } from "../util/persist";
+import { KEY, loadJSON, loadMode, removeKey, saveJSON, SEND_NOW_USES } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
@@ -1177,6 +1177,9 @@ export class ShellController {
     this.peers = loadJSON<PeerLink[]>(KEY.peers(this.sessionId), []);
     this.declSeen = loadJSON<number>(KEY.declSeen(this.sessionId), 0);
     this.agentSessionId = loadJSON<string | null>(KEY.agent(this.sessionId), null);
+    // Come back in the mode the tab was left in. Only ever up to agent: a caller
+    // that switched the tab while its shell was starting keeps its choice.
+    if (this.mode === "shell") this.mode = loadMode(this.sessionId);
     this.lastTurnFailed = loadJSON<boolean | null>(KEY.turnFailed(this.sessionId), null);
     this.sessionRulesOwed = this.agentSessionId !== null && loadJSON<boolean>(KEY.rulesOwed(this.sessionId), false);
     this.agentModel = loadJSON<string | null>(KEY.model(this.sessionId), d.model);
@@ -1189,7 +1192,7 @@ export class ShellController {
     // the workspace default, which asks. Turning approvals off is deliberate.
     this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
     this.agentEdits = loadJSON<Record<string, number>>(KEY.edits(this.sessionId), {});
-    if (this.agentSessionId || this.agentModel || this.agentConfigDir) this.emit();
+    if (this.agentSessionId || this.agentModel || this.agentConfigDir || this.mode === "agent") this.emit();
     void this.refreshContextCli();
     void this.hydrateBlocks();
   }
@@ -1258,6 +1261,9 @@ export class ShellController {
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
     void saveBlocksDb(this.sessionId, JSON.stringify(this.settledBlocks()), Date.now());
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
+    // "Open in terminal" runs the agent's session in the shell; that terminal is
+    // gone after a restart, so the tab comes back as the agent.
+    saveJSON(KEY.mode(this.sessionId), this.terminalBlockId ? "agent" : this.mode);
     saveJSON(KEY.turnFailed(this.sessionId), this.lastTurnFailed);
     saveJSON(KEY.rulesOwed(this.sessionId), this.sessionRulesOwed);
     saveJSON(KEY.model(this.sessionId), this.agentModel);
@@ -1681,6 +1687,7 @@ export class ShellController {
     void deleteBlocksDb(this.sessionId);
     removeKey(KEY.blocks(this.sessionId)); // legacy localStorage history, if any
     removeKey(KEY.agent(this.sessionId));
+    removeKey(KEY.mode(this.sessionId));
     removeKey(KEY.turnFailed(this.sessionId));
     removeKey(KEY.rulesOwed(this.sessionId));
     removeKey(KEY.model(this.sessionId));

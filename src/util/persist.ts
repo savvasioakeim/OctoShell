@@ -85,6 +85,7 @@ export const KEY = {
   collapsed: "octoshell.collapsed",
   blocks: (id: string) => `octoshell.blocks.${id}`,
   agent: (id: string) => `octoshell.agent.${id}`,
+  mode: (id: string) => `octoshell.mode.${id}`,
   turnFailed: (id: string) => `octoshell.turnFailed.${id}`,
   model: (id: string) => `octoshell.model.${id}`,
   effort: (id: string) => `octoshell.effort.${id}`,
@@ -96,3 +97,13 @@ export const KEY = {
   declSeen: (id: string) => `octoshell.declseen.${id}`,
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
 };
+
+/** The input mode a tab comes back in after a restart: the one it was left in.
+ *  A tab saved before the mode was stored comes back as an agent when it has an
+ *  agent conversation, since that is how it was being used. Before this, every
+ *  restored tab came back as a shell, and the next prompt ran as a command. */
+export function loadMode(id: string): "shell" | "agent" {
+  const saved = loadJSON<unknown>(KEY.mode(id), null);
+  if (saved === "shell" || saved === "agent") return saved;
+  return loadJSON<string | null>(KEY.agent(id), null) ? "agent" : "shell";
+}
