@@ -49,14 +49,14 @@ export function McpChip({ controller, problems, open, onToggle }: {
     <div className="relative">
       <button
         onClick={onToggle}
-        title="MCP servers that aren't working in this session"
-        className={`flex shrink-0 items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] ${
-          failed
-            ? "border-red-400/50 bg-red-500/15 text-red-300"
-            : "border-amber-400/50 bg-amber-500/15 text-amber-300"
+        title={`MCP servers not working in this session: ${parts.join(", ")}. Click to retry or log in.`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={`shrink-0 whitespace-nowrap rounded-sm px-1 ${
+          failed ? "bg-red-500/15 text-red-300 hover:bg-red-500/25" : "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
         }`}
       >
-        🔌 MCP: {parts.join(", ")}
+        MCP {problems.length}
       </button>
       {open && (
         <div className="absolute bottom-full left-0 z-30 mb-1 w-72 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg">

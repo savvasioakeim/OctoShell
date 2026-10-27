@@ -363,7 +363,7 @@ export function ProjectSidebar(props: Props) {
               <path d="M18 9a9 9 0 0 1-9 9" />
             </svg>
           )}
-          <span className="min-w-0 truncate">{t.name}</span>
+          <span className="min-w-0 truncate" title={t.controller.getCwd()}>{t.name}</span>
           {toggle && (
             <button
               onClick={(e) => { e.stopPropagation(); toggle.onToggle(); }}
@@ -1019,6 +1019,16 @@ function ContextMenu({
               </button>
             )}
             <div className="my-1 border-t border-edge" />
+            <button
+              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              onClick={() => {
+                const cwd = projTab?.controller.getCwd();
+                if (cwd) void navigator.clipboard.writeText(cwd);
+                close();
+              }}
+            >
+              ⧉ Copy path
+            </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {

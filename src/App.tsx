@@ -948,6 +948,11 @@ export function App({ initial }: { initial: ShellController }) {
       if (e.key === "t") { e.preventDefault(); void newProject(); }
       else if (e.key === "w") { e.preventDefault(); closeProject(activeId); }
       else if (e.shiftKey && (e.key === "K" || e.key === "k")) { e.preventDefault(); active.controller.clear(); }
+      else if (e.key === "j" && !e.shiftKey) {
+        // Shell ⇄ Agent for the active tab, from anywhere in the window.
+        e.preventDefault();
+        active.controller.setMode(active.controller.getSnapshot().mode === "agent" ? "shell" : "agent");
+      }
       else if (/^[1-9]$/.test(e.key)) {
         const i = Number(e.key) - 1;
         if (i < tabs.length) { e.preventDefault(); setActiveId(tabs[i].id); }
@@ -1318,7 +1323,7 @@ const CenterPanel = memo(function CenterPanel({
   controller: ShellController;
   active: boolean;
 }) {
-  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentOrchestrated, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentProgress, agentApiKey, agentRateReset, agentApproval, agentMcp } = useShell(controller);
+  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentOrchestrated, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentProgress, agentApproval, agentMcp } = useShell(controller);
   const reviewSnap = useReview(controller);
   const [view, setView] = useState<CenterView>("coding");
   // The Review view only exists while a review agent is active; fall back to Coding
@@ -1370,11 +1375,6 @@ const CenterPanel = memo(function CenterPanel({
         agentActivity={agentActivity}
         agentProvider={agentProvider}
         agentConfigDir={agentConfigDir}
-        agentTokens={agentTokens}
-        agentContext={agentContext}
-        agentSessionId={agentSessionId}
-        agentApiKey={agentApiKey}
-        agentRateReset={agentRateReset}
         agentMcp={agentMcp}
         agentApproval={agentApproval}
       />

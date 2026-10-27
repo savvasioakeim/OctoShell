@@ -1,15 +1,20 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { useShell } from "../shell/useShell";
-import { EFFORT_LEVELS, type AgentProvider } from "../agents/providers";
-import { accountKind, accountKindFor, useSettings, type Profile } from "../settings/settingsStore";
+import type { AgentProvider } from "../agents/providers";
+import { accountKind, accountKindFor, profilesFor, useSettings, type Profile } from "../settings/settingsStore";
 import { usageStore, useUsage, type Usage, type UsageWindow } from "../ai/usageStore";
 import { HoverHint } from "../ai/HoverHint";
+import { useDismiss } from "../util/useDismiss";
+import { fmtTokens } from "./InputBar";
 
-// The status row: one thin line under a tab's input with what you'd otherwise
-// type /context, /usage or `git branch` for, plus how loaded the machine is.
-// Each part shows its details on hover; nothing goes deeper than that.
+// The status row: one thin line under a tab's input. On the left, the tab's
+// controls (mode, model, effort, account, approval), passed in by the input
+// bar, which owns their menus. On the right, what you'd otherwise type
+// /context or /usage for, plus how loaded the machine is. Context and limits
+// open a menu with their detail and the actions they call for (compact, a new
+// session, another account); the machine shows its numbers on hover.
 
 type Level = "ok" | "amber" | "red";
 
@@ -204,46 +209,6 @@ function windowLine(title: string, w: UsageWindow | null): ReactNode {
   );
 }
 
-function LimitsParts({ usage }: { usage: Usage }) {
-  const { session, week } = usage;
-  if (!session && !week) return null;
-  const hint = (
-    <>
-      {windowLine("Current session", session)}
-      {windowLine("Current week (all models)", week)}
-      {usage.observedAt && (
-        <HintNote>Read {whenFull(Math.floor(usage.observedAt / 1000))}, after the tab's last turn. /usage shows the same numbers.</HintNote>
-      )}
-    </>
-  );
-  return (
-    <>
-      {session && (
-        <>
-          <Sep />
-          <Part hint={hint}>
-            <span className={limitTone(usedPct(session))}>5h {usedPct(session)}%</span>
-            {session.resetsAt && <span> ↻{sameDay(session.resetsAt) ? clock(session.resetsAt) : whenFull(session.resetsAt)}</span>}
-          </Part>
-        </>
-      )}
-      {week && (
-        <>
-          <Sep />
-          <Part hint={hint}>
-            <span className={limitTone(usedPct(week))}>wk {usedPct(week)}%</span>
-            {week.resetsAt && (
-              <span>
-                {" "}↻{sameDay(week.resetsAt) ? clock(week.resetsAt) : new Date(week.resetsAt * 1000).toLocaleDateString([], { weekday: "short" })}
-              </span>
-            )}
-          </Part>
-        </>
-      )}
-    </>
-  );
-}
-
 function PressurePart({ p, compact }: { p: PressureReading; compact?: boolean }) {
   const nums = [
     p.cpu != null && `CPU ${Math.round(p.cpu)}%`,
@@ -270,7 +235,8 @@ function PressurePart({ p, compact }: { p: PressureReading; compact?: boolean })
     >
       <span className={`inline-flex items-center gap-1 ${PRESSURE_TEXT[p.level]}`}>
         <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${PRESSURE_DOT[p.level]}`} aria-hidden />
-        {!compact && p.verdict}
+        {/* "clear" can go when room is short; a warning keeps its words. */}
+        {!compact && <span className={p.level === "ok" ? "@max-[44rem]:hidden" : ""}>{p.verdict}</span>}
       </span>
     </Part>
   );
@@ -315,12 +281,20 @@ function useAccountUsage(account: Profile | null, refreshKey: unknown): Usage | 
   return u && !u.error ? u : null;
 }
 
-/** The thin line under a tab's input, when Settings → Appearance has it on. */
-export function StatusRow(props: { controller: ShellController; modelLabel: string }) {
-  return useSettings().appearance.statusRow ? <TabStatus {...props} /> : null;
+/** The thin line under a tab's input. Settings → Appearance → "Status row"
+ *  turns the readouts on the right off; the controls always show. */
+export function StatusRow(props: { controller: ShellController; controls: ReactNode }) {
+  return <TabStatus {...props} readouts={useSettings().appearance.statusRow} />;
 }
 
-function TabStatus({ controller, modelLabel }: { controller: ShellController; modelLabel: string }) {
+/** One clickable part of the row: a quiet word until hovered or focused. */
+const SEG =
+  "shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:bg-edge focus-visible:text-gray-200 outline-hidden";
+/** A menu that opens upward from its part of the row. */
+const MENU = "absolute bottom-full z-30 mb-1 w-max max-w-[min(28rem,90vw)] overflow-hidden whitespace-nowrap rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg";
+const MENU_ROW = "flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left";
+
+function TabStatus({ controller, controls, readouts }: { controller: ShellController; controls: ReactNode; readouts: boolean }) {
   const s = useShell(controller);
   const settings = useSettings();
   const pressure = usePressure();
@@ -329,81 +303,157 @@ function TabStatus({ controller, modelLabel }: { controller: ShellController; mo
   const codexAccount =
     s.agentProvider === "acp-codex" ? accountFor(settings.profiles, s.agentProvider, s.agentConfigDir) : null;
   const codexUsage = useAccountUsage(codexAccount, s.agentBusy);
+  const [open, setOpen] = useState<"ctx" | "limits" | null>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  useDismiss(open !== null, rowRef, () => setOpen(null));
+  const toggle = (m: "ctx" | "limits") => setOpen((o) => (o === m ? null : m));
 
-  const live = s.agentLiveModel ? prettyModel(s.agentLiveModel) : null;
-  // The picker wins once it names a different model: the live one is last
-  // turn's. It holds an alias ("opus") or a full id ("claude-opus-5-5").
-  const picked = s.agentModel?.toLowerCase();
-  const pickedIsLive = !picked || picked === s.agentLiveModel || !!live?.toLowerCase().startsWith(picked);
-  const model = live && pickedIsLive ? live : s.agentModel && modelLabel === "Default" ? prettyModel(s.agentModel) : modelLabel;
-  const effort = EFFORT_LEVELS.find((e) => e.value === s.agentEffort && e.value !== null)?.label.toLowerCase();
+  const agent = s.mode === "agent";
   const ctx = s.agentContext && s.agentContext.window > 0 ? s.agentContext : null;
   const pct = ctx ? Math.min(100, Math.round((ctx.used / ctx.window) * 100)) : 0;
   const limits = s.agentProvider === "claude" ? s.agentLimits : codexUsage;
+  const idle = !!s.agentSessionId && !s.agentBusy;
 
   return (
     <div
+      ref={rowRef}
       role="group"
       aria-label="Status row"
-      className="mt-1 flex min-w-0 items-center gap-1.5 overflow-hidden px-1 text-[10px] leading-4 text-muted"
+      className="@container mt-1.5 flex min-w-0 flex-wrap items-center gap-0.5 text-[11px] leading-5 text-muted"
     >
-      <Part
-        hint={
-          <>
-            <HintLine>
-              Model: <b>{model}</b>
-              {s.agentLiveModel && model === live ? ` (${s.agentLiveModel})` : ""}
-            </HintLine>
-            <HintLine>Effort: {effort ?? "the CLI's default"}</HintLine>
-            <HintNote>Change either from the pills above the input. It applies from the next turn.</HintNote>
-          </>
-        }
-      >
-        {model}
-      </Part>
-      {effort && (
-        <>
-          <Sep />
-          <span className="shrink-0">{effort}</span>
-        </>
-      )}
-      {ctx && (
-        <>
-          <Sep />
-          <Part
-            hint={
-              <>
-                <HintLine>
-                  {ctx.used.toLocaleString()} of {ctx.window.toLocaleString()} tokens in the context window.
-                </HintLine>
-                <HintNote>Counted the way /context counts, after the tab's last turn.</HintNote>
-              </>
-            }
-          >
+      {controls}
+      {/* Readouts keep to the right. Below the widths they're sized for, they
+          move to a line of their own rather than run into the controls. */}
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-0.5 pl-2">
+      {readouts && agent && ctx && (
+        <div className="relative shrink-0">
+          <button onClick={() => toggle("ctx")} aria-haspopup="menu" aria-expanded={open === "ctx"} title="Context window" className={SEG}>
             <span className={pct >= 80 ? "text-red-400" : pct >= 50 ? "text-amber-400" : ""}>{pct}% ctx</span>
-          </Part>
-        </>
+          </button>
+          {open === "ctx" && (
+            <div className={`${MENU} right-0`} role="menu">
+              <div className="px-2.5 py-1 text-gray-200">
+                {ctx.used.toLocaleString()} of {ctx.window.toLocaleString()} tokens
+                <span className="ml-1 text-muted">({pct}%)</span>
+              </div>
+              <div className="mx-2.5 mb-1.5 h-1 overflow-hidden rounded-full bg-edge">
+                <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(pct, 1)}%` }} />
+              </div>
+              {s.agentTokens && (s.agentTokens.input > 0 || s.agentTokens.output > 0) && (
+                <div className="px-2.5 pb-1 text-muted">
+                  This session: {fmtTokens(s.agentTokens.input)} sent, {fmtTokens(s.agentTokens.output)} received
+                  {s.agentApiKey && s.agentTokens.costUsd > 0 && `, $${s.agentTokens.costUsd.toFixed(s.agentTokens.costUsd < 1 ? 3 : 2)}`}
+                </div>
+              )}
+              <div className="my-1 border-t border-edge" />
+              {idle ? (
+                <>
+                  {s.agentProvider === "claude" && (
+                    <button
+                      role="menuitem"
+                      onClick={() => { controller.runAgent("/compact"); setOpen(null); }}
+                      title="Summarise the conversation so far, so the context window has room again"
+                      className={`${MENU_ROW} text-gray-200 hover:bg-edge`}
+                    >
+                      Compact now
+                    </button>
+                  )}
+                  <button
+                    role="menuitem"
+                    onClick={() => { controller.newAgentSession(); setOpen(null); }}
+                    title="The next task starts with an empty context window. Your visible history is kept."
+                    className={`${MENU_ROW} text-gray-200 hover:bg-edge`}
+                  >
+                    New session
+                  </button>
+                </>
+              ) : (
+                <div className="px-2.5 py-1 text-muted">
+                  {s.agentBusy ? "Compact and New session work once this turn ends." : "Nothing to compact yet."}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
-      {limits && <LimitsParts usage={limits} />}
-      {s.branch && (
+      {readouts && agent && limits && (limits.session || limits.week) && (
+        <div className="relative flex shrink-0 items-center">
+          {ctx && <Sep />}
+          <button onClick={() => toggle("limits")} aria-haspopup="menu" aria-expanded={open === "limits"} title="Plan limits" className={SEG}>
+            {limits.session && <span className={limitTone(usedPct(limits.session))}>5h {usedPct(limits.session)}%</span>}
+            {limits.week && (
+              <span className="@max-[44rem]:hidden">
+                {limits.session && <span className="text-muted/50"> · </span>}
+                <span className={limitTone(usedPct(limits.week))}>wk {usedPct(limits.week)}%</span>
+              </span>
+            )}
+          </button>
+          {open === "limits" && (
+            <LimitsMenu
+              usage={limits}
+              provider={s.agentProvider}
+              configDir={s.agentConfigDir}
+              profiles={settings.profiles}
+              onPick={(dir) => { controller.setAgentConfigDir(dir); setOpen(null); }}
+            />
+          )}
+        </div>
+      )}
+      {readouts && pressure && (
         <>
-          <Sep />
-          <Part
-            hint={
-              <>
-                <HintLine>
-                  Branch <b>{s.branch}</b>
-                </HintLine>
-                <HintNote>{s.cwd}</HintNote>
-              </>
-            }
-          >
-            {s.branch}
-          </Part>
+          {agent && (ctx || limits) && <Sep />}
+          <PressurePart p={pressure} />
         </>
       )}
-      <span className="flex-1" />
-      {pressure && <PressurePart p={pressure} />}
+      </div>
+    </div>
+  );
+}
+
+/** The plan's two windows with their resets, and the accounts to switch to. */
+function LimitsMenu({ usage, provider, configDir, profiles, onPick }: {
+  usage: Usage;
+  provider: AgentProvider;
+  configDir: string | null;
+  profiles: Profile[];
+  onPick: (dir: string | null) => void;
+}) {
+  const accounts = profilesFor(profiles, provider);
+  const line = (title: string, w: UsageWindow | null) =>
+    w && (
+      <div className="flex items-center justify-between gap-4 px-2.5 py-1">
+        <span className="text-gray-200">{title}</span>
+        <span className={limitTone(usedPct(w)) || "text-muted"}>
+          {usedPct(w)}%{w.resetsAt ? `, resets ${whenFull(w.resetsAt)}` : ""}
+        </span>
+      </div>
+    );
+  return (
+    <div className={`${MENU} right-0`} role="menu">
+      {line("5 hours", usage.session)}
+      {line("Week, all models", usage.week)}
+      {accountKindFor(provider) && (
+        <>
+          <div className="my-1 border-t border-edge" />
+          <div className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted">Account</div>
+          <button role="menuitem" onClick={() => onPick(null)} className={`${MENU_ROW} hover:bg-edge ${!configDir ? "text-accent" : "text-gray-200"}`}>
+            Default (home)
+            {!configDir && <span>✓</span>}
+          </button>
+          {accounts.map((p) => (
+            <button
+              key={p.id}
+              role="menuitem"
+              onClick={() => onPick(p.configDir)}
+              title={p.configDir}
+              className={`${MENU_ROW} hover:bg-edge ${p.configDir === configDir ? "text-accent" : "text-gray-200"}`}
+            >
+              <span className="truncate">{p.name}</span>
+              {p.configDir === configDir && <span>✓</span>}
+            </button>
+          ))}
+        </>
+      )}
     </div>
   );
 }
