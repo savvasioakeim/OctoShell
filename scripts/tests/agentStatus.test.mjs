@@ -5,10 +5,11 @@ import { statusOf, STATUS_SHORT, QUIET_MS, STUCK_MS } from "../../src/shell/agen
 
 const NOW = 1_000_000_000;
 
-/** A snapshot after one agent turn that ended cleanly, with only the fields
- *  statusOf reads. */
+/** A snapshot after one agent turn that ended cleanly in this session, with
+ *  only the fields statusOf reads. */
 function snap(over = {}) {
   return {
+    touched: true,
     agentBusy: false,
     busy: false,
     agentLastEventAt: null,
@@ -27,6 +28,10 @@ function snap(over = {}) {
 
 test("a turn that ended on STATUS: DONE is done", () => {
   assert.equal(statusOf(snap(), NOW), "done");
+});
+
+test("a project not worked in since launch is idle, whatever its restored history says", () => {
+  assert.equal(statusOf(snap({ touched: false, agentLastTurnFailed: true }), NOW), "idle");
 });
 
 test("a turn the watchdog flagged as waiting reads waiting, as the strip does", () => {
