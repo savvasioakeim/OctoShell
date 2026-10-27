@@ -5,7 +5,7 @@
  *  checkout went with it. The deletion is usually what you want, which is why
  *  the checkbox starts ticked, but it should be a thing you agreed to.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export function ConfirmRemove({
   title,
@@ -25,6 +25,14 @@ export function ConfirmRemove({
   onCancel: () => void;
 }) {
   const [fromDisk, setFromDisk] = useState(true);
+  // Escape cancels, like the app's other overlays.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
   return (
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4"

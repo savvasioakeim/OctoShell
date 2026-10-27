@@ -5,7 +5,10 @@
 
 import { useState } from "react";
 import { usePorts, portsStore, type PortInfo } from "./portsStore";
+import { startedByOctoShell } from "./portOwner";
 import { useSettings } from "../settings/settingsStore";
+import { useServices } from "../services/serviceStore";
+import { ConfirmRemove } from "../ui/ConfirmRemove";
 
 interface Row {
   port: number;
@@ -17,7 +20,10 @@ interface Row {
 export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
   const ports = usePorts();
   const { trackedPorts } = useSettings().workspace;
+  const services = useServices();
   const [killing, setKilling] = useState<number | null>(null);
+  // A kill waiting for the user's yes: the row, for a process OctoShell didn't start.
+  const [pendingKill, setPendingKill] = useState<Row | null>(null);
 
   // Merge live listeners with tracked ports: group listeners by port, then union
   // with the tracked set so pinned-but-free ports still show. Tracked ports first
@@ -47,12 +53,18 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
       setKilling(null);
     }
   };
+  // One click for a server OctoShell started. Anything else (another app, another
+  // session's server, a system process) asks first, by name.
+  const requestKill = (row: Row) => {
+    if (startedByOctoShell(row.port, services)) void kill(row.port);
+    else setPendingKill(row);
+  };
 
   return (
     <div className="flex-1 overflow-y-auto p-2">
       <Group label="Tracked">
         {trackedRows.map((r) => (
-          <PortRow key={`t-${r.port}`} row={r} killing={killing === r.port} onKill={() => kill(r.port)} />
+          <PortRow key={`t-${r.port}`} row={r} killing={killing === r.port} onKill={() => requestKill(r)} />
         ))}
         <button
           onClick={onOpenSettings}
@@ -65,9 +77,29 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
       {otherRows.length > 0 && (
         <Group label={`Other listening (${otherRows.length})`}>
           {otherRows.map((r) => (
-            <PortRow key={`o-${r.port}`} row={r} killing={killing === r.port} onKill={() => kill(r.port)} />
+            <PortRow key={`o-${r.port}`} row={r} killing={killing === r.port} onKill={() => requestKill(r)} />
           ))}
         </Group>
+      )}
+
+      {pendingKill && (
+        <ConfirmRemove
+          title={`Kill the process on :${pendingKill.port}?`}
+          message={
+            <>
+              OctoShell didn't start{" "}
+              <span className="font-mono text-gray-200">{procLabel(pendingKill.procs)}</span>. Killing it stops
+              whatever it serves, for every app that uses it.
+            </>
+          }
+          confirmLabel="Kill"
+          onCancel={() => setPendingKill(null)}
+          onConfirm={() => {
+            const { port } = pendingKill;
+            setPendingKill(null);
+            void kill(port);
+          }}
+        />
       )}
     </div>
   );
@@ -82,11 +114,15 @@ function Group({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+// Labelled explicitly: a bare number next to a process name reads as a version
+// or a count as easily as a process id.
+function procLabel(procs: PortInfo[]): string {
+  return procs.map((p) => `${p.process} (PID: ${p.pid})`).join(", ");
+}
+
 function PortRow({ row, killing, onKill }: { row: Row; killing: boolean; onKill: () => void }) {
   const inUse = row.procs.length > 0;
-  // Labelled explicitly: a bare number next to a process name reads as a version
-  // or a count as easily as a process id.
-  const proc = row.procs.map((p) => `${p.process} (PID: ${p.pid})`).join(", ");
+  const proc = procLabel(row.procs);
   return (
     <div
       className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${
