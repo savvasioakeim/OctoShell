@@ -5253,6 +5253,7 @@ dependencies = [
  "image",
  "libc",
  "mac-notification-sys",
+ "objc2-core-graphics",
  "portable-pty",
  "reqwest 0.13.1",
  "serde",

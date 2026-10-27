@@ -114,6 +114,9 @@ libc = "0.2"
 # the tree through the notification plugin's notify-rust, at the same version.
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = "0.6"
+# Pointer position and the Screen Recording check for QA capture (capture.rs).
+# Already in the tree through xcap, at the same version and default features.
+objc2-core-graphics = "0.3.2"
 
 # Win32 Job Object: tie every spawned shell/agent to OctoShell's lifetime so a
 # crash or hot-reload can't orphan pwsh/claude/gemini processes (see jobctl.rs).
