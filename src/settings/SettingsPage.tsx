@@ -2270,6 +2270,16 @@ function sameCwd(a: string, b?: string): boolean {
   return !!b && a.toLowerCase() === b.toLowerCase();
 }
 
+/** `/a/repo/..` as `/a`, for showing a folder; the backend folds it the same way. */
+function foldDots(path: string): string {
+  let p = path;
+  for (let prev = ""; prev !== p; ) {
+    prev = p;
+    p = p.replace(/[\\/][^\\/]+[\\/]\.\.(?=[\\/]|$)/, "");
+  }
+  return p;
+}
+
 function ProjectScriptRow({
   project,
   focused,
@@ -2366,7 +2376,7 @@ function ProjectScriptRow({
             rows={2}
             placeholder={
               inheritedDirs.length
-                ? `From its repo: ${inheritedDirs.join(", ")}`
+                ? `From its repo: ${inheritedDirs.map(foldDots).join(", ")}`
                 : "One folder per line, e.g. ~/Projects/acme"
             }
             className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
