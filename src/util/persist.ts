@@ -55,6 +55,7 @@ export const KEY = {
   codexSeeded: "octoshell.accounts.codexSeeded",
   systemSettings: "octoshell.settings.system",
   sttEngine: "octoshell.settings.sttEngine",
+  whisperModel: "octoshell.settings.whisperModel",
   reviewAgent: "octoshell.settings.reviewAgent",
   ollamaSettings: "octoshell.settings.ollama",
   orchestratorMcp: "octoshell.settings.orchestratorMcp",
