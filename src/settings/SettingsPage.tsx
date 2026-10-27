@@ -40,6 +40,8 @@ import { effectiveShell, isWindows, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
+import { loadJSON, saveJSON } from "../util/persist";
+import { cloudChoice, localChoice, type RoleChoice } from "./localAssign";
 
 type TabId = "ai" | "local" | "roles" | "skills" | "projects" | "workspace" | "appearance" | "notifications" | "system";
 const TABS: { id: TabId; label: string }[] = [
@@ -693,6 +695,9 @@ type Conn =
   | { state: "ok"; version: string }
   | { state: "err"; msg: string };
 
+/** Per role, the cloud provider and model it had before Local LLM moved it to Ollama. */
+const CLOUD_BEFORE_LOCAL = "octoshell.localLlm.cloudBefore";
+
 /** Connection · downloader · agent-assignment · advanced knobs for local models. */
 function LocalLlmTab() {
   const { ollama, orchestrator, agent, reviewAgent } = useSettings();
@@ -777,6 +782,23 @@ function LocalLlmTab() {
   // local). So the options are exactly the installed models.
   const localOptions = models.map((m) => ({ label: m, value: `ollama/${m}` }));
   const firstLocal = models.length ? `ollama/${models[0]}` : null;
+
+  // Cloud API and Local LLM leave a role alone when it's already there, and a
+  // role coming back from local gets the cloud provider and model it had before
+  // (remembered here as it goes local), not a reset to Claude.
+  const assign = (role: string, current: RoleChoice, set: (c: RoleChoice) => void) => ({
+    onCloud: () => {
+      const next = cloudChoice(current, loadJSON<Record<string, RoleChoice>>(CLOUD_BEFORE_LOCAL, {})[role] ?? null);
+      if (next) set(next);
+    },
+    onLocal: () => {
+      const next = localChoice(current, firstLocal);
+      if (!next) return;
+      const before = loadJSON<Record<string, RoleChoice>>(CLOUD_BEFORE_LOCAL, {});
+      saveJSON(CLOUD_BEFORE_LOCAL, { ...before, [role]: { provider: current.provider, model: current.model } });
+      set(next);
+    },
+  });
 
   return (
     <>
@@ -890,8 +912,7 @@ function LocalLlmTab() {
             provider={orchestrator.provider}
             model={orchestrator.model}
             localOptions={localOptions}
-            onCloud={() => settingsStore.setOrchestratorDefaults({ provider: "claude", model: null })}
-            onLocal={() => settingsStore.setOrchestratorDefaults({ provider: "acp-ollama", model: firstLocal })}
+            {...assign("orchestrator", orchestrator, (c) => settingsStore.setOrchestratorDefaults(c))}
             onModel={(v) => settingsStore.setOrchestratorDefaults({ model: v })}
           />
           <AssignRow
@@ -899,8 +920,7 @@ function LocalLlmTab() {
             provider={agent.provider}
             model={agent.model}
             localOptions={localOptions}
-            onCloud={() => settingsStore.setAgentDefaults({ provider: "claude", model: null })}
-            onLocal={() => settingsStore.setAgentDefaults({ provider: "acp-ollama", model: firstLocal })}
+            {...assign("agent", agent, (c) => settingsStore.setAgentDefaults(c))}
             onModel={(v) => settingsStore.setAgentDefaults({ model: v })}
           />
           <AssignRow
@@ -908,8 +928,7 @@ function LocalLlmTab() {
             provider={reviewAgent.provider}
             model={reviewAgent.model}
             localOptions={localOptions}
-            onCloud={() => settingsStore.setReviewAgent({ provider: "claude", model: null })}
-            onLocal={() => settingsStore.setReviewAgent({ provider: "acp-ollama", model: firstLocal })}
+            {...assign("reviewAgent", reviewAgent, (c) => settingsStore.setReviewAgent(c))}
             onModel={(v) => settingsStore.setReviewAgent({ model: v })}
           />
           <p className="rounded-lg border border-edge bg-well px-3 py-2 text-xs leading-relaxed text-muted">
