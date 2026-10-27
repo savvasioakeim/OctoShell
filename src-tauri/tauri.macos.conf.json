@@ -11,7 +11,8 @@
         "dragDropEnabled": false,
         "decorations": true,
         "titleBarStyle": "Overlay",
-        "hiddenTitle": true
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 9, "y": 15.5 }
       }
     ]
   },
