@@ -7,6 +7,7 @@ import type { McpProblem, Mode, ShellController } from "../shell/ShellController
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
+import { modelLabelFor } from "../agents/modelLabel";
 import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
 import { accountKindFor, profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
@@ -279,7 +280,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     agentProvider === "acp-ollama"
       ? ollamaModelOptions(ollama.models)
       : modelsFor(agentProvider);
-  const modelLabel = models.find((m) => m.value === agentModel)?.label ?? "Default";
+  const modelLabel = modelLabelFor(models, agentModel) ?? "Default";
   const effortLabel = EFFORT_LEVELS.find((e) => e.value === agentEffort)?.label ?? "Default";
 
   // Keep focus in the input as state changes — except while the keyboard belongs

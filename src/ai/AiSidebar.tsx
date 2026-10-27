@@ -27,6 +27,7 @@ import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentCont
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
 import { modelsFor, supportsProfile } from "../agents/providers";
+import { modelLabelFor } from "../agents/modelLabel";
 import { accountsForPrompt, resolveChoice } from "./dispatchChoice";
 import { guideDate, guideForPrompt, guideText } from "./modelGuide";
 import { usageStore } from "./usageStore";
@@ -2515,7 +2516,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           <OrchestratorStatus
             provider={aiProvider}
             profile={supportsProfile(aiProvider) ? activeProfile : null}
-            model={modelsFor(aiProvider).find((m) => m.value === aiModel)?.label ?? aiModel ?? "Default"}
+            model={modelLabelFor(modelsFor(aiProvider), aiModel) ?? aiModel ?? "Default"}
           />
         </div>
         {/* One panel split by a single centre divider: Strategy (the primary
