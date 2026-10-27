@@ -35,7 +35,7 @@ import { strategyStore, useStrategy } from "../strategy/strategyStore";
 import type { StrategyRole } from "../strategy/roles";
 import { vacuumDb, type VacuumResult } from "../util/db";
 import { memoryStore, useMemoryStats } from "../memory/memoryStore";
-import { projectConfigStore, useProjectScripts } from "../projects/projectConfig";
+import { addDirsFor, projectConfigStore, useProjectScripts } from "../projects/projectConfig";
 import { effectiveShell, isWindows, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
@@ -2293,6 +2293,18 @@ function ProjectScriptRow({
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [focused]);
+  // A worktree with no list of its own uses its repo's: show that one, so the
+  // empty field says what its agents actually get.
+  const [inheritedDirs, setInheritedDirs] = useState<string[]>([]);
+  const ownDirs = scripts.addDirs?.length ?? 0;
+  useEffect(() => {
+    if (!worktree || ownDirs) return setInheritedDirs([]);
+    let live = true;
+    addDirsFor(project.cwd).then((d) => live && setInheritedDirs(d), () => {});
+    return () => {
+      live = false;
+    };
+  }, [worktree, ownDirs, project.cwd]);
   return (
     <div
       ref={ref}
@@ -2352,11 +2364,15 @@ function ProjectScriptRow({
             onChange={(e) => projectConfigStore.setAddDirs(project.cwd, e.target.value)}
             aria-label={`Extra folders for ${project.name}`}
             rows={2}
-            placeholder="One folder per line, e.g. ~/Projects/acme"
+            placeholder={
+              inheritedDirs.length
+                ? `From its repo: ${inheritedDirs.join(", ")}`
+                : "One folder per line, e.g. ~/Projects/acme"
+            }
             className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />
           <span className="text-xs text-muted">
-            Claude agents here can read these folders and use their skills. A worktree without its own uses its repo’s.
+            Claude agents here can work in these folders as in their own and use their skills. A worktree without its own uses its repo’s.
           </span>
         </label>
       </div>

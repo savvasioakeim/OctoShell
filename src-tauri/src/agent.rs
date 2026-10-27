@@ -64,25 +64,48 @@ fn merge_settings(settings: &mut serde_json::Map<String, serde_json::Value>, jso
 }
 
 /// `--add-dir <path>` for each extra folder the project gives its Claude agents
-/// (Settings → Project scripts). A leading `~` is the home folder. Blank entries
-/// and folders that don't exist right now are left out rather than failing the
-/// spawn: a folder that's gone shouldn't cost the user their turn.
-fn add_dir_args(dirs: &[String], home: Option<&std::path::Path>) -> Vec<String> {
+/// (Settings → Project scripts). A leading `~` is the home folder, and a relative
+/// entry is taken from the tab's folder `cwd` (so `..` is the folder above the
+/// repo), resolved here so the existence check and claude see the same folder.
+/// Blank entries and folders that don't exist right now are left out rather
+/// than failing the spawn: a folder that's gone shouldn't cost the user their turn.
+fn add_dir_args(dirs: &[String], home: Option<&std::path::Path>, cwd: &std::path::Path) -> Vec<String> {
     let mut args = Vec::new();
     for dir in dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
         let path = if dir == "~" {
             home.map(|h| h.to_path_buf())
-        } else if let Some(rest) = dir.strip_prefix("~/") {
+        } else if let Some(rest) = dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
             home.map(|h| h.join(rest))
         } else {
-            Some(std::path::PathBuf::from(dir))
+            let p = std::path::PathBuf::from(dir);
+            Some(if p.is_absolute() { p } else { cwd.join(p) })
         };
-        if let Some(p) = path.filter(|p| p.is_dir()) {
+        if let Some(p) = path.map(|p| fold_dots(&p)).filter(|p| p.is_dir()) {
             args.push("--add-dir".into());
             args.push(p.to_string_lossy().into_owned());
         }
     }
     args
+}
+
+/// `p` with its `.` and `..` parts folded away by name, so `/a/repo/..` reads
+/// `/a`. Unlike `canonicalize` it leaves symlinks and Windows drive prefixes
+/// as the user wrote them.
+fn fold_dots(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(c);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Thread-safe registry of in-flight agent runs, keyed by session id, so a run
@@ -383,7 +406,7 @@ impl AgentManager {
             // scripts), so skills kept in a folder above the repo still load.
             // Host paths: a sandboxed run can't see them.
             if !sandboxed {
-                args.extend(add_dir_args(&add_dirs, crate::platform::home_dir().as_deref()));
+                args.extend(add_dir_args(&add_dirs, crate::platform::home_dir().as_deref(), std::path::Path::new(&cwd)));
             }
             // `--settings` carries two unrelated things, so it is assembled
             // once here and emitted once below: the skills the user switched off
@@ -1212,8 +1235,7 @@ mod tests {
             home.join("not-there").to_string_lossy().into_owned(),
             other.to_string_lossy().into_owned(),
         ];
-        let args = add_dir_args(&dirs, Some(&home));
-        let _ = std::fs::remove_dir_all(&home);
+        let args = add_dir_args(&dirs, Some(&home), &home);
         assert_eq!(
             args,
             vec![
@@ -1224,7 +1246,23 @@ mod tests {
             ]
         );
         // Without a home folder a `~` path can't be resolved, so it's skipped.
-        assert!(add_dir_args(&["~/umbrella".to_string()], None).is_empty());
+        assert!(add_dir_args(&["~/umbrella".to_string()], None, &home).is_empty());
+        // A relative entry is the tab's folder's business, not OctoShell's own
+        // working folder (`/` from the Dock): `..` from a repo is the folder above it.
+        let repo = umbrella.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert_eq!(
+            add_dir_args(&["..".to_string(), "../../other".to_string()], Some(&home), &repo),
+            vec![
+                "--add-dir".to_string(),
+                umbrella.to_string_lossy().into_owned(),
+                "--add-dir".to_string(),
+                other.to_string_lossy().into_owned(),
+            ]
+        );
+        // `~\` is how a Windows user writes a home path.
+        assert_eq!(add_dir_args(&["~\\umbrella".to_string()], Some(&home), &repo).len(), 2);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -388,8 +388,10 @@ export class ReviewAgentController {
     }
     const addDirs = this.provider === "claude" ? addDirsFor(this.cwd).catch((): string[] => []) : Promise.resolve([]);
     return addDirs
-      .then((dirs) =>
-        invoke("agent_send", {
+      .then((dirs) => {
+        // Stopped or closed while the folders were looked up: start nothing.
+        if (!this.busy) return false;
+        return invoke("agent_send", {
           id: this.reviewId,
           prompt,
           cwd: this.cwd,
@@ -400,9 +402,9 @@ export class ReviewAgentController {
           configDir: this.configDir,
           strictMcp: !!projectConfigStore.get(this.cwd).strictMcp,
           addDirs: dirs,
-        }),
-      )
-      .then(() => true, failed);
+        }).then(() => true);
+      })
+      .catch(failed);
   }
 
   private onEvent(data: string): void {

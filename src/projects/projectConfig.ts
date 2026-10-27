@@ -14,6 +14,7 @@ import { useSyncExternalStore } from "react";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { ProgressSteps } from "../settings/settingsStore";
 import { captureOut } from "../util/capture";
+import { fromFolder } from "./folderPath";
 import { listWorktreesScript } from "../platform/shellScripts";
 
 export interface ProjectScripts {
@@ -146,5 +147,5 @@ export async function addDirsFor(cwd: string): Promise<string[]> {
     main = list.match(/^worktree (.+)$/m)?.[1]?.trim() ?? "";
     if (main) mainCheckouts.set(cwd, main);
   }
-  return main ? projectConfigStore.get(main).addDirs ?? [] : [];
+  return main ? (projectConfigStore.get(main).addDirs ?? []).map((d) => fromFolder(d, main)) : [];
 }
