@@ -22,15 +22,18 @@ export const GUIDE_PROVIDERS: Record<GuideProvider, { label: string; heading: st
 /** After this many days the guide is flagged for a re-research. */
 export const STALE_DAYS = 45;
 
+// The Claude aliases, contexts, efforts and prices were checked on 2026-10-27
+// against Claude Code 2.1.311's model catalog (`aliases.<alias>.default` for a
+// Claude account). Recheck them there when a new model ships.
 export const BUILTIN_GUIDE = `researched: 2026-09-27
 Cost below is relative API price; neither vendor publishes how much each model draws from a subscription, so treat it as the proxy. Effort: pick it when the agent starts; changing it inside a conversation can reset the cache.
 
 ## Claude
-Models (pass as model): fable = Fable 5.1, opus = Opus 5.5, sonnet = Sonnet 5, haiku = Haiku 4.5. Efforts: low, medium, high, xhigh, max (haiku takes none).
+Models (pass as model): fable = Fable 5.1, opus = Opus 5.5, sonnet = Sonnet 5.5, haiku = Haiku 5.5. Efforts: low, medium, high, xhigh, max (every model takes all five).
 - opus: the workhorse. 1M context, cost 1x. At low it solves more coding tasks than sonnet at its default, for less per solved task. Can stop mid-task with a progress report; a nudge to continue fixes it.
 - fable: strongest, cost 2.5x. Only when opus at xhigh falls short. Not covered by Pro plan limits (paid credits only); on Max capped at half the weekly limit.
-- sonnet: cost 0.5x, fast. Good for many parallel workers; per solved task opus low is usually cheaper.
-- haiku: cost 0.25x, 200K context, fastest. Short lookups with checkable answers; weak on long coding tasks.
+- sonnet: cost 0.5x, 1M context, fast. Good for many parallel workers; per solved task opus low is usually cheaper (measured on Sonnet 5, unverified on 5.5).
+- haiku: cost 0.025x (0.125x past 100K prompt tokens), 1M context, fastest. Short lookups with checkable answers; how it does on long coding tasks is unverified.
 Task → choice: lookup: haiku, or opus low · mechanical edit: opus low · multi-file feature: opus medium · hard debugging: opus high, then xhigh · architecture/planning: opus high (fable high only if that falls short) · code review: opus medium (high for security) · UI/frontend: opus medium, and name the styles to avoid · long autonomous work (30+ min): opus xhigh · many parallel workers: sonnet medium or opus low.
 
 ## Codex
