@@ -781,7 +781,6 @@ function LocalLlmTab() {
   // (a vague "OpenCode default" wouldn't tell you which model — or even that it's
   // local). So the options are exactly the installed models.
   const localOptions = models.map((m) => ({ label: m, value: `ollama/${m}` }));
-  const firstLocal = models.length ? `ollama/${models[0]}` : null;
 
   // Cloud API and Local LLM leave a role alone when it's already there, and a
   // role coming back from local gets the cloud provider and model it had before
@@ -792,10 +791,13 @@ function LocalLlmTab() {
       if (next) set(next);
     },
     onLocal: () => {
-      const next = localChoice(current, firstLocal);
+      const next = localChoice(current, localOptions.map((o) => o.value));
       if (!next) return;
-      const before = loadJSON<Record<string, RoleChoice>>(CLOUD_BEFORE_LOCAL, {});
-      saveJSON(CLOUD_BEFORE_LOCAL, { ...before, [role]: { provider: current.provider, model: current.model } });
+      // Only a cloud choice is worth coming back to.
+      if (current.provider !== "acp-ollama") {
+        const before = loadJSON<Record<string, RoleChoice>>(CLOUD_BEFORE_LOCAL, {});
+        saveJSON(CLOUD_BEFORE_LOCAL, { ...before, [role]: { provider: current.provider, model: current.model } });
+      }
       set(next);
     },
   });

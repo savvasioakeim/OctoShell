@@ -21,10 +21,18 @@ test("Cloud API on a local role with nothing remembered falls back to Claude's d
 });
 
 test("Local LLM on a role that is already local keeps its model", () => {
-  assert.equal(localChoice(local, "ollama/llama3:8b"), null);
+  assert.equal(localChoice(local, ["ollama/llama3:8b", "ollama/qwen2.5-coder:14b"]), null);
+});
+
+test("Local LLM on a local role with no downloaded model picks the first one", () => {
+  const none = { provider: "acp-ollama", model: null };
+  const gone = { provider: "acp-ollama", model: "ollama/deleted:1b" };
+  assert.deepEqual(localChoice(none, ["ollama/llama3:8b"]), { provider: "acp-ollama", model: "ollama/llama3:8b" });
+  assert.deepEqual(localChoice(gone, ["ollama/llama3:8b"]), { provider: "acp-ollama", model: "ollama/llama3:8b" });
+  assert.equal(localChoice(gone, []), null, "nothing to pick");
 });
 
 test("Local LLM on a cloud role picks the first downloaded model", () => {
-  assert.deepEqual(localChoice(codex, "ollama/llama3:8b"), { provider: "acp-ollama", model: "ollama/llama3:8b" });
-  assert.deepEqual(localChoice(codex, null), { provider: "acp-ollama", model: null });
+  assert.deepEqual(localChoice(codex, ["ollama/llama3:8b"]), { provider: "acp-ollama", model: "ollama/llama3:8b" });
+  assert.deepEqual(localChoice(codex, []), { provider: "acp-ollama", model: null });
 });

@@ -21,9 +21,15 @@ export function cloudChoice(current: RoleChoice, before: RoleChoice | null): Rol
   return { provider: "claude", model: null };
 }
 
-/** What "Local LLM" sets, or null when the role is local already (so its
- *  chosen model stays). `firstLocal` is the first downloaded model. */
-export function localChoice(current: RoleChoice, firstLocal: string | null): RoleChoice | null {
-  if (current.provider === LOCAL) return null;
-  return { provider: LOCAL, model: firstLocal };
+/** What "Local LLM" sets, or null when there's nothing to change. A local role
+ *  keeps a model that is still downloaded; one with no model, or a model since
+ *  deleted, gets the first downloaded one. `localModels` are the downloaded
+ *  models as picker values. */
+export function localChoice(current: RoleChoice, localModels: string[]): RoleChoice | null {
+  const first = localModels[0] ?? null;
+  if (current.provider === LOCAL) {
+    if (current.model && localModels.includes(current.model)) return null;
+    return first ? { provider: LOCAL, model: first } : null;
+  }
+  return { provider: LOCAL, model: first };
 }
