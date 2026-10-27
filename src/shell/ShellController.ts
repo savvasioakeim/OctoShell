@@ -20,7 +20,7 @@ import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { fmtResume, haltKind, limitResetFor, resetFromText, type HaltKind } from "../ai/limits";
 import { contractStore, formatChanges, normCwd } from "../agents/contracts";
-import { projectConfigStore, testCommandFor } from "../projects/projectConfig";
+import { addDirsFor, projectConfigStore, testCommandFor } from "../projects/projectConfig";
 import { cancelCapture, capture } from "../util/capture";
 import {
   ReviewAgentController,
@@ -2264,10 +2264,14 @@ export class ShellController {
 
     // Claude: re-read the account's CLI settings first. The Default model's
     // window comes from them, and an earlier read may not have landed yet.
-    const contextRead = this.agentProvider === "claude" ? this.refreshContextCli() : Promise.resolve();
+    // The project's extra folders are looked up alongside (a worktree finds its
+    // repo's main checkout once).
+    const claude = this.agentProvider === "claude";
+    const contextRead = claude ? this.refreshContextCli() : Promise.resolve();
+    const addDirs = claude ? addDirsFor(this.cwd).catch((): string[] => []) : Promise.resolve([]);
     const gen = this.sendGen;
-    void contextRead.then(() => {
-      if (this.sendStillWanted(gen)) this.sendNative(full, resume, live);
+    void Promise.all([contextRead, addDirs]).then(([, dirs]) => {
+      if (this.sendStillWanted(gen)) this.sendNative(full, resume, live, dirs);
     });
   }
 
@@ -2282,7 +2286,7 @@ export class ShellController {
   }
 
   /** The native (claude, gemini) half of {@link sendToAgent}. */
-  private sendNative(full: string, resume: string | null, live?: SentWith): void {
+  private sendNative(full: string, resume: string | null, live?: SentWith, addDirs: string[] = []): void {
     // `live` pins the model and effort the session last ran on (a recap);
     // otherwise this turn's tier, else the tab's own picker.
     const model = live ? live.model : this.turnModel ?? this.agentModel;
@@ -2311,6 +2315,8 @@ export class ShellController {
       // Changing it restarts the live session on the next turn: it's part of
       // the CLI's arguments.
       strictMcp: !!projectConfigStore.get(this.cwd).strictMcp,
+      // Same: a change to the list restarts the session on the next turn.
+      addDirs,
       uuid: crypto.randomUUID(),
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it

@@ -19,7 +19,7 @@ import {
   prepareOpencodeConfig,
   type AgentProvider,
 } from "../agents/providers";
-import { projectConfigStore } from "../projects/projectConfig";
+import { addDirsFor, projectConfigStore } from "../projects/projectConfig";
 import { settingsStore } from "../settings/settingsStore";
 import { headHashScript, prDiffScript, reviewDiffScript, reviewOverviewScript } from "../platform/shellScripts";
 import type { Block } from "../shell/ShellController";
@@ -386,17 +386,23 @@ export class ReviewAgentController {
         )
         .then(() => true, failed);
     }
-    return invoke("agent_send", {
-      id: this.reviewId,
-      prompt,
-      cwd: this.cwd,
-      resume,
-      model: this.model,
-      provider: this.provider,
-      approval: false, // the review agent reads/diffs — no per-tool approval gate
-      configDir: this.configDir,
-      strictMcp: !!projectConfigStore.get(this.cwd).strictMcp,
-    }).then(() => true, failed);
+    const addDirs = this.provider === "claude" ? addDirsFor(this.cwd).catch((): string[] => []) : Promise.resolve([]);
+    return addDirs
+      .then((dirs) =>
+        invoke("agent_send", {
+          id: this.reviewId,
+          prompt,
+          cwd: this.cwd,
+          resume,
+          model: this.model,
+          provider: this.provider,
+          approval: false, // the review agent reads/diffs — no per-tool approval gate
+          configDir: this.configDir,
+          strictMcp: !!projectConfigStore.get(this.cwd).strictMcp,
+          addDirs: dirs,
+        }),
+      )
+      .then(() => true, failed);
   }
 
   private onEvent(data: string): void {

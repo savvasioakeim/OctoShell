@@ -2281,7 +2281,14 @@ function ProjectScriptRow({
 }) {
   const scripts = useProjectScripts(project.cwd);
   const globalSteps = useSettings().progressSteps;
-  const configured = !!(scripts.dev || scripts.test || scripts.seed || scripts.strictMcp || scripts.progressSteps);
+  const configured = !!(
+    scripts.dev ||
+    scripts.test ||
+    scripts.seed ||
+    scripts.strictMcp ||
+    scripts.progressSteps ||
+    scripts.addDirs?.length
+  );
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -2337,6 +2344,20 @@ function ProjectScriptRow({
             placeholder="e.g. npm run seed. Runs in the testing worktree after the PRs are merged."
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />
+        </label>
+        <label className="flex flex-col gap-1 sm:col-span-2">
+          <span className="text-[11px] uppercase tracking-wider text-muted">Also give agents access to</span>
+          <textarea
+            defaultValue={(scripts.addDirs ?? []).join("\n")}
+            onChange={(e) => projectConfigStore.setAddDirs(project.cwd, e.target.value)}
+            aria-label={`Extra folders for ${project.name}`}
+            rows={2}
+            placeholder="One folder per line, e.g. ~/Projects/acme"
+            className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+          />
+          <span className="text-xs text-muted">
+            Claude agents here can read these folders and use their skills. A worktree without its own uses its repo’s.
+          </span>
         </label>
       </div>
       <label className="mt-3 flex cursor-pointer items-start gap-2">
