@@ -51,6 +51,7 @@ import {
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { FoldButton, type FoldControl } from "../chrome/Rails";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
@@ -248,6 +249,8 @@ interface Props {
   onOpenStrategy?: () => void;
   /** Width in px (user-resizable). */
   width: number;
+  /** The header's fold button; absent when the column can't fold or unfold. */
+  fold?: FoldControl;
 }
 
 /** The first line with something on it, for a notification body: headings,
@@ -397,7 +400,7 @@ const EMPTY_FILTER: Record<AgentStatus | "all", string> = {
   done: "No finished agents.",
   idle: "No idle agents.",
 };
-export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
+export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width, fold }: Props) {
   // The status colours are drawn through inline styles, so they are adapted
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
@@ -2542,6 +2545,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             profile={supportsProfile(aiProvider) ? activeProfile : null}
             model={modelLabelFor(modelsFor(aiProvider), aiModel) ?? aiModel ?? "Default"}
           />
+          <FoldButton fold={fold} />
         </div>
         {/* One panel split by a single centre divider: Strategy (the primary
             planning entry) on the left, the run-controls cluster on the right,

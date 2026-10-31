@@ -41,6 +41,7 @@ export const KEY = {
   orchestrator: "octoshell.orchestrator",
   watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",
+  folded: "octoshell.layout.folded",
   aiModel: "octoshell.ai.model",
   aiProfiles: "octoshell.ai.profiles",
   aiProfile: "octoshell.ai.profile",

@@ -15,6 +15,7 @@ import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell
 import { useNow } from "../blocks/Vitals";
 import { useDismiss } from "../util/useDismiss";
 import { useAdapt, usePalette } from "../util/usePalette";
+import { FoldButton, type FoldControl } from "../chrome/Rails";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { ServicesView } from "../services/ServicesView";
@@ -55,6 +56,8 @@ interface Props {
   onOpenWorktree?: (w: WorktreeRef) => void | Promise<void>;
   onRemoveWorktree?: (w: WorktreeRef) => void;
   width: number;
+  /** The header's fold button; absent when the column can't fold or unfold. */
+  fold?: FoldControl;
   stats: Map<string, GitStat>;
   groups: Group[];
   assign: Record<string, string>;
@@ -170,7 +173,7 @@ function Chevron({ open }: { open: boolean }) {
  */
 export function ProjectSidebar(props: Props) {
   const {
-    tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, stats,
+    tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, fold, stats,
     groups: rawGroups, assign, onAssign, onReorder, onReorderGroup, unopened, onOpenWorktree,
     onRemoveWorktree,
   } = props;
@@ -697,10 +700,13 @@ export function ProjectSidebar(props: Props) {
           New project
         </button>
         </>)}
+        {/* The fold button sits beside Settings: the tab row above has no room
+            left at the default 216px. */}
+        <div className="flex gap-1.5">
         <button
           onClick={onOpenSettings}
           title="Settings (agent & orchestrator defaults)"
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
+          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="url(#nav-grad2)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
             <defs>
@@ -714,6 +720,8 @@ export function ProjectSidebar(props: Props) {
           </svg>
           Settings
         </button>
+        <FoldButton fold={fold} framed />
+        </div>
       </div>
 
       {ctx && (

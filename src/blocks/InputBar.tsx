@@ -624,7 +624,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       }}
       onDrop={(e) => void onDrop(e)}
       onPaste={onPaste}
-      className={`border-t bg-transparent px-3 py-2 transition-colors ${
+      className={`border-t bg-transparent px-3 py-2 transition-colors *:mx-auto *:max-w-[48rem] ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}
     >

@@ -12,6 +12,8 @@ import { TraceProgress } from "./blocks/TraceProgress";
 import { FrameHint } from "./blocks/FrameHint";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
+import { OrchestratorRail, ProjectsRail } from "./chrome/Rails";
+import { useDismiss } from "./util/useDismiss";
 import { serviceStore } from "./services/serviceStore";
 import { taskJournal } from "./tasks/taskJournal";
 import { SettingsPage } from "./settings/SettingsPage";
@@ -201,6 +203,12 @@ const WIDTH_BOUNDS: Record<keyof PanelWidths, [number, number]> = {
  *  Both are needed to place the Strategy overlay against a column edge. */
 const HANDLE_PX = 8;
 const EDGE_PX = 8;
+/** A folded sidebar's rail (w-11), and the work panel's floor before a sidebar
+ *  folds to give it room: below about 480px the feed wraps every few words. */
+const RAIL_PX = 44;
+const WORK_MIN = 480;
+/** The outer p-2 padding plus the two resize handles. */
+const CHROME_PX = 40;
 
 function ResizeHandle({ onDrag, onReset }: { onDrag: (dx: number) => void; onReset: () => void }) {
   // Pointer capture (not document mouse listeners): the move/up events are bound
@@ -308,23 +316,54 @@ export function App({ initial }: { initial: ShellController }) {
   // two compose without either knowing about the other.
   const columns = useSettings().appearance.columns;
 
+  // Folding a sidebar into a rail: by hand (remembered), or on its own while the
+  // window is too narrow for three columns, orchestrator first. Only the display
+  // changes; widening the window brings a column back at its saved width.
+  const [folded, setFolded] = useState<Record<keyof PanelWidths, boolean>>(() => ({
+    projects: false,
+    orchestrator: false,
+    ...loadJSON<Partial<Record<keyof PanelWidths, boolean>>>(KEY.folded, {}),
+  }));
+  useEffect(() => { saveJSON(KEY.folded, folded); }, [folded]);
+  const fold = useMemo<Record<keyof PanelWidths, boolean>>(() => {
+    const f = { ...folded };
+    const work = () =>
+      winW - CHROME_PX - (f.projects ? RAIL_PX : layout.projects) - (f.orchestrator ? RAIL_PX : layout.orchestrator);
+    if (!f.orchestrator && work() < WORK_MIN) f.orchestrator = true;
+    if (!f.projects && work() < WORK_MIN) f.projects = true;
+    return f;
+  }, [winW, folded, layout.projects, layout.orchestrator]);
+  /** Whether unfolding this sidebar would leave the work panel room. */
+  const canUnfold = (id: keyof PanelWidths) =>
+    winW - CHROME_PX - layout[id] - (id === "projects" ? (fold.orchestrator ? RAIL_PX : layout.orchestrator) : (fold.projects ? RAIL_PX : layout.projects)) >= WORK_MIN;
+  // A folded sidebar opened from its rail, over the work panel.
+  const [peek, setPeek] = useState<keyof PanelWidths | null>(null);
+  const peekRef = useRef<HTMLDivElement>(null);
+  useDismiss(peek !== null, peekRef, () => setPeek(null));
+  useEffect(() => { if (peek && !fold[peek]) setPeek(null); }, [peek, fold]);
+
   const eff = useMemo<PanelWidths>(() => {
     // The work panel keeps a readable column of text and nothing more; below
     // this the sides start giving way instead. It is deliberately small so a
     // user who wants the feed narrow can drag the sides over it.
     const CENTER_MIN = 180;
-    const CHROME = 40; // outer p-2 padding + the two resize handles
-    const avail = winW - CHROME;
-    let l = layout.projects;
-    let r = layout.orchestrator;
+    const avail = winW - CHROME_PX;
+    let l = fold.projects ? RAIL_PX : layout.projects;
+    let r = fold.orchestrator ? RAIL_PX : layout.orchestrator;
     const over = l + r + CENTER_MIN - avail;
     if (over > 0) {
       const side = l + r;
       l = Math.max(150, l - (over * l) / side);
       r = Math.max(220, r - (over * r) / side);
     }
-    return { projects: Math.round(l), orchestrator: Math.round(r) };
-  }, [winW, layout.projects, layout.orchestrator]);
+    // A folded sidebar opens over the work panel at its saved width, as wide as
+    // the window allows.
+    const opened = (w: number) => Math.min(w, Math.max(160, winW - 120));
+    return {
+      projects: Math.round(fold.projects ? opened(layout.projects) : l),
+      orchestrator: Math.round(fold.orchestrator ? opened(layout.orchestrator) : r),
+    };
+  }, [winW, layout.projects, layout.orchestrator, fold]);
 
   // Drive the preload: turbo the mount budget while the overlay covers the UI,
   // watch the scheduler's queue drain, then reveal the app. A frame cap is a
@@ -1006,6 +1045,16 @@ export function App({ initial }: { initial: ShellController }) {
   }, [hydrated, initial.sessionId]);
 
 
+  // The fold button in a sidebar's header: fold an open column into its rail,
+  // or, when it's open over the work panel from a rail, keep it open again if
+  // the window has room for it.
+  const foldControl = (id: keyof PanelWidths) =>
+    !fold[id]
+      ? { folded: false, onClick: () => setFolded((f) => ({ ...f, [id]: true })) }
+      : folded[id] && canUnfold(id)
+      ? { folded: true, onClick: () => { setFolded((f) => ({ ...f, [id]: false })); setPeek(null); } }
+      : undefined;
+
   // Each column's content, by id. Built here rather than inline in the loop so
   // the JSX below is the layout and nothing else.
   const panels: Record<ColumnId, React.ReactNode> = {
@@ -1046,6 +1095,7 @@ export function App({ initial }: { initial: ShellController }) {
         onDeleteGroup={deleteGroup}
         palette={GROUP_COLORS}
         width={eff.projects}
+        fold={foldControl("projects")}
       />
     ),
     // Every project's center panel stays mounted (so switching back doesn't
@@ -1073,6 +1123,7 @@ export function App({ initial }: { initial: ShellController }) {
         onCloseProject={closeProject}
         onOpenStrategy={() => setStrategyOpen(true)}
         width={eff.orchestrator}
+        fold={foldControl("orchestrator")}
       />
     ),
   };
@@ -1106,11 +1157,52 @@ export function App({ initial }: { initial: ShellController }) {
   const strategyInset = (() => {
     const orchAt = columns.indexOf("orchestrator");
     const px = (ids: ColumnId[]) =>
-      EDGE_PX + ids.reduce((n, id) => n + (id === "work" ? 0 : eff[id]) + HANDLE_PX, 0);
+      EDGE_PX + ids.reduce((n, id) => n + (id === "work" ? 0 : fold[id] ? RAIL_PX : eff[id]) + HANDLE_PX, 0);
     return columns.indexOf("work") < orchAt
       ? { left: EDGE_PX, right: px(columns.slice(orchAt)) }
       : { left: px(columns.slice(0, orchAt + 1)), right: EDGE_PX };
   })();
+
+  // A sidebar column. Folded, it shows its rail, and the column itself opens
+  // from the rail over the work panel on its own side, resizable from its inner
+  // edge. Either way the column sits at the same place in the tree, so folding
+  // never remounts it (the orchestrator's turn lives in it).
+  const renderSide = (id: keyof PanelWidths, side: "left" | "right") => {
+    const railTabs = projects.map((t) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller }));
+    const open = () => setPeek((p) => (p === id ? null : id));
+    const [min, max] = WIDTH_BOUNDS[id];
+    const isFolded = fold[id];
+    return (
+      <>
+        {isFolded &&
+          (id === "projects" ? (
+            <ProjectsRail tabs={railTabs} activeId={active.id} side={side} onSelect={setActiveId} onOpen={open} />
+          ) : (
+            <OrchestratorRail tabs={railTabs} side={side} onOpen={open} />
+          ))}
+        <div
+          ref={isFolded && peek === id ? peekRef : undefined}
+          className={
+            // A real box, not `display: contents`: checkVisibility() reports a
+            // contents box as hidden, so the test bridge would skip the column.
+            !isFolded
+              ? "flex min-h-0 shrink-0"
+              : `absolute inset-y-2 z-30 rounded-xl shadow-2xl ${peek === id ? "flex" : "hidden"} ${
+                  side === "left" ? "left-2 flex-row" : "right-2 flex-row-reverse"
+                }`
+          }
+        >
+          {panels[id]}
+          {isFolded && (
+            <ResizeHandle
+              onDrag={(dx) => setLayout((l) => ({ ...l, [id]: clamp(l[id] + (side === "left" ? dx : -dx), min, max) }))}
+              onReset={() => setLayout((l) => ({ ...l, [id]: DEFAULT_WIDTHS[id] }))}
+            />
+          )}
+        </div>
+      </>
+    );
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -1128,7 +1220,7 @@ export function App({ initial }: { initial: ShellController }) {
                   right shrinks. With two sidebars side by side the left one wins,
                   which keeps the direction of a drag predictable. */}
               {i > 0 && <ResizeHandle onDrag={(dx) => resizeAt(i, dx)} onReset={() => resetAt(i)} />}
-              {panels[id]}
+              {id === "work" ? panels.work : renderSide(id, i < columns.indexOf("work") ? "left" : "right")}
             </Fragment>
           ))}
         {strategyOpen && (
