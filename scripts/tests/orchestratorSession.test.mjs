@@ -1,6 +1,7 @@
 // The orchestrator's turn engine, one per chat (Task 3.2: H1, H2, H4, H25).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { requestWorktreeQa, orchestratorControl, sendPlanToOrchestrator } from "../../src/strategy/orchestratorBridge.ts";
 import { flush, session, started, LEGACY } from "./fixtures/engineFakes.mjs";
 
@@ -354,4 +355,10 @@ test("the registry knows when any chat thinks, and counts every stop", async () 
   r.deleteSession("a");
   assert.equal(r.anyThinking(), false);
   assert.ok(r.stopCount() > stops, "a turn cancelled by delete counts as a stop");
+});
+
+test("AiSidebar is a view: it starts no turn and holds no client", () => {
+  const src = readFileSync(new URL("../../src/ai/AiSidebar.tsx", import.meta.url), "utf8");
+  const hits = src.match(/chatSession\(|client\.(steer|sendNow|cancel)|registerOrchestrator|new AiClient/g);
+  assert.equal(hits, null, `turn logic left in AiSidebar: ${hits}`);
 });

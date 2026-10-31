@@ -255,7 +255,6 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
     [],
   );
 
-
   // The taskbar dot. The agents finishing one by one is not the event worth
   // leaving the window for; the orchestrator landing is, so that is what the
   // app icon reports: pulsing blue while it thinks, a green dot when the turn
@@ -285,7 +284,6 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
    *  orchestrator's in-flight turn AND every running agent, and stops the live-
    *  watch loop so nothing auto-continues. */
   const stopAll = useCallback(() => sessionRegistry.stopAll(), []);
-
 
   // The cards and QA run in the chat in front's session.
   const runAction = useCallback((key: string, a: OrchestratorAction) => void front.runAction(key, a), [front]);
@@ -400,7 +398,6 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
     [waitingSig, onSelect],
   );
   const pendingItems = useMemo(() => [...chatItems, ...waitingItems], [chatItems, waitingItems]);
-
 
   // Announce a new thing to answer. Only in Confirm mode for action cards: in
   // Auto they run themselves, and a banner for something that
@@ -957,8 +954,6 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
   );
 }
 
-/** A collapsed breadcrumb for an internal live-watch continuation — one muted
- *  line, click to reveal the full prompt (debugging only). */
 /** One sample of the machine's vitals, from the `system_stats` command. */
 interface SystemStats {
   cpu: number;
@@ -1094,6 +1089,8 @@ function SystemPane({ height }: { height: number }) {
   );
 }
 
+/** A collapsed breadcrumb for an internal live-watch continuation — one muted
+ *  line, click to reveal the full prompt (debugging only). */
 function WatchTick({ content }: { content: string }) {
   const [open, setOpen] = useState(false);
   return (
