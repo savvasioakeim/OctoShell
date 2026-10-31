@@ -63,6 +63,51 @@ fn merge_settings(settings: &mut serde_json::Map<String, serde_json::Value>, jso
     }
 }
 
+/// `--add-dir <path>` for each extra folder the project gives its Claude agents
+/// (Settings → Project scripts). A leading `~` is the home folder, and a relative
+/// entry is taken from the tab's folder `cwd` (so `..` is the folder above the
+/// repo), resolved here so the existence check and claude see the same folder.
+/// Blank entries and folders that don't exist right now are left out rather
+/// than failing the spawn: a folder that's gone shouldn't cost the user their turn.
+fn add_dir_args(dirs: &[String], home: Option<&std::path::Path>, cwd: &std::path::Path) -> Vec<String> {
+    let mut args = Vec::new();
+    for dir in dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+        let path = if dir == "~" {
+            home.map(|h| h.to_path_buf())
+        } else if let Some(rest) = dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
+            home.map(|h| h.join(rest))
+        } else {
+            let p = std::path::PathBuf::from(dir);
+            Some(if p.is_absolute() { p } else { cwd.join(p) })
+        };
+        if let Some(p) = path.map(|p| fold_dots(&p)).filter(|p| p.is_dir()) {
+            args.push("--add-dir".into());
+            args.push(p.to_string_lossy().into_owned());
+        }
+    }
+    args
+}
+
+/// `p` with its `.` and `..` parts folded away by name, so `/a/repo/..` reads
+/// `/a`. Unlike `canonicalize` it leaves symlinks and Windows drive prefixes
+/// as the user wrote them.
+fn fold_dots(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(c);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Thread-safe registry of in-flight agent runs, keyed by session id, so a run
 /// can be cancelled and a new turn replaces any stale one.
 #[derive(Default, Clone)]
@@ -293,6 +338,7 @@ impl AgentManager {
         guard_protected_folders: bool,
         context_settings: Option<String>,
         strict_mcp: bool,
+        add_dirs: Vec<String>,
         services_script: Option<String>,
         uuid: Option<String>,
     ) -> Result<(), String> {
@@ -356,6 +402,12 @@ impl AgentManager {
                 // task plan via TodoWrite — which drives our trace progress bar.
                 "--tools".into(), "default".into(),
             ]);
+            // Extra folders the project gives its agents (Settings → Project
+            // scripts), so skills kept in a folder above the repo still load.
+            // Host paths: a sandboxed run can't see them.
+            if !sandboxed {
+                args.extend(add_dir_args(&add_dirs, crate::platform::home_dir().as_deref(), std::path::Path::new(&cwd)));
+            }
             // `--settings` carries two unrelated things, so it is assembled
             // once here and emitted once below: the skills the user switched off
             // in Settings (`skillOverrides` is a per-skill listing override, so
@@ -1074,6 +1126,7 @@ pub fn agent_send(
     guard_protected_folders: Option<bool>,
     context_settings: Option<String>,
     strict_mcp: Option<bool>,
+    add_dirs: Option<Vec<String>>,
     uuid: Option<String>,
 ) -> Result<(), String> {
     manager.send(
@@ -1085,6 +1138,7 @@ pub fn agent_send(
         guard_protected_folders.unwrap_or(true),
         context_settings,
         strict_mcp.unwrap_or(false),
+        add_dirs.unwrap_or_default(),
         bridge.services_script_path(),
         uuid,
     )
@@ -1165,6 +1219,50 @@ mod tests {
         assert!(waiter.is_none());
         assert!(st.take_reply(&theirs).is_none(), "an answer we never asked for is passed on");
         assert!(st.unanswered.is_empty());
+    }
+
+    #[test]
+    fn add_dir_args_expands_home_and_skips_blank_and_missing_folders() {
+        let home = std::env::temp_dir().join(format!("octo-add-dir-{}", std::process::id()));
+        let umbrella = home.join("umbrella");
+        let other = home.join("other");
+        std::fs::create_dir_all(&umbrella).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let dirs = vec![
+            "  ~/umbrella  ".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            home.join("not-there").to_string_lossy().into_owned(),
+            other.to_string_lossy().into_owned(),
+        ];
+        let args = add_dir_args(&dirs, Some(&home), &home);
+        assert_eq!(
+            args,
+            vec![
+                "--add-dir".to_string(),
+                umbrella.to_string_lossy().into_owned(),
+                "--add-dir".to_string(),
+                other.to_string_lossy().into_owned(),
+            ]
+        );
+        // Without a home folder a `~` path can't be resolved, so it's skipped.
+        assert!(add_dir_args(&["~/umbrella".to_string()], None, &home).is_empty());
+        // A relative entry is the tab's folder's business, not OctoShell's own
+        // working folder (`/` from the Dock): `..` from a repo is the folder above it.
+        let repo = umbrella.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert_eq!(
+            add_dir_args(&["..".to_string(), "../../other".to_string()], Some(&home), &repo),
+            vec![
+                "--add-dir".to_string(),
+                umbrella.to_string_lossy().into_owned(),
+                "--add-dir".to_string(),
+                other.to_string_lossy().into_owned(),
+            ]
+        );
+        // `~\` is how a Windows user writes a home path.
+        assert_eq!(add_dir_args(&["~\\umbrella".to_string()], Some(&home), &repo).len(), 2);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

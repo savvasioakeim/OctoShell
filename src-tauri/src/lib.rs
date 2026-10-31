@@ -5,6 +5,7 @@ mod ai;
 mod approval;
 mod badge;
 mod banner;
+mod capture;
 mod completion;
 mod docker;
 mod embed;
@@ -30,6 +31,8 @@ mod testbridge;
 mod timezone;
 mod tunnel;
 mod usage;
+mod mic;
+mod whisper;
 
 use acp::AcpManager;
 use agent::AgentManager;
@@ -234,6 +237,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:octoshell.db", db_migrations())
@@ -363,6 +367,13 @@ pub fn run() {
             ollama::ollama_delete,
             ollama::ollama_library,
             ollama::opencode_config,
+            whisper::whisper_models,
+            whisper::whisper_download,
+            whisper::whisper_delete,
+            whisper::whisper_record_start,
+            whisper::whisper_record_stop,
+            whisper::whisper_record_cancel,
+            whisper::whisper_recording,
             memory::memory_chunk,
             memory::memory_embed,
             memory::memory_index_put,
@@ -384,6 +395,7 @@ pub fn run() {
             push::push_notify,
             mods::mods_list,
             mods::mods_dir_path,
+            capture::capture_pointer,
             write_text_file,
             save_dropped_file,
         ])

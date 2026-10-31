@@ -14,6 +14,7 @@ import { useSyncExternalStore } from "react";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { ProgressSteps } from "../settings/settingsStore";
 import { captureOut } from "../util/capture";
+import { fromFolder } from "./folderPath";
 import { listWorktreesScript } from "../platform/shellScripts";
 
 export interface ProjectScripts {
@@ -28,6 +29,9 @@ export interface ProjectScripts {
    *  servers the project lists (its `.mcp.json` and its project-scoped config
    *  entries), not the user-wide ones. Off unless set. */
   strictMcp?: boolean;
+  /** Folders outside the repo that Claude agents here also get, each passed as
+   *  `--add-dir`, so skills kept in a folder above the repo still load. */
+  addDirs?: string[];
   /** This project's task-steps protocol, over the global one in Settings,
    *  Agents. Unset follows the global setting. */
   progressSteps?: ProgressSteps;
@@ -75,6 +79,16 @@ class ProjectConfigStore {
     });
   }
 
+  /** Set the extra folders for a project cwd, one per line. Blank lines are
+   *  dropped; an empty list clears it. */
+  setAddDirs(cwd: string, text: string): void {
+    const dirs = text.split("\n").map((d) => d.trim()).filter(Boolean);
+    this.update(cwd, (entry) => {
+      if (dirs.length) entry.addDirs = dirs;
+      else delete entry.addDirs;
+    });
+  }
+
   /** Give a project its own progress steps mode, or null to follow the global
    *  setting again. */
   setProgressSteps(cwd: string, mode: ProgressSteps | null): void {
@@ -115,4 +129,23 @@ export async function testCommandFor(cwd: string): Promise<string> {
   const list = await captureOut(cwd, listWorktreesScript()).catch(() => "");
   const main = list.match(/^worktree (.+)$/m)?.[1]?.trim();
   return main ? (projectConfigStore.get(main).test ?? "").trim() : "";
+}
+
+/** Main checkouts already found, by folder. Only a hit is kept, so a folder
+ *  that becomes a repo later is looked up again. */
+const mainCheckouts = new Map<string, string>();
+
+/** The extra folders a Claude agent in `cwd` gets: the folder's own, else the
+ *  ones set on its repo's main checkout, so a worktree gets what the project
+ *  has. Empty when neither has any. */
+export async function addDirsFor(cwd: string): Promise<string[]> {
+  const own = projectConfigStore.get(cwd).addDirs;
+  if (own?.length || !cwd) return own ?? [];
+  let main = mainCheckouts.get(cwd);
+  if (!main) {
+    const list = await captureOut(cwd, listWorktreesScript()).catch(() => "");
+    main = list.match(/^worktree (.+)$/m)?.[1]?.trim() ?? "";
+    if (main) mainCheckouts.set(cwd, main);
+  }
+  return main ? (projectConfigStore.get(main).addDirs ?? []).map((d) => fromFolder(d, main)) : [];
 }

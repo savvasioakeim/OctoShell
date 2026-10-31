@@ -76,7 +76,7 @@ const COMPONENTS: Components = {
       {children}
     </td>
   ),
-  code: ({ children }) => <code className="rounded-sm bg-edge px-1 text-[0.9em] text-accent">{children}</code>,
+  code: ({ children }) => <code className="rounded-sm bg-well px-1 text-[0.9em] text-accentfill">{children}</code>,
   // A fenced block arrives as <pre><code class="language-x">. Take its text and
   // language and hand them to CodeBlock, which highlights with the theme.
   pre: ({ node }) => {

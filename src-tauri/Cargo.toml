@@ -70,8 +70,40 @@ agent-client-protocol = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "process", "time"] }
 fastembed = "7"
 sysinfo = { version = "0.39", default-features = false, features = ["system", "disk"] }
+# Screen capture for QA Mode (capture.rs). `image` is already in the tree via
+# other dependencies, so naming it here costs the build nothing and lets us crop
+# and draw the pointer marker without a second imaging stack.
+# `wgc` = Windows Graphics Capture. Without it xcap falls back to GDI BitBlt,
+# which returns an all-black frame for anything the compositor draws on the GPU
+# (i.e. every modern window). The geometry is identical either way, so the
+# failure is silent: a correctly marked screenshot of nothing.
+xcap = { version = "0.9", features = ["wgc"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 tauri-plugin-updater = "2.11.0"
 tauri-plugin-process = "2.3.1"
+# A QA screenshot has to fire while the app UNDER TEST has focus, so the trigger
+# can't be a DOM keydown in our own window — it has to be an OS-level shortcut.
+tauri-plugin-global-shortcut = "2"
+
+# Local speech-to-text (whisper.rs). The webview's own Web Speech API stopped
+# working in WebView2 Runtime 153 and is not ours to fix, so recognition runs
+# here instead.
+#
+# candle rather than whisper-rs, and the reason is the build, not the quality:
+# whisper-rs compiles whisper.cpp through cmake and then needs real bindgen,
+# which means cmake + Ninja + LLVM/libclang and a build path short enough to
+# stay under MAX_PATH. That would land on every contributor and on CI for an
+# optional feature. candle is pure Rust and needs none of it.
+candle-core = "0.11"
+candle-nn = "0.11"
+candle-transformers = "0.11"
+# Reads the `tokenizer.json` that ships beside the weights. Default features
+# pull in a C-compiled suffix-array crate we have no use for.
+tokenizers = { version = "0.23", default-features = false }
+# The microphone is captured here rather than through getUserMedia: the webview
+# has already proved it cannot be relied on for audio, and a native device also
+# avoids a second permission prompt per window.
+cpal = "0.18"
 
 # Unix process groups: the counterpart of the Job Object below. Every child is a
 # group leader and `platform::kill_tree` signals the whole group (see jobctl.rs).
@@ -82,6 +114,9 @@ libc = "0.2"
 # the tree through the notification plugin's notify-rust, at the same version.
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = "0.6"
+# Pointer position and the Screen Recording check for QA capture (capture.rs).
+# Already in the tree through xcap, at the same version and default features.
+objc2-core-graphics = "0.3.2"
 
 # Win32 Job Object: tie every spawned shell/agent to OctoShell's lifetime so a
 # crash or hot-reload can't orphan pwsh/claude/gemini processes (see jobctl.rs).
@@ -92,6 +127,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    # GetCursorPos: where the reviewer is pointing (capture.rs).
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [profile.release]

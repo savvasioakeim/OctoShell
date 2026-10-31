@@ -10,6 +10,7 @@ import { EXPIRY_CHOICES, fmtCountdown, mobileStore, useMobile } from "../mobile/
 import { modStore, useMods } from "../mods/modStore";
 import { PERMISSION_LABELS } from "../mods/modTypes";
 import { exportWorkspace, importWorkspace, peekWorkspace, type Snapshot } from "../util/workspaceTransfer";
+import { WhisperPanel } from "../voice/WhisperPanel";
 import {
   modelsFor,
   settingsStore,
@@ -36,7 +37,7 @@ import { strategyStore, useStrategy } from "../strategy/strategyStore";
 import type { StrategyRole } from "../strategy/roles";
 import { vacuumDb, type VacuumResult } from "../util/db";
 import { memoryStore, useMemoryStats } from "../memory/memoryStore";
-import { projectConfigStore, useProjectScripts } from "../projects/projectConfig";
+import { addDirsFor, projectConfigStore, useProjectScripts } from "../projects/projectConfig";
 import { effectiveShell, isWindows, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
@@ -1804,7 +1805,7 @@ function AppearanceTab() {
 
       <Section
         title="Speech-to-text (dictation)"
-        desc="The 🎤 button in the input. “Web” uses the browser’s free speech engine. Whisper (local/API) is coming soon."
+        desc="The 🎤 button in the input and in QA notes. “Web” is the webview’s own engine: free, and text appears as you speak, but it sends audio to the browser vendor’s service — and that service has been rejecting WebView2 since Runtime 153, so it currently fails on most machines. Whisper will run on this machine instead: nothing leaves it, no connection needed, at the cost of a one-off model download and a wait after you stop talking."
       >
         <Field label="Engine">
           <Select
@@ -1812,10 +1813,21 @@ function AppearanceTab() {
             onChange={(v) => settingsStore.setSttEngine(v as SttEngine)}
             options={[
               { label: "Web (free)", value: "web" },
-              { label: "Whisper (soon)", value: "whisper" },
+              { label: "Whisper (local · not available yet)", value: "whisper" },
             ]}
           />
         </Field>
+        {sttEngine === "whisper" && (
+          <>
+            <p className="text-[11px] text-amber-300">
+              Recognition isn’t wired up yet, so dictation still uses Web. Downloading a model here is
+              safe and is what the engine will use once it lands.
+            </p>
+            <Field label="Model">
+              <WhisperPanel />
+            </Field>
+          </>
+        )}
       </Section>
     </>
   );
@@ -2277,6 +2289,16 @@ function sameCwd(a: string, b?: string): boolean {
   return !!b && a.toLowerCase() === b.toLowerCase();
 }
 
+/** `/a/repo/..` as `/a`, for showing a folder; the backend folds it the same way. */
+function foldDots(path: string): string {
+  let p = path;
+  for (let prev = ""; prev !== p; ) {
+    prev = p;
+    p = p.replace(/[\\/][^\\/]+[\\/]\.\.(?=[\\/]|$)/, "");
+  }
+  return p;
+}
+
 function ProjectScriptRow({
   project,
   focused,
@@ -2288,11 +2310,30 @@ function ProjectScriptRow({
 }) {
   const scripts = useProjectScripts(project.cwd);
   const globalSteps = useSettings().progressSteps;
-  const configured = !!(scripts.dev || scripts.test || scripts.seed || scripts.strictMcp || scripts.progressSteps);
+  const configured = !!(
+    scripts.dev ||
+    scripts.test ||
+    scripts.seed ||
+    scripts.strictMcp ||
+    scripts.progressSteps ||
+    scripts.addDirs?.length
+  );
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [focused]);
+  // A worktree with no list of its own uses its repo's: show that one, so the
+  // empty field says what its agents actually get.
+  const [inheritedDirs, setInheritedDirs] = useState<string[]>([]);
+  const ownDirs = scripts.addDirs?.length ?? 0;
+  useEffect(() => {
+    if (!worktree || ownDirs) return setInheritedDirs([]);
+    let live = true;
+    addDirsFor(project.cwd).then((d) => live && setInheritedDirs(d), () => {});
+    return () => {
+      live = false;
+    };
+  }, [worktree, ownDirs, project.cwd]);
   return (
     <div
       ref={ref}
@@ -2344,6 +2385,24 @@ function ProjectScriptRow({
             placeholder="e.g. npm run seed. Runs in the testing worktree after the PRs are merged."
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/80"
           />
+        </label>
+        <label className="flex flex-col gap-1 sm:col-span-2">
+          <span className="text-[11px] uppercase tracking-wider text-muted">Also give agents access to</span>
+          <textarea
+            defaultValue={(scripts.addDirs ?? []).join("\n")}
+            onChange={(e) => projectConfigStore.setAddDirs(project.cwd, e.target.value)}
+            aria-label={`Extra folders for ${project.name}`}
+            rows={2}
+            placeholder={
+              inheritedDirs.length
+                ? `From its repo: ${inheritedDirs.map(foldDots).join(", ")}`
+                : "One folder per line, e.g. ~/Projects/acme"
+            }
+            className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+          />
+          <span className="text-xs text-muted">
+            Claude agents here can work in these folders as in their own and use their skills. A worktree without its own uses its repo’s.
+          </span>
         </label>
       </div>
       <label className="mt-3 flex cursor-pointer items-start gap-2">
