@@ -124,6 +124,30 @@ export function check(name, pass, detail = "", extra = {}) {
   return !!pass;
 }
 
+/** Capture the test build's main window into the evidence folder, the way the bridge's
+ *  MCP `screenshot` does: its largest normal window, even behind other windows. Answers
+ *  the path, or null when the capture failed (no Screen Recording grant for this
+ *  process, say); a missing picture never fails a check. */
+export function shot(name) {
+  try {
+    const ep = JSON.parse(fs.readFileSync(path.join(HOME, "Library/Caches/OctoShell-com.octoshell.test/test-bridge.json"), "utf8"));
+    const js = `ObjC.import("CoreGraphics");
+const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID)));
+const mine = all.filter((w) => w.kCGWindowOwnerPID === ${Number(ep.pid)} && w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0 && w.kCGWindowBounds.Width > 100 && w.kCGWindowBounds.Height > 100);
+mine.sort((a, b) => b.kCGWindowBounds.Width * b.kCGWindowBounds.Height - a.kCGWindowBounds.Width * a.kCGWindowBounds.Height);
+mine.length ? String(mine[0].kCGWindowNumber) : "";`;
+    const win = execFileSync("osascript", ["-l", "JavaScript", "-e", js], { timeout: 20000 }).toString().trim();
+    if (!/^\d+$/.test(win)) throw new Error(`no window for pid ${ep.pid}`);
+    const f = path.join(dir(), `${name}.png`);
+    execFileSync("screencapture", ["-l", win, "-x", "-o", f], { timeout: 20000, stdio: "pipe" });
+    log(`screenshot ${f}`);
+    return f;
+  } catch (e) {
+    log(`screenshot ${name} failed: ${String(e.stderr || e.message).trim()}`);
+    return null;
+  }
+}
+
 // ───────────────────────────── the bridge, stopping on input ─────────────────────────────
 
 let interrupted = false;

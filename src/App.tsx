@@ -666,10 +666,6 @@ export function App({ initial }: { initial: ShellController }) {
     () => closedRows(closed).map((r) => (missing.has(r.id) ? { ...r, missing: true } : r)),
     [closed, missing],
   );
-  // Task 2.4 hands these to ProjectSidebar's Closed list (Reopen, Remove from
-  // OctoShell). Until then nothing renders them.
-  void closedList;
-  void requestRemoveClosed;
 
   const newProject = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
@@ -1218,6 +1214,10 @@ export function App({ initial }: { initial: ShellController }) {
         activeId={active.id}
         onSelect={setActiveId}
         onClose={closeProject}
+        onRemove={requestRemove}
+        closed={closedList}
+        onReopen={(rootId) => void reopenClosed(rootId)}
+        onRemoveClosed={requestRemoveClosed}
         onNew={newProject}
         onNewWorktree={newWorktree}
         onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
@@ -1225,8 +1225,13 @@ export function App({ initial }: { initial: ShellController }) {
         onManualTesting={(id) => void startManualTesting(id)}
         unopened={unopened}
         onOpenWorktree={async (w) => {
-          const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
-          setActiveId(tab.id);
+          try {
+            const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
+            setActiveId(tab.id);
+          } catch (e) {
+            // A closed worktree that won't start again stays in the Closed list; say so.
+            active.controller.setInput(`# Open worktree: ${e instanceof Error ? e.message : String(e)}`);
+          }
         }}
         onRemoveWorktree={(w) =>
           setPendingRemove({
@@ -1411,7 +1416,7 @@ export function App({ initial }: { initial: ShellController }) {
         {pendingRemove?.kind === "remove" && (
           <ConfirmRemove
             title={`Remove "${pendingRemove.name}" from OctoShell?`}
-            message="OctoShell forgets its history and agent session. The folder stays on disk."
+            message="Its history, agent conversation and settings are deleted. The folder stays on disk."
             confirmLabel="Remove"
             onCancel={() => setPendingRemove(null)}
             onConfirm={() => {
@@ -1424,13 +1429,13 @@ export function App({ initial }: { initial: ShellController }) {
         {pendingRemove?.kind === "closed" && (
           <ConfirmRemove
             title={`Remove "${pendingRemove.name}" from OctoShell?`}
-            message={
+            message={`Its history, agent conversation and settings are deleted. The folder stays on disk.${
               pendingRemove.worktrees
-                ? `OctoShell forgets its history and agent session, and those of its ${pendingRemove.worktrees} closed ${
-                    pendingRemove.worktrees === 1 ? "worktree" : "worktrees"
-                  }. The folders stay on disk.`
-                : "OctoShell forgets its history and agent session. The folder stays on disk."
-            }
+                ? ` Its ${pendingRemove.worktrees} closed worktree${pendingRemove.worktrees === 1 ? "" : "s"} ${
+                    pendingRemove.worktrees === 1 ? "goes" : "go"
+                  } too. Their folders stay on disk.`
+                : ""
+            }`}
             confirmLabel="Remove"
             onCancel={() => setPendingRemove(null)}
             onConfirm={() => {

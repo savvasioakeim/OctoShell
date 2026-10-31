@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import { quit } from "../test-bridge/client.mjs";
 import {
-  agentTab, b, buttonNear, check, evidence, folder, main, pause, shellTab, shown, slim, start, state,
+  agentTab, b, buttonNear, check, evidence, folder, main, pause, shellTab, shot, shown, slim, start, state,
   tabNamed, until, untilShown,
 } from "./lib.mjs";
 
@@ -21,6 +21,24 @@ async function closeX(name) {
   const id = await buttonNear(name, "Close project");
   if (!id) throw new Error(`no × next to "${name}" in the sidebar`);
   await b("click", { id });
+}
+
+/** Open a sidebar row's menu. `click {text}` takes the first element holding the name
+ *  anywhere in the window, which can be a header or a path rather than the row, so the
+ *  right click goes to the row's own ×: the contextmenu event rises to the row, as from
+ *  any spot on it. */
+async function rightClickRow(name) {
+  const id = await buttonNear(name, "Close project");
+  if (!id) throw new Error(`no sidebar row for "${name}"`);
+  await b("click", { id, button: "right" });
+}
+
+/** The open menu's item named `name`. A Closed row's own "Remove from OctoShell"
+ *  button carries the same name, but it sits under the menu's backdrop, so the bridge
+ *  flags it `covered`. Answers the ids of the items a person can reach. */
+async function menuItems(name) {
+  const m = (await b("find", { role: "button", name, exact: true })).matches;
+  return m.filter((x) => !x.flags.includes("covered")).map((x) => x.id);
 }
 
 /** Sidebar "New worktree" off the active tab; answers the new tab once it's there. */
@@ -135,8 +153,10 @@ async function t4({ expect }) {
     const reopened = tabNamed(re.s, "feat-t4");
     check("T4 (closeKeeps) Reopen brings it back with the same id", reopened.cwd === wt.cwd && reopened.id === wt.id, `${reopened.id} (was ${wt.id})`);
     ev.reopened = reopened;
-    await b("click", { text: "feat-t4", button: "right" });
-    await b("click", { role: "button", name: "Remove from OctoShell", exact: true });
+    await rightClickRow("feat-t4");
+    const [item] = await menuItems("Remove from OctoShell");
+    if (!item) throw new Error("no Remove from OctoShell in feat-t4's menu");
+    await b("click", { id: item });
     await untilShown(DISK_BOX, 5000);
   }
   const ticked = await boxChecked();
@@ -196,6 +216,45 @@ async function t6() {
   evidence("T6", { worktree: wt, state: slim(after) });
 }
 
+/** The sidebar's Closed list and Remove from OctoShell (Task 2.4). Lane 2 only. */
+async function t7({ expect }) {
+  if (!expect.has("closeKeeps")) return;
+  await start();
+  await shellTab("t7-keep");
+  await shellTab("t7-other");
+  const t = await shellTab("t-close");
+  await closeX("t-close");
+  await until("t-close to close", (s) => !tabNamed(s, "t-close"), 10000);
+  const header = await untilShown("Closed", 10000).then(() => true, () => false);
+  const reopen = await buttonNear("t-close", "Reopen");
+  check("T7 (closeKeeps) a closed project shows under Closed with a Reopen button", header && !!reopen, `"Closed" shown ${header}, Reopen ${reopen}`);
+  const shots = { closedRow: shot("T7-closed-row") };
+
+  await rightClickRow("t7-other");
+  const items = await menuItems("Remove from OctoShell");
+  check("T7 (closeKeeps) a project's menu has Remove from OctoShell", items.length === 1, JSON.stringify(items));
+  shots.menu = shot("T7-menu");
+  if (!items.length) throw new Error("no Remove from OctoShell in t7-other's menu");
+  await b("click", { id: items[0] });
+  const asks = await untilShown('Remove "t7-other" from OctoShell?', 5000).then(() => true, () => false);
+  const says = await shown("Its history, agent conversation and settings are deleted. The folder stays on disk.");
+  check("T7 (closeKeeps) Remove from OctoShell asks first, saying the folder stays", asks && says, `title ${asks}, message ${says}`);
+  shots.confirmOpen = shot("T7-confirm-open-tab");
+  await b("click", { role: "button", name: "Cancel", exact: true });
+  await untilShown('Remove "t7-other" from OctoShell?', 5000, { gone: true });
+
+  const remove = await buttonNear("t-close", "Remove from OctoShell");
+  if (!remove) throw new Error("no Remove from OctoShell button on the t-close row");
+  await b("click", { id: remove });
+  const closedAsks = await untilShown('Remove "t-close" from OctoShell?', 5000).then(() => true, () => false);
+  shots.confirmClosed = shot("T7-confirm-closed-row");
+  await b("click", { role: "button", name: "Remove", exact: true });
+  const gone = await untilShown("Closed", 5000, { gone: true }).then(() => true, () => false);
+  const s = await state();
+  check("T7 (closeKeeps) Remove on a Closed row asks, then the row and the empty section go", closedAsks && gone && !tabNamed(s, "t-close") && !!tabNamed(s, "t7-other"), `asked ${closedAsks}, section gone ${gone}`);
+  evidence("T7", { closed: t, shots, state: slim(s) });
+}
+
 await main("tabs", [
   ["T1", t1],
   ["T2", t2],
@@ -203,4 +262,5 @@ await main("tabs", [
   ["T4", t4],
   ["T5", t5],
   ["T6", t6],
+  ["T7", t7],
 ]);
