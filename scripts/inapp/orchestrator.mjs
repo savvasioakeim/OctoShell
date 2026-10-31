@@ -303,7 +303,17 @@ async function o12({ expect }) {
   await openChats();
   await b("click", { role: "button", name: "O12-OTHER", exact: true });
   await until("the other chat on screen", (s) => msgs(s).some((m) => m.text === "O12-OTHER-REPLY"), 5000);
-  const landed = await until("the slow turn to end", (s) => !s.orchestrator.thinking, 20000, 200);
+  // The slow turn runs in the asking chat, which is no longer in front, and
+  // `orchestrator.thinking` is the chat in front's (3.2). So wait for that turn to
+  // land, as the app's notify log records it, up to 20 s. A reply that never lands
+  // fails below. (Polling SQLite here instead would read the database mid-turn.)
+  const t0 = Date.now();
+  const landed = { ms: null };
+  while (Date.now() - t0 < 20000) {
+    const notes = (await b("notify_log", {})).entries;
+    if (notes.some((e) => e.id.startsWith("orchestrator") && /O12-REPLY/.test(e.body ?? ""))) { landed.ms = Date.now() - t0; break; }
+    await pause(200);
+  }
   await pause(1500);
   // The chat on screen after the turn, then each chat as stored, read back through the
   // Chats list. The one on screen reads "● <title>" there.
