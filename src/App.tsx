@@ -499,15 +499,17 @@ export function App({ initial }: { initial: ShellController }) {
   /** Tab ids whose folder was gone at the last reopen (S21). Not stored: the
    *  folder may come back. */
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
-  const markMissing = (ids: string[], gone: Set<string>) =>
-    setMissing((prev) => {
-      const next = new Set(prev);
-      for (const id of ids) {
-        if (gone.has(id)) next.add(id);
-        else next.delete(id);
-      }
-      return next;
-    });
+  /** The same set, current at once, for code that awaited a reopen. */
+  const missingRef = useRef<ReadonlySet<string>>(missing);
+  const markMissing = (ids: string[], gone: Set<string>) => {
+    const next = new Set(missingRef.current);
+    for (const id of ids) {
+      if (gone.has(id)) next.add(id);
+      else next.delete(id);
+    }
+    missingRef.current = next;
+    setMissing(next);
+  };
 
   /** Set the closed list, and forget the tabs that left it for good (C18).
    *  The ref moves at once, so a second call in the same tick sees the change. */
@@ -655,6 +657,17 @@ export function App({ initial }: { initial: ShellController }) {
     if (!entry) return;
     commitClosed(rest, allTabIds(entry));
     markMissing(allTabIds(entry), new Set());
+  };
+  /** Reopen from the Closed list. A folder that's gone shows on its row; a tab
+   *  that won't start goes back in the list, and this says so. */
+  const reopenFromList = async (rootId: string) => {
+    const name = closedRef.current.find((e) => e.root.id === rootId)?.root.name ?? "the project";
+    if (await reopenClosed(rootId)) return;
+    const back = closedRef.current.some((e) => e.root.id === rootId);
+    if (back && !missingRef.current.has(rootId)) {
+      const now = tabsRef.current.find((t) => t.id === activeIdRef.current) ?? tabsRef.current[0];
+      now?.controller.setInput(`# Reopen: couldn't start ${name}. It's still in the Closed list.`);
+    }
   };
   const requestRemoveClosed = (rootId: string) => {
     const entry = closedRef.current.find((e) => e.root.id === rootId);
@@ -1216,7 +1229,7 @@ export function App({ initial }: { initial: ShellController }) {
         onClose={closeProject}
         onRemove={requestRemove}
         closed={closedList}
-        onReopen={(rootId) => void reopenClosed(rootId)}
+        onReopen={(rootId) => void reopenFromList(rootId)}
         onRemoveClosed={requestRemoveClosed}
         onNew={newProject}
         onNewWorktree={newWorktree}

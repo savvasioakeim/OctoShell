@@ -645,29 +645,37 @@ export function ProjectSidebar(props: Props) {
               <div
                 key={c.id}
                 onClick={() => onReopen(c.id)}
-                title={c.missing ? "Folder not found" : undefined}
                 className="group/closed flex cursor-pointer items-center gap-1 rounded-sm py-1 pr-1 pl-2 text-[12px] text-muted transition-colors focus-within:text-gray-200 hover:bg-edge/60 hover:text-gray-200"
               >
                 <span className="min-w-0 flex-1 truncate" title={c.name}>{c.name}</span>
                 {/* Both labels share one cell, so the slot keeps its width when it
-                    swaps and the name never moves. */}
+                    swaps and the name never moves. A missing folder keeps saying
+                    so; a click still tries again, in case it came back. */}
                 <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onReopen(c.id); }}
-                  title="Reopen"
+                  aria-label={`Reopen ${c.name}`}
+                  title={c.missing ? "Folder not found" : undefined}
                   className="grid shrink-0 rounded-sm px-1 text-right tabular-nums"
                 >
-                  <span className="[grid-area:1/1] group-focus-within/closed:invisible group-hover/closed:invisible">
-                    {c.missing ? "Not found" : closedWhen(c.closedAt)}
-                  </span>
-                  {/* Not the accent: violet on the hover tint is 3.1:1. */}
-                  <span className="invisible [grid-area:1/1] group-focus-within/closed:visible group-hover/closed:visible">
-                    Reopen
-                  </span>
+                  {c.missing ? (
+                    <span>Not found</span>
+                  ) : (
+                    <>
+                      <span className="[grid-area:1/1] group-focus-within/closed:invisible group-hover/closed:invisible">
+                        {closedWhen(c.closedAt)}
+                      </span>
+                      {/* Not the accent: violet on the hover tint is 3.1:1. */}
+                      <span className="invisible [grid-area:1/1] group-focus-within/closed:visible group-hover/closed:visible">
+                        Reopen
+                      </span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onRemoveClosed(c.id); }}
+                  aria-label={`Remove ${c.name} from OctoShell`}
                   title="Remove from OctoShell"
                   className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm opacity-0 transition-opacity group-focus-within/closed:opacity-100 group-hover/closed:opacity-100 hover:text-red-300"
                 >

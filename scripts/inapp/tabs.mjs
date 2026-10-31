@@ -33,12 +33,14 @@ async function rightClickRow(name) {
   await b("click", { id, button: "right" });
 }
 
-/** The open menu's item named `name`. A Closed row's own "Remove from OctoShell"
- *  button carries the same name, but it sits under the menu's backdrop, so the bridge
- *  flags it `covered`. Answers the ids of the items a person can reach. */
+/** The open project menu's items named `name`, as the ids a person can reach. Anything
+ *  under the menu's backdrop is flagged `covered`, so dropping those leaves the menu's
+ *  own items, but only while the menu is open: its reachable "Close project" item says
+ *  it is (each row's × has that name too, and is covered then). */
 async function menuItems(name) {
-  const m = (await b("find", { role: "button", name, exact: true })).matches;
-  return m.filter((x) => !x.flags.includes("covered")).map((x) => x.id);
+  const reach = async (n) => (await b("find", { role: "button", name: n, exact: true })).matches.filter((x) => !x.flags.includes("covered"));
+  if ((await reach("Close project")).length !== 1) throw new Error("no project menu open (no reachable Close project item)");
+  return (await reach(name)).map((x) => x.id);
 }
 
 /** Sidebar "New worktree" off the active tab; answers the new tab once it's there. */
@@ -222,7 +224,8 @@ async function t7({ expect }) {
   await start();
   await shellTab("t7-keep");
   await shellTab("t7-other");
-  const t = await shellTab("t-close");
+  const closedDir = folder("t-close");
+  const t = await shellTab("t-close", closedDir);
   await closeX("t-close");
   await until("t-close to close", (s) => !tabNamed(s, "t-close"), 10000);
   const header = await untilShown("Closed", 10000).then(() => true, () => false);
@@ -243,7 +246,7 @@ async function t7({ expect }) {
   await b("click", { role: "button", name: "Cancel", exact: true });
   await untilShown('Remove "t7-other" from OctoShell?', 5000, { gone: true });
 
-  const remove = await buttonNear("t-close", "Remove from OctoShell");
+  const remove = await buttonNear("t-close", "Remove t-close from OctoShell");
   if (!remove) throw new Error("no Remove from OctoShell button on the t-close row");
   await b("click", { id: remove });
   const closedAsks = await untilShown('Remove "t-close" from OctoShell?', 5000).then(() => true, () => false);
@@ -251,7 +254,8 @@ async function t7({ expect }) {
   await b("click", { role: "button", name: "Remove", exact: true });
   const gone = await untilShown("Closed", 5000, { gone: true }).then(() => true, () => false);
   const s = await state();
-  check("T7 (closeKeeps) Remove on a Closed row asks, then the row and the empty section go", closedAsks && gone && !tabNamed(s, "t-close") && !!tabNamed(s, "t7-other"), `asked ${closedAsks}, section gone ${gone}`);
+  const kept = fs.existsSync(closedDir);
+  check("T7 (closeKeeps) Remove on a Closed row asks, then the row and the empty section go, and the folder stays", closedAsks && gone && kept && !tabNamed(s, "t-close") && !!tabNamed(s, "t7-other"), `asked ${closedAsks}, section gone ${gone}, folder there ${kept}`);
   evidence("T7", { closed: t, shots, state: slim(s) });
 }
 
