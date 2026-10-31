@@ -1201,6 +1201,8 @@ export function App({ initial }: { initial: ShellController }) {
   activeIdRef.current = active.id;
   const openProjectRef = useRef(openProject);
   openProjectRef.current = openProject;
+  const projectOpsRef = useRef({ closeProject, removeProject, reopenClosed, reopenAt, removeClosed });
+  projectOpsRef.current = { closeProject, removeProject, reopenClosed, reopenAt, removeClosed };
   useEffect(() => {
     if (!__TEST_BRIDGE__ || !hydrated) return;
     let stop: (() => void) | undefined;
@@ -1212,6 +1214,23 @@ export function App({ initial }: { initial: ShellController }) {
         activeId: () => activeIdRef.current,
         select: setActiveId,
         open: (cwd, name) => openProjectRef.current(cwd, name),
+        close: (id) => projectOpsRef.current.closeProject(id),
+        reopen: ({ id, cwd }) =>
+          (id ? projectOpsRef.current.reopenClosed(id) : cwd && projectOpsRef.current.reopenAt(cwd)) || Promise.resolve(null),
+        // What Remove from OctoShell does once confirmed; the bridge skips the dialog.
+        remove: (id, deleteFromDisk) => {
+          const ops = projectOpsRef.current;
+          if (id !== initial.sessionId && tabsRef.current.some((t) => t.id === id)) {
+            if (tabsRef.current.length <= 1) return [];
+            ops.removeProject(id, deleteFromDisk);
+            return [id];
+          }
+          const entry = closedRef.current.find((e) => e.root.id === id);
+          if (!entry) return [];
+          ops.removeClosed(id);
+          return allTabIds(entry);
+        },
+        closed: () => closedRows(closedRef.current).map((r) => (missingRef.current.has(r.id) ? { ...r, missing: true } : r)),
       });
     });
     return () => { gone = true; stop?.(); };

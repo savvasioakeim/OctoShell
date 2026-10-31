@@ -18,6 +18,7 @@ import { lastAutoVacuum } from "../util/db";
 import { awayState, cameBack, goneAway } from "../recaps/recaps";
 import { manualTests } from "../qa/manualTesting";
 import { orchestratorView } from "../strategy/orchestratorBridge";
+import type { ClosedRow } from "../projects/closedProjects";
 
 /** A tab as App hands it over. */
 export interface BridgeTab {
@@ -34,6 +35,16 @@ export interface BridgeHost {
   select: (id: string) => void;
   /** Open `cwd` as a project tab (or return the one already open there). */
   open: (cwd: string, name?: string) => Promise<BridgeTab>;
+  /** Close a tab as the sidebar's × does: it goes to the Closed list. */
+  close: (id: string) => void;
+  /** Reopen a Closed row by its id, or a closed tab by its folder. Null when
+   *  nothing came back (not closed, the folder is gone, or it won't start). */
+  reopen: (ref: { id?: string; cwd?: string }) => Promise<BridgeTab | null>;
+  /** Remove an open tab, or a Closed row by its id, as Remove from OctoShell
+   *  does once confirmed. Answers the tab ids it forgot, none when it couldn't. */
+  remove: (id: string, deleteFromDisk: boolean) => string[];
+  /** The Closed list, as the sidebar shows it. */
+  closed: () => ClosedRow[];
 }
 
 type Args = Record<string, unknown>;
@@ -43,6 +54,14 @@ class BridgeError extends Error {}
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
+/** Wait for React to render what an op changed, up to `ms`. */
+async function settle(done: () => boolean, what: string, ms = 5000): Promise<void> {
+  for (const end = Date.now() + ms; !done(); ) {
+    if (Date.now() > end) throw new BridgeError(`${what} (waited ${ms} ms)`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
 
 // ─────────────────────────────── tabs ───────────────────────────────
 
@@ -639,6 +658,8 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         away: awayState(),
         // The last automatic VACUUM (sizes in bytes), or null.
         vacuum: lastAutoVacuum,
+        // Closed projects, newest first: {id, name, cwd, closedAt, worktrees, missing?}.
+        closed: host.closed(),
         // Every manual-testing pass: its testing worktree and each PR's ticks.
         manualTesting: manualTests.all(),
         orchestrator: orchestratorState(blocks),
@@ -714,6 +735,47 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     }
     case "open_tab":
       return openTab(host, a);
+    case "close_project": {
+      const tab = findTab(host, a.tab);
+      host.close(tab.id);
+      await settle(() => !host.tabs().some((t) => t.id === tab.id), `close_project: "${tab.name}" is still open (the last project never closes)`);
+      const row = host.closed().find((r) => r.id === tab.id);
+      if (!row) throw new BridgeError(`close_project: "${tab.name}" closed but has no Closed row`);
+      return { ok: true, closed: row };
+    }
+    case "reopen_project": {
+      const id = str(a.id);
+      const cwd = str(a.cwd);
+      if (!id && !cwd) throw new BridgeError("reopen_project needs id (a Closed row's) or cwd");
+      const tab = await host.reopen({ id, cwd });
+      if (!tab) {
+        const row = host.closed().find((r) => (id ? r.id === id : r.cwd === cwd));
+        throw new BridgeError(`reopen_project: nothing came back for ${id ?? cwd}${row ? (row.missing ? " (its folder is gone)" : " (it is still in closed)") : " (not in closed)"}`);
+      }
+      await settle(() => host.tabs().some((t) => t.id === tab.id), `reopen_project: "${tab.name}" never showed as a tab`);
+      host.select(tab.id);
+      await tick();
+      return { ok: true, tab: tabState(tab, true, 0) };
+    }
+    case "remove_project": {
+      const id = str(a.tab) ? findTab(host, a.tab).id : str(a.id);
+      if (!id) throw new BridgeError("remove_project needs tab (an open one) or id (an open tab's or a Closed row's)");
+      const removed = host.remove(id, a.delete_from_disk === true);
+      if (!removed.length) throw new BridgeError(`remove_project: nothing removed for ${id} (not open, not in closed, or the last project)`);
+      const gone = new Set(removed);
+      await settle(() => !host.tabs().some((t) => gone.has(t.id)) && !host.closed().some((r) => gone.has(r.id)), `remove_project: ${id} is still listed`);
+      return { ok: true, removed };
+    }
+    case "storage_keys": {
+      const match = str(a.match);
+      if (!match) throw new BridgeError("storage_keys needs match");
+      const keys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.includes(match)) keys.push(k);
+      }
+      return { ok: true, keys: keys.sort() };
+    }
     case "select_tab": {
       const tab = findTab(host, a.tab);
       host.select(tab.id);
