@@ -55,7 +55,6 @@ import {
   landing,
   mergeStoredChats,
   parseChatRows,
-  read,
   settledActionState,
   unqueued,
   type ActionState,
@@ -65,11 +64,20 @@ import {
 } from "../orchestrator/chatState";
 import { planAction, briefKey } from "../orchestrator/actionPlan";
 import {
+  appendReply,
+  chooseSend,
+  endOfTurnNotice,
+  insertMidTurnReply,
+  looksLikeLostSession,
+  markDelivered,
+  resendDecision,
+  steerRoute,
+} from "../orchestrator/turn";
+import {
   buildUpdate as updateOf,
   firstLine,
   fmtAge,
   handoffMessage as handoffOf,
-  HANDOFF_MESSAGES,
   lastAgentReport,
   lastDispatchAt,
   modesFingerprint as fingerprintOf,
@@ -142,23 +150,11 @@ function turnLabel(a: OrchestratorAction): string {
   return parts.join(" · ");
 }
 
-/** The `claude` CLI could not find the conversation we asked it to resume.
- *  Narrow on purpose: it used to match any error with "session" in it, which
- *  includes "session limit" and the JSON's own `session_id`, so a usage limit
- *  replayed the whole chat into a fresh conversation that hit the same limit. */
-function looksLikeLostSession(err: unknown): boolean {
-  return /no conversation found/i.test(String(err));
-}
-
 /** Max consecutive auto-continuations in live watch before pausing — a backstop
  *  against an agent/assistant ping-pong that never settles. Reset by any manual
  *  message. */
 const MAX_AUTO_STEPS = 15;
 
-/** Past this context size (tokens) the orchestrator's next turn starts a fresh
- *  conversation from a hand-off instead of resuming. Every turn re-reads the
- *  whole context, so a 800k conversation costs 800k per live-watch ping. */
-const HANDOFF_TOKENS = 250_000;
 /** Hard ceiling on the assembled `system` string (~22K tokens).
  *
  *  These caps were originally sized against Windows' ~32 KB command-line limit,
@@ -835,15 +831,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     async (userText: string, opts0?: { resend?: boolean }) => {
       // A resend is a parked turn going out again: its user message is already
       // the last one in the chat, so it must not be added twice.
-      const last = messages[messages.length - 1];
-      const resend = !!opts0?.resend && last?.role === "user" && last.content === userText;
       // Something newer went out since it parked: that turn replaced it, and
       // sending the old one now would be the duplicate this guards against.
-      if (opts0?.resend && !resend) {
+      const decision = resendDecision(messages[messages.length - 1], userText, !!opts0?.resend);
+      if (decision === "drop") {
         setParked(null);
         return;
       }
-      const next = resend ? messages : [...messages, { role: "user" as const, content: userText }];
+      const next = decision === "resendAsIs" ? messages : [...messages, { role: "user" as const, content: userText }];
       setMessages(next);
       setParked(null);
       setThinking(true);
@@ -904,18 +899,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         const projectNames = tabs.map((p) => p.name);
         const digestsNow = () => Object.fromEntries(projectDigests().map((d) => [d.name, d.text]));
         const latest = next[next.length - 1];
-        // A conversation past the hand-off size is closed, not resumed: the next
-        // turn opens a fresh one from a short hand-off. Stateless transports have
-        // no conversation to close.
-        const tooBig = resumable && !!session?.cliSessionId && (session.cliContext ?? 0) > HANDOFF_TOKENS;
+        const plan = chooseSend({ resumable, session, modes, chatLength: next.length });
+        const tooBig = plan.kind === "full" && plan.tooBig;
         // Full instructions + full digests; `resume` set = inside the existing
         // conversation (a mode changed, its rules must be restated), unset = a
         // fresh conversation. A fresh claude conversation gets a hand-off, never
         // the whole chat: replaying 155k chars is what the epic did on a limit.
         // Stateless transports still need the chat itself, every turn.
-        const sendFull = async (resume: string | null) => {
+        const sendFull = async (resume: string | null, handoff: boolean) => {
           const digests = digestsNow();
-          const msgs = resume ? [latest] : resumable && next.length > HANDOFF_MESSAGES ? [handoffMessage(next)] : next;
+          const msgs = resume ? [latest] : handoff ? [handoffMessage(next)] : next;
           const r = await client.chatSession(msgs, buildSystem(recalled), { ...opts, resume });
           return { r, digests, memory: recalled.map((m) => m.id) };
         };
@@ -928,34 +921,25 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           return { r, digests, memory: [...seen, ...fresh.map((m) => m.id)] };
         };
         let out: { r: ChatReply; digests: Record<string, string>; memory: string[] };
-        if (tooBig) {
-          out = await sendFull(null);
-        } else if (resumable && session?.cliSessionId && session.sentModes === modes) {
+        if (plan.kind === "full") {
+          out = await sendFull(plan.resume, plan.handoff);
+        } else {
           try {
-            out = await sendDelta(session.cliSessionId, session);
+            out = await sendDelta(plan.resume, session!);
           } catch (err) {
             if (cancelledReqRef.current.has(reqId)) return;
             // The CLI no longer has that conversation (cleared history, another
             // profile, a reinstall): start a fresh one from a hand-off, once.
             if (!looksLikeLostSession(err)) throw err;
-            out = await sendFull(null);
+            const fresh = chooseSend({ resumable, modes, chatLength: next.length });
+            out = await sendFull(null, fresh.kind === "full" && fresh.handoff);
           }
-        } else if (resumable && session?.cliSessionId) {
-          out = await sendFull(session.cliSessionId);
-        } else {
-          out = await sendFull(null);
         }
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
         const handoffNote: ChatMessage[] = tooBig
           ? [{ role: "assistant", content: `🔁 _(automated system note — not an orchestrator reply)_ The orchestrator's conversation passed ${Math.round((session?.cliContext ?? 0) / 1000)}k tokens, so this turn started a fresh one from a hand-off (recent messages, task journals, live project state).` }]
           : [];
-        setMessages((cur) => {
-          const base = landing(cur, next);
-          // Already shown: the answer to a message read mid-turn was the turn's last text.
-          const last = base[base.length - 1];
-          const shown = last?.role === "assistant" && last.content.trim() === out.r.reply.trim();
-          return [...base, ...(shown ? [] : [{ role: "assistant" as const, content: out.r.reply }]), ...handoffNote];
-        });
+        setMessages((cur) => appendReply(cur, next, out.r.reply, handoffNote));
         if (resumable) {
           rememberCliSession(chatId, {
             cliSessionId: out.r.sessionId ?? null,
@@ -971,19 +955,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // strip announces the cards, so this only covers the quiet ending.
         // Either way the turn landed, so the taskbar dot goes green through the
         // same call; a turn that dispatched work only paints the dot.
-        if (parseActions(out.r.reply).actions.length === 0) {
-          const asksYou = /\?\s*$|\?["')\]]?\s*$/m.test(out.r.reply.trim());
-          notifyEvent(
-            asksYou ? "orchestratorQuestion" : "orchestratorDone",
-            asksYou ? "❓" : "✅",
-            asksYou ? "The orchestrator is asking you something" : "The orchestrator has nothing left to dispatch",
-            firstLine(out.r.reply),
-            { project: "Orchestrator" },
-            { dot: "done" },
-          );
-        } else {
-          notifyEvent("orchestratorDone", "✅", "The orchestrator dispatched work", "", { project: "Orchestrator" }, { dot: "done", announce: false });
-        }
+        const actionCount = parseActions(out.r.reply).actions.length;
+        const notice = endOfTurnNotice(out.r.reply, actionCount);
+        notifyEvent(
+          notice.event,
+          notice.event === "orchestratorQuestion" ? "❓" : "✅",
+          notice.title,
+          actionCount === 0 ? firstLine(out.r.reply) : "",
+          { project: "Orchestrator" },
+          { dot: "done", announce: notice.announce },
+        );
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
         // A usage limit or a lost login is not a failed turn to retry: park it.
@@ -1144,12 +1125,12 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // message waits for the next turn.
   const sendDuringTurn = (text: string, now: boolean) => {
     const reqId = currentReqRef.current;
-    const live = reqId && liveRef.current?.reqId === reqId ? liveRef.current.live : null;
-    if (!reqId || live === null) {
+    const route = steerRoute(reqId, liveRef.current);
+    if (route === "next" || !reqId) {
       setNextTurn((q) => [...q, text]);
       return;
     }
-    if (!live) {
+    if (route === "restart") {
       cancelledReqRef.current.add(reqId);
       void client.cancel(reqId);
       currentReqRef.current = null;
@@ -1179,16 +1160,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     const offs = [
       listen<{ requestId: string; uuid: string }>("ai://delivered", ({ payload }) => {
         if (payload.requestId !== currentReqRef.current || reqChatRef.current !== chatIdRef.current) return;
-        setMessages((m) => m.map((x) => (x.queued && x.id === payload.uuid ? read(x) : x)));
+        setMessages((m) => markDelivered(m, payload.uuid));
       }),
       listen<{ requestId: string; reply: string }>("ai://reply", ({ payload }) => {
         if (payload.requestId !== currentReqRef.current || reqChatRef.current !== chatIdRef.current) return;
         const reply: ChatMessage = { role: "assistant", content: payload.reply, id: crypto.randomUUID() };
         freshRepliesRef.current.add(reply.id!);
-        setMessages((m) => {
-          const at = m.findIndex((x) => x.queued);
-          return at < 0 ? [...m, reply] : [...m.slice(0, at), reply, ...m.slice(at)];
-        });
+        setMessages((m) => insertMidTurnReply(m, reply));
       }),
     ];
     return () => offs.forEach((off) => void off.then((f) => f()));
