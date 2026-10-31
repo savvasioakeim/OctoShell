@@ -98,3 +98,25 @@ test("--expect takes a comma list and defaults to today", () => {
   assert.deepEqual([...parseArgs(["--only", "O1,T4"]).only], ["O1", "T4"]);
   assert.throws(() => parseArgs(["--expect", "nope"]));
 });
+
+test("the pressure gate fails closed: a missing or silent probe counts as RED", async () => {
+  const idle = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../test-bridge/idle.mjs");
+  const probe = async (script) => {
+    const h = fs.mkdtempSync(path.join(os.tmpdir(), "pressure-"));
+    if (script !== null) {
+      fs.mkdirSync(path.join(h, ".claude/machine"), { recursive: true });
+      fs.writeFileSync(path.join(h, ".claude/machine/pressure.sh"), script);
+    }
+    const code = `import(${JSON.stringify(idle)}).then((m) => process.stdout.write(String(m.pressureRed())))`;
+    return new Promise((resolve) => {
+      const c = spawn(process.execPath, ["-e", code], { env: { ...process.env, HOME: h } });
+      let out = "";
+      c.stdout.on("data", (d) => (out += d));
+      c.on("exit", () => resolve(out));
+    });
+  };
+  assert.equal(await probe(null), "true");
+  assert.equal(await probe("exit 0\n"), "true");
+  assert.equal(await probe("echo 'RED | swap 95%'\n"), "true");
+  assert.equal(await probe("echo 'AMBER | caution'\n"), "false");
+});

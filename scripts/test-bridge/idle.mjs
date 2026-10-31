@@ -22,12 +22,14 @@ export class Back extends Error {}
 /** The waits for idle added up past the cap the caller set. */
 export class WaitCap extends Error {}
 
-/** True when the machine-pressure probe's last line starts with RED. A missing probe counts as not RED. */
+/** True when the machine-pressure probe's last line starts with RED. It fails closed: a probe
+ *  that errors or prints nothing counts as RED, so nothing launches on an unknown machine state. */
 export function pressureRed() {
   try {
-    const out = execFileSync("sh", [path.join(os.homedir(), ".claude/machine/pressure.sh")]).toString().trim().split("\n");
-    return out[out.length - 1].startsWith("RED");
-  } catch { return false; }
+    const out = execFileSync("sh", [path.join(os.homedir(), ".claude/machine/pressure.sh")], { timeout: 20000 }).toString().trim().split("\n");
+    const last = out[out.length - 1] ?? "";
+    return !last || last.startsWith("RED");
+  } catch { return true; }
 }
 
 let watching = false;

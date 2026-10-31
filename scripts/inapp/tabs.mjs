@@ -133,7 +133,7 @@ async function t4({ expect }) {
     await b("click", { id: reopen });
     const re = await until("feat-t4 to reopen", (x) => tabNamed(x, "feat-t4"), 15000);
     const reopened = tabNamed(re.s, "feat-t4");
-    check("T4 (closeKeeps) Reopen brings it back", reopened.cwd === wt.cwd, `${reopened.id} (was ${wt.id})`);
+    check("T4 (closeKeeps) Reopen brings it back with the same id", reopened.cwd === wt.cwd && reopened.id === wt.id, `${reopened.id} (was ${wt.id})`);
     ev.reopened = reopened;
     await b("click", { text: "feat-t4", button: "right" });
     await b("click", { role: "button", name: "Remove from OctoShell", exact: true });

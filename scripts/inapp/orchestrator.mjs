@@ -125,7 +125,11 @@ async function o5() {
   const t0 = Date.now();
   const r = await until("oc-a to stop being busy", (s) => !tabNamed(s, "oc-a").agent.busy, 15000, 200);
   const ms = Date.now() - t0;
-  check("O5 a stub cancel makes the sleeping oc-a not busy within 5 s", ms <= 5000, `not busy ${ms} ms after the cancel reply landed`);
+  // It stopped because of the cancel, not because sleep finished and the agent answered.
+  const blocks = tabNamed(r.s, "oc-a").blocks;
+  const sleep = blocks.find((x) => x.kind === "agentTool" && /sleep 20/.test(x.input));
+  const done = blocks.some((x) => x.kind === "agentText" && x.role === "assistant" && /^done\.?$/i.test(x.text.trim()));
+  check("O5 a stub cancel makes the sleeping oc-a not busy within 5 s", ms <= 5000 && sleep?.status !== "success" && !done, `not busy ${ms} ms after the cancel reply landed; sleep block ${sleep?.status}; "done" reply: ${done}`);
   evidence("O5", { state: slim(r.s), ms });
 }
 
@@ -170,7 +174,11 @@ async function o7() {
   evidence("O7", { state: slim(s2), prompts: stubPrompts() });
 }
 
-const openChats = () => b("click", { role: "button", name: "Chats — new chat", exact: false });
+/** Open the Chats popover unless it's already open (its backdrop covers the button). */
+async function openChats() {
+  if ((await b("find", { role: "button", name: "✚ New chat", exact: true })).matches.length) return;
+  await b("click", { role: "button", name: "Chats — new chat", exact: false });
+}
 const chatRows = async () => (await b("find", { role: "button" })).matches.map((m) => m.name);
 
 async function o8() {
@@ -195,7 +203,7 @@ async function o8() {
   await openChats();
   const rows = await chatRows();
   const gone = !rows.some((n) => n === "O8-FIRST" || n === "● O8-FIRST");
-  check("O8 a two-click Delete removes it from the list", armed && gone, `armed after one click: ${armed}; buttons now: ${JSON.stringify(rows.filter((n) => /O8|New chat/.test(n)))}`);
+  check("O8 a two-click Delete removes it from the list", armed && gone && rows.includes("✚ New chat"), `armed after one click: ${armed}; buttons now: ${JSON.stringify(rows.filter((n) => /O8|New chat/.test(n)))}`);
   await b("key", { name: "Search chats", key: "Escape" }).catch(() => {});
   evidence("O8", { state: slim(await state()) });
 }
@@ -222,7 +230,8 @@ async function o9() {
   const t0 = Date.now();
   const emptied = await until("the queue to empty", (s) => s.orchestrator.queue.length === 0, 30000, 200);
   const ms = Date.now() - t0;
-  check("O9 Ctrl+Enter on the empty box empties the queue within 15 s", ms <= 15000, `${ms} ms`);
+  // Still thinking: the turn read the message, it didn't just end and hand it to the next one.
+  check("O9 Ctrl+Enter on the empty box empties the queue within 15 s, mid-turn", ms <= 15000 && emptied.s.orchestrator.thinking === true, `${ms} ms, thinking ${emptied.s.orchestrator.thinking}`);
   const replied = await until("a reply with QUEUED-OK", (s) => msgs(s).some((m) => m.role === "assistant" && m.text.includes("QUEUED-OK")), 180000, 500);
   check("O9 a reply contains QUEUED-OK", true, `${replied.ms} ms after the queue emptied`);
   const end = await until("the turn to end", (s) => !s.orchestrator.thinking, 180000, 500);
@@ -283,28 +292,49 @@ async function o12({ expect }) {
   await until("the other chat on screen", (s) => msgs(s).some((m) => m.text === "O12-OTHER-REPLY"), 5000);
   const landed = await until("the slow turn to end", (s) => !s.orchestrator.thinking, 20000, 200);
   await pause(1500);
-  // The chat on screen after the turn, then the asking chat as stored. Chats are told
-  // apart by their row in the Chats list: the one on screen reads "● <title>".
+  // The chat on screen after the turn, then each chat as stored, read back through the
+  // Chats list. The one on screen reads "● <title>" there.
   const onScreen = await state();
   const screen = msgs(onScreen).map((m) => m.text);
+  const rowsNow = async () => { await openChats(); return (await chatRows()).filter((n) => /O12/.test(n) && !n.startsWith("Delete")); };
+  const titles = (rows) => rows.map((n) => n.replace(/^● /, ""));
+  const rows = await rowsNow();
+  /** Switch to the chat titled `title` that isn't on screen; answers its messages once
+   *  its row carries the marker, or null when there is no such row. */
+  const open = async (title) => {
+    if (!(await b("find", { role: "button", name: title, exact: true })).matches.length) return null;
+    const before = JSON.stringify(msgs(await state()).map((m) => m.text));
+    await b("click", { role: "button", name: title, exact: true });
+    // Both: today two chats can share a title, so the marker alone can't tell them apart.
+    const r = await until(`"${title}" marked as the chat on screen`, async (x) => {
+      if (JSON.stringify(msgs(x).map((m) => m.text)) === before) return false;
+      await openChats();
+      return (await b("find", { role: "button", name: `● ${title}`, exact: true })).matches.length > 0;
+    }, 5000);
+    return msgs(r.s).map((m) => m.text);
+  };
   await openChats();
-  const rows = (await chatRows()).filter((n) => n.includes("O12"));
-  await b("click", { role: "button", name: "O12-ASK", exact: true });
-  await pause(800);
-  const asking = await state();
-  const askingMsgs = msgs(asking).map((m) => m.text);
+  const askingMsgs = (await open("O12-ASK")) ?? [];
+  await openChats();
+  const otherAgain = await open("O12-OTHER");
+  const rowsAfter = await rowsNow();
   const inOther = screen.includes("O12-REPLY");
   const inAsking = askingMsgs.includes("O12-REPLY");
-  const screenKept = screen[0] === "O12-OTHER" && screen.includes("O12-OTHER-REPLY");
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
   const where = inAsking && inOther ? "both chats" : inAsking ? "the asking chat" : inOther ? "the chat on screen (the other chat)" : "nowhere";
-  const detail = `reply landed in ${where}; the chat on screen now reads ${JSON.stringify(screen)}; the asking chat reads ${JSON.stringify(askingMsgs)}; chat rows ${JSON.stringify(rows)}`;
+  const data = { screen, askingMsgs, otherAgain, rows, rowsAfter };
+  const detail = `reply landed in ${where}; ${JSON.stringify(data)}`;
   if (expect.has("fixed")) {
-    check("O12 (H3) a reply lands in the chat that asked", inAsking && !inOther, detail);
-    check("O12 (H3) the chat on screen is unchanged", screenKept, detail);
+    check("O12 (H3) a reply lands in the chat that asked", same(askingMsgs, ["O12-ASK", "O12-REPLY"]), detail);
+    check("O12 (H3) the chat on screen is unchanged", same(screen, ["O12-OTHER", "O12-OTHER-REPLY"]), detail);
+    const t = titles(rowsAfter);
+    check("O12 (H3) the Chats list holds one O12-OTHER and one O12-ASK", t.filter((x) => x === "O12-OTHER").length === 1 && t.filter((x) => x === "O12-ASK").length === 1, detail);
+    check("O12 (H3) the other chat's stored row still holds its own messages", same(otherAgain, ["O12-OTHER", "O12-OTHER-REPLY"]), detail);
   } else {
-    check("O12 (H3) recorded where a reply lands after a mid-turn chat switch", where !== "nowhere", detail, { knownBug: "H3", landed: where, otherChatKept: screenKept });
+    const otherChatKept = same(otherAgain, ["O12-OTHER", "O12-OTHER-REPLY"]);
+    check("O12 (H3) recorded where a reply lands after a mid-turn chat switch", where !== "nowhere", detail, { knownBug: "H3", landed: where, otherChatKept, ...data });
   }
-  evidence("O12", { expect: [...expect], where, screenKept, rows, onScreen: slim(onScreen).orchestrator, asking: slim(asking).orchestrator, turnEndMs: landed.ms, prompts: stubPrompts() });
+  evidence("O12", { expect: [...expect], where, ...data, onScreen: slim(onScreen).orchestrator, turnEndMs: landed.ms, prompts: stubPrompts() });
 }
 
 await main("orchestrator", [

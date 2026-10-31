@@ -53,14 +53,14 @@ function storageNow() {
 }
 
 // ---- app helpers ----
-const prepare = async () => { await launch({ fresh: true }); await quit(); };
+const prepare = async () => { await launch({ fresh: true, beforeSpawn: guard }); await quit(); };
 const mainPids = () => pids(APP_BIN_DIR);
 
 async function timedLaunch(store) {
   await quit();
   const written = writeStore(store);
   const disk = storageNow();
-  await launch({ fresh: false });
+  await launch({ fresh: false, beforeSpawn: guard });
   const want = (s) => s.tabs?.length === (store.chats > 0 ? store.tabs : 0) && s.orchestrator?.messageCount === store.messages;
   for (;;) {
     guard();

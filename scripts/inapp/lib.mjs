@@ -3,9 +3,10 @@
 // screen while he works.
 //
 // Each scenario waits for IDLE_S seconds of HID idle and for machine pressure to leave RED
-// before it launches the app, then polls the idle time every second. Input from him kills
-// the app at once and the scenario runs again after the next idle stretch; its partial
-// checks are thrown away. Waits for idle that add up past IDLE_CAP_MIN (default 60) end the
+// before it launches the app, then polls the idle time every second and the pressure about
+// every 10 s. Input from him, or RED, kills the app at once and the scenario runs again
+// after the next idle stretch; its partial checks are thrown away. A pressure probe that
+// fails counts as RED. Waits for idle that add up past IDLE_CAP_MIN (default 60) end the
 // script with exit code 3 ("waiting for idle"). Importing this file starts nothing.
 import fs from "node:fs";
 import os from "node:os";
@@ -13,7 +14,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { call, kill, launch, quit, sleep, APP, BUILT } from "../test-bridge/client.mjs";
-import { Back, WaitCap, guard, waitIdleStretch, waited, IDLE_S } from "../test-bridge/idle.mjs";
+import { Back, WaitCap, guard, pressureRed, waitIdleStretch, waited, IDLE_S } from "../test-bridge/idle.mjs";
 import { BIN, STUB } from "../test-bridge/claude-stub.mjs";
 
 const HOME = os.homedir();
@@ -196,9 +197,12 @@ export async function buttonNear(text, button, within = 8) {
 
 // ───────────────────────────── app and folders ─────────────────────────────
 
-/** Launch the test build and point agents and the orchestrator at haiku on the test profile. */
+/** Launch the test build and point agents and the orchestrator at haiku on the test profile.
+ *  Stops before the app starts (no window) once the guard has seen input or RED pressure. */
 export async function start({ fresh = true } = {}) {
-  await launch({ fresh });
+  back();
+  await launch({ fresh, beforeSpawn: back });
+  back();
   if (!fresh) return {};
   const p = await b("settings_set", { section: "profiles", value: { name: "test", configDir: CONFIG_DIR } });
   const profileId = p.result;
@@ -244,13 +248,16 @@ function appRunning() {
  *  afterwards either way. */
 export async function scenario(name, fn, { attempts = 6 } = {}) {
   currentScenario = name;
+  let redStops = 0;
   for (let attempt = 1; ; attempt++) {
     await waitIdleStretch(`${name} attempt ${attempt}`, { pressure: true, capMs: CAP_MS });
     pending = [];
     interrupted = false;
+    let ticks = 0;
     const watch = setInterval(() => {
       if (interrupted) return;
-      try { guard(); } catch { interrupted = true; log(`${name}: input, killing the test build`); kill(); }
+      try { guard(); } catch { interrupted = "input"; log(`${name}: input, killing the test build`); kill(); return; }
+      if (++ticks % 10 === 0 && pressureRed()) { interrupted = "pressure"; log(`${name}: pressure RED, killing the test build`); kill(); }
     }, 1000);
     try {
       await fn();
@@ -259,8 +266,10 @@ export async function scenario(name, fn, { attempts = 6 } = {}) {
     } catch (e) {
       if (interrupted || e instanceof Back) {
         kill();
+        // RED pressure retries don't use up the attempts meant for input; they have their own 20.
+        if (interrupted === "pressure" && ++redStops <= 20) attempt--;
         if (attempt >= attempts) { results.push({ scenario: name, name: `${name} ran`, pass: false, detail: `gave up after ${attempts} interrupted attempts` }); return; }
-        log(`${name}: stopped by input, will run again`);
+        log(`${name}: stopped by ${interrupted || "input"}, will run again`);
         continue;
       }
       results.push(...pending);
@@ -285,6 +294,7 @@ export async function main(name, scenarios, argv = process.argv.slice(2)) {
   const cleanup = () => { removeStub(); kill(); };
   process.on("SIGINT", () => { cleanup(); process.exit(130); });
   process.on("SIGTERM", () => { cleanup(); process.exit(143); });
+  process.on("SIGHUP", () => { cleanup(); process.exit(129); });
   const t0 = Date.now();
   let capped = null;
   try {

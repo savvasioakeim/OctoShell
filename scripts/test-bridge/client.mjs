@@ -69,7 +69,9 @@ function copyIsStale() {
   try { return fs.statSync(exe(BUILT)).mtimeMs > fs.statSync(exe(APP)).mtimeMs } catch { return !fs.existsSync(APP) }
 }
 
-export async function launch({ fresh = true, copy = false } = {}) {
+/** `beforeSpawn` runs right before the app starts and may throw to stop the launch (the
+ *  in-app scripts' idle guard uses it, so no window opens once the person is back). */
+export async function launch({ fresh = true, copy = false, beforeSpawn } = {}) {
   kill(); await sleep(1500)
   const L = path.join(HOME, 'Library')
   if (fresh) {
@@ -78,6 +80,7 @@ export async function launch({ fresh = true, copy = false } = {}) {
   }
   fs.rmSync(EP, { force: true })
   if (copy || copyIsStale()) { fs.rmSync(APP, { recursive: true, force: true }); fs.mkdirSync(path.dirname(APP), { recursive: true }); execFileSync('ditto', [BUILT, APP]) }
+  beforeSpawn?.()
   const bin = exe(APP)
   const CLEAN = [`${HOME}/.local/bin`, `${HOME}/.cargo/bin`, `${HOME}/.local/share/fnm/aliases/default/bin`, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':')
   const user = os.userInfo().username
