@@ -1,6 +1,7 @@
 // The permanent way into QA: a header button with the history behind it.
 
 import { useRef, useState } from "react";
+import { useDismiss } from "../util/useDismiss";
 import { qaHistory, tally, useQaHistory, type QaSession } from "./qaHistory";
 
 function ago(ts: number): string {
@@ -17,6 +18,9 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
   const sessions = useQaHistory();
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // The backdrop below takes outside clicks; this adds Escape and hands focus back.
+  useDismiss(pos !== null, list, () => setPos(null), { outside: false });
 
   // Sessions nobody has reviewed yet — what the badge is for.
   const unreviewed = sessions.filter((s) => s.results === null).length;
@@ -51,6 +55,7 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
         <>
           <div className="fixed inset-0 z-40" onClick={() => setPos(null)} />
           <div
+            ref={list}
             className="fixed z-50 max-h-[60vh] w-80 overflow-y-auto rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl"
             style={{ top: pos.top, right: pos.right }}
           >
@@ -91,7 +96,7 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
                   <button
                     onClick={() => qaHistory.remove(s.id)}
                     title="Remove from history"
-                    className="shrink-0 rounded-sm px-1 text-muted opacity-0 hover:text-red-300 group-hover:opacity-100"
+                    className="shrink-0 rounded-sm px-1 text-muted opacity-0 hover:text-red-300 focus-visible:opacity-100 group-hover:opacity-100"
                   >
                     ✕
                   </button>

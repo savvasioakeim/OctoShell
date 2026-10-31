@@ -8,6 +8,7 @@ import { PROVIDERS } from "../agents/providers";
 import { modelsFor, useSettings } from "../settings/settingsStore";
 import { PARTICIPANT_COLORS, strategyStore, useStrategy } from "./strategyStore";
 import { useAdapt } from "../util/usePalette";
+import { useDismiss } from "../util/useDismiss";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
 import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
 
@@ -60,6 +61,10 @@ function slug(s: string): string {
   return s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "execution-plan";
 }
 
+/** The request being written and its context projects, kept when the panel
+ *  closes (Escape is one key away), until the discussion starts. */
+const draft: { request: string; ctxIds: string[] } = { request: "", ctxIds: [] };
+
 /**
  * Strategy Mode — a separate PLANNING workspace. It overlays the columns next
  * to the orchestrator, which stays visible, so several AI participants can
@@ -68,17 +73,29 @@ function slug(s: string): string {
  */
 export function StrategyPanel({ projects, inset, onClose }: Props) {
   const { roster, plans, session, auto, maxRounds } = useStrategy();
-  const [request, setRequest] = useState("");
-  const [ctxIds, setCtxIds] = useState<string[]>([]);
+  const [request, setRequestState] = useState(draft.request);
+  const [ctxIds, setCtxIdsState] = useState<string[]>(draft.ctxIds);
+  const setRequest = (v: string) => { draft.request = v; setRequestState(v); };
+  const setCtxIds = (v: string[] | ((prev: string[]) => string[])) =>
+    setCtxIdsState((prev) => { const next = typeof v === "function" ? v(prev) : v; draft.ctxIds = next; return next; });
   const [library, setLibrary] = useState(false);
+  // Escape closes the saved plans first, then the panel. Clicks elsewhere don't:
+  // the orchestrator beside it stays usable while you plan.
+  const panel = useRef<HTMLDivElement>(null);
+  const plansView = useRef<HTMLDivElement>(null);
+  useDismiss(true, panel, onClose, { outside: false });
+  useDismiss(library, plansView, () => setLibrary(false), { outside: false });
 
   const start = () => {
     const selected = projects.filter((p) => ctxIds.includes(p.id));
+    draft.request = "";
+    draft.ctxIds = [];
     void strategyStore.start(request, ctxIds, buildContextText(selected));
   };
 
   return (
     <div
+      ref={panel}
       className="absolute z-30 flex flex-col overflow-hidden rounded-xl border border-accent/40 bg-panel shadow-2xl"
       style={{ left: inset.left, top: 8, bottom: 8, right: inset.right }}
     >
@@ -126,7 +143,7 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={plansView} className="min-h-0 flex-1 overflow-y-auto">
         {library ? (
           <PlanLibrary
             plans={plans}

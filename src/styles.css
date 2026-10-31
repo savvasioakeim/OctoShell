@@ -80,6 +80,14 @@
   ::placeholder {
     color: var(--color-muted);
   }
+  /* One keyboard focus ring for the whole app: outside the control so it never
+     covers the label, following its corners, and only for the keyboard
+     (a click doesn't show it). Text fields that hide it (`outline-hidden`)
+     show focus with their accent border instead. */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
 }
 
 /* Larger base so the whole UI reads comfortably (matches the user's VS Code at

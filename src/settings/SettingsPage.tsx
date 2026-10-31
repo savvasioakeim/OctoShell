@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SmartDispatchSection } from "./SmartDispatchSection";
+import { useDismiss } from "../util/useDismiss";
 import { ContextStrategySection } from "./ContextStrategySection";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
@@ -180,18 +181,11 @@ export function SettingsPage({
   const [tab, setTab] = useState<TabId>((initialTab as TabId) || "ai");
   // Escape closes Settings, unless a dialog inside it (a confirmation, the model
   // catalog) is on top, or a control already used the key.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (document.querySelector("[data-settings-dialog]")) return;
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const page = useRef<HTMLDivElement>(null);
+  useDismiss(true, page, onClose, { outside: false });
 
   return (
-    <div className="flex h-full flex-col bg-well text-gray-100">
+    <div ref={page} className="flex h-full flex-col bg-well text-gray-100">
       <div className="flex items-center justify-between px-4 py-3">
         <h1 className="text-lg font-semibold text-gray-100">Settings</h1>
         <button
@@ -987,9 +981,15 @@ function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(true, box, onCancel, { trap: true });
   return (
-    <div data-settings-dialog className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
       <div
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="w-full max-w-sm rounded-xl border border-edge bg-panel p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -998,6 +998,7 @@ function ConfirmDialog({
         <div className="mt-4 flex justify-end gap-2">
           <button
             onClick={onCancel}
+            data-autofocus
             className="rounded-lg border border-edge px-3 py-1.5 text-sm text-gray-200 transition-colors hover:bg-edge"
           >
             Cancel
@@ -1054,6 +1055,8 @@ function ModelCatalog({
   const [lib, setLib] = useState<string[] | null>(null);
   const [libErr, setLibErr] = useState(false);
   const [filter, setFilter] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(true, box, onClose, { trap: true });
 
   useEffect(() => {
     let alive = true;
@@ -1082,8 +1085,12 @@ function ModelCatalog({
   const families = (lib ?? []).filter((n) => !q || n.includes(q)).slice().sort();
 
   return (
-    <div data-settings-dialog className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Browse models"
         className="flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-edge bg-panel shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -1092,7 +1099,7 @@ function ModelCatalog({
             <h3 className="text-sm font-semibold text-gray-100">📚 Browse models</h3>
             <p className="text-[11px] text-muted">Recommended picks + the live Ollama library.</p>
           </div>
-          <button onClick={onClose} className="text-muted hover:text-gray-200">
+          <button onClick={onClose} aria-label="Close" className="text-muted hover:text-gray-200">
             ✕
           </button>
         </div>

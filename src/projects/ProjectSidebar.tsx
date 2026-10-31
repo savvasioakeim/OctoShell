@@ -13,6 +13,7 @@ import type { GitStat, Group, WorktreeRef } from "../App";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
 import { useNow } from "../blocks/Vitals";
+import { useDismiss } from "../util/useDismiss";
 import { useAdapt, usePalette } from "../util/usePalette";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { ServicesView } from "../services/ServicesView";
@@ -286,6 +287,17 @@ export function ProjectSidebar(props: Props) {
     setCtx({ x: e.clientX, y: e.clientY, kind, id });
     if (kind === "group") setRename(groups.find((g) => g.id === id)?.name ?? "");
   };
+  /** The same menu from the keyboard: the menu key or Shift+F10 on a focused
+   *  row opens it under the row. True when the key was used. */
+  const ctxKey = (e: React.KeyboardEvent<HTMLElement>, kind: Ctx["kind"], id?: string) => {
+    if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setCtx({ x: r.left + 12, y: r.bottom, kind, id });
+    if (kind === "group") setRename(groups.find((g) => g.id === id)?.name ?? "");
+    return true;
+  };
 
   const renderRow = (
     t: ProjectTab,
@@ -303,7 +315,14 @@ export function ProjectSidebar(props: Props) {
       <div
         key={t.id}
         draggable={!isWt}
+        tabIndex={0}
+        role="button"
+        aria-current={active ? "true" : undefined}
         onClick={() => onSelect(t.id)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || ctxKey(e, "project", t.id)) return;
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(t.id); }
+        }}
         onContextMenu={(e) => openCtx(e, "project", t.id)}
         onDragStart={(e) => { setDragId(t.id); e.dataTransfer.effectAllowed = "move"; }}
         onDragEnd={endDrag}
@@ -322,7 +341,7 @@ export function ProjectSidebar(props: Props) {
           endDrag();
         }}
         style={style}
-        className={`group cursor-pointer rounded-sm py-1 pr-2 transition-colors ${
+        className={`group cursor-pointer rounded-sm py-1 pr-2 transition-colors focus-visible:-outline-offset-2 ${
           dragId === t.id ? "opacity-50" : ""
         } ${active ? "bg-accent/25 text-gray-100" : "text-muted hover:bg-edge/60"} ${
           // The open context menu says which row it belongs to -- otherwise, with
@@ -403,6 +422,8 @@ export function ProjectSidebar(props: Props) {
     <div
       ref={(el) => { if (el) groupRefs.current.set(g.id, el); else groupRefs.current.delete(g.id); }}
       draggable
+      tabIndex={0}
+      onKeyDown={(e) => { if (e.target === e.currentTarget) ctxKey(e, "group", g.id); }}
       onContextMenu={(e) => openCtx(e, "group", g.id)}
       onDragStart={(e) => { setDragGroup(g.id); e.dataTransfer.effectAllowed = "move"; }}
       onDragEnd={endDrag}
@@ -427,7 +448,7 @@ export function ProjectSidebar(props: Props) {
           ? { boxShadow: overGroup.pos === "before" ? "inset 0 2px 0 #7E57C2" : "inset 0 -2px 0 #7E57C2" }
           : {}),
       }}
-      className={`flex cursor-grab items-center gap-1 rounded-sm py-1 pr-1 ${dragGroup === g.id ? "opacity-50" : ""}`}
+      className={`flex cursor-grab items-center gap-1 rounded-sm py-1 pr-1 focus-visible:-outline-offset-2 ${dragGroup === g.id ? "opacity-50" : ""}`}
       title="Drag to reorder · right-click for options"
     >
       <span
@@ -947,6 +968,10 @@ function ContextMenu({
   // off the screen. Measure once the real contents are laid out (the PR item
   // arrives asynchronously, so this re-runs) and lift or flip it back on.
   const box = useRef<HTMLDivElement>(null);
+  // Escape closes it from anywhere in it, and focus goes back to the row (or
+  // wherever it was). The backdrop takes outside clicks. Opened from the
+  // keyboard, focus moves into it and Tab stays there, like a native menu.
+  useDismiss(true, box, close, { outside: false, trap: true });
   const [pos, setPos] = useState({ top: ctx.y, left: ctx.x, maxHeight: undefined as number | undefined });
   // Smart PR and Smart Commit check git before they show, and print what they
   // did under their rows, so the menu also grows on its own.
@@ -994,7 +1019,6 @@ function ContextMenu({
                 onChange={(e) => setTask(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && projTab) dispatch([projTab.controller], ctx.id);
-                  else if (e.key === "Escape") close();
                 }}
                 placeholder="⚡ Give the agent a task…"
                 className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/60"
@@ -1184,8 +1208,7 @@ function ContextMenu({
                     onChange={(e) => setTask(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") dispatch(groupMembers.map((m) => m.controller));
-                      else if (e.key === "Escape") close();
-                    }}
+                        }}
                     placeholder="⚡ Task for every project…"
                     className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/60"
                     autoFocus
@@ -1201,7 +1224,6 @@ function ContextMenu({
                 onChange={(e) => setRename(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") { onRenameGroup(ctx.id!, rename); close(); }
-                  else if (e.key === "Escape") close();
                 }}
                 placeholder="Group name"
                 className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden"

@@ -1,16 +1,21 @@
+import { useRef } from "react";
+import { useDismiss } from "../util/useDismiss";
 import { dismissAwayCard, useAwayCard, type AwayTab, type TurnRecord } from "./recaps";
 import { fmtDuration, fmtTime } from "../blocks/AgentBlock";
 
 /** Turns shown per tab; older ones fold into a count. */
 const TURNS_SHOWN = 3;
 
-/** "While you were away": floats over the workspace until dismissed. A tab's
- *  name opens that tab. */
+/** "While you were away": floats over the workspace until dismissed (its
+ *  button or Escape; a click elsewhere leaves it). A tab's name opens that tab. */
 export function AwayCard({ onOpen }: { onOpen: (tabId: string) => void }) {
   const card = useAwayCard();
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(card !== null, box, dismissAwayCard, { outside: false });
   if (!card) return null;
   return (
     <div
+      ref={box}
       role="dialog"
       aria-label="While you were away"
       className="absolute left-1/2 top-3 z-30 flex max-h-[70%] w-[min(560px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-edge bg-card shadow-2xl"

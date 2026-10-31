@@ -183,7 +183,7 @@ function Sep() {
 function Part({ hint, children }: { hint: ReactNode; children: ReactNode }) {
   return (
     <HoverHint hint={hint}>
-      <span tabIndex={0} className="min-w-0 truncate rounded-sm outline-hidden hover:text-gray-200 focus-visible:text-gray-200">
+      <span tabIndex={0} className="min-w-0 truncate rounded-sm hover:text-gray-200 focus-visible:text-gray-200">
         {children}
       </span>
     </HoverHint>
@@ -289,7 +289,7 @@ export function StatusRow(props: { controller: ShellController; controls: ReactN
 
 /** One clickable part of the row: a quiet word until hovered or focused. */
 const SEG =
-  "shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:bg-edge focus-visible:text-gray-200 outline-hidden";
+  "shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:text-gray-200";
 /** A menu that opens upward from its part of the row. */
 const MENU = "absolute bottom-full z-30 mb-1 w-max max-w-[min(28rem,90vw)] overflow-hidden whitespace-nowrap rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg";
 const MENU_ROW = "flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left";

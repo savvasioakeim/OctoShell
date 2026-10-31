@@ -5,7 +5,8 @@
 // deep inside a run. Shown once; still dismissible (Continue anyway) so a user
 // who knows what they're doing isn't hard-blocked.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useDismiss } from "../util/useDismiss";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, saveJSON } from "../util/persist";
 import { platform, type OS } from "../platform/platform";
@@ -229,6 +230,9 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
     saveJSON(KEY.onboardingDone, true);
     onDone();
   };
+  // Escape skips it, like its own button; Settings can show it again.
+  const screen = useRef<HTMLDivElement>(null);
+  useDismiss(true, screen, dismiss, { outside: false });
 
   const hasAnyEngine = !!health && ENGINES.some((e) => health[e.key as keyof HealthCheck]);
   // The platform's core shell: PowerShell 7 on Windows, zsh/bash elsewhere.
@@ -242,7 +246,7 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
   const engineState = (present: boolean): NodeState => (present ? "pass" : hasAnyEngine ? "neutral" : "fail");
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-7 bg-ink px-6">
+    <div ref={screen} className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-7 bg-ink px-6">
       <div className="text-center">
         <div className="bg-linear-to-r from-purple-400 to-cyan-400 bg-clip-text text-2xl font-semibold tracking-tight text-transparent">
           Welcome to OctoShell

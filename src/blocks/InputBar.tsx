@@ -462,7 +462,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   // The tab's controls, drawn at the left of the status row under the box. Each
   // reads the value in force and opens its menu in place, so it says both what
   // it is and what it's set to. The menus share one slot, as before.
-  const seg = "shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:bg-edge focus-visible:text-gray-200 outline-hidden";
+  const seg = "shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:text-gray-200";
   const controls = (
     <>
       <button
