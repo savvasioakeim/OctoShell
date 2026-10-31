@@ -1,0 +1,321 @@
+// In-app checks of the orchestrator as it behaves today, driven through the test bridge
+// with a scripted orchestrator CLI (../test-bridge/claude-stub.mjs). Agent tabs are real
+// Claude haiku tabs given one-word tasks; O9 uses a real haiku orchestrator.
+//
+//   node scripts/inapp/orchestrator.mjs [--expect today|fixed[,closeKeeps]] [--only O1,O9,…]
+//
+// --expect fixed flips O12 (H3) from recording where the reply lands to asserting it lands
+// in the chat that asked. Idle and pressure gates: see lib.mjs.
+import {
+  agentTab, b, check, evidence, folder, installStub, main, pause, removeStub, shellTab,
+  slim, start, state, stubPrompts, tabNamed, until, untilShown,
+} from "./lib.mjs";
+
+const BOX = "Message the orchestrator";
+const actions = (list) => `Here is the next step.\n\`\`\`octo-actions\n${JSON.stringify(list)}\n\`\`\``;
+const dispatch = (project, prompt, extra = {}) => actions([{ action: "dispatch", project, prompt, ...extra }]);
+const userBlocks = (t, prompt) => (t?.blocks ?? []).filter((x) => x.kind === "agentText" && x.role === "user" && x.text.includes(prompt)).length;
+const msgs = (s) => s.orchestrator?.messages ?? [];
+const typeBox = (text) => b("type", { name: BOX, text, submit: true });
+
+/** Send `text` and wait for the turn to land: thinking over, and at least `more` new messages. */
+async function ask(text, { more = 2, ms = 60000 } = {}) {
+  const s0 = await state();
+  if (!s0.orchestrator) throw new Error("the orchestrator panel isn't on screen (state.orchestrator is null)");
+  const n0 = s0.orchestrator.messageCount;
+  await typeBox(text);
+  return (await until(`the turn for "${text}" to land`, (s) => !s.orchestrator.thinking && s.orchestrator.messageCount >= n0 + more, ms)).s;
+}
+
+async function setAuto() {
+  await b("click", { role: "button", name: "🔒 Confirm", exact: true });
+  await until("the autonomy pill to read Auto", async () => (await b("find", { role: "button", name: "🔓 Auto", exact: true })).matches.length > 0, 5000);
+}
+
+const settled = (name, ms = 180000) => until(`${name} to settle`, (s) => { const t = tabNamed(s, name); return t && !t.agent.busy && t.agent.status !== "active"; }, ms, 500);
+
+const P1 = "Reply with the single word ok. (first)";
+const P2 = "Reply with the single word ok. (second)";
+
+async function o1to3() {
+  await start();
+  await agentTab("oc-a");
+  installStub([
+    { match: "O1-GO", reply: dispatch("oc-a", P1) },
+    { match: "O2-GO", reply: dispatch("oc-a", P2) },
+    { match: "O3-GO", reply: dispatch("oc-a", P2) },
+  ]);
+
+  // O1, confirm mode: the card waits for a click.
+  await ask("O1-GO");
+  await untilShown("Send task to oc-a", 10000);
+  let started = null;
+  const t0 = Date.now();
+  while (Date.now() - t0 < 5000) {
+    const t = tabNamed(await state(), "oc-a");
+    if (t.agent.busy || userBlocks(t, P1)) { started = Date.now() - t0; break; }
+    await pause(400);
+  }
+  check("O1 confirm: no turn in oc-a for 5 s after the card", started === null, started === null ? "" : `turn started after ${started} ms`);
+  await b("click", { role: "button", name: "✓ Confirm", exact: true });
+  const went = await until("oc-a to get the first prompt", (s) => userBlocks(tabNamed(s, "oc-a"), P1) === 1, 20000);
+  check("O1 confirm: clicking the card's Confirm starts the turn", true, `prompt in oc-a ${went.ms} ms after the click`);
+  await untilShown("Sent a task to", 10000);
+  check("O1 confirm: the card then reads \"Sent a task to\"", true);
+  const o1 = await settled("oc-a");
+  evidence("O1", { state: slim(o1.s), prompts: stubPrompts() });
+
+  // O2, auto mode: no click, exactly one user block.
+  await setAuto();
+  await ask("O2-GO");
+  await until("oc-a to get the second prompt", (s) => userBlocks(tabNamed(s, "oc-a"), P2) >= 1, 20000);
+  await settled("oc-a");
+  await pause(3000);
+  const s2 = await state();
+  const n2 = userBlocks(tabNamed(s2, "oc-a"), P2);
+  check("O2 auto: the dispatch runs with no click and oc-a gets exactly one user block with the prompt", n2 === 1, `user blocks with the prompt: ${n2}`);
+  evidence("O2", { state: slim(s2) });
+
+  // O3: the same reply again is refused on the card.
+  await ask("O3-GO");
+  await untilShown("this exact task went to", 15000);
+  const s3 = await state();
+  const n3 = userBlocks(tabNamed(s3, "oc-a"), P2);
+  check("O3 the same dispatch again turns the card to error, \"this exact task went to\"", n3 === 1, `oc-a user blocks with the prompt after the repeat: ${n3}`);
+  evidence("O3", { state: slim(s3), card: (await b("find", { text: "this exact task went to" })).matches });
+}
+
+async function o4() {
+  await start();
+  const repo = folder("oc-repo", { commit: true });
+  await shellTab("oc-repo", repo);
+  const P = "Reply with the single word ok. (worktree)";
+  const Pb = "Reply with the single word ok. (worktree again)";
+  installStub([
+    { match: "O4-AGAIN", reply: dispatch("oc-repo", Pb, { branch: "feat/char" }) },
+    { match: "O4-GO", reply: dispatch("oc-repo", P, { branch: "feat/char" }) },
+  ]);
+  await setAuto();
+  await ask("O4-GO");
+  const { s } = await until("a feat-char tab with the prompt", (x) => userBlocks(tabNamed(x, "feat-char"), P) >= 1, 60000);
+  const wt = tabNamed(s, "feat-char");
+  check("O4 branch dispatch makes a tab feat-char under .octoshell/worktrees/", wt.cwd.startsWith(`${repo}/.octoshell/worktrees/feat-char`), wt.cwd);
+  check("O4 the worktree tab is active", s.activeTab === wt.id, `active ${s.activeTab}, worktree ${wt.id}`);
+  check("O4 the worktree tab got the prompt", userBlocks(wt, P) === 1);
+  await settled("feat-char");
+  const before = (await state()).tabs.length;
+  await ask("O4-AGAIN");
+  const again = await until("the second prompt in feat-char", (x) => userBlocks(tabNamed(x, "feat-char"), Pb) >= 1, 30000);
+  const after = again.s.tabs;
+  check("O4 a second dispatch on that branch adds no tab", after.length === before && after.filter((t) => t.name === "feat-char").length === 1 && tabNamed(again.s, "feat-char").id === wt.id, `tabs ${before} -> ${after.length}`);
+  evidence("O4", { state: slim(again.s) });
+}
+
+async function o5() {
+  await start();
+  const a = await agentTab("oc-a");
+  await b("type", { tab: a.id, text: "Use the Bash tool to run exactly this command: sleep 20. Then reply with the single word done.", submit: true });
+  await until("oc-a to be running sleep 20", (s) => {
+    const t = tabNamed(s, "oc-a");
+    return t.agent.busy && t.blocks.some((x) => x.kind === "agentTool" && x.status === "running" && /sleep 20/.test(x.input));
+  }, 90000, 500);
+  installStub([{ match: "O5-GO", reply: actions([{ action: "cancel", project: "oc-a" }]) }]);
+  await setAuto();
+  await ask("O5-GO");
+  const t0 = Date.now();
+  const r = await until("oc-a to stop being busy", (s) => !tabNamed(s, "oc-a").agent.busy, 15000, 200);
+  const ms = Date.now() - t0;
+  check("O5 a stub cancel makes the sleeping oc-a not busy within 5 s", ms <= 5000, `not busy ${ms} ms after the cancel reply landed`);
+  evidence("O5", { state: slim(r.s), ms });
+}
+
+async function o6() {
+  const { profileId } = await start();
+  const repo = folder("oc-repo", { commit: true });
+  await shellTab("oc-repo", repo);
+  await b("settings_set", { section: "reviewAgent", value: { enabled: true, provider: "claude", model: "claude-haiku-5-5", profileId } });
+  installStub([{ match: "O6-GO", reply: actions([{ action: "review", project: "oc-repo" }]) }]);
+  await setAuto();
+  const p0 = tabNamed(await state(), "oc-repo").review.passes;
+  await ask("O6-GO");
+  const r = await until("a review pass on oc-repo", (s) => tabNamed(s, "oc-repo").review.passes >= p0 + 1, 20000);
+  const p1 = tabNamed(r.s, "oc-repo").review.passes;
+  check("O6 a stub review raises oc-repo's review.passes by 1", p1 === p0 + 1, `passes ${p0} -> ${p1}`);
+  evidence("O6", { state: slim(r.s) });
+}
+
+async function o7() {
+  await start();
+  await agentTab("oc-a");
+  const P = "Reply with the single word ok. (watched)";
+  installStub([
+    { match: "(live watch)", reply: "All done, nothing more to dispatch." },
+    { match: "O7-GO", reply: dispatch("oc-a", P) },
+  ]);
+  await setAuto();
+  await b("click", { role: "button", name: "👁 Watch", exact: true });
+  await ask("O7-GO");
+  await until("oc-a to get the watched prompt", (s) => userBlocks(tabNamed(s, "oc-a"), P) >= 1, 20000);
+  const pill = (await b("find", { role: "button", name: "working" })).matches.map((m) => m.name);
+  await until("oc-a to settle", (s) => !tabNamed(s, "oc-a").agent.busy, 180000, 200);
+  const t0 = Date.now();
+  const pings = (s) => msgs(s).filter((m) => m.role === "user" && m.text.startsWith("👁 (live watch)")).length;
+  const r = await until("a live watch ping", (s) => pings(s) >= 1, 15000, 200);
+  const ms = Date.now() - t0;
+  check("O7 watch: a 👁 (live watch) message arrives within 10 s of oc-a settling", ms <= 10000, `${ms} ms; pill while working: ${JSON.stringify(pill)}`);
+  await until("the ping's turn to land", (s) => !s.orchestrator.thinking, 30000);
+  await pause(20000);
+  const s2 = await state();
+  check("O7 watch: the stub's no-actions answer ends the watch (no second ping in 20 s)", pings(s2) === 1, `pings: ${pings(s2)}`);
+  evidence("O7", { state: slim(s2), prompts: stubPrompts() });
+}
+
+const openChats = () => b("click", { role: "button", name: "Chats — new chat", exact: false });
+const chatRows = async () => (await b("find", { role: "button" })).matches.map((m) => m.name);
+
+async function o8() {
+  await start();
+  installStub([{ match: "O8-FIRST", reply: "O8-REPLY one" }]);
+  await ask("O8-FIRST");
+  await openChats();
+  await b("click", { role: "button", name: "✚ New chat", exact: true });
+  const fresh = await until("an empty chat", (s) => s.orchestrator.messageCount === 0, 5000);
+  check("O8 New chat gives messageCount 0", true, `${fresh.ms} ms`);
+  await openChats();
+  const listed = (await b("find", { role: "button", name: "O8-FIRST", exact: true })).matches.length > 0;
+  check("O8 the Chats popover lists the previous chat's title", listed, JSON.stringify(await chatRows()));
+  await b("click", { role: "button", name: "O8-FIRST", exact: true });
+  const back = await until("the first chat's messages", (s) => s.orchestrator.messageCount === 2 && msgs(s).some((m) => m.text === "O8-REPLY one"), 5000);
+  check("O8 switching back restores its messages", true, JSON.stringify(msgs(back.s)));
+  await openChats();
+  await b("click", { role: "button", name: 'Delete "O8-FIRST"', exact: true });
+  const armed = (await b("find", { role: "button", name: 'Click again to delete "O8-FIRST"', exact: true })).matches.length > 0;
+  await b("click", { role: "button", name: 'Click again to delete "O8-FIRST"', exact: true });
+  await pause(500);
+  await openChats();
+  const rows = await chatRows();
+  const gone = !rows.some((n) => n === "O8-FIRST" || n === "● O8-FIRST");
+  check("O8 a two-click Delete removes it from the list", armed && gone, `armed after one click: ${armed}; buttons now: ${JSON.stringify(rows.filter((n) => /O8|New chat/.test(n)))}`);
+  await b("key", { name: "Search chats", key: "Escape" }).catch(() => {});
+  evidence("O8", { state: slim(await state()) });
+}
+
+async function o9() {
+  await start();
+  removeStub();
+  const story = "Write a 600-word story about a lighthouse keeper. Plain prose, no headings.";
+  let queued = null;
+  for (let attempt = 1; attempt <= 2 && !queued; attempt++) {
+    const n0 = (await state()).orchestrator.messageCount;
+    await typeBox(story);
+    await until("the real orchestrator to start", (s) => s.orchestrator.thinking, 15000, 100);
+    await pause(2500);
+    await typeBox("Also say QUEUED-OK.");
+    const q = await until("the queue to answer", (s) => s.orchestrator.queue.includes("Also say QUEUED-OK.") || !s.orchestrator.thinking, 5000, 100);
+    if (q.s.orchestrator.queue.includes("Also say QUEUED-OK.")) { queued = q.s; break; }
+    // The turn ended before the message reached it: not what this checks. Let it land, try once more.
+    await until("the turn to end", (s) => !s.orchestrator.thinking && s.orchestrator.messageCount > n0, 180000, 500);
+  }
+  check("O9 Enter during a real turn puts the message in state.orchestrator.queue", !!queued, queued ? JSON.stringify(queued.orchestrator.queue) : "the turn ended before the message could queue, twice");
+  if (!queued) return;
+  await b("key", { name: BOX, key: "Ctrl+Enter" });
+  const t0 = Date.now();
+  const emptied = await until("the queue to empty", (s) => s.orchestrator.queue.length === 0, 30000, 200);
+  const ms = Date.now() - t0;
+  check("O9 Ctrl+Enter on the empty box empties the queue within 15 s", ms <= 15000, `${ms} ms`);
+  const replied = await until("a reply with QUEUED-OK", (s) => msgs(s).some((m) => m.role === "assistant" && m.text.includes("QUEUED-OK")), 180000, 500);
+  check("O9 a reply contains QUEUED-OK", true, `${replied.ms} ms after the queue emptied`);
+  const end = await until("the turn to end", (s) => !s.orchestrator.thinking, 180000, 500);
+  evidence("O9", { state: slim(end.s), queueEmptiedMs: ms, emptied: slim(emptied.s).orchestrator });
+}
+
+async function o10() {
+  await start();
+  installStub([{ match: "O10-GO", reply: "O10-LATE", delayMs: 8000 }]);
+  const n0 = (await state()).orchestrator.messageCount;
+  await typeBox("O10-GO");
+  await until("the stub to have the turn", (s) => s.orchestrator.thinking && stubPrompts().some((p) => p.text.includes("O10-GO")), 15000, 100);
+  await b("click", { role: "button", name: "Stop everything", exact: false });
+  const t0 = Date.now();
+  const stopped = await until("thinking to end", (s) => !s.orchestrator.thinking, 10000, 100);
+  const ms = Date.now() - t0;
+  check("O10 Stop mid-turn makes thinking false within 2 s", ms <= 2000, `${ms} ms`);
+  await pause(20000);
+  const s = await state();
+  const late = msgs(s).some((m) => m.text.includes("O10-LATE"));
+  check("O10 no reply lands in the next 20 s", !late && s.orchestrator.messageCount === n0 + 1, `messages ${n0} -> ${s.orchestrator.messageCount}, late reply: ${late}`);
+  evidence("O10", { state: slim(s), stopped: slim(stopped.s).orchestrator });
+}
+
+async function o11() {
+  await start();
+  const limit = "Claude AI usage limit reached. Your limit resets at 5pm.";
+  installStub([{ match: "O11-GO", error: limit }]);
+  const seq0 = Math.max(0, ...(await b("notify_log", {})).entries.map((e) => e.seq));
+  await typeBox("O11-GO");
+  const ms = await untilShown("Orchestrator paused on a usage limit", 30000);
+  check("O11 a usage-limit error shows the strip line \"Orchestrator paused on a usage limit\"", true, `${ms} ms`);
+  let entry = null;
+  const t0 = Date.now();
+  while (!entry && Date.now() - t0 < 5000) {
+    entry = (await b("notify_log", { since_seq: seq0 })).entries.find((e) => e.id === "orchestratorFailed") ?? null;
+    if (!entry) await pause(300);
+  }
+  check("O11 notify_log has orchestratorFailed with dot \"error\"", entry?.dot === "error", JSON.stringify(entry));
+  evidence("O11", { state: slim(await state()), notify: entry, limitText: limit });
+}
+
+async function o12({ expect }) {
+  await start();
+  installStub([
+    { match: "O12-OTHER", reply: "O12-OTHER-REPLY" },
+    { match: "O12-ASK", reply: "O12-REPLY", delayMs: 6000 },
+  ]);
+  await ask("O12-OTHER");
+  await openChats();
+  await b("click", { role: "button", name: "✚ New chat", exact: true });
+  await until("an empty chat", (s) => s.orchestrator.messageCount === 0, 5000);
+  await typeBox("O12-ASK");
+  await until("the stub to have the slow turn", (s) => s.orchestrator.thinking && stubPrompts().some((p) => p.text.includes("O12-ASK")), 15000, 100);
+  await pause(1000);
+  await openChats();
+  await b("click", { role: "button", name: "O12-OTHER", exact: true });
+  await until("the other chat on screen", (s) => msgs(s).some((m) => m.text === "O12-OTHER-REPLY"), 5000);
+  const landed = await until("the slow turn to end", (s) => !s.orchestrator.thinking, 20000, 200);
+  await pause(1500);
+  // The chat on screen after the turn, then the asking chat as stored. Chats are told
+  // apart by their row in the Chats list: the one on screen reads "● <title>".
+  const onScreen = await state();
+  const screen = msgs(onScreen).map((m) => m.text);
+  await openChats();
+  const rows = (await chatRows()).filter((n) => n.includes("O12"));
+  await b("click", { role: "button", name: "O12-ASK", exact: true });
+  await pause(800);
+  const asking = await state();
+  const askingMsgs = msgs(asking).map((m) => m.text);
+  const inOther = screen.includes("O12-REPLY");
+  const inAsking = askingMsgs.includes("O12-REPLY");
+  const screenKept = screen[0] === "O12-OTHER" && screen.includes("O12-OTHER-REPLY");
+  const where = inAsking && inOther ? "both chats" : inAsking ? "the asking chat" : inOther ? "the chat on screen (the other chat)" : "nowhere";
+  const detail = `reply landed in ${where}; the chat on screen now reads ${JSON.stringify(screen)}; the asking chat reads ${JSON.stringify(askingMsgs)}; chat rows ${JSON.stringify(rows)}`;
+  if (expect.has("fixed")) {
+    check("O12 (H3) a reply lands in the chat that asked", inAsking && !inOther, detail);
+    check("O12 (H3) the chat on screen is unchanged", screenKept, detail);
+  } else {
+    check("O12 (H3) recorded where a reply lands after a mid-turn chat switch", where !== "nowhere", detail, { knownBug: "H3", landed: where, otherChatKept: screenKept });
+  }
+  evidence("O12", { expect: [...expect], where, screenKept, rows, onScreen: slim(onScreen).orchestrator, asking: slim(asking).orchestrator, turnEndMs: landed.ms, prompts: stubPrompts() });
+}
+
+await main("orchestrator", [
+  ["O1-O3", o1to3, ["O1", "O2", "O3"]],
+  ["O4", o4],
+  ["O5", o5],
+  ["O6", o6],
+  ["O7", o7],
+  ["O8", o8],
+  ["O9", o9],
+  ["O10", o10],
+  ["O11", o11],
+  ["O12", o12],
+]);

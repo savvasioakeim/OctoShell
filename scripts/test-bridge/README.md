@@ -314,6 +314,24 @@ Writes one localStorage key (a string as is, anything else as JSON) and reloads 
 
 The test build puts `~/Library/Caches/OctoShell-com.octoshell.test/bin` at the front of its PATH at startup. A script the app runs itself (`sh -c`, such as the auto-clean poll's `gh pr list`) finds an executable there before the real one, so a test can stand in for `gh` on a throwaway repo with no GitHub remote. The folder may be missing or empty. Shell tabs run your login files, which set PATH again, so a command typed in a tab still gets the real tool. Agent CLIs the app starts inherit the PATH, so a stub there reaches their tool calls too: remove it when the test ends.
 
+## Stub orchestrator
+
+`claude-stub.mjs` stands in for the orchestrator's `claude`, so a test can script its replies without spending tokens. `installStub(rules)` in `scripts/inapp/lib.mjs` copies it into `<cache>/stub` and writes an executable `<cache>/bin/claude` that runs that copy (`<cache>` is `~/Library/Caches/OctoShell-com.octoshell.test`). The copy matters: the test build may have no privacy grant for `~/Documents`. A fresh `launch()` wipes the cache, so install it after the launch. `removeStub()` deletes both, and the in-app scripts call it when every scenario ends.
+
+- It acts only when its working folder is `<cache>/workdir`, the neutral folder the orchestrator runs in (`platform.rs` `neutral_dir`). Anywhere else (an agent tab, the review agent) it runs the next `claude` on PATH after `<cache>/bin` with the same arguments, stdio and exit code, so agent tabs keep the real CLI. An agent started with no folder also runs in `<cache>/workdir`, and would get the stub.
+- Rules live in `<cache>/stub/script.json`: `[{ match, reply?, delayMs?, error? }]`. For each stream-json user line it reads, it echoes `{"type":"user","isReplay":true,"uuid":…}` and appends `{at, text}` to `<cache>/stub/prompts.jsonl` (`stubPrompts()`). The first rule whose `match` is part of that text answers it after `delayMs`: an `assistant` line and a `result` line with `reply` (session id `stub-<n>`), or with `error`, a result with `is_error: true`. With no rule it answers `stub: no rule matched`. It exits when stdin closes.
+- The text it matches is the whole first message of a turn, which on a fresh conversation carries the workspace context. Match on a token only your prompt contains.
+- Don't type into the orchestrator during a stub turn: a steer keeps stdin open, and the stub answers each message once without the CLI's mid-turn behaviour.
+
+`scripts/inapp/orchestrator.mjs` (O1 to O12) and `scripts/inapp/tabs.mjs` (T1 to T6) use it. Run them from a clean env, as everything here:
+
+```
+env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin node scripts/inapp/orchestrator.mjs [--expect today|fixed] [--only O4]
+env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin node scripts/inapp/tabs.mjs [--expect today|closeKeeps] [--only T4]
+```
+
+`--expect` takes a comma list (`fixed,closeKeeps`) and defaults to `today`. Before each scenario they wait for `IDLE_S` seconds of HID idle (default 300) and for machine pressure to leave RED, then launch the test build fresh. Input during a scenario kills the app, and the scenario runs again after the next idle stretch. Waits that add up past `IDLE_CAP_MIN` minutes (default 60) end the run with exit code 3. Evidence goes to `~/Documents/Code/octoshell-run/evidence/inapp/<HEAD>/<script>/`, one JSON per scenario plus `summary.json`. Any FAIL exits 1. Test folders live in `~/Library/Caches/octoshell-run/sandbox/inapp`.
+
 ## MCP stubs
 
 `mcp-stub.mjs` gives a test the MCP servers the MCP chip reacts to, with no dependencies. `node mcp-stub.mjs stdio <flag file>` is a stdio server that fails to start until the flag file holds `ok`. `node mcp-stub.mjs http <port>` listens on `127.0.0.1`: `/mcp` needs an OAuth login it never grants, and `/echo` fails with an error that repeats the request's credentials. The file's header has the details. Copy it out of `~/Documents` before the test build runs it.

@@ -1,0 +1,206 @@
+// In-app checks of project tabs as they behave today: open, restore, close, worktrees.
+//
+//   node scripts/inapp/tabs.mjs [--expect today|closeKeeps[,fixed]] [--only T1,T4,…]
+//
+// --expect closeKeeps is lane 2's behaviour: Close keeps a project (no dialog, a Closed
+// row, the same id and history on reopen), and the worktree dialog moves behind "Remove
+// from OctoShell". Idle and pressure gates: see lib.mjs.
+import fs from "node:fs";
+import { quit } from "../test-bridge/client.mjs";
+import {
+  agentTab, b, buttonNear, check, evidence, folder, main, pause, shellTab, shown, slim, start, state,
+  tabNamed, until, untilShown,
+} from "./lib.mjs";
+
+const WT_BUTTON = "Create an isolated git worktree";
+const DIALOG = (name) => `Remove the worktree "${name}"?`;
+const DISK_BOX = "Delete the worktree from disk too";
+
+/** Click a sidebar row's × ("Close project"). */
+async function closeX(name) {
+  const id = await buttonNear(name, "Close project");
+  if (!id) throw new Error(`no × next to "${name}" in the sidebar`);
+  await b("click", { id });
+}
+
+/** Sidebar "New worktree" off the active tab; answers the new tab once it's there. */
+async function newWorktree(branch) {
+  await b("click", { role: "button", name: WT_BUTTON });
+  await b("type", { role: "textbox", name: "branch name", text: branch, submit: true });
+  const name = branch.replace(/\//g, "-");
+  return (await until(`the ${name} tab`, (s) => tabNamed(s, name), 60000)).s;
+}
+
+async function boxChecked() {
+  const m = (await b("find", { role: "checkbox", name: DISK_BOX })).matches;
+  if (!m.length) throw new Error(`no "${DISK_BOX}" box in the dialog`);
+  return m[0].flags.includes("checked");
+}
+
+/** No removal dialog within `ms` after a close. */
+async function noDialog(ms = 1500) {
+  await pause(ms);
+  return !(await shown("Remove the worktree")) && !(await shown(DISK_BOX));
+}
+
+async function t1() {
+  await start();
+  const cwd = folder("t1");
+  const a = await b("open_tab", { cwd, name: "t1" });
+  const c = await b("open_tab", { cwd, name: "t1" });
+  const s = await state();
+  const same = s.tabs.filter((t) => t.cwd === cwd);
+  check("T1 open_tab twice on one folder gives the same id", a.tab.id === c.tab.id && same.length === 1, `${a.tab.id} / ${c.tab.id}, tabs on it: ${same.length}`);
+  evidence("T1", { first: a.tab.id, second: c.tab.id, state: slim(s) });
+}
+
+async function t2() {
+  await start();
+  const a = await agentTab("t2-agent");
+  await shellTab("t2-shell");
+  await shellTab("t2-repo", folder("t2-repo", { commit: true }));
+  await b("type", { tab: a.id, text: "Reply with the single word ok.", submit: true });
+  await until("t2-agent's turn to finish with a session", (s) => { const t = tabNamed(s, "t2-agent"); return t.agent.sessionId && !t.agent.busy; }, 180000, 500);
+  const pick = (s) => s.tabs.map((t) => ({ id: t.id, name: t.name, mode: t.mode, sessionId: t.agent.sessionId }));
+  const before = pick(await state());
+  await quit();
+  await start({ fresh: false });
+  const { s } = await until("the tabs to come back", (x) => x.tabs.length >= before.length, 60000);
+  const after = pick(s);
+  check("T2 after a restart ids, names, order, mode and agent.sessionId all match", JSON.stringify(after) === JSON.stringify(before), JSON.stringify({ before, after }));
+  evidence("T2", { before, after, state: slim(s) });
+}
+
+async function t3({ expect }) {
+  await start();
+  await shellTab("t3-keep");
+  const cwd = folder("oc-t3");
+  const t = await shellTab("oc-t3", cwd);
+  await b("type", { tab: t.id, text: "echo t3-block", submit: true });
+  const ran = await until("the echo block", (s) => tabNamed(s, "oc-t3").blocks.some((x) => x.kind === "command" && x.command === "echo t3-block" && x.status === "success"), 30000);
+  const blocks = tabNamed(ran.s, "oc-t3").blockCount;
+  await closeX("oc-t3");
+  const gone = await until("oc-t3 to close", (s) => !s.tabs.some((x) => x.cwd === cwd), 10000);
+  check("T3 × on a plain project removes the tab", true, `${gone.ms} ms`);
+  const r = await b("open_tab", { cwd, name: "oc-t3" });
+  const back = tabNamed(await state(), "oc-t3");
+  const detail = `before: ${t.id}, ${blocks} blocks; reopened: ${back.id}, ${back.blockCount} blocks`;
+  if (expect.has("closeKeeps")) check("T3 (closeKeeps) reopening the folder gives the same id and the same block count", back.id === t.id && back.blockCount === blocks, detail);
+  else check("T3 (today) reopening the folder gives a new id and 0 blocks", back.id !== t.id && back.blockCount === 0, detail);
+  evidence("T3", { before: { id: t.id, blocks }, reopened: r.tab, state: slim(await state()) });
+}
+
+async function t4({ expect }) {
+  await start();
+  await shellTab("t4-keep");
+  const repo = folder("oc-repo4", { commit: true });
+  const root = await shellTab("oc-repo4", repo);
+  await b("select_tab", { tab: root.id });
+  const s = await newWorktree("feat/t4");
+  const wt = tabNamed(s, "feat-t4");
+  const order = s.tabs.map((t) => t.name);
+  check("T4 New worktree makes a tab named after the branch, nested under its repo", wt.cwd.startsWith(`${repo}/.octoshell/worktrees/feat-t4`) && order.indexOf("feat-t4") === order.indexOf("oc-repo4") + 1, `${wt.cwd}; order ${JSON.stringify(order)}`);
+  const ev = { created: wt };
+
+  if (!expect.has("closeKeeps")) {
+    await closeX("feat-t4");
+    await untilShown(DIALOG("feat-t4"), 5000);
+    check("T4 (today) × on a worktree opens the removal dialog, box ticked", await boxChecked());
+    await b("click", { role: "checkbox", name: DISK_BOX });
+    const unticked = !(await boxChecked());
+    await b("click", { role: "button", name: "Remove", exact: true });
+    await until("feat-t4 to close", (x) => !tabNamed(x, "feat-t4"), 10000);
+    check("T4 (today) Remove with the box unticked closes the tab and keeps the folder", unticked && fs.existsSync(wt.cwd), `unticked ${unticked}, folder there ${fs.existsSync(wt.cwd)}`);
+    // An unopened row is a button holding the folder's name and its branch.
+    const row = await until("an unopened row for feat-t4", async () => (await b("find", { role: "button", name: "feat-t4" })).matches.find((m) => m.name.includes("feat/t4")), 30000);
+    check("T4 (today) the kept worktree shows as an unopened row", !tabNamed(row.s, "feat-t4"), `row ${JSON.stringify(row.v)}`);
+    await b("click", { id: row.v.id });
+    const re = await until("feat-t4 to reopen", (x) => tabNamed(x, "feat-t4"), 15000);
+    const reopened = tabNamed(re.s, "feat-t4");
+    check("T4 (today) clicking the row reopens it", reopened.cwd === wt.cwd, `${reopened.id} at ${reopened.cwd} (was ${wt.id})`);
+    ev.reopened = reopened;
+    await closeX("feat-t4");
+    await untilShown(DIALOG("feat-t4"), 5000);
+  } else {
+    await closeX("feat-t4");
+    const quiet = await noDialog();
+    const closed = await until("feat-t4 to close", (x) => !tabNamed(x, "feat-t4"), 10000);
+    check("T4 (closeKeeps) × on a worktree closes it with no dialog and keeps the folder", quiet && fs.existsSync(wt.cwd), `no dialog ${quiet}, folder there ${fs.existsSync(wt.cwd)}, ${closed.ms} ms`);
+    await untilShown("Closed", 10000);
+    const reopen = await buttonNear("feat-t4", "Reopen");
+    check("T4 (closeKeeps) it shows as a row in Closed", !!reopen);
+    if (!reopen) throw new Error("no Reopen button next to feat-t4");
+    await b("click", { id: reopen });
+    const re = await until("feat-t4 to reopen", (x) => tabNamed(x, "feat-t4"), 15000);
+    const reopened = tabNamed(re.s, "feat-t4");
+    check("T4 (closeKeeps) Reopen brings it back", reopened.cwd === wt.cwd, `${reopened.id} (was ${wt.id})`);
+    ev.reopened = reopened;
+    await b("click", { text: "feat-t4", button: "right" });
+    await b("click", { role: "button", name: "Remove from OctoShell", exact: true });
+    await untilShown(DISK_BOX, 5000);
+  }
+  const ticked = await boxChecked();
+  await b("click", { role: "button", name: "Remove", exact: true });
+  const deleted = await until("the worktree folder to go", () => !fs.existsSync(wt.cwd), 30000, 500).then(() => true, () => false);
+  check(`T4 (${expect.has("closeKeeps") ? "closeKeeps, through Remove from OctoShell" : "today"}) the dialog with the box ticked deletes the folder`, ticked && deleted, `ticked ${ticked}, folder gone ${deleted}`);
+  evidence("T4", { ...ev, state: slim(await state()) });
+}
+
+async function t5({ expect }) {
+  await start();
+  await shellTab("t5-keep");
+  const p = await shellTab("oc-t5");
+  await b("select_tab", { tab: p.id });
+  await b("key", { tab: p.id, key: "Cmd+w" });
+  await until("oc-t5 to close", (s) => !tabNamed(s, "oc-t5"), 5000);
+  check("T5 Cmd+W closes the active plain tab", true);
+  const repo = folder("oc-repo5", { commit: true });
+  const root = await shellTab("oc-repo5", repo);
+  await b("select_tab", { tab: root.id });
+  const s = await newWorktree("feat/t5");
+  const wt = tabNamed(s, "feat-t5");
+  await until("feat-t5 active", (x) => x.activeTab === wt.id, 5000);
+  await b("key", { tab: wt.id, key: "Cmd+w" });
+  if (!expect.has("closeKeeps")) {
+    await untilShown(DIALOG("feat-t5"), 5000);
+    check("T5 (today) Cmd+W on a worktree opens the removal dialog", true);
+    await b("click", { role: "button", name: "Cancel", exact: true });
+    const kept = await until("the dialog to close", async (x) => tabNamed(x, "feat-t5") && !(await shown(DISK_BOX)), 5000);
+    check("T5 (today) Cancel keeps the worktree tab", true, `${kept.ms} ms`);
+  } else {
+    const quiet = await noDialog();
+    await until("feat-t5 to close", (x) => !tabNamed(x, "feat-t5"), 10000);
+    await untilShown("Closed", 10000);
+    const row = await buttonNear("feat-t5", "Reopen");
+    check("T5 (closeKeeps) Cmd+W on a worktree closes it with no dialog and adds a Closed row", quiet && !!row && fs.existsSync(wt.cwd), `no dialog ${quiet}, Closed row ${!!row}`);
+  }
+  evidence("T5", { state: slim(await state()) });
+}
+
+async function t6() {
+  await start();
+  await shellTab("t6-keep");
+  const repo = folder("oc-repo6", { commit: true });
+  const root = await shellTab("oc-repo6", repo);
+  await b("select_tab", { tab: root.id });
+  const s = await newWorktree("feat/t6");
+  const wt = tabNamed(s, "feat-t6");
+  const n = s.tabs.length;
+  await b("select_tab", { tab: root.id });
+  await b("click", { role: "button", name: WT_BUTTON });
+  await b("type", { role: "textbox", name: "branch name", text: "feat/t6", submit: true });
+  const r = await until("the existing worktree tab to come to the front", (x) => x.activeTab === wt.id, 30000);
+  await pause(1500);
+  const after = await state();
+  check("T6 adopting an already-open worktree path returns the existing tab", after.tabs.length === n && after.tabs.filter((t) => t.cwd === wt.cwd).length === 1 && after.activeTab === wt.id, `tabs ${n} -> ${after.tabs.length}, active ${after.activeTab} (worktree ${wt.id}), ${r.ms} ms`);
+  evidence("T6", { worktree: wt, state: slim(after) });
+}
+
+await main("tabs", [
+  ["T1", t1],
+  ["T2", t2],
+  ["T3", t3],
+  ["T4", t4],
+  ["T5", t5],
+  ["T6", t6],
+]);

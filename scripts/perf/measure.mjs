@@ -4,40 +4,22 @@
 // Writes ~/Documents/Code/octoshell-run/perf/baseline-<sha>.json (run-<sha>.json with --compare).
 // --enforce exits 1 when the verdict against --compare fails. IDLE_S (default 300) is the HID idle
 // wait before each phase. Importing this file starts nothing; only run() launches the app.
-// sample, tree, children, ps and the idle guard are ported from octoshell-run/perf/perf.mjs.
+// sample, tree, children and ps are ported from octoshell-run/perf/perf.mjs; the idle guard lives in ../test-bridge/idle.mjs.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { launch, quit, kill, must, call, sleep, APP, launchInfo } from "../test-bridge/client.mjs";
+import { guard, nap, phase } from "../test-bridge/idle.mjs";
 import { checkBudgets, laneVerdict, summarizeProcs, median, p90, parsePsOutput } from "./budgets.mjs";
 import { makeStore } from "./synth.mjs";
 import { writeStore, DEFAULTS, DB_DIR, WEBKIT_DIR } from "./writeStore.mjs";
 
 const HOME = os.homedir();
 const OUT_DIR = path.join(HOME, "Documents/Code/octoshell-run/perf");
-const IDLE_S = Number(process.env.IDLE_S || 300);
 const APP_BIN_DIR = `${APP}/Contents/MacOS/`;
 const log = (m) => console.error(`${new Date().toISOString()} ${m}`);
-
-// ---- HID idle guard (ported) ----
-export function hidIdleSeconds() {
-  const m = execFileSync("ioreg", ["-c", "IOHIDSystem"]).toString().match(/"HIDIdleTime" = (\d+)/);
-  if (!m) throw new Error("cannot read HIDIdleTime from ioreg");
-  return Number(m[1]) / 1e9;
-}
-class Back extends Error {}
-let watching = false;
-const guard = () => { if (watching && hidIdleSeconds() < 4) throw new Back("user input"); };
-async function nap(ms) { const end = Date.now() + ms; while (Date.now() < end) { guard(); await sleep(Math.min(1000, end - Date.now())); } }
-async function waitIdleStretch(why) {
-  watching = false;
-  log(`waiting for ${IDLE_S} s idle (${why})`);
-  while (hidIdleSeconds() < IDLE_S) await sleep(15000);
-  log("idle, starting");
-  watching = true;
-}
 
 // ---- processes (ported) ----
 export const pids = (pat) => { try { return execFileSync("pgrep", ["-f", pat]).toString().trim().split("\n").filter(Boolean).map(Number); } catch { return []; } };
@@ -156,18 +138,6 @@ async function storagePhase(cfg) {
   await prepare();
   writeStore({ ...cfg, blocks: 50 });
   return storageNow();
-}
-
-async function phase(name, fn) {
-  for (let attempt = 1; attempt <= 20; attempt++) {
-    await waitIdleStretch(`${name} attempt ${attempt}`);
-    try { return await fn(); } catch (e) {
-      kill();
-      if (e instanceof Back) { log(`${name}: stopped, user input`); continue; }
-      throw e;
-    }
-  }
-  throw new Error(`${name}: gave up after 20 attempts`);
 }
 
 export function parseArgs(argv) {
