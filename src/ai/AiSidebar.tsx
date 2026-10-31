@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AiClient, type ChatMessage, type ChatReply } from "./AiClient";
-import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
+import type { CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
 import { Markdown } from "../blocks/Markdown";
@@ -63,6 +63,30 @@ import {
   type ChatSession,
   type CliState,
 } from "../orchestrator/chatState";
+import {
+  buildUpdate as updateOf,
+  firstLine,
+  fmtAge,
+  handoffMessage as handoffOf,
+  HANDOFF_MESSAGES,
+  lastAgentReport,
+  lastDispatchAt,
+  modesFingerprint as fingerprintOf,
+  projectDigests as digestsOf,
+  REPORT_CAP,
+  truncate,
+} from "../orchestrator/digest";
+import {
+  findAllTabs as pickAll,
+  findWorktreeTab as pickWorktree,
+  isWorktreeCwd,
+  isWorktreeOf,
+  norm,
+  resolveBackend as pickBackend,
+  resolveByBranch as pickByBranch,
+  resolveProject as pickProject,
+  type ResolvableTab,
+} from "../orchestrator/resolve";
 
 /** The OS, as the orchestrator's system prompt names it. */
 function osName(): string {
@@ -133,22 +157,10 @@ function looksLikeLostSession(err: unknown): boolean {
  *  message. */
 const MAX_AUTO_STEPS = 15;
 
-/** Per-project digest cap (chars) so one busy project can't eat the whole budget.
- *  Sized for status + a few recent lines + the agent's last report; the tool-call
- *  log that used to fill it is no longer sent. */
-const PROJECT_DIGEST_CAP = 3500;
-/** The agent's last report, the part of a digest the orchestrator acts on. Big
- *  enough that a test summary isn't cut mid-list. */
-const REPORT_CAP = 2000;
-/** Ceiling for a resumed turn's update: only what changed goes in it. */
-const DELTA_CHAR_CAP = 24000;
 /** Past this context size (tokens) the orchestrator's next turn starts a fresh
  *  conversation from a hand-off instead of resuming. Every turn re-reads the
  *  whole context, so a 800k conversation costs 800k per live-watch ping. */
 const HANDOFF_TOKENS = 250_000;
-/** Chat messages carried into a fresh conversation, newest last. */
-const HANDOFF_MESSAGES = 8;
-const HANDOFF_MESSAGE_CAP = 2500;
 /** An identical brief to the same target inside this window is refused unless
  *  the earlier one failed. The epic sent one brief four times around a limit. */
 const DUPLICATE_DISPATCH_MS = 30 * 60_000;
@@ -193,104 +205,16 @@ interface Props {
   width: number;
 }
 
-/** The first line with something on it, for a notification body: headings,
- *  list bullets and bold markers stripped so a banner reads as a sentence. */
-function firstLine(text: string, n = 160): string {
-  const line = text
-    .split("\n")
-    .map((l) => l.replace(/^[#>\s*-]+/, "").replace(/\*\*/g, "").trim())
-    .find((l) => l !== "" && !l.startsWith("```")) ?? "";
-  return line.length > n ? `${line.slice(0, n - 1)}…` : line;
-}
-
-function truncate(s: string, n = 400): string {
-  return s.length > n ? s.slice(0, n) + "\n…(truncated)…" : s;
-}
-
-/** Canonical form for matching a branch against a worktree tab name: lowercased,
- *  trimmed, and slashes folded to dashes — the same transform App.createWorktree
- *  applies to name a worktree tab. Without this, "fix/x" never matches "fix-x". */
-function norm(s: string): string {
-  return s.toLowerCase().trim().replace(/\//g, "-");
-}
-
-/** Is this cwd an OctoShell worktree checkout (vs. the repo's base/dev checkout)?
- *  Used to warn LOUDLY when QA resolves to a base checkout instead of the feature
- *  worktree — the silent version of that fallback made QA test stale code. */
-function isWorktreeCwd(cwd: string): boolean {
-  return /\.octoshell[\\/]worktrees[\\/]/i.test(cwd);
-}
-
-/** Is this tab the worktree of `project` on `branch`? Worktree tabs are named
- *  after the sanitized branch, and never the base checkout. */
-function isWorktreeOf(p: ProjectRef, project: string, branch: string): boolean {
-  const proj = project.toLowerCase().trim();
-  const b = norm(branch);
-  if (!proj || !b) return false;
-  const cwd = p.controller.getCwd().toLowerCase();
-  const n = norm(p.name);
-  return (n === b || n.includes(b)) && isWorktreeCwd(cwd) && cwd.includes(proj);
-}
-
-/** A compact, model-readable digest of a project's recent activity.
- *
- *  What it leaves out is the point. The agent's tool calls (`🔧 Bash: grep …`)
- *  were 40% of everything the epic's orchestrator was sent and it never acted on
- *  one. A prompt the agent received is shown by its first line only: when the
- *  orchestrator wrote it, the full text is already in its own conversation.
- *  The last report is left out here because the caller shows it in full. */
-function summarizeBlocks(blocks: Block[], max = 5, skipId?: string): string {
-  const kept = blocks.filter(
-    (b) =>
-      b.id !== skipId &&
-      (b.kind === "command" || b.kind === "agentText" || (b.kind === "agentApproval" && b.status === "pending")),
-  );
-  const recent = kept.slice(-max).map((b) => {
-    if (b.kind === "command") {
-      return `$ ${b.command}  [${b.status}${b.exitCode ? ` ${b.exitCode}` : ""}]\n${truncate(b.outputText, 300)}`;
-    }
-    if (b.kind === "agentText") {
-      if (b.role === "user") return `🧑 brief: ${firstLine(b.text, 140)}`;
-      return `🤖 ${b.provider ?? "agent"}: ${truncate(b.text, 300)}`;
-    }
-    if (b.kind === "agentApproval") return `🛡 waiting for approval: ${b.toolName}: ${truncate(b.toolInput, 160)}`;
-    return "";
-  });
-  return recent.join("\n");
-}
-
-/** The agent's last written reply in a project — its own report of what it just
- *  did (PR URLs, commit hashes, "done" claims) — plus WHEN it was produced. The
- *  timestamp lets the caller tell a fresh result from one left over from a
- *  PREVIOUS task (the report is "the last assistant message", which stays the old
- *  one until a freshly-dispatched turn writes its own). */
-function lastAgentReport(blocks: Block[], max = 1500): { id: string; text: string; at: number } | null {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "assistant") return { id: b.id, text: truncate(b.text, max), at: b.startedAt };
-  }
-  return null;
-}
-
-/** When the agent was last handed a prompt (user/orchestrator dispatch). If this
- *  is newer than {@link lastAgentReport}, the report predates the in-flight task
- *  and must NOT be read as that task's result. */
-function lastDispatchAt(blocks: Block[]): number {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "user") return b.startedAt;
-  }
-  return 0;
-}
-
-/** Compact relative age ("12s ago" / "3m ago" / "1h ago") for context labels. */
-function fmtAge(ts: number): string {
-  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (s < 60) return `${s}s ago`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
-  return `${Math.round(m / 60)}h ago`;
-}
+/** A tab as the resolvers see it, with the project it came from so the match
+ *  can be handed back as the original ref. */
+type RefTab = ResolvableTab & { ref: ProjectRef };
+const refTab = (p: ProjectRef, busy = false): RefTab => ({
+  id: p.id,
+  name: p.name,
+  cwd: p.controller.getCwd(),
+  busy,
+  ref: p,
+});
 
 /** Subscribe to every project's store and re-render on any change. */
 function useAllSnapshots(projects: ProjectRef[]): Map<string, ShellSnapshot> {
@@ -762,135 +686,47 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  began as a fix for Windows' ~32 KB argv limit (since removed — the context
    *  goes over stdin now), but it stands on its own merit: digesting all 15 open
    *  projects is mostly noise, and noise costs attention as well as tokens. */
-  const projectDigests = useCallback((): { name: string; text: string }[] => {
-    const relevant = tabs.filter((p) => {
-      const snap = snaps.get(p.id);
-      return p.id === activeId || !!snap?.touched;
-    });
-    // One section per FOLDER. Several tabs on one worktree each got their own
-    // section, so the epic's 23 agents on 3 worktrees read as 22 projects. Now
-    // the folder appears once, and the duplicate tabs are named as a problem.
-    const byCwd = new Map<string, ProjectRef[]>();
-    for (const p of relevant) {
-      const k = (snaps.get(p.id)?.cwd || `(home:${p.id})`).toLowerCase();
-      byCwd.set(k, [...(byCwd.get(k) ?? []), p]);
-    }
-    return [...byCwd.values()].map((group) => {
-        // The tab that matters: a running one, else the active one, else the first.
-        const p =
-          group.find((t) => snaps.get(t.id)?.agentBusy) ?? group.find((t) => t.id === activeId) ?? group[0];
-        const snap = snaps.get(p.id);
-        const halt = snap?.agentHalt;
-        const agentState = snap?.agentBusy
-          ? "running"
-          : halt?.kind === "limit"
-            ? `PAUSED on a usage limit${halt.until ? `, OctoShell resumes it at ${fmtResume(halt.until)}` : ", resumes on an account switch"}; do not re-dispatch`
-            : halt?.kind === "login"
-              ? "PAUSED, its account is not logged in; tell the user, do not re-dispatch"
-              : "idle";
-        const status = `agent: ${agentState}, shell: ${snap?.busy ? "busy" : "idle"}`;
-        const activeMark = group.some((t) => t.id === activeId) ? " (active)" : "";
-        const dupes =
-          group.length > 1
-            ? `\n⚠️ ${group.length} tabs are open on this one folder (${group.map((t) => t.name).join(", ")}); only one agent should work here.`
-            : "";
-        // The agent's last written report in full — the authoritative outcome the
-        // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
-        // actually from the latest turn. Stamp it with its age and flag it when a
-        // newer task was dispatched after it (then the report is from the PREVIOUS
-        // task, not the running one) so the orchestrator never reads a stale report
-        // as the current result and re-dispatches or "completes" wrongly.
-        const report = snap?.blocks.length ? lastAgentReport(snap.blocks, REPORT_CAP) : null;
-        const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks, 5, report?.id) : "(no activity yet)";
-        let reportLine = "";
-        if (report) {
-          const stale = report.at < lastDispatchAt(snap!.blocks);
-          const flag = stale
-            ? snap?.agentBusy
-              ? " ⚠️ STALE — agent is RUNNING a newer task; this is from BEFORE it, NOT the current result. Wait for the new report; don't treat the task as done."
-              : " ⚠️ STALE — a newer task was dispatched after this report; it may not reflect the latest state."
-            : snap?.agentBusy
-              ? " (turn still in progress — may be partial)"
-              : "";
-          reportLine = `\n📋 agent's last report (${fmtAge(report.at)})${flag}: ${report.text}`;
-        }
-        // The independent review agent's verdict — so the orchestrator TRUSTS it
-        // instead of re-inspecting the diff itself (its report doesn't otherwise
-        // reach here). PASS/BLOCKED gates whether QA should be offered.
-        let reviewLine = "";
-        const rev = p.controller.review.getSnapshot();
-        if (rev.active) {
-          const state = rev.busy
-            ? "running…"
-            : rev.verdict
-              ? rev.verdict.blocking
-                ? "❌ BLOCKED"
-                : "✅ PASS"
-              : "pending";
-          reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
-        }
-        // The Done gate (Settings, Review): a done counts only once it passed.
-        const gate = snap?.agentDoneGate;
-        const gateLine = !gate
-          ? ""
-          : gate.state === "running"
-            ? `\n🚦 Done gate: running ${gate.command || "the Tests command"}; the done doesn't count yet, wait for it.`
-            : gate.state === "failed"
-              ? `\n🚦 Done gate: ❌ FAILED (${gate.command}); the task is NOT done, its last report says why.`
-              : `\n🚦 Done gate: ✅ passed (${gate.command}).`;
-        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}${dupes}\n${body}${reportLine}${gateLine}${reviewLine}`;
-        // Cap each project's digest so one chatty project can't dominate the budget.
-        return { name: p.name, text: truncate(digest, PROJECT_DIGEST_CAP) };
-    });
-  }, [tabs, snaps, activeId]);
+  const projectDigests = useCallback(
+    (): { name: string; text: string }[] =>
+      digestsOf(
+        tabs.map((p) => ({ id: p.id, name: p.name, snap: snaps.get(p.id), review: p.controller.review.getSnapshot() })),
+        activeId,
+        { fmtResume },
+      ),
+    [tabs, snaps, activeId],
+  );
 
   /** Everything whose change means the FULL instructions must be re-sent to a
    *  resumed conversation: the modes, each of which has its own rule text. The
    *  project list is not in here: a new worktree goes out as a one-line delta. */
-  const modesFingerprint = useCallback((): string => {
-    return [
-      `auto=${autonomy}`,
-      `watch=${liveWatch}`,
-      `readonly=${settings.orchestratorReadonly}`,
-      `worktrees=${settings.workspace.orchestratorWorktrees}`,
-      `review=${settings.reviewAgent.enabled}`,
-      `tiers=${settings.dispatchTiers.enabled}`,
-      // A new guide or preference is new rule text: re-send it.
-      `pref=${settings.dispatchTiers.preference}`,
-      `guide=${guideDate(guideText(settings))?.toISOString() ?? ""}:${guideText(settings).length}`,
-    ].join(";");
-  }, [autonomy, liveWatch, settings]);
+  const modesFingerprint = useCallback(
+    (): string =>
+      fingerprintOf({
+        autonomy,
+        liveWatch,
+        readonly: settings.orchestratorReadonly,
+        worktrees: settings.workspace.orchestratorWorktrees,
+        review: settings.reviewAgent.enabled,
+        tiers: settings.dispatchTiers.enabled,
+        preference: settings.dispatchTiers.preference,
+        guideStamp: `${guideDate(guideText(settings))?.toISOString() ?? ""}:${guideText(settings).length}`,
+      }),
+    [autonomy, liveWatch, settings],
+  );
 
   /** The context for a RESUMED turn: only the project digests that changed since
    *  the conversation last saw them (plus this turn's recalled memory). Unchanged
    *  projects are named so the model knows they were not forgotten. */
   const buildUpdate = useCallback(
-    (recalled: Recalled[], sent: Record<string, string>, sentProjects: string[] | undefined): string => {
-      const now = projectDigests();
-      const changed = now.filter((d) => sent[d.name] !== d.text);
-      const same = now.filter((d) => sent[d.name] === d.text).map((d) => d.name);
-      const names = tabs.map((p) => p.name);
-      const added = sentProjects ? names.filter((n) => !sentProjects.includes(n)) : [];
-      const removed = sentProjects ? sentProjects.filter((n) => !names.includes(n)) : [];
-      const projectsLine =
-        added.length || removed.length
-          ? `## Projects changed\n${added.length ? `Opened: ${added.join(", ")}. ` : ""}${removed.length ? `Closed: ${removed.join(", ")}. ` : ""}Available projects now: ${names.join(", ") || "(none)"}.`
-          : "";
-      const parts = [
-        "# Workspace update (what changed since your previous turn — your earlier instructions and context still apply)",
-        ...(projectsLine ? [projectsLine] : []),
-        ...(recalled.length ? [memorySection(recalled)] : []),
-        ...(settings.dispatchTiers.enabled ? [`## Accounts now (for new agents)\n${accountsForPrompt(settings)}`] : []),
-        changed.length
-          ? `## Changed projects\n${changed.map((d) => d.text).join("\n\n")}`
-          : "## Changed projects\n(none — every digested project is exactly as you last saw it)",
-        ...(same.length ? [`Unchanged since last time: ${same.join(", ")}`] : []),
-      ];
-      const text = parts.join("\n\n");
-      return text.length > DELTA_CHAR_CAP
-        ? text.slice(0, DELTA_CHAR_CAP) + "\n\n…(update truncated to fit limit)…"
-        : text;
-    },
+    (recalled: Recalled[], sent: Record<string, string>, sentProjects: string[] | undefined): string =>
+      updateOf({
+        digests: projectDigests(),
+        names: tabs.map((p) => p.name),
+        sent,
+        sentProjects,
+        memory: recalled.length ? memorySection(recalled) : "",
+        accounts: settings.dispatchTiers.enabled ? accountsForPrompt(settings) : null,
+      }),
     [tabs, projectDigests, memorySection, settings],
   );
 
@@ -992,34 +828,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  old one: the last few chat messages, each worktree's task journal tail, and
    *  the newest message. The live project state comes with the full context. */
   const handoffMessage = useCallback(
-    (chat: ChatMessage[]): ChatMessage => {
-      const newest = chat[chat.length - 1];
-      const recent = chat
-        .slice(-HANDOFF_MESSAGES - 1, -1)
-        .map((m) => `${m.role === "user" ? "User" : "You"}: ${truncate(m.content, HANDOFF_MESSAGE_CAP)}`)
-        .join("\n\n");
-      const journals = tabs
-        .map((p) => {
-          const j = taskJournal.get(p.controller.getCwd());
-          if (!j?.entries.length) return "";
-          const tail = j.entries.slice(-4).map((e) =>
-            e.kind === "prompt"
-              ? `- asked (${e.from ?? "user"}): ${firstLine(e.text, 160)}`
-              : `- reported (${e.status ?? "in_progress"}): ${firstLine(e.text, 200)}`,
-          );
-          return `### ${p.name}\n${tail.join("\n")}`;
-        })
-        .filter(Boolean)
-        .join("\n");
-      const content = [
-        "# Hand-off",
-        `This continues an orchestration chat of ${chat.length} messages. Its earlier conversation was closed to keep each turn cheap, so you only have what is below. The live state of every project is in the workspace context above; trust it over anything remembered.`,
-        ...(journals ? [`## What each worktree's agent was asked and last reported\n${journals}`] : []),
-        `## The last messages before this one\n${recent || "(none)"}`,
-        `## The user's newest message\n${newest.content}`,
-      ].join("\n\n");
-      return { role: "user", content };
-    },
+    (chat: ChatMessage[]): ChatMessage =>
+      handoffOf(
+        chat,
+        tabs.map((p) => ({ name: p.name, entries: taskJournal.get(p.controller.getCwd())?.entries ?? [] })),
+      ),
     [tabs],
   );
 
@@ -1421,17 +1234,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  a substring match; among ties, prefer the one in the state the action needs
    *  (a running agent to cancel, an idle one to dispatch to). */
   const resolveProject = useCallback(
-    (name: string, want: "idle" | "running"): ProjectRef | undefined => {
-      const lc = name.toLowerCase().trim();
-      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === lc);
-      const pool = exact.length ? exact : tabs.filter((p) => p.name.toLowerCase().includes(lc));
-      if (!pool.length) return undefined;
-      const byState = pool.find((p) => {
-        const busy = !!snaps.get(p.id)?.agentBusy;
-        return want === "running" ? busy : !busy;
-      });
-      return byState ?? pool[0];
-    },
+    (name: string, want: "idle" | "running"): ProjectRef | undefined =>
+      pickProject(tabs.map((p) => refTab(p, !!snaps.get(p.id)?.agentBusy)), name, want)?.ref,
     [tabs, snaps],
   );
 
@@ -1440,7 +1244,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  a branch dispatch can't silently land on dev. Worktree tabs are named after the
    *  sanitized branch (slashes → dashes), hence norm(). */
   const findWorktreeTab = useCallback(
-    (project: string, branch: string): ProjectRef | undefined => tabs.find((p) => isWorktreeOf(p, project, branch)),
+    (project: string, branch: string): ProjectRef | undefined => pickWorktree(tabs.map((p) => refTab(p)), project, branch)?.ref,
     [tabs],
   );
 
@@ -1458,19 +1262,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  one worktree, `.find()` stopped exactly one agent of many and the card still
    *  reported success, so "stop the duplicates" looked like it did nothing. */
   const findAllTabs = useCallback(
-    (project: string, branch?: string | null): ProjectRef[] => {
-      const proj = project.toLowerCase().trim();
-      const b = branch ? norm(branch) : "";
-      if (b) {
-        return tabs.filter((p) => {
-          const cwd = p.controller.getCwd().toLowerCase();
-          const n = norm(p.name);
-          return (n === b || n.includes(b)) && isWorktreeCwd(cwd) && cwd.includes(proj);
-        });
-      }
-      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === proj);
-      return exact.length ? exact : tabs.filter((p) => p.name.toLowerCase().includes(proj));
-    },
+    (project: string, branch?: string | null): ProjectRef[] => pickAll(tabs.map((p) => refTab(p)), project, branch).map((t) => t.ref),
     [tabs],
   );
 
@@ -1507,7 +1299,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         return a.peers.map((p) => {
           // A peer is looked up by name only; whether its agent is busy is irrelevant here.
           const tab = p.branch
-            ? openTabs().find((t) => isWorktreeOf(t, p.project, p.branch!))
+            ? openTabs().find((t) => isWorktreeOf(refTab(t), p.project, p.branch!))
             : resolveProject(p.project, "idle");
           return {
             name: tab?.name ?? (p.branch ? `${p.project} (${p.branch})` : p.project),
@@ -1532,7 +1324,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         const isTarget = (l: PeerLink) =>
           !!l.project &&
           (l.branch && a.branch
-            ? isWorktreeOf(target, l.project, l.branch)
+            ? isWorktreeOf(refTab(target), l.project, l.branch)
             : !l.branch && !a.branch && l.project.toLowerCase().trim() === target.name.toLowerCase().trim());
         for (const t of openTabs()) {
           if (t.id === target.id) continue;
@@ -1745,36 +1537,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   /** Resolve the open worktree/project a QA item refers to (by branch, then
    *  project name). Worktree tabs are named after the sanitized branch. */
   const resolveByBranch = useCallback(
-    (item: QaItem): ProjectRef | undefined => {
-      // Worktree tabs are named after the SANITIZED branch (slashes → dashes, see
-      // App.createWorktree), so compare on that canonical form — "fix/x" must match
-      // its "fix-x" tab. But the branch alone isn't unique across repos: a branch
-      // worktree may exist in a DIFFERENT repo (e.g. a backend-only fix has a BE
-      // worktree but no FE one). So scope the branch match to THIS item's project
-      // repo (via cwd), and only then fall back to the project's base checkout.
-      const proj = item.project?.toLowerCase().trim();
-      const branch = item.branch ? norm(item.branch) : "";
-      // 1. A worktree of THIS project, on the branch.
-      if (branch && proj) {
-        const wt = tabs.find((p) => {
-          const n = norm(p.name);
-          return (n === branch || n.includes(branch)) && p.controller.getCwd().toLowerCase().includes(proj);
-        });
-        if (wt) return wt;
-      }
-      // 2. The project's base checkout (its own tab).
-      if (proj) {
-        const base =
-          tabs.find((p) => p.name.toLowerCase().trim() === proj) ??
-          tabs.find((p) => p.name.toLowerCase().includes(proj));
-        if (base) return base;
-      }
-      // 3. Last resort: any tab on the branch (branch given but project absent).
-      if (branch) {
-        return tabs.find((p) => norm(p.name) === branch) ?? tabs.find((p) => norm(p.name).includes(branch));
-      }
-      return undefined;
-    },
+    (item: QaItem): ProjectRef | undefined => pickByBranch(tabs.map((p) => refTab(p)), item)?.ref,
     [tabs],
   );
 
@@ -1873,28 +1636,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  worktree on the SAME branch that belongs to the backend repo (matched via its
    *  working dir), else fall back to the backend repo's base project. */
   const resolveBackend = useCallback(
-    (item: QaItem): ProjectRef | undefined => {
-      const be = item.backend?.project?.toLowerCase().trim();
-      if (!be) return undefined;
-      // Match on the SANITIZED branch (slashes → dashes) so the backend worktree is
-      // actually found; the raw "fix/x" never equalled its "fix-x" tab name, which
-      // silently ran the backend from its base (dev) branch instead. Prefer the
-      // backend's OWN branch when the ticket spans repos with different branch names
-      // (e.g. BE feat/rental-booking-… vs FE feat/rental-notes-…).
-      const branch = norm(item.backend?.branch || item.branch || "");
-      if (branch) {
-        const wt = tabs.find((p) => {
-          const n = norm(p.name);
-          const cwd = p.controller.getCwd().toLowerCase();
-          return (n === branch || n.includes(branch)) && cwd.includes(be);
-        });
-        if (wt) return wt;
-      }
-      return (
-        tabs.find((p) => p.name.toLowerCase().trim() === be) ??
-        tabs.find((p) => p.name.toLowerCase().includes(be))
-      );
-    },
+    (item: QaItem): ProjectRef | undefined => pickBackend(tabs.map((p) => refTab(p)), item)?.ref,
     [tabs],
   );
 
