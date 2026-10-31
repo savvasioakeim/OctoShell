@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { ShellController } from "./shell/ShellController";
+import { forgetSession, ShellController } from "./shell/ShellController";
 import { sandboxLoginCommandFor } from "./agents/providers";
 import { useShell } from "./shell/useShell";
 import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
@@ -22,6 +22,18 @@ import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
 import { dedupeSaved, findByCwd, findByPath, insertWorktreeTab, parseUnopened, removeTab, toSaved } from "./projects/tabList";
 import type { SavedProject, WorktreeRef } from "./projects/tabList";
+import {
+  addClosed,
+  allTabIds,
+  closedRows,
+  closeGroup,
+  dropFromClosed,
+  findClosedByPath,
+  loadClosed,
+  saveClosed,
+  takeClosed,
+} from "./projects/closedProjects";
+import type { ClosedProject, ClosedRow } from "./projects/closedProjects";
 import {
   accountKind,
   accountKindFor,
@@ -479,6 +491,125 @@ export function App({ initial }: { initial: ShellController }) {
     saveJSON(KEY.projects, saved);
   }, [tabs, hydrated, initial.sessionId]);
 
+  // Projects that were closed, not removed: their tabs keep their ids, so a
+  // reopen brings back the history and the agent session stored under them.
+  const [closed, setClosed] = useState<ClosedProject[]>(() => loadClosed());
+  const closedRef = useRef(closed);
+  useEffect(() => { saveClosed(closed); }, [closed]);
+  /** Tab ids whose folder was gone at the last reopen (S21). Not stored: the
+   *  folder may come back. */
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const markMissing = (ids: string[], gone: Set<string>) =>
+    setMissing((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (gone.has(id)) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+
+  /** Set the closed list, and forget the tabs that left it for good (C18).
+   *  The ref moves at once, so a second call in the same tick sees the change. */
+  const commitClosed = (list: ClosedProject[], dropped: string[] = []) => {
+    closedRef.current = list;
+    setClosed(list);
+    const openIds = new Set(tabsRef.current.map((t) => t.id));
+    for (const id of dropped) if (!openIds.has(id)) forgetSession(id);
+  };
+
+  /** A closed tab back under its old id; `init` reads its history and agent
+   *  session by that id. */
+  const reviveTab = async (saved: SavedProject): Promise<Tab> => {
+    const controller = new ShellController(saved.id);
+    await controller.init(saved.cwd);
+    return { id: saved.id, name: saved.name, cwd: saved.cwd, controller, worktree: saved.worktree };
+  };
+  const addRevived = (revived: Tab[]) =>
+    setTabs((prev) =>
+      revived.reduce(
+        (acc, tab) => (acc.some((t) => t.id === tab.id) ? acc : tab.worktree ? insertWorktreeTab(acc, tab) : [...acc, tab]),
+        prev,
+      ),
+    );
+
+  /** Reopen a Closed entry: the repo and its worktrees, each under its old id.
+   *  A folder that's gone stays listed and is marked missing; a missing repo
+   *  reopens nothing. Two calls for one entry share a run. */
+  const reopeningRef = useRef<Map<string, Promise<Tab | null>>>(new Map());
+  const reopenClosed = (rootId: string): Promise<Tab | null> => {
+    const inFlight = reopeningRef.current.get(rootId);
+    if (inFlight) return inFlight;
+    const run = reopenClosedOnce(rootId).finally(() => reopeningRef.current.delete(rootId));
+    reopeningRef.current.set(rootId, run);
+    return run;
+  };
+  const reopenClosedOnce = async (rootId: string): Promise<Tab | null> => {
+    const found = closedRef.current.find((e) => e.root.id === rootId);
+    if (!found) return null;
+    const all = [found.root, ...found.worktrees];
+    const there = await Promise.all(
+      all.map((t) => invoke<boolean>("dir_exists", { path: t.cwd }).catch(() => false)),
+    );
+    const gone = new Set(all.filter((_, i) => !there[i]).map((t) => t.id));
+    markMissing(all.map((t) => t.id), gone);
+    if (gone.has(rootId)) return null;
+    // Read the list again: it may have changed while the folders were checked.
+    const { entry, rest } = takeClosed(closedRef.current, rootId);
+    if (!entry) return null;
+    // A worktree whose folder is gone stays behind as its own entry, the shape
+    // a worktree closed on its own has.
+    const left = entry.worktrees
+      .filter((w) => gone.has(w.id))
+      .map((w): ClosedProject => ({ root: w, worktrees: [], closedAt: entry.closedAt }));
+    commitClosed([...rest, ...left].sort((a, b) => b.closedAt - a.closedAt));
+    const revived = await Promise.all(
+      [entry.root, ...entry.worktrees.filter((w) => !gone.has(w.id))].map(reviveTab),
+    );
+    addRevived(revived);
+    setActiveId(rootId);
+    return revived[0];
+  };
+
+  /** Reopen one closed tab found by its folder. A repo closed with worktrees
+   *  comes back whole; anything else comes back alone, a worktree under
+   *  `worktree` when the caller knows today's parent. */
+  const reopenFound = async (
+    hit: { entry: ClosedProject; tab: SavedProject },
+    worktree?: Tab["worktree"],
+  ): Promise<Tab | null> => {
+    if (hit.tab.id === hit.entry.root.id && hit.entry.worktrees.length) return reopenClosed(hit.entry.root.id);
+    const { list, dropped } = dropFromClosed(closedRef.current, hit.tab.id);
+    commitClosed(list, dropped);
+    markMissing([hit.tab.id], new Set());
+    const tab = await reviveTab({ ...hit.tab, worktree: worktree ?? hit.tab.worktree });
+    addRevived([tab]);
+    return tab;
+  };
+
+  /** Forget a Closed entry: every tab in it. Worktree folders stay on disk and
+   *  show again as unopened rows, where today's dialog can delete them. */
+  const removeClosed = (rootId: string) => {
+    const { entry, rest } = takeClosed(closedRef.current, rootId);
+    if (!entry) return;
+    commitClosed(rest, allTabIds(entry));
+    markMissing(allTabIds(entry), new Set());
+  };
+  const requestRemoveClosed = (rootId: string) => {
+    const entry = closedRef.current.find((e) => e.root.id === rootId);
+    if (entry) setPendingRemove({ kind: "closed", id: rootId, name: entry.root.name, worktrees: entry.worktrees.length });
+  };
+
+  /** What the Closed list shows, with the missing-folder flag (S21). */
+  const closedList: ClosedRow[] = useMemo(
+    () => closedRows(closed).map((r) => (missing.has(r.id) ? { ...r, missing: true } : r)),
+    [closed, missing],
+  );
+  // Task 2.4 hands these to ProjectSidebar's Closed list (Reopen, Remove from
+  // OctoShell). Until then nothing renders them.
+  void closedList;
+  void requestRemoveClosed;
+
   const newProject = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
     if (typeof folder !== "string") return;
@@ -491,6 +622,10 @@ export function App({ initial }: { initial: ShellController }) {
     // Already open? Just focus it instead of spawning a duplicate.
     const existing = findByCwd(tabsRef.current, folder);
     if (existing) { setActiveId(existing.id); return existing; }
+    // Closed earlier? Bring it back under its old id, with its history (H14).
+    const hit = findClosedByPath(closedRef.current, folder);
+    const back = hit && (await reopenFound(hit));
+    if (back) { setActiveId(back.id); return back; }
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(folder);
     const tab: Tab = { id: controller.sessionId, name, cwd: folder, controller };
@@ -631,6 +766,10 @@ export function App({ initial }: { initial: ShellController }) {
     // the one place every caller goes through.
     const existing = findByPath(tabsRef.current, wtPath);
     if (existing) return existing;
+    // A closed worktree comes back with its id and history, under today's parent (H14).
+    const hit = findClosedByPath(closedRef.current, wtPath);
+    const back = hit && (await reopenFound(hit, { repoRoot, parentId }));
+    if (back) return back;
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(wtPath);
     const tab: Tab = {
@@ -655,6 +794,9 @@ export function App({ initial }: { initial: ShellController }) {
     let cancelled = false;
     const scan = async () => {
       const roots = tabs.filter((t) => !t.worktree && t.cwd);
+      // A closed worktree is in the Closed list, not unopened: opening it there
+      // brings its history back (H15).
+      const known = [...tabs, ...closed.flatMap((e) => [e.root, ...e.worktrees])];
       const found: Record<string, WorktreeRef[]> = {};
       for (const root of roots) {
         let out = "";
@@ -663,7 +805,7 @@ export function App({ initial }: { initial: ShellController }) {
         } catch {
           continue; // not a repo (or git unavailable) — nothing to surface
         }
-        const list = parseUnopened(out, root, tabs);
+        const list = parseUnopened(out, root, known);
         if (list.length) found[root.id] = list;
       }
       if (!cancelled) setUnopened(found);
@@ -676,7 +818,7 @@ export function App({ initial }: { initial: ShellController }) {
       cancelled = true;
       clearInterval(t);
     };
-  }, [tabs]);
+  }, [tabs, closed]);
 
   /** Sidebar "New worktree" button: branch off the active project, focus the new
    *  tab, and on failure echo the git error into the source project's input. */
@@ -753,30 +895,95 @@ export function App({ initial }: { initial: ShellController }) {
   /** What the removal dialog is currently asking about (null = closed). */
   const [pendingRemove, setPendingRemove] = useState<
     | { kind: "tab"; id: string; name: string }
+    | { kind: "remove"; id: string; name: string }
+    | { kind: "closed"; id: string; name: string; worktrees: number }
     | { kind: "unopened"; path: string; name: string; repoRoot: string; parentId: string }
     | null
   >(null);
 
-  /** Close a project tab. A worktree tab asks first, because saying yes deletes
-   *  the checkout: `git worktree remove --force` plus a recursive delete take
-   *  uncommitted work with them. Everything else closes straight away. */
-  const closeProject = (id: string) => {
-    if (tabs.length <= 1) return;
-    const tab = tabs.find((t) => t.id === id);
-    if (tab?.worktree) {
-      setPendingRemove({ kind: "tab", id, name: tab.name });
-      return;
+  /** Stop what a closing tab started, as Close always did. `staying` is every
+   *  tab that stays open. */
+  const stopServicesFor = (tab: Tab, deleteFromDisk: boolean, staying: Tab[]) => {
+    if (!tab.cwd) return;
+    // Its servers go with it. A worktree whose folder is about to be deleted
+    // loses all of them: anything still serving from it is broken anyway and only
+    // holds RAM and a port. A plain project, or a worktree whose folder is kept,
+    // keeps the servers you started yourself (the Services panel still lists
+    // them) and drops the ones an agent or QA started for it.
+    const stopped = serviceStore.stopUnder(tab.cwd, {
+      onlyStartedFor: !(tab.worktree && deleteFromDisk),
+      keepUnder: staying.map((t) => t.cwd),
+    });
+    // A worktree kept on disk loses its framework caches (one `.next-e2e` ran to
+    // 862 MB): the next build makes them again, and the checkout stays. Not
+    // while a server you started still serves from it, nor once the folder is
+    // open in a tab again (reopened while the servers were stopping). A reopen
+    // keeps the id, so the check compares controllers.
+    if (tab.worktree && !deleteFromDisk) {
+      const root = normPath(tab.cwd);
+      const under = (p: string) => normPath(p) === root || normPath(p).startsWith(`${root}/`);
+      void stopped.then(() => {
+        const serving = serviceStore.getSnapshot().some((s) => s.status !== "exited" && under(s.cwd));
+        const reopened = tabsRef.current.some((t) => t.controller !== tab.controller && under(t.cwd));
+        if (!serving && !reopened) capture(tab.cwd, removeBuildDirsScript()).catch(() => {});
+      });
     }
-    closeProjectNow(id, false);
   };
 
-  const closeProjectNow = (id: string, deleteFromDisk: boolean) => {
+  /** Take tabs off the bar; focus moves as removeTab says. */
+  const dropTabs = (ids: string[]) =>
+    setTabs((prev) => {
+      let next = { tabs: prev, activeId };
+      for (const id of ids) next = removeTab(next.tabs, id, next.activeId);
+      if (next.activeId !== activeId) setActiveId(next.activeId);
+      return next.tabs;
+    });
+
+  /** Close a project: stop its processes and keep everything else (history,
+   *  agent session, mode, worktree, journal) in the Closed list. A repo takes
+   *  its open worktrees with it, as one entry. Never asks (H13). */
+  const closeProject = (id: string) => {
+    if (tabs.length <= 1) return; // never close the last project
+    const group = closeGroup(
+      tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, worktree: t.worktree })),
+      id,
+      Date.now(),
+    );
+    if (!group) return;
+    const closing = new Set(group.closedIds);
+    const staying = tabs.filter((t) => !closing.has(t.id));
+    for (const tab of tabs) {
+      if (!closing.has(tab.id)) continue;
+      // Never stop what another open tab on the same folder still uses.
+      if (!staying.some((t) => t.cwd.toLowerCase() === tab.cwd.toLowerCase())) stopServicesFor(tab, false, staying);
+      // Writes a save still pending, so the newest blocks are kept (H11).
+      tab.controller.dispose();
+    }
+    const { list, dropped } = addClosed(closedRef.current, group.entry);
+    commitClosed(list, dropped);
+    dropTabs(group.closedIds);
+  };
+
+  /** Remove from OctoShell, after a confirm. A worktree gets today's dialog,
+   *  with the option to delete it from disk. */
+  const requestRemove = (id: string) => {
+    if (tabs.length <= 1) return;
+    const tab = tabs.find((t) => t.id === id);
+    if (!tab) return;
+    setPendingRemove({ kind: tab.worktree ? "tab" : "remove", id, name: tab.name });
+  };
+
+  /** What Close did before lane 2: stop the tab and forget it. */
+  const removeProject = (id: string, deleteFromDisk: boolean) => {
     if (tabs.length <= 1) return; // never close the last project
     const tab = tabs.find((t) => t.id === id);
+    if (!tab) return;
     // Tear the shell down FIRST: on Windows a running pty holds the worktree dir
     // as its cwd, so `git worktree remove` would block until the process exits.
-    tab?.controller.forget();
-    tab?.controller.dispose();
+    // No save on the way out, then forget: a save written first would bring the
+    // keys and the history row back (S13).
+    tab.controller.dispose({ save: false });
+    forgetSession(id);
     // Isolated worktree → remove it from git AND sweep the folder (best-effort,
     // off the UI thread) — see removeWorktreeScript for why both.
     // Never sweep a directory another tab is still sitting in. Removal is
@@ -784,42 +991,15 @@ export function App({ initial }: { initial: ShellController }) {
     // worktree would delete the checkout out from under the others, taking any
     // uncommitted work with it. Duplicate tabs can no longer be created, but ones
     // made before that fix are restored from storage, so the check has to stay.
-    const sharedByOther =
-      !!tab && tabs.some((t) => t.id !== tab.id && t.cwd.toLowerCase() === tab.cwd.toLowerCase());
-    // Its servers go with it. A worktree whose folder is about to be deleted
-    // loses all of them: anything still serving from it is broken anyway and only
-    // holds RAM and a port. A plain project, or a worktree whose folder is kept,
-    // keeps the servers you started yourself (the Services panel still lists
-    // them) and drops the ones an agent or QA started for it.
-    if (tab?.cwd && !sharedByOther) {
-      const stopped = serviceStore.stopUnder(tab.cwd, {
-        onlyStartedFor: !(tab.worktree && deleteFromDisk),
-        keepUnder: tabs.filter((t) => t.id !== tab.id).map((t) => t.cwd),
-      });
-      // A worktree kept on disk loses its framework caches (one `.next-e2e` ran to
-      // 862 MB): the next build makes them again, and the checkout stays. Not
-      // while a server you started still serves from it, nor once the folder is
-      // open in a tab again (reopened while the servers were stopping).
-      if (tab.worktree && !deleteFromDisk) {
-        const root = normPath(tab.cwd);
-        const under = (p: string) => normPath(p) === root || normPath(p).startsWith(`${root}/`);
-        void stopped.then(() => {
-          const serving = serviceStore.getSnapshot().some((s) => s.status !== "exited" && under(s.cwd));
-          const reopened = tabsRef.current.some((t) => t.id !== tab.id && under(t.cwd));
-          if (!serving && !reopened) capture(tab.cwd, removeBuildDirsScript()).catch(() => {});
-        });
-      }
-    }
-    if (tab?.worktree && !sharedByOther && deleteFromDisk) {
+    const staying = tabs.filter((t) => t.id !== id);
+    const sharedByOther = staying.some((t) => t.cwd.toLowerCase() === tab.cwd.toLowerCase());
+    if (!sharedByOther) stopServicesFor(tab, deleteFromDisk, staying);
+    if (tab.worktree && !sharedByOther && deleteFromDisk) {
       capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});
       // The folder is gone, so is the journal of what was done in it.
       taskJournal.clear(tab.cwd);
     }
-    setTabs((prev) => {
-      const next = removeTab(prev, id, activeId);
-      if (next.activeId !== activeId) setActiveId(next.activeId);
-      return next.tabs;
-    });
+    dropTabs([id]);
   };
 
   // Auto-clean (Settings → Workspace = "onMerge"): periodically ask GitHub whether
@@ -830,8 +1010,8 @@ export function App({ initial }: { initial: ShellController }) {
   // The auto-clean poll calls the immediate form: those worktrees are already
   // merged and the user opted into having them swept, so a dialog per repository
   // every five minutes would be the opposite of what they asked for.
-  const closeProjectRef = useRef(closeProjectNow);
-  closeProjectRef.current = closeProjectNow;
+  const removeProjectRef = useRef(removeProject);
+  removeProjectRef.current = removeProject;
   useEffect(() => {
     const tick = async () => {
       if (settingsStore.getSnapshot().workspace.autoClean !== "onMerge") return;
@@ -877,7 +1057,7 @@ export function App({ initial }: { initial: ShellController }) {
         const finished = new Set(parseMergedWorktrees(out));
         if (!finished.size) continue;
         for (const t of group) {
-          if (finished.has(normPath(t.cwd))) closeProjectRef.current(t.id, true);
+          if (finished.has(normPath(t.cwd))) removeProjectRef.current(t.id, true);
         }
       }
     };
@@ -1016,7 +1196,7 @@ export function App({ initial }: { initial: ShellController }) {
         activeId={active.id}
         onSelect={setActiveId}
         onCreateWorktree={createWorktreeForAgent}
-        onCloseProject={closeProject}
+        onCloseProject={requestRemove}
         onOpenStrategy={() => setStrategyOpen(true)}
         width={eff.orchestrator}
       />
@@ -1137,7 +1317,7 @@ export function App({ initial }: { initial: ShellController }) {
         {pendingRemove?.kind === "tab" && (
           <ConfirmRemove
             title={`Remove the worktree "${pendingRemove.name}"?`}
-            message="The project closes either way. What happens to the checkout is up to you."
+            message="OctoShell forgets its history and agent session either way. What happens to the checkout is up to you."
             diskOption={{
               label: "Delete the worktree from disk too",
               hint: "Runs git worktree remove --force and deletes the folder. Anything in there that is not committed is gone. Unticked, the worktree stays on disk and you can open it again later.",
@@ -1147,7 +1327,39 @@ export function App({ initial }: { initial: ShellController }) {
             onConfirm={(fromDisk) => {
               const { id } = pendingRemove;
               setPendingRemove(null);
-              closeProjectNow(id, fromDisk);
+              removeProject(id, fromDisk);
+            }}
+          />
+        )}
+        {pendingRemove?.kind === "remove" && (
+          <ConfirmRemove
+            title={`Remove "${pendingRemove.name}" from OctoShell?`}
+            message="OctoShell forgets its history and agent session. The folder stays on disk."
+            confirmLabel="Remove"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={() => {
+              const { id } = pendingRemove;
+              setPendingRemove(null);
+              removeProject(id, false);
+            }}
+          />
+        )}
+        {pendingRemove?.kind === "closed" && (
+          <ConfirmRemove
+            title={`Remove "${pendingRemove.name}" from OctoShell?`}
+            message={
+              pendingRemove.worktrees
+                ? `OctoShell forgets its history and agent session, and those of its ${pendingRemove.worktrees} closed ${
+                    pendingRemove.worktrees === 1 ? "worktree" : "worktrees"
+                  }. The folders stay on disk.`
+                : "OctoShell forgets its history and agent session. The folder stays on disk."
+            }
+            confirmLabel="Remove"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={() => {
+              const { id } = pendingRemove;
+              setPendingRemove(null);
+              removeClosed(id);
             }}
           />
         )}

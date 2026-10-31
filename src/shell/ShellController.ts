@@ -1244,7 +1244,10 @@ export class ShellController {
 
   private async loadBlocks(): Promise<void> {
     let saved: Block[] | null = null;
-    const data = await loadBlocksDb(this.sessionId);
+    // Behind this id's pending writes: a tab reopened right after Close must
+    // read the save its Close just issued, not the row before it.
+    const id = this.sessionId;
+    const data = (await chainWrite(blockWrites, id, () => loadBlocksDb(id))) as string | null;
     if (data) {
       try { saved = JSON.parse(data) as Block[]; } catch { saved = null; }
     } else {
