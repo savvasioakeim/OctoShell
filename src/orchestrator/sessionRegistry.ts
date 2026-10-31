@@ -2,7 +2,7 @@ import type { ChatMessage } from "../ai/AiClient.ts";
 import { chatTitle, mergeStoredChats, parseChatRows } from "./chatState.ts";
 import type { ActionState, ChatSession } from "./chatState.ts";
 import { OrchestratorSession } from "./OrchestratorSession.ts";
-import type { EngineDeps, EngineTab, OrchestratorHost, WatchHooks } from "./OrchestratorSession.ts";
+import type { EngineController, EngineDeps, EngineTab, OrchestratorHost } from "./OrchestratorSession.ts";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge.ts";
 
 // Every orchestrator chat, and which one is in front. Pure like the session:
@@ -16,6 +16,11 @@ import { registerOrchestrator, registerOrchestratorControl, registerQaRequester 
 // Turns run in their own chat's session, in front or not. The registry holds
 // the one pair of backend listeners and hands each event to the session whose
 // request it is (H2), and passes settings changes to the live sessions.
+//
+// It also owns what is one per app, not one per chat: the tabs' Ask AI and
+// Stop hooks (H7: set once per controller, routed from here), Stop everything,
+// the spend brake (S18: the sum over every tab, one message to the chat in
+// front) and the review handoff (one QA offer to the chat in front).
 
 export interface ChatListRow {
   id: string;
@@ -29,7 +34,7 @@ export interface RegistrySnapshot {
   chats: ChatListRow[];
 }
 
-export interface RegistryDeps extends Omit<EngineDeps, "client" | "watch"> {
+export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront"> {
   /** A fresh client for chat `id`'s session (H1). */
   makeClient(id: string): EngineDeps["client"];
   /** The stored chat rows, or null when the database can't be read. */
@@ -40,16 +45,6 @@ export interface RegistryDeps extends Omit<EngineDeps, "client" | "watch"> {
   listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<() => void>;
   /** Call `cb` on every settings change (C17: only engineDeps.ts reads the store). */
   onSettings(cb: () => void): () => void;
-}
-
-/** The chat panel's live-watch state: a plan or a new chat resets it, and the
- *  sessions report dispatches and replies to it. Live watch moves into the
- *  session in 3.4, and this goes with it. */
-export interface WatchBinding extends WatchHooks {
-  /** A new chat started: forget the watched agents. */
-  clear(): void;
-  /** A plan came in: the step counter starts again. */
-  resetSteps(): void;
 }
 
 const NO_HOST: OrchestratorHost = {
@@ -65,11 +60,6 @@ export class SessionRegistry {
   /** What the sessions get: the same, except no save lands before the stored
    *  chats are read, so an empty first render never overwrites a richer row. */
   private readonly engineDeps: Omit<EngineDeps, "client">;
-  /** Hands the sessions the panel's live watch, whenever one is bound. */
-  private readonly watchProxy: WatchHooks = {
-    dispatched: (id) => this.watch?.dispatched(id),
-    afterReply: (chat, n) => this.watch?.afterReply(chat, n),
-  };
   /** The list, in the order it shows. */
   private order: string[] = [];
   /** Rows of the chats that have no engine. */
@@ -79,7 +69,18 @@ export class SessionRegistry {
   private hydrated = false;
   private starting: Promise<void> | null = null;
   private host: OrchestratorHost = NO_HOST;
-  private watch: WatchBinding | null = null;
+  /** Controllers whose Ask AI and Stop hooks point here (set once each, H7). */
+  private readonly hooked = new WeakSet<EngineController>();
+  /** The app-wide checks' listeners, per tab: its controller and its review store. */
+  private readonly tabSubs = new Map<string, () => void>();
+  private appQueued = false;
+  /** The stored watch set is picked back up once per launch, once tabs exist. */
+  private reconciled = false;
+  /** The spend brake fired; it re-arms once the total is back under the limit. */
+  private spendTripped = false;
+  /** The review handoff asked already; it re-arms once reviews run, go or block. */
+  private reviewReady = false;
+  private readonly blockingSeen = new Set<string>();
   /** Stops counted by sessions that were deleted since, so the total only grows. */
   private retiredStops = 0;
   private snap: RegistrySnapshot;
@@ -99,7 +100,12 @@ export class SessionRegistry {
     this.engineDeps = {
       ...shared,
       saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)),
-      watch: this.watchProxy,
+      isFront: (id) => id === this.fgId,
+      // One global pair: every live chat shows the new value.
+      setFlags: (f) => {
+        deps.setFlags(f);
+        for (const { s } of [...this.engines.values()]) s.syncFlags(f);
+      },
     };
     // Until the database answers, show what localStorage still has.
     const initial = this.loadLocal();
@@ -122,6 +128,7 @@ export class SessionRegistry {
       this.listen();
       this.starting = this.hydrate();
     }
+    this.tabsChanged();
     return this.starting;
   }
 
@@ -164,7 +171,7 @@ export class SessionRegistry {
     this.fgId = id;
     // Stamped and saved as it comes to the front, as AiSidebar's sync did, so
     // a restart lands back on the chat that was open.
-    this.ensure(id)!.touch();
+    this.ensure(id)!.cameToFront();
     this.changed();
     return true;
   }
@@ -173,12 +180,13 @@ export class SessionRegistry {
   newSession(): OrchestratorSession {
     const row: ChatSession = { id: this.deps.uuid(), title: "New chat", updatedAt: this.deps.now(), messages: [], actionState: {} };
     void this.deps.saveChat(row);
+    // Reset orchestration runtime state so a fresh chat starts clean: the chat
+    // it replaces in front stops following its agents, as the one panel did.
+    this.engines.get(this.fgId)?.s.clearWatch();
     this.order.unshift(row.id);
     this.rows.set(row.id, row);
     this.fgId = row.id;
     const s = this.ensure(row.id)!;
-    // Reset orchestration runtime state so a fresh chat starts clean.
-    this.watch?.clear();
     this.changed();
     return s;
   }
@@ -198,7 +206,7 @@ export class SessionRegistry {
     }
     if (id === this.fgId) {
       this.fgId = this.order[0];
-      this.ensure(this.fgId)!.touch();
+      this.ensure(this.fgId)!.cameToFront();
     }
     this.changed();
   }
@@ -216,12 +224,55 @@ export class SessionRegistry {
     return n;
   }
 
-  /** The chat panel's live watch, until 3.4 moves it into the session. */
-  bindWatch(w: WatchBinding): () => void {
-    this.watch = w;
-    return () => {
-      if (this.watch === w) this.watch = null;
-    };
+  /** The open tabs changed (App calls this). Each new controller's Ask AI and
+   *  Stop hooks are pointed here once, the app-wide checks listen to each tab,
+   *  every live chat re-subscribes, and the chat in front picks the stored
+   *  watch set back up the first time there are tabs. */
+  tabsChanged(): void {
+    const tabs = this.host.tabs();
+    for (const t of tabs) {
+      const c = t.controller;
+      if (this.hooked.has(c)) continue;
+      this.hooked.add(c);
+      const id = t.id;
+      c.onAskAi = (block) => this.foreground().askAboutBlock(id, block);
+      c.onUserStopped = () => {
+        for (const { s } of [...this.engines.values()]) s.userStopped(id);
+      };
+    }
+    const ids = new Set(tabs.map((t) => t.id));
+    for (const [id, off] of this.tabSubs) {
+      if (ids.has(id)) continue;
+      off();
+      this.tabSubs.delete(id);
+    }
+    for (const t of tabs) {
+      if (this.tabSubs.has(t.id)) continue;
+      const queue = () => this.queueApp();
+      const offTab = t.controller.subscribe(queue);
+      const offReview = t.controller.review.subscribe(queue);
+      this.tabSubs.set(t.id, () => {
+        offTab();
+        offReview();
+      });
+    }
+    for (const { s } of [...this.engines.values()]) s.tabsChanged();
+    if (!this.reconciled && tabs.length) {
+      this.reconciled = true;
+      this.foreground().reconcileWatch();
+    }
+    this.queueApp();
+  }
+
+  /** Emergency stop, like Escape on the whole workspace: every chat's turn,
+   *  parked turn and watch, then every running agent and every pause waiting
+   *  to resume, once each. Stop means nothing starts again on its own. */
+  stopAll(): void {
+    for (const { s } of [...this.engines.values()]) s.stopAll();
+    for (const t of this.host.tabs()) {
+      if (t.controller.getSnapshot().agentBusy) t.controller.cancelAgent();
+      t.controller.clearHalt();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -307,9 +358,14 @@ export class SessionRegistry {
     if (!r) return undefined;
     const s = new OrchestratorSession(r, this.hostProxy, { ...this.engineDeps, client: this.deps.makeClient(id) });
     this.rows.delete(id);
-    // The list shows its title, so a change to it is a change to the list.
-    const off = s.subscribe(() => this.changed());
+    // The list shows its title, so a change to it is a change to the list. The
+    // review handoff waits for the chat in front to stop thinking.
+    const off = s.subscribe(() => {
+      this.changed();
+      if (id === this.fgId) this.queueApp();
+    });
     this.engines.set(id, { s, off });
+    s.tabsChanged();
     return s;
   }
 
@@ -348,7 +404,7 @@ export class SessionRegistry {
   private registerControl(): void {
     registerOrchestrator(({ text, newChat: fresh, sessionId }) => {
       const s = fresh ? this.newSession() : this.route(sessionId);
-      this.watch?.resetSteps();
+      s.resetWatchSteps();
       s.receivePlan(text);
     });
     registerQaRequester((r) => this.route(r.sessionId).requestQa(r));
@@ -389,6 +445,71 @@ export class SessionRegistry {
     });
     this.deps.onSettings(() => {
       for (const { s } of this.engines.values()) s.settingsChanged();
+      this.queueApp();
     });
+  }
+
+  /** Run the app-wide checks once after the current burst of tab changes. */
+  private queueApp(): void {
+    if (this.appQueued) return;
+    this.appQueued = true;
+    queueMicrotask(() => {
+      this.appQueued = false;
+      this.reviewGate();
+      this.spendBrake();
+    });
+  }
+
+  /** QA handoff (event-driven): when the review agent is enabled and EVERY
+   *  active review has finished with no blocking findings, ping the chat in
+   *  front ONCE to offer QA. A blocking finding (or a review still running)
+   *  holds the gate: the user resolves it in the project's Review view first. */
+  private reviewGate(): void {
+    const { deps } = this;
+    if (!deps.settings().reviewAgent.enabled) return;
+    const agg = deps.aggregateReviews(this.host.tabs().map((t) => t.controller.review.getSnapshot()));
+    const fg = this.foreground();
+    if (agg.readyForQa && !this.reviewReady && !fg.getSnapshot().thinking) {
+      this.reviewReady = true;
+      void fg.ask(
+        "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
+      );
+    } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
+      this.reviewReady = false; // re-arm once reviews are running/gone/blocking
+    }
+    // A blocking verdict stops the lane until someone reads it, so say so once
+    // per project rather than on every change of the same verdict.
+    for (const summary of agg.blocking) {
+      if (this.blockingSeen.has(summary)) continue;
+      this.blockingSeen.add(summary);
+      deps.notify("reviewBlocking", "🔎", "A review found a blocking issue", summary);
+    }
+  }
+
+  /** Session spend brake. Costs accumulate per agent only when billed per-token
+   *  (API key); on a subscription costUsd stays 0, so the brake is effectively
+   *  inert there (documented in Settings). One for the app (S18): it sums every
+   *  tab, stops everything once, and says so in the chat in front. */
+  private spendBrake(): void {
+    const limit = this.deps.settings().spendLimitUsd;
+    if (limit == null) {
+      this.spendTripped = false;
+      return;
+    }
+    const total = this.host.tabs().reduce((sum, t) => sum + (t.controller.getSnapshot().agentTokens?.costUsd ?? 0), 0);
+    if (total < limit) {
+      this.spendTripped = false; // re-arm when back under (e.g. limit raised)
+      return;
+    }
+    if (this.spendTripped) return;
+    this.spendTripped = true;
+    this.stopAll();
+    this.foreground().update((m) => [
+      ...m,
+      {
+        role: "assistant",
+        content: `🛑 You hit the session cost limit ($${limit.toFixed(2)} / session, current $${total.toFixed(2)}). Stopped the orchestrator + agents. Raise or remove the limit in Settings to continue.`,
+      },
+    ]);
   }
 }

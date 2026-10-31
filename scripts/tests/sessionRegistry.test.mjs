@@ -194,8 +194,6 @@ test("an update that changes nothing does not save", async () => {
 
 test("the phone sees which chat is in front, switches by id and starts new chats", async () => {
   const r = await started(["a", "b"]);
-  let fresh = 0;
-  r.bindWatch({ clear: () => fresh++, resetSteps: () => {} });
   const c = orchestratorControl();
   assert.equal(c.view().chats.find((x) => x.active).id, r.getSnapshot().foregroundId);
   assert.deepEqual(c.view().messages.map((m) => m.content), ["a0"]);
@@ -204,7 +202,7 @@ test("the phone sees which chat is in front, switches by id and starts new chats
   assert.equal(r.getSnapshot().foregroundId, "b");
   c.newChat();
   assert.equal(r.getSnapshot().chats.length, 3);
-  assert.equal(fresh, 1);
+  assert.equal(r.getSnapshot().foregroundId, c.view().chats.find((x) => x.active).id);
 });
 
 test("a request naming a chat goes to it, otherwise to the chat in front", async () => {

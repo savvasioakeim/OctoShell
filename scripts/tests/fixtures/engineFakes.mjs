@@ -105,7 +105,7 @@ export function fakeTimers() {
  *  `local` is what localStorage holds, by key. Records every save and delete,
  *  every notice, and every client the registry makes (by chat id). */
 export function fakeDeps(over = {}) {
-  const { rows = [], local = {}, settings: settingsOver, live, liveNever, steerJoins, ...rest } = over;
+  const { rows = [], local = {}, settings: settingsOver, live, liveNever, steerJoins, autonomy = "confirm", liveWatch = false, ...rest } = over;
   const store = new Map(Object.entries(local));
   let n = 0;
   let clock = 10_000;
@@ -113,6 +113,8 @@ export function fakeDeps(over = {}) {
   const settingsSubs = new Set();
   const listeners = new Map();
   const clientOpts = { live: liveNever ? "never" : live, steerJoins };
+  // Autonomy and live watch, global as in the app: every chat reads one pair.
+  let flagState = { autonomy, liveWatch };
   const deps = {
     saved: [],
     deleted: [],
@@ -142,7 +144,19 @@ export function fakeDeps(over = {}) {
       for (const cb of [...settingsSubs]) cb();
     },
     settings: () => settings,
-    flags: () => ({ autonomy: "confirm", liveWatch: false }),
+    flags: () => flagState,
+    flagWrites: [],
+    setFlags(f) {
+      flagState = { ...f };
+      deps.flagWrites.push({ ...f });
+    },
+    /** The stored live-watch set, under the app's one key. */
+    watchSaved: {
+      load: () => deps.storage.load("octoshell.watch", { ids: [], steps: 0 }),
+      save: (w) => deps.storage.save("octoshell.watch", w),
+    },
+    /** A session on its own is the chat on screen; the registry overrides this. */
+    isFront: () => true,
     buildSystem: (i) => `SYSTEM names=${i.names} recalled=${i.recalled.length}`,
     memorySection: (items) => (items.length ? `MEMORY ${items.length}` : ""),
     accountsForPrompt: () => "ACCOUNTS",
@@ -169,16 +183,6 @@ export function fakeDeps(over = {}) {
     qa: fakeQa(),
     services: fakeServices(),
     projectDev: () => undefined,
-    /** The panel's live watch, as the registry hands it over until 3.4. */
-    watch: {
-      log: [],
-      dispatched(id) {
-        this.log.push(["dispatched", id]);
-      },
-      afterReply(chat, n) {
-        this.log.push(["afterReply", chat, n]);
-      },
-    },
     osName: () => "macOS",
     shellLabel: () => "zsh",
     db: rows === null ? null : new Map(rows.map((r) => [r.id, r])),
@@ -218,7 +222,7 @@ export function session(o = {}) {
   const deps = fakeDeps({
     ...(provider ? { settings: { orchestrator: { provider, model: null, profileId: "p1" } } } : {}),
     ...(reset !== undefined ? { limitResetFor: async () => reset } : {}),
-    ...(autonomy ? { flags: () => ({ autonomy, liveWatch: false }) } : {}),
+    ...(autonomy ? { autonomy } : {}),
     ...over,
   });
   deps.timers = over.timers ?? deps.timers;
@@ -265,8 +269,10 @@ export function fakeHost(over = {}) {
  *  otherwise makes it busy, as the real one does. */
 export function fakeTab(id, name, cwd, snap = {}) {
   let s = { cwd, agentBusy: false, agentHalt: null, agentTokens: null, agentWaiting: null, blocks: [], ...snap };
+  let rev = { active: false, busy: false, verdict: null };
   let peers = [];
   const subs = new Set();
+  const revSubs = new Set();
   const t = {
     id,
     name,
@@ -278,6 +284,13 @@ export function fakeTab(id, name, cwd, snap = {}) {
       s = { ...s, ...p };
       for (const fn of [...subs]) fn();
     },
+    /** Change the tab's review agent state, as the review store does. */
+    setReview(p) {
+      rev = { ...rev, ...p };
+      for (const fn of [...revSubs]) fn();
+    },
+    /** How many listeners the tab's controller and review store have. */
+    subCount: () => subs.size + revSubs.size,
     controller: {
       getSnapshot: () => s,
       subscribe(fn) {
@@ -308,7 +321,13 @@ export function fakeTab(id, name, cwd, snap = {}) {
       setAgentEffort: () => {},
       onAskAi: null,
       onUserStopped: null,
-      review: { getSnapshot: () => ({ active: false, busy: false, verdict: null }), subscribe: () => () => {} },
+      review: {
+        getSnapshot: () => rev,
+        subscribe(fn) {
+          revSubs.add(fn);
+          return () => revSubs.delete(fn);
+        },
+      },
     },
   };
   return t;

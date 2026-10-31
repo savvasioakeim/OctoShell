@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ChatMessage } from "./AiClient";
-import type { CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
+import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
@@ -18,7 +17,6 @@ import { PendingStrip, type PendingItem } from "./PendingStrip";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
 import type { QaItem } from "../qa/qaTypes";
-import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
 import { modelsFor, supportsProfile } from "../agents/providers";
 import { modelLabelFor } from "../agents/modelLabel";
 import { useSettings } from "../settings/settingsStore";
@@ -38,45 +36,6 @@ import {
 import { useAdapt } from "../util/usePalette";
 import type { ActionState, Autonomy } from "../orchestrator/chatState";
 import { sessionRegistry } from "../orchestrator/engineDeps";
-import {
-  lastAgentReport,
-  lastDispatchAt,
-  REPORT_CAP,
-  truncate,
-} from "../orchestrator/digest";
-import { WatchState, type WatchTab } from "../orchestrator/liveWatch";
-import { isWorktreeCwd } from "../orchestrator/resolve";
-
-/** Write into the chat in front. The chats live in the session registry; a
- *  turn writes into the chat that asked instead (see `ask`). */
-function setMessages(fn: (m: ChatMessage[]) => ChatMessage[]): void {
-  sessionRegistry.foreground().update(fn);
-}
-
-/** A turn the live watch still waits on: the agent is working, or its Done
- *  gate (Settings, Review) is still deciding whether its done counts. */
-function inFlight(s: ShellSnapshot | undefined): boolean {
-  return !!s?.agentBusy || s?.agentDoneGate?.state === "running";
-}
-
-/** A tab as live watch sees it, read from the controller NOW (not from the
- *  render-time snapshot map). The report and dispatch time are read lazily: the
- *  watch only asks for them on a busy to idle edge, as before the move. */
-function watchTab(p: ProjectRef): WatchTab {
-  const snap = p.controller.getSnapshot();
-  return {
-    id: p.id,
-    name: p.name,
-    inFlight: inFlight(snap),
-    halted: !!snap.agentHalt,
-    get report() {
-      return lastAgentReport(snap.blocks, REPORT_CAP);
-    },
-    get lastDispatchAt() {
-      return lastDispatchAt(snap.blocks);
-    },
-  };
-}
 
 /** What the orchestrator asked for, for the card ("codex · work · gpt-6-sol ·
  *  medium"); OctoShell may adjust it when it runs, and the tab's pills show the
@@ -127,21 +86,6 @@ function useAllSnapshots(projects: ProjectRef[]): Map<string, ShellSnapshot> {
   return map;
 }
 
-/** Subscribe to every project's REVIEW-agent store and re-render on any change —
- *  so the QA-handoff watcher sees verdicts land in real time. */
-function useAllReviews(projects: ProjectRef[]): Map<string, ReviewSnapshot> {
-  const [, force] = useReducer((x) => x + 1, 0);
-  const ids = projects.map((p) => p.id).join(",");
-  useEffect(() => {
-    const unsubs = projects.map((p) => p.controller.review.subscribe(force));
-    return () => unsubs.forEach((u) => u());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ids]);
-  const map = new Map<string, ReviewSnapshot>();
-  for (const p of projects) map.set(p.id, p.controller.review.getSnapshot());
-  return map;
-}
-
 /**
  * Workspace-wide AI assistant. It has live context of EVERY open project — the
  * terminal blocks and the agent's messages/tool-calls — so the user can ask
@@ -153,7 +97,6 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
   const snaps = useAllSnapshots(tabs);
-  const reviews = useAllReviews(tabs);
   // Chat sessions live in the registry (loaded, merged and stored there); the
   // chat in front is what this panel shows.
   const registry = useSyncExternalStore(sessionRegistry.subscribe, sessionRegistry.getSnapshot);
@@ -220,18 +163,17 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
   // Why an action failed, keyed like actionState. Kept by the session, not
   // stored: a reason is only meaningful next to the run that produced it.
   const actionErr = frontSnap.actionErr;
-  // Autonomy (persisted). `confirm`: every proposed action waits for a click.
-  // `auto`: proposed actions run on their own, and the orchestrator decides
-  // for itself when to start, stop or re-dispatch agents instead of asking.
-  // `liveWatch`: after a dispatch, keep driving the plan — each time a watched
-  // agent finishes a turn, the assistant is auto-pinged to take the next step.
-  const flags0 = loadJSON<{ autoRun?: boolean; autonomy?: string; liveWatch?: boolean }>(KEY.orchestrator, {});
-  const [autonomy, setAutonomy] = useState<Autonomy>(
-    // `autoRun` is the old boolean; "autonomous" was a short-lived third state
-    // that is now what Auto means.
-    flags0.autonomy === "confirm" || (!flags0.autonomy && !flags0.autoRun) ? "confirm" : "auto",
-  );
-  const [liveWatch, setLiveWatch] = useState(!!flags0.liveWatch);
+  // Autonomy and live watch (one stored pair, kept by the sessions). `confirm`:
+  // every proposed action waits for a click. `auto`: proposed actions run on
+  // their own, and the orchestrator decides for itself when to start, stop or
+  // re-dispatch agents instead of asking. `liveWatch`: after a dispatch, keep
+  // driving the plan — each time a watched agent finishes a turn, the chat that
+  // dispatched it is auto-pinged to take the next step.
+  const { autonomy, liveWatch, watchingNow, watchStep } = frontSnap;
+  const setAutonomy = (f: (v: Autonomy) => Autonomy) => front.setAutonomy(f(autonomy));
+  const setLiveWatch = (f: (v: boolean) => boolean) => front.setLiveWatch(f(liveWatch));
+  // The agents pane marks the tabs the chat in front follows.
+  const watchRef = { current: { watched: { has: (id: string) => front.isWatching(id) } } };
   // Orchestrator model + Claude Code profile come from the shared settings store
   // (so the Settings page and this picker stay in sync).
   const settings = useSettings();
@@ -255,50 +197,6 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // Live watch's bookkeeping: the watched ids, the busy to idle edges, the
-  // reports already pinged, the step counter and the continuation flag.
-  const watchRef = useRef(new WatchState());
-  // Latest liveWatch, read when a session reports a dispatch.
-  const liveWatchRef = useRef(liveWatch);
-  liveWatchRef.current = liveWatch;
-  // Guards the one-shot reconcile so it runs once per mount, after tabs exist.
-  const reconciledRef = useRef(false);
-  // One-shot guard so the spend brake fires stopAll once (re-arms when back under).
-  const spendTrippedRef = useRef(false);
-
-  // Persist the live-watch set + step counter so a dev-server reload or crash
-  // doesn't silently drop the agents we're following (the refs themselves are
-  // ephemeral). Call after every mutation of watchRef.
-  const saveWatch = useCallback(() => {
-    saveJSON(KEY.watch, watchRef.current.toSaved());
-  }, []);
-
-  useEffect(() => {
-    saveJSON(KEY.orchestrator, { autonomy, liveWatch });
-    watchRef.current.setEnabled(liveWatch, liveWatch ? tabs.map(watchTab) : []);
-    saveWatch();
-    // Switching to Auto runs the newest reply's open cards in the chat in front.
-    sessionRegistry.foreground().flagsChanged();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autonomy, liveWatch]);
-
-  // Reconcile after a reload/crash: the busy→idle edge the watcher relies on can
-  // be lost if the component remounts while a watched agent runs (or finishes
-  // while we're gone). Restore the persisted watch set, re-seed prevBusy from the
-  // agents' REAL current state, and if a watched agent already went idle while we
-  // were away, resume the plan now instead of stalling silently.
-  useEffect(() => {
-    if (reconciledRef.current || !tabs.length) return;
-    reconciledRef.current = true;
-    if (!liveWatch) return;
-    const saved = loadJSON<{ ids: string[]; steps: number }>(KEY.watch, { ids: [], steps: 0 });
-    if (!saved.ids.length) return;
-    const finished = watchRef.current.reconcile(saved, tabs.map(watchTab));
-    saveWatch();
-    if (finished && !thinking) continueAfterAgent(finished);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, liveWatch]);
-
   // Keep the newest orchestrator message in view. Markdown/code highlighting can
   // grow the content a frame or two AFTER this runs, so scroll now and again on
   // the next frame + a short delay, otherwise we land short of the real bottom.
@@ -332,8 +230,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
     });
   }, [settings.memory.enabled, settings.memory.retentionMonths]);
 
-  /** Start a fresh conversation (the current one stays saved in the list). The
-   *  registry tells this panel to reset its live watch (see bindWatch below). */
+  /** Start a fresh conversation (the current one stays saved in the list). */
   const newChat = useCallback(() => {
     sessionRegistry.newSession();
     setSessionMenu(false);
@@ -381,77 +278,13 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
     stopsSeenRef.current = stopCount;
     wasThinkingRef.current = anyThinking;
   }, [anyThinking, stopCount]);
-  // The chat a live-watch continuation was asked in: only its reply can end the plan.
-  const watchChatRef = useRef<string | null>(null);
-  // This panel's live watch (it moves into the session in 3.4): a plan or a new
-  // chat resets it, and the sessions report each dispatch and reply to it.
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
-  useEffect(
-    () =>
-      sessionRegistry.bindWatch({
-        clear: () => {
-          watchRef.current.clear();
-          saveWatch();
-        },
-        resetSteps: () => {
-          watchRef.current.resetSteps();
-          saveWatch();
-        },
-        /** Start watching a freshly-dispatched agent in live watch (follow to finish). */
-        dispatched: (id) => {
-          if (!liveWatchRef.current) return;
-          watchRef.current.dispatched(id, true);
-          saveWatch();
-        },
-        // A watch continuation that proposes no new step usually just means "nothing
-        // more to dispatch right now". Only treat it as plan-complete when NO watched
-        // agent is still running — otherwise the agents still in flight must stay in
-        // the watch set so their completion re-pings us. (Clearing it unconditionally
-        // here was the bug where remaining parallel agents finished into silence.)
-        afterReply: (chat, actions) => {
-          const watch = watchRef.current;
-          if (!watch.consumedContinuation || chat !== watchChatRef.current) return;
-          let stillRunning = false;
-          if (actions === 0) {
-            // A paused agent is still in flight: it resumes on its own, and its
-            // report must still ping when it lands.
-            stillRunning = [...watch.watched].some((id) => {
-              const snap = tabsRef.current.find((t) => t.id === id)?.controller.getSnapshot();
-              return inFlight(snap) || !!snap?.agentHalt;
-            });
-          }
-          watch.afterReply(actions, stillRunning);
-          if (actions === 0 && !stillRunning) saveWatch();
-        },
-      }),
-    [saveWatch],
-  );
   // Send now on a queued message: end the turn's current step so it reads it.
   const sendNow = () => front.sendNow();
 
   /** Emergency stop — like hitting Escape on the whole workspace. Cancels the
    *  orchestrator's in-flight turn AND every running agent, and stops the live-
    *  watch loop so nothing auto-continues. */
-  const stopAll = useCallback(() => {
-    // Every chat's turn: the one in front, and any still running behind it.
-    // Stop means nothing starts again on its own, the messages waiting for the
-    // next turn and a parked turn included.
-    for (const id of sessionRegistry.liveIds()) {
-      const s = sessionRegistry.get(id)!;
-      s.stopTurn();
-      s.dismissParked();
-    }
-    // Halt the autonomy loop so a finished agent can't re-ping the orchestrator.
-    watchRef.current.clear();
-    saveWatch();
-    // Stop every agent that's currently working, and every pause waiting to
-    // resume: stop means nothing starts again on its own.
-    for (const p of tabs) {
-      if (p.controller.getSnapshot().agentBusy) p.controller.cancelAgent();
-      p.controller.clearHalt();
-    }
-  }, [tabs, saveWatch]);
+  const stopAll = useCallback(() => sessionRegistry.stopAll(), []);
 
 
   // The cards and QA run in the chat in front's session.
@@ -589,183 +422,9 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
     }
   }, [pendingItems, autonomy]);
 
-  /** A watched agent finished a turn — ping the assistant to continue the plan. */
-  const continueAfterAgent = useCallback(
-    (name: string) => {
-      // While the orchestrator is parked a ping would hit the same limit and
-      // push the parked message out; the resend reads fresh digests anyway.
-      if (sessionRegistry.foreground().getSnapshot().parked) return;
-      const begun = watchRef.current.beginContinuation();
-      saveWatch();
-      if (!begun.ok) {
-        setMessages((m) => [...m, { role: "assistant", content: begun.stopMessage }]);
-        return;
-      }
-      // Keep this message SHORT — the agent's actual report lives in the freshly
-      // rebuilt system digest below (which never accumulates), so embedding it
-      // here would bloat the thread every turn (and overflow the CLI prompt).
-      watchChatRef.current = sessionRegistry.foreground().id;
-      void ask(
-        `👁 (live watch) The agent in "${name}" finished a turn. Read its latest report in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
-      );
-    },
-    [ask, saveWatch],
-  );
-
-
-  // Live watch: when a watched agent goes busy→idle, continue the plan. No dep
-  // array — it inspects the freshest snapshots on each render (the snapshot store
-  // re-renders us whenever an agent's busy state flips).
-  useEffect(() => {
-    // Read the controllers LIVE, not the render-time `snaps` map (see
-    // WatchState.scan for why that was a bug).
-    const name = watchRef.current.scan(
-      tabs.filter((p) => watchRef.current.watched.has(p.id)).map(watchTab),
-      { enabled: liveWatch, thinking },
-    );
-    if (name !== null) continueAfterAgent(name);
-  });
-
-  // Record every finished agent turn into workspace memory. Separate from live
-  // watch on purpose: that only tracks agents the orchestrator dispatched, while
-  // memory should capture ALL work — including tasks the user ran by hand, which
-  // are exactly the ones nothing else in the app remembers.
-  const memBusyRef = useRef(new Map<string, boolean>());
-  const memSeenRef = useRef(new Set<string>());
-  useEffect(() => {
-    if (!settings.memory.enabled) return;
-    for (const p of tabs) {
-      const snap = snaps.get(p.id);
-      const busy = !!snap?.agentBusy;
-      const prev = memBusyRef.current.get(p.id) ?? false;
-      memBusyRef.current.set(p.id, busy);
-      if (!(prev && !busy) || !snap) continue;
-      const report = lastAgentReport(snap.blocks, 4000);
-      if (!report) continue;
-      // A turn that ends without producing a new report (cancelled, or a no-op)
-      // must not re-store the previous one on every settle.
-      const key = `${p.id}:${report.at}`;
-      if (memSeenRef.current.has(key)) continue;
-      memSeenRef.current.add(key);
-      const cwd = snap.cwd || "";
-      memoryStore.remember({
-        kind: "report",
-        project: p.name,
-        branch: isWorktreeCwd(cwd) ? p.name : null,
-        cwd,
-        text: report.text,
-        createdAt: report.at,
-      });
-    }
-  });
-
-  // Record review verdicts. Kept separate from reports because a verdict is a
-  // judgement about the work ("this was blocked because X"), which is what a
-  // later "did we ever hit this problem?" question needs — and it's ranked higher.
-  const memVerdictRef = useRef(new Set<string>());
-  useEffect(() => {
-    if (!settings.memory.enabled) return;
-    for (const p of tabs) {
-      const rev = p.controller.review.getSnapshot();
-      if (!rev.active || rev.busy || !rev.verdict) continue;
-      const summary = rev.verdict.summary?.trim();
-      if (!summary) continue;
-      const key = `${p.id}:${rev.verdict.blocking ? "block" : "pass"}:${summary.slice(0, 80)}`;
-      if (memVerdictRef.current.has(key)) continue;
-      memVerdictRef.current.add(key);
-      const cwd = p.controller.getCwd();
-      memoryStore.remember({
-        kind: "review",
-        project: p.name,
-        branch: isWorktreeCwd(cwd) ? p.name : null,
-        cwd,
-        text: `Review ${rev.verdict.blocking ? "BLOCKED" : "PASSED"}: ${summary}`,
-        meta: { blocking: rev.verdict.blocking },
-      });
-    }
-  });
-
-  // QA handoff (event-driven): when the review agent is enabled and EVERY active
-  // review has finished with no blocking findings, ping the orchestrator ONCE to
-  // offer QA. A blocking finding (or a review still running) holds the gate — the
-  // user resolves it in the project's Review view first. No dep array: it reads the
-  // freshest review snapshots (the review store re-renders us on every change).
-  const reviewReadyRef = useRef(false);
-  const blockingSeenRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!settings.reviewAgent.enabled) return;
-    const agg = aggregateReviews([...reviews.values()]);
-    if (agg.readyForQa && !reviewReadyRef.current && !thinking) {
-      reviewReadyRef.current = true;
-      void ask(
-        "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
-      );
-    } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
-      reviewReadyRef.current = false; // re-arm once reviews are running/gone/blocking
-    }
-    // A blocking verdict stops the lane until someone reads it, so say so once
-    // per project rather than on every re-render of the same verdict.
-    for (const summary of agg.blocking) {
-      if (blockingSeenRef.current.has(summary)) continue;
-      blockingSeenRef.current.add(summary);
-      notifyEvent("reviewBlocking", "🔎", "A review found a blocking issue", summary);
-    }
-  });
-
-  // Route every project's per-block "Ask AI" button to this one assistant.
-  useEffect(() => {
-    for (const p of tabs) {
-      // Stop pressed on this agent → drop it from live watch so the busy→idle edge
-      // the cancel produces doesn't fire a continuation that re-drives it.
-      p.controller.onUserStopped = () => {
-        watchRef.current.userStopped(p.id);
-        saveWatch();
-      };
-      p.controller.onAskAi = (block: CommandBlock) => {
-        onSelect(p.id);
-        const q =
-          block.status === "error"
-            ? `In project "${p.name}" this command failed (exit ${block.exitCode}). What went wrong and how do I fix it?\n\n$ ${block.command}\n${truncate(block.outputText)}`
-            : `In project "${p.name}", explain this output:\n\n$ ${block.command}\n${truncate(block.outputText)}`;
-        watchRef.current.resetSteps();
-        saveWatch();
-        void ask(q);
-      };
-    }
-  }, [tabs, ask, onSelect, saveWatch]);
-
-  // How many watched agents are currently working — the compact live status.
-  const watchingNow = liveWatch
-    ? watchRef.current.watchingNow(
-        tabs.map((p) => ({ id: p.id, name: p.name, inFlight: inFlight(snaps.get(p.id)), halted: false, report: null, lastDispatchAt: 0 })),
-      )
-    : 0;
-  const watchStep = watchRef.current.steps;
   // Anything in flight to stop: any chat's orchestrator turn, or any busy agent.
   const anyAgentBusy = tabs.some((p) => snaps.get(p.id)?.agentBusy);
   const canStop = anyThinking || anyAgentBusy;
-
-  // Session spend brake. Costs accumulate per agent only when billed per-token
-  // (API key); on a subscription costUsd stays 0, so the brake is effectively
-  // inert there (documented in Settings).
-  const totalCostUsd = tabs.reduce((sum, p) => sum + (snaps.get(p.id)?.agentTokens?.costUsd ?? 0), 0);
-  const spendLimit = settings.spendLimitUsd;
-  const overSpend = spendLimit != null && totalCostUsd >= spendLimit;
-  useEffect(() => {
-    if (overSpend && !spendTrippedRef.current) {
-      spendTrippedRef.current = true;
-      stopAll();
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content: `🛑 You hit the session cost limit ($${spendLimit?.toFixed(2)} / session, current $${totalCostUsd.toFixed(2)}). Stopped the orchestrator + agents. Raise or remove the limit in Settings to continue.`,
-        },
-      ]);
-    } else if (!overSpend) {
-      spendTrippedRef.current = false; // re-arm when back under (e.g. limit raised)
-    }
-  }, [overSpend, spendLimit, totalCostUsd, stopAll]);
 
   // Agents panel: tag each project with its status, count per status (for the
   // filter tabs), then filter + float the important ones up (active → error →
@@ -1273,8 +932,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                   return;
                 }
                 history.push(input);
-                watchRef.current.resetSteps();
-                saveWatch();
+                front.resetWatchSteps();
                 front.send(v, now);
                 setInput("");
                 setDrops([]);

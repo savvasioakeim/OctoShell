@@ -11,7 +11,7 @@ import type { ReviewAggregate, ReviewSnapshot } from "../review/ReviewAgentContr
 import type { QaSession } from "../qa/qaHistory.ts";
 import type { QaHandlers } from "../qa/qaHost.ts";
 import type { QaItem, QaResult } from "../qa/qaTypes.ts";
-import type { PeerLink } from "../shell/ShellController.ts";
+import type { CommandBlock, PeerLink, ShellSnapshot } from "../shell/ShellController.ts";
 import { parseActions, type OrchestratorAction } from "../ai/actions.ts";
 import { parseQa, stepsOf } from "../qa/parseQa.ts";
 import { briefKey, planAction } from "./actionPlan.ts";
@@ -21,11 +21,15 @@ import {
   buildUpdate as updateOf,
   firstLine,
   lastAgentReport,
+  lastDispatchAt,
+  REPORT_CAP,
+  truncate,
   handoffMessage as handoffOf,
   modesFingerprint as fingerprintOf,
   projectDigests as digestsOf,
 } from "./digest.ts";
 import type { SystemInput } from "./prompt.ts";
+import { WatchState, type WatchSaved, type WatchTab } from "./liveWatch.ts";
 import {
   isWorktreeCwd,
   isWorktreeOf,
@@ -62,6 +66,13 @@ import {
 // 3.3 runs the chat's action cards here (confirmed, or on their own in Auto)
 // and its QA passes. What used to be React effects on the panel's render runs
 // in `afterChange`, on a microtask after each change to the chat.
+//
+// 3.4 moves live watch in: each chat follows the agents it dispatched, in
+// front or not, and asks itself the continuation when one finishes. Autonomy
+// and live watch stay one global pair (every chat reads the same; per-chat
+// flags are Task 4.3). Only the chat in front stores its watch set and selects
+// tabs. The app-wide checks (Stop everything, the spend brake, the review
+// handoff) are the registry's, and the memory recorder is the app's.
 
 /** The slice of a tab's controller the engine drives. */
 export type EngineController = Pick<
@@ -132,16 +143,6 @@ export interface SessionSnapshot {
   stops: number;
 }
 
-/** The chat panel's live watch, which a dispatch and a landed reply report to.
- *  It moves into the session in 3.4, and this goes with it. */
-export interface WatchHooks {
-  /** An agent was just given a task: follow it to its end (when watch is on). */
-  dispatched(tabId: string): void;
-  /** Chat `chatId`'s newest message is a reply proposing `actionCount` actions:
-   *  if it answers a watch continuation, it may end the plan. */
-  afterReply(chatId: string, actionCount: number): void;
-}
-
 /** What a session needs from outside. Everything Tauri-backed comes in here;
  *  the action and watch tasks (3.3, 3.4) add their members. */
 export interface EngineDeps {
@@ -153,8 +154,15 @@ export interface EngineDeps {
   /** This chat's own client (H1). */
   client: Pick<AiClient, "chatSession" | "liveInput" | "steer" | "sendNow" | "cancel">;
   settings(): SettingsState;
-  /** Autonomy and live watch. Global, as today, until 3.4 makes them per chat. */
+  /** Autonomy and live watch: one global pair, as today (per chat in 4.3). */
   flags(): { autonomy: Autonomy; liveWatch: boolean };
+  /** Store them. The registry then tells every live chat (`syncFlags`). */
+  setFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void;
+  /** The stored live-watch set: one key, written by the chat in front only. */
+  watchSaved: { load(): WatchSaved; save(w: WatchSaved): void };
+  /** Whether chat `id` is the one on screen. Only that one selects tabs and
+   *  stores its watch set: a chat working behind it must not steal focus. */
+  isFront(id: string): boolean;
   buildSystem(i: SystemInput): string;
   memorySection(items: Recalled[]): string;
   accountsForPrompt(): string;
@@ -203,7 +211,6 @@ export interface EngineDeps {
   };
   /** The dev command pinned in a project's scripts, if any. */
   projectDev(cwd: string): string | undefined;
-  watch: WatchHooks;
 }
 
 /** A tab as the resolvers see it, with the tab it came from. */
@@ -211,6 +218,31 @@ type RefTab = ResolvableTab & { ref: EngineTab };
 const refTab = (t: EngineTab, busy = false): RefTab => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), busy, ref: t });
 /** Whether a tab's agent is working, read from its controller now. */
 const busyNow = (t: EngineTab): boolean => !!t.controller.getSnapshot().agentBusy;
+
+/** A turn the live watch still waits on: the agent is working, or its Done
+ *  gate (Settings, Review) is still deciding whether its done counts. */
+function inFlight(s: ShellSnapshot | undefined): boolean {
+  return !!s?.agentBusy || s?.agentDoneGate?.state === "running";
+}
+
+/** A tab as live watch sees it, read from the controller NOW (not from a
+ *  render-time snapshot). The report and dispatch time are read lazily: the
+ *  watch only asks for them on a busy to idle edge. */
+function watchTab(p: EngineTab): WatchTab {
+  const snap = p.controller.getSnapshot();
+  return {
+    id: p.id,
+    name: p.name,
+    inFlight: inFlight(snap),
+    halted: !!snap.agentHalt,
+    get report() {
+      return lastAgentReport(snap.blocks, REPORT_CAP);
+    },
+    get lastDispatchAt() {
+      return lastDispatchAt(snap.blocks);
+    },
+  };
+}
 
 export class OrchestratorSession {
   readonly id: string;
@@ -250,12 +282,18 @@ export class OrchestratorSession {
   private afterQueued = false;
   /** Each message's QA block, parsed once. */
   private readonly qaParsed = new WeakMap<ChatMessage, { items: QaItem[]; key: string } | null>();
+  /** Live watch: the agents this chat dispatched and follows to their end. */
+  private readonly watch = new WatchState();
+  /** One listener per open tab's controller, while this chat has an engine. */
+  private readonly tabSubs = new Map<string, () => void>();
+  private watchQueued = false;
 
   constructor(row: ChatSession, host: OrchestratorHost, deps: EngineDeps) {
     this.id = row.id;
     this.row = row;
     this.host = host;
     this.deps = deps;
+    const flags = deps.flags();
     // A chat saved mid-turn can hold "queued" marks no turn will clear: drop them on load.
     this.snap = {
       id: row.id,
@@ -267,8 +305,8 @@ export class OrchestratorSession {
       thinkingSince: null,
       nextTurn: [],
       parked: null,
-      autonomy: "confirm",
-      liveWatch: false,
+      autonomy: flags.autonomy,
+      liveWatch: flags.liveWatch,
       watchingNow: 0,
       watchStep: 0,
       lastTurnFailed: false,
@@ -292,6 +330,11 @@ export class OrchestratorSession {
   /** When this chat last changed (the list and the phone show it). */
   get updatedAt(): number {
     return this.row.updatedAt;
+  }
+
+  /** Whether this chat's live watch follows tab `tabId`. */
+  isWatching(tabId: string): boolean {
+    return this.watch.watched.has(tabId);
   }
 
   /** The chat as stored. In-flight action marks are dropped: a dispatch cannot
@@ -325,6 +368,13 @@ export class OrchestratorSession {
     this.set({});
   }
 
+  /** You switched to this chat: its watch set becomes the stored one. Not at
+   *  launch, where the stored set is still waiting to be picked back up. */
+  cameToFront(): void {
+    this.touch();
+    this.saveWatch();
+  }
+
   /** Take a stored copy that is longer than what this chat holds (the read at
    *  launch). Nothing typed meanwhile is thrown away: a shorter copy is ignored. */
   adopt(row: ChatSession): boolean {
@@ -349,12 +399,8 @@ export class OrchestratorSession {
     this.clearResend();
     this.disposed = true;
     this.subs.clear();
-  }
-
-  /** Autonomy or live watch changed (the panel owns them until 3.4). Auto-run
-   *  looks at the newest reply again, as the panel's effect did on the toggle. */
-  flagsChanged(): void {
-    this.queueAfter();
+    for (const off of this.tabSubs.values()) off();
+    this.tabSubs.clear();
   }
 
   // ---------------------------------------------------------------- turns
@@ -880,8 +926,8 @@ export class OrchestratorSession {
       linkPeers(wt);
       wt.controller.runAgent(a.prompt, { orchestrated: true });
       noteSent(wt);
-      deps.watch.dispatched(wt.id);
-      host.select(wt.id);
+      this.watchDispatched(wt.id);
+      this.select(wt.id);
       rememberDispatch(wt.name, wt.controller.getCwd());
       this.updateActions((st) => ({ ...st, [key]: "done" }));
       return;
@@ -905,22 +951,234 @@ export class OrchestratorSession {
         return;
       }
       noteSent(p);
-      deps.watch.dispatched(p.id);
-      if (plan.worktree) host.select(p.id);
+      this.watchDispatched(p.id);
+      if (plan.worktree) this.select(p.id);
       rememberDispatch(p.name, p.controller.getCwd());
-      if (!plan.worktree) host.select(p.id);
+      if (!plan.worktree) this.select(p.id);
       this.updateActions((st) => ({ ...st, [key]: "done" }));
       return;
     }
     if (plan.kind === "review") {
       // Fire the independent built-in review agent on this project's diff.
       void tabs.find((t) => t.id === plan.tabId)!.controller.requestReview();
-      host.select(plan.tabId);
+      this.select(plan.tabId);
     } else {
       for (const id of plan.tabIds) tabs.find((t) => t.id === id)?.controller.cancelAgent();
-      host.select(plan.selectId);
+      this.select(plan.selectId);
     }
     this.updateActions((st) => ({ ...st, [key]: "done" }));
+  }
+
+  // ----------------------------------------------------------- live watch
+
+  setAutonomy(a: Autonomy): void {
+    this.setFlags({ autonomy: a, liveWatch: this.snap.liveWatch });
+  }
+
+  setLiveWatch(on: boolean): void {
+    this.setFlags({ autonomy: this.snap.autonomy, liveWatch: on });
+  }
+
+  /** The toggle in this chat: what the panel's flags effect did. The pair is
+   *  stored (global), live watch on adopts the agents already running into
+   *  this chat's watch, and switching to Auto runs the newest reply's open cards. */
+  private setFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void {
+    if (f.autonomy === this.snap.autonomy && f.liveWatch === this.snap.liveWatch) return;
+    this.deps.setFlags(f);
+    this.syncFlags(f);
+    this.watch.setEnabled(f.liveWatch, f.liveWatch ? this.host.tabs().map(watchTab) : []);
+    this.saveWatch();
+    this.refreshWatch();
+    this.queueAfter();
+  }
+
+  /** The global pair changed (in this chat or another). Watch off forgets
+   *  every agent this chat followed, as the one toggle did for the one panel. */
+  syncFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void {
+    if (this.disposed || (f.autonomy === this.snap.autonomy && f.liveWatch === this.snap.liveWatch)) return;
+    this.snap = { ...this.snap, autonomy: f.autonomy, liveWatch: f.liveWatch };
+    if (!f.liveWatch) {
+      this.watch.setEnabled(false, []);
+      this.saveWatch();
+    }
+    this.emit();
+    this.refreshWatch();
+  }
+
+  /** The open tabs changed: listen to each one's controller (one listener per
+   *  tab, dropped when the tab goes or this chat is disposed), then look again. */
+  tabsChanged(): void {
+    if (this.disposed) return;
+    const tabs = this.host.tabs();
+    const ids = new Set(tabs.map((t) => t.id));
+    for (const [id, off] of this.tabSubs) {
+      if (ids.has(id)) continue;
+      off();
+      this.tabSubs.delete(id);
+    }
+    for (const t of tabs) {
+      if (this.tabSubs.has(t.id)) continue;
+      const id = t.id;
+      // O(1) per emit: only a tab this chat watches is worth a look.
+      this.tabSubs.set(id, t.controller.subscribe(() => this.watch.watched.has(id) && this.queueWatch()));
+    }
+    this.queueWatch();
+  }
+
+  /** After a reload: pick the stored watch set back up, re-read each agent's
+   *  real state, and resume the plan if a watched agent finished meanwhile.
+   *  The registry calls this once, on the chat in front, once tabs exist. */
+  reconcileWatch(): void {
+    if (this.disposed || !this.snap.liveWatch) return;
+    const saved = this.deps.watchSaved.load();
+    if (!saved.ids.length) return;
+    const finished = this.watch.reconcile(saved, this.host.tabs().map(watchTab));
+    this.saveWatch();
+    this.refreshWatch();
+    if (finished && !this.snap.thinking) this.continueAfterAgent(finished);
+  }
+
+  /** "Ask AI" on a block in tab `tabId` (the registry routes it to the chat in front). */
+  askAboutBlock(tabId: string, block: CommandBlock): void {
+    const p = this.host.tabs().find((t) => t.id === tabId);
+    if (!p || this.disposed) return;
+    this.select(p.id);
+    const q =
+      block.status === "error"
+        ? `In project "${p.name}" this command failed (exit ${block.exitCode}). What went wrong and how do I fix it?\n\n$ ${block.command}\n${truncate(block.outputText)}`
+        : `In project "${p.name}", explain this output:\n\n$ ${block.command}\n${truncate(block.outputText)}`;
+    this.resetWatchSteps();
+    void this.ask(q);
+  }
+
+  /** Stop pressed on tab `tabId`'s agent: drop it from live watch so the busy
+   *  to idle edge the cancel produces doesn't fire a continuation that re-drives it. */
+  userStopped(tabId: string): void {
+    this.watch.userStopped(tabId);
+    this.saveWatch();
+    this.refreshWatch();
+  }
+
+  /** A message from you (or a plan) starts the step count again. */
+  resetWatchSteps(): void {
+    this.watch.resetSteps();
+    this.saveWatch();
+    this.refreshWatch();
+  }
+
+  /** Forget the watched agents (a new chat replaced this one in front). */
+  clearWatch(): void {
+    this.watch.clear();
+    this.saveWatch();
+    this.refreshWatch();
+  }
+
+  /** This chat's part of Stop everything: its turn, its parked turn and its
+   *  watch. The registry stops the agents, once each. */
+  stopAll(): void {
+    this.stopTurn();
+    this.dismissParked();
+    // Halt the autonomy loop so a finished agent can't re-ping the orchestrator.
+    this.clearWatch();
+  }
+
+  /** Select a tab, only from the chat on screen. */
+  private select(id: string): void {
+    if (this.deps.isFront(this.id)) this.host.select(id);
+  }
+
+  /** Start watching a freshly-dispatched agent in live watch (follow to finish). */
+  private watchDispatched(id: string): void {
+    if (!this.snap.liveWatch) return;
+    this.watch.dispatched(id, true);
+    this.saveWatch();
+    this.refreshWatch();
+  }
+
+  /** Persist the watch set and step counter so a reload or crash doesn't drop
+   *  the agents being followed. One key: the chat in front writes it. */
+  private saveWatch(): void {
+    if (!this.disposed && this.deps.isFront(this.id)) this.deps.watchSaved.save(this.watch.toSaved());
+  }
+
+  /** The watched tabs, read live from their controllers. */
+  private watchedTabs(): WatchTab[] {
+    return this.host.tabs().filter((t) => this.watch.watched.has(t.id)).map(watchTab);
+  }
+
+  /** Bring `watchingNow` and `watchStep` up to date; emits only on a change. */
+  private refreshWatch(): void {
+    if (this.disposed) return;
+    const watchingNow = this.snap.liveWatch && this.watch.watched.size ? this.watch.watchingNow(this.watchedTabs()) : 0;
+    const watchStep = this.watch.steps;
+    if (watchingNow === this.snap.watchingNow && watchStep === this.snap.watchStep) return;
+    this.snap = { ...this.snap, watchingNow, watchStep };
+    this.emit();
+  }
+
+  /** Run the watch scan once after the current burst of tab changes. */
+  private queueWatch(): void {
+    if (this.watchQueued || this.disposed) return;
+    this.watchQueued = true;
+    queueMicrotask(() => {
+      this.watchQueued = false;
+      this.scanWatch();
+    });
+  }
+
+  /** Live watch: when a watched agent goes busy to idle, continue the plan.
+   *  Reads the controllers live (see WatchState.scan for why that matters). */
+  private scanWatch(): void {
+    if (this.disposed) return;
+    const name = this.watch.scan(this.watchedTabs(), { enabled: this.snap.liveWatch, thinking: this.snap.thinking });
+    this.refreshWatch();
+    if (name !== null) this.continueAfterAgent(name);
+  }
+
+  /** A watched agent finished a turn: ping this chat to continue the plan. */
+  private continueAfterAgent(name: string): void {
+    // While the orchestrator is parked a ping would hit the same limit and
+    // push the parked message out; the resend reads fresh digests anyway.
+    if (this.snap.parked) return;
+    const begun = this.watch.beginContinuation();
+    this.saveWatch();
+    this.refreshWatch();
+    if (!begun.ok) {
+      this.update((m) => [...m, { role: "assistant", content: begun.stopMessage }]);
+      return;
+    }
+    // Keep this message SHORT — the agent's actual report lives in the freshly
+    // rebuilt system digest below (which never accumulates), so embedding it
+    // here would bloat the thread every turn (and overflow the CLI prompt).
+    void this.ask(
+      `👁 (live watch) The agent in "${name}" finished a turn. Read its latest report in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
+    );
+  }
+
+  /** A watch continuation that proposes no new step usually just means "nothing
+   *  more to dispatch right now". Only treat it as plan-complete when NO watched
+   *  agent is still running — otherwise the agents still in flight must stay in
+   *  the watch set so their completion re-pings us. (Clearing it unconditionally
+   *  here was the bug where remaining parallel agents finished into silence.)
+   *  The continuation flag is this chat's own, so only its reply counts. */
+  private planCompleteCheck(actions: number): void {
+    const watch = this.watch;
+    if (!watch.consumedContinuation) return;
+    let stillRunning = false;
+    if (actions === 0) {
+      // A paused agent is still in flight: it resumes on its own, and its
+      // report must still ping when it lands.
+      const tabs = this.host.tabs();
+      stillRunning = [...watch.watched].some((id) => {
+        const snap = tabs.find((t) => t.id === id)?.controller.getSnapshot();
+        return inFlight(snap) || !!snap?.agentHalt;
+      });
+    }
+    watch.afterReply(actions, stillRunning);
+    if (actions === 0 && !stillRunning) {
+      this.saveWatch();
+      this.refreshWatch();
+    }
   }
 
   // ------------------------------------------------------------------- QA
@@ -1070,7 +1328,7 @@ export class OrchestratorSession {
             prompts.map((p, i) => `${i + 1}. ${p}`).join("\n\n");
       tab.controller.setMode("agent");
       if (tab.controller.runAgent(prompt, { orchestrated: true })) {
-        this.deps.watch.dispatched(tab.id);
+        this.watchDispatched(tab.id);
         dispatched.push(...titles);
       } else {
         failed.push(...titles.map((t) => `${t} (the agent in "${tab.name}" was busy)`));
@@ -1152,6 +1410,8 @@ export class OrchestratorSession {
     this.snap = { ...this.snap, ...p };
     this.emit();
     this.schedule();
+    // A busy to idle edge held while this chat thought fires now.
+    if (p.thinking === false && this.watch.watched.size) this.queueWatch();
   }
 
   private set(p: Partial<Pick<SessionSnapshot, "messages" | "actionState">>): void {
@@ -1213,7 +1473,7 @@ export class OrchestratorSession {
     const last = messages[i];
     if (!last || last.role !== "assistant") return;
     runFrom(i);
-    this.deps.watch.afterReply(this.id, parseActions(last.content).actions.length);
+    this.planCompleteCheck(parseActions(last.content).actions.length);
   }
 
   /** A message's QA block, or null. Parsed once per message. */

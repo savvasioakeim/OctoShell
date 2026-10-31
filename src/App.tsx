@@ -8,7 +8,8 @@ import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
 import { ReviewPanel, ReviewSwitch, useReview, type CenterView } from "./review/ReviewView";
 import { InputBar } from "./blocks/InputBar";
 import { AiSidebar } from "./ai/AiSidebar";
-import { sessionRegistry } from "./orchestrator/engineDeps";
+import { sessionRegistry, turnRecorderDeps } from "./orchestrator/engineDeps";
+import { startTurnRecorder, type TurnRecorder } from "./memory/turnRecorder";
 import { TraceProgress } from "./blocks/TraceProgress";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
@@ -1218,6 +1219,24 @@ export function App({ initial }: { initial: ShellController }) {
       requestRemove: (id) => orchestratorOpsRef.current.requestRemove(id),
     });
   }, [initial.sessionId]);
+  // Workspace memory records each finished agent turn and review verdict once
+  // for the whole app, however many chats are open (H6).
+  const recorderRef = useRef<TurnRecorder | null>(null);
+  useEffect(() => {
+    const rec = startTurnRecorder(() => tabsRef.current.filter((t) => t.id !== initial.sessionId), turnRecorderDeps);
+    recorderRef.current = rec;
+    rec.tabsChanged();
+    return () => {
+      rec.stop();
+      recorderRef.current = null;
+    };
+  }, [initial.sessionId]);
+  // The orchestrator's chats and the recorder listen to the open tabs: tell
+  // them when the list changes.
+  useEffect(() => {
+    sessionRegistry.tabsChanged();
+    recorderRef.current?.tabsChanged();
+  }, [tabs]);
   const openProjectRef = useRef(openProject);
   openProjectRef.current = openProject;
   const projectOpsRef = useRef({ closeProject, removeProject, reopenClosed, reopenAt, removeClosed });

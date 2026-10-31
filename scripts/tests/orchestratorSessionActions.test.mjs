@@ -40,7 +40,7 @@ test("two runs of one card in the same tick dispatch once", async () => {
 });
 
 test("a branch dispatch creates the worktree, runs there and selects it", async () => {
-  const { s, host, deps } = session({ tabs: [fakeTab("1", "fe", "/r/fe")] });
+  const { s, host, deps } = session({ tabs: [fakeTab("1", "fe", "/r/fe")], liveWatch: true });
   await s.runAction("0:0", { kind: "dispatch", project: "fe", branch: "feat/x", prompt: "go" });
   assert.deepEqual(host.created, [["1", "feat/x"]]);
   const wt = host.createdTabs[0];
@@ -48,8 +48,8 @@ test("a branch dispatch creates the worktree, runs there and selects it", async 
   assert.deepEqual(wt.runs.map((r) => r.prompt), ["go"]);
   assert.deepEqual(wt.modes, ["agent"]);
   assert.equal(s.getSnapshot().actionState["0:0"], "done");
-  // Live watch is told, and the dispatch is remembered with the worktree's path.
-  assert.deepEqual(deps.watch.log.filter((x) => x[0] === "dispatched"), [["dispatched", wt.id]]);
+  // Live watch follows it, and the dispatch is remembered with the worktree's path.
+  assert.equal(s.isWatching(wt.id), true);
   assert.deepEqual(deps.remembered, [
     { kind: "dispatch", project: "fe", branch: "feat/x", cwd: "/r/fe/.octoshell/worktrees/feat-x", text: "Task dispatched to feat-x:\ngo" },
   ]);
@@ -129,15 +129,14 @@ test("dismissing a card marks it dismissed, and Auto never runs it", async () =>
 
 test("switching to Auto runs the newest reply's open cards, as the toggle does today", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
-  let autonomy = "confirm";
-  const { s } = session({ tabs: [fe], flags: () => ({ autonomy, liveWatch: false }) });
+  const { s, deps } = session({ tabs: [fe] });
   s.update(() => [asst(dispatchBlock("fe", "go"))]);
   await flush();
   assert.equal(fe.runs.length, 0);
-  autonomy = "auto";
-  s.flagsChanged();
+  s.setAutonomy("auto");
   await flush();
   assert.equal(fe.runs.length, 1);
+  assert.deepEqual(deps.flagWrites, [{ autonomy: "auto", liveWatch: false }]);
 });
 
 test("a reply that landed mid-turn above a queued message auto-runs too", async () => {
@@ -220,21 +219,9 @@ test("QA blocks go into QA history as they arrive, once each", async () => {
   assert.equal(deps.qa.sessions.length, 1);
 });
 
-test("a reply hands the plan-complete check to live watch with its action count", async () => {
-  const { s, deps } = session({ tabs: [fakeTab("1", "fe", "/r/fe")] });
-  s.update(() => [user("q"), asst("all done")]);
-  await flush();
-  assert.deepEqual(deps.watch.log.at(-1), ["afterReply", "s", 0]);
-  const n = deps.watch.log.length;
-  // A user message last is no reply: nothing is handed over.
-  s.update((m) => [...m, user("again")]);
-  await flush();
-  assert.equal(deps.watch.log.length, n);
-});
-
 test("finishing QA groups the fixes per tab into one dispatch and posts the summary", async () => {
   const wt = fakeTab("1", "feat-x", "/r/fe/.octoshell/worktrees/feat-x");
-  const { s, deps } = session({ tabs: [wt] });
+  const { s, deps } = session({ tabs: [wt], liveWatch: true });
   const items = [
     { id: "i1", title: "Login", project: "fe", branch: "feat/x", whatToCheck: "it logs in" },
     { id: "i2", title: "Logout", project: "fe", branch: "feat/x", steps: ["click out", "see login"] },
@@ -256,7 +243,7 @@ test("finishing QA groups the fixes per tab into one dispatch and posts the summ
   assert.ok(last.startsWith("🔍 _(automated system note"), last);
   assert.match(last, /- \*\*Login\*\* — ✗ decline · note: button dead/);
   assert.match(last, /🚀 Dispatched fixes: Login, Logout\./);
-  assert.deepEqual(deps.watch.log.filter((x) => x[0] === "dispatched"), [["dispatched", "1"]]);
+  assert.equal(s.isWatching("1"), true);
 });
 
 test("a clean approve removes its worktree through Remove when auto-clean is on", async () => {

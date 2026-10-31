@@ -1,0 +1,388 @@
+// Live watch, the flags, the tab hooks and the app-wide checks, run by the
+// sessions and the registry (Task 3.4). Autonomy and live watch stay global
+// (S4: per-chat flags are Task 4.3); each chat keeps its own watch set.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { asst, fakeTab, flush, session, started, user } from "./fixtures/engineFakes.mjs";
+
+const dispatch = (project, prompt, extra = {}) => ({ kind: "dispatch", project, prompt, ...extra });
+const actionsBlock = (list) => `Next step.\n\`\`\`octo-actions\n${JSON.stringify(list)}\n\`\`\``;
+const qaBlock = (items) => `QA time.\n\`\`\`octo-qa\n${JSON.stringify(items)}\n\`\`\``;
+const lastSent = (client) => client.calls.at(-1)?.msgs.at(-1).content;
+const WATCH_PING = /^👁 \(live watch\) The agent in "fe" finished a turn\. Read its latest report/;
+
+/** The agent's turn ends: it is idle, and its last reply (`text`) is newer than its prompt. */
+function finish(t, text, at = 100) {
+  t.set({
+    agentBusy: false,
+    blocks: [
+      { id: `u${at}`, kind: "agentText", role: "user", text: "the task", startedAt: at },
+      { id: `r${at}`, kind: "agentText", role: "assistant", text, startedAt: at + 1 },
+    ],
+  });
+}
+
+/** Today's review rollup, over the fake review snapshots. */
+function aggregateReviews(snaps) {
+  const active = snaps.filter((s) => s.active);
+  const blocking = active.filter((s) => s.verdict?.blocking).map((s) => s.verdict.summary);
+  const pending = active.filter((s) => s.busy || !s.verdict).length;
+  return { anyActive: active.length > 0, pending, blocking, readyForQa: active.length > 0 && pending === 0 && blocking.length === 0 };
+}
+
+test("a watched agent's turn ending asks the session that dispatched it, even in the background", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b"], { tabs: [fe] });
+  const a = r.foreground();
+  a.setLiveWatch(true);
+  a.setAutonomy("auto");
+  await a.runAction("0:0", dispatch("fe", "go"));
+  assert.equal(fe.runs.length, 1);
+  assert.equal(a.isWatching("1"), true);
+  assert.equal(a.getSnapshot().watchingNow, 1);
+  r.setForeground("b");
+  await flush();
+  finish(fe, "ok");
+  await flush();
+  assert.match(lastSent(r.clientOf("a")), WATCH_PING);
+  assert.equal(r.clientOf("a").calls.length, 1);
+  assert.equal(r.clientOf("b").calls.length, 0);
+  assert.equal(a.getSnapshot().watchStep, 1);
+  assert.equal(a.getSnapshot().watchingNow, 0);
+  // The same report never pings twice.
+  fe.set({});
+  await flush();
+  assert.equal(r.clientOf("a").calls.length, 1);
+});
+
+test("autonomy and live watch stay global: set in one chat, every chat reads them, stored once", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b"], { tabs: [fe] });
+  const a = r.foreground();
+  const b = r.get("b");
+  a.setAutonomy("auto");
+  assert.equal(b.getSnapshot().autonomy, "auto");
+  assert.deepEqual(r.deps.flagWrites, [{ autonomy: "auto", liveWatch: false }]);
+  b.setLiveWatch(true);
+  assert.equal(a.getSnapshot().liveWatch, true);
+  assert.deepEqual(r.deps.flagWrites.at(-1), { autonomy: "auto", liveWatch: true });
+  // A chat built later starts with what is stored.
+  const c = r.newSession();
+  assert.deepEqual([c.getSnapshot().autonomy, c.getSnapshot().liveWatch], ["auto", true]);
+  // Turning watch off in one chat stops every chat's watch, as the one toggle does today.
+  r.setForeground("a");
+  await a.runAction("0:0", dispatch("fe", "go"));
+  assert.equal(a.isWatching("1"), true);
+  c.setLiveWatch(false);
+  assert.equal(a.isWatching("1"), false);
+  assert.equal(a.getSnapshot().liveWatch, false);
+});
+
+test("only the chat in front stores its watch set; a background chat keeps its own in memory", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabs: [fe, be] });
+  const a = r.foreground();
+  a.setLiveWatch(true);
+  await a.runAction("0:0", dispatch("fe", "go"));
+  const stored = () => r.deps.storage.store.get("octoshell.watch");
+  assert.deepEqual(stored(), { ids: ["1"], steps: 0 });
+  r.setForeground("b");
+  // The chat now in front stores its own (empty) set.
+  assert.deepEqual(stored(), { ids: [], steps: 0 });
+  await a.runAction("0:1", dispatch("be", "go too"));
+  assert.equal(a.isWatching("2"), true);
+  assert.deepEqual(stored(), { ids: [], steps: 0 });
+  r.setForeground("a");
+  assert.deepEqual(stored(), { ids: ["1", "2"], steps: 0 });
+});
+
+test("only the chat in front selects a tab; a background chat's dispatch runs without taking focus", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabs: [fe, be], autonomy: "auto" });
+  const b = r.get("b");
+  await b.runAction("0:0", dispatch("be", "bg"));
+  assert.deepEqual(be.runs.map((x) => x.prompt), ["bg"]);
+  await b.runAction("0:1", dispatch("fe", "bg wt", { branch: "feat/x" }));
+  assert.equal(r.host.createdTabs[0].runs.length, 1);
+  // Auto-run in a background chat: a reply landing there runs its card, quietly.
+  b.update((m) => [...m, asst(actionsBlock([{ action: "review", project: "fe" }]))]);
+  await flush();
+  await flush();
+  assert.equal(fe.reviews, 1);
+  assert.deepEqual(r.host.selected, []);
+  await r.foreground().runAction("0:0", dispatch("fe", "front"));
+  assert.deepEqual(r.host.selected, ["1"]);
+});
+
+test("Ask AI on a tab asks the chat in front; Stop on a tab drops it from every chat's watch", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b"], { tabs: [fe] });
+  const a = r.foreground();
+  const b = r.get("b");
+  a.setLiveWatch(true);
+  await a.runAction("0:0", dispatch("fe", "go"));
+  fe.set({ agentBusy: false }); // no report: nothing to ping
+  await flush();
+  await b.runAction("0:0", dispatch("fe", "go again"));
+  assert.equal(a.isWatching("1"), true);
+  assert.equal(b.isWatching("1"), true);
+  await flush();
+  assert.equal(a.getSnapshot().watchingNow, 1);
+  assert.equal(b.getSnapshot().watchingNow, 1);
+  fe.controller.onUserStopped();
+  fe.controller.cancelAgent();
+  await flush();
+  assert.equal(a.isWatching("1"), false);
+  assert.equal(b.isWatching("1"), false);
+  assert.equal(a.getSnapshot().watchingNow, 0);
+  assert.equal(b.getSnapshot().watchingNow, 0);
+  assert.equal(r.clientOf("a").calls.length + r.clientOf("b").calls.length, 0);
+
+  r.host.selected.length = 0;
+  fe.controller.onAskAi({ status: "error", exitCode: 2, command: "npm test", outputText: "boom" });
+  assert.match(lastSent(r.clientOf("a")), /^In project "fe" this command failed \(exit 2\)\. What went wrong and how do I fix it\?\n\n\$ npm test\nboom$/);
+  assert.deepEqual(r.host.selected, ["1"]);
+  r.setForeground("b");
+  fe.controller.onAskAi({ status: "done", exitCode: 0, command: "ls", outputText: "a b" });
+  assert.match(lastSent(r.clientOf("b")), /^In project "fe", explain this output:\n\n\$ ls\na b$/);
+  assert.equal(r.clientOf("a").calls.length, 1);
+});
+
+test("the memory recorder stores each finished turn once, however many chats are open", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b"], { tabs: [fe] });
+  r.get("b");
+  assert.deepEqual(r.liveIds().sort(), ["a", "b"]);
+  const { startTurnRecorder } = await import("../../src/memory/turnRecorder.ts");
+  const rec = startTurnRecorder(() => [fe], { on: () => true, remember: (m) => r.deps.remember(m) });
+  rec.tabsChanged();
+  fe.set({ agentBusy: true });
+  await flush();
+  finish(fe, "did it");
+  await flush();
+  assert.equal(r.deps.remembered.length, 1);
+  assert.deepEqual(r.deps.remembered[0], { kind: "report", project: "fe", branch: null, cwd: "/r/fe", text: "did it", createdAt: 101 });
+  // Another busy to idle edge with the same report stores nothing new.
+  fe.set({ agentBusy: true });
+  await flush();
+  fe.set({ agentBusy: false });
+  await flush();
+  assert.equal(r.deps.remembered.length, 1);
+  // A review verdict is stored once too.
+  fe.setReview({ active: true, busy: false, verdict: { blocking: false, summary: "looks fine" } });
+  fe.setReview({});
+  await flush();
+  assert.equal(r.deps.remembered.length, 2);
+  assert.deepEqual(r.deps.remembered[1], { kind: "review", project: "fe", branch: null, cwd: "/r/fe", text: "Review PASSED: looks fine", meta: { blocking: false } });
+  // Stopped: nothing more, and its listeners are gone.
+  rec.stop();
+  fe.set({ agentBusy: true });
+  await flush();
+  finish(fe, "after stop", 200);
+  await flush();
+  assert.equal(r.deps.remembered.length, 2);
+});
+
+test("all reviews passing pings the chat in front once to offer QA", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b"], { tabs: [fe], settings: { reviewAgent: { enabled: true } }, aggregateReviews });
+  r.get("b");
+  fe.setReview({ active: true, busy: true, verdict: null });
+  await flush();
+  assert.equal(r.clientOf("a").calls.length, 0);
+  fe.setReview({ busy: false, verdict: { blocking: false, summary: "fine" } });
+  await flush();
+  fe.setReview({});
+  await flush();
+  assert.equal(r.clientOf("a").calls.length, 1);
+  assert.match(lastSent(r.clientOf("a")), /^👁 \(review agents\) All automated code reviews finished with NO blocking issues\./);
+  assert.equal(r.clientOf("b").calls.length, 0);
+  // A blocking verdict re-arms the gate and is announced once.
+  fe.setReview({ verdict: { blocking: true, summary: "fe: SQL injection" } });
+  fe.setReview({});
+  await flush();
+  assert.deepEqual(
+    r.deps.notified.filter((n) => n.id === "reviewBlocking").map((n) => n.body),
+    ["fe: SQL injection"],
+  );
+});
+
+test("over the spend limit every busy agent is stopped once, and one message goes to the chat in front", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe", { agentBusy: true, agentTokens: { costUsd: 0.4 } });
+  const be = fakeTab("2", "be", "/r/be", { agentBusy: true, agentTokens: { costUsd: 0.4 } });
+  const idle = fakeTab("3", "docs", "/r/docs", { agentTokens: { costUsd: 0.1 } });
+  const r = await started(["a", "b"], { tabs: [fe, be, idle], settings: { spendLimitUsd: 1 } });
+  const b = r.get("b");
+  assert.equal(r.liveIds().length, 2);
+  await flush();
+  assert.equal(fe.cancels + be.cancels, 0);
+  fe.set({ agentTokens: { costUsd: 0.6 } });
+  await flush();
+  fe.set({});
+  be.set({});
+  await flush();
+  assert.equal(fe.cancels, 1);
+  assert.equal(be.cancels, 1);
+  assert.equal(idle.cancels, 0);
+  const brake = (s) => s.getSnapshot().messages.filter((m) => m.content.startsWith("🛑 You hit the session cost limit"));
+  assert.deepEqual(brake(r.foreground()).map((m) => m.content), [
+    "🛑 You hit the session cost limit ($1.00 / session, current $1.10). Stopped the orchestrator + agents. Raise or remove the limit in Settings to continue.",
+  ]);
+  assert.equal(brake(b).length, 0);
+  // Raising the limit re-arms it.
+  r.deps.setSettings({ spendLimitUsd: 5 });
+  await flush();
+  r.deps.setSettings({ spendLimitUsd: 1 });
+  await flush();
+  assert.equal(brake(r.foreground()).length, 2);
+});
+
+test("a continuation's reply ends the plan only in the chat that asked it", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabs: [fe, be] });
+  const a = r.foreground();
+  const b = r.get("b");
+  a.setLiveWatch(true);
+  await a.runAction("0:0", dispatch("fe", "go"));
+  await a.runAction("0:1", dispatch("be", "go too"));
+  finish(fe, "fe done");
+  await flush();
+  assert.match(lastSent(r.clientOf("a")), WATCH_PING);
+  // Another chat's reply with no actions doesn't end a's plan.
+  b.update((m) => [...m, user("hi"), asst("All done, nothing to dispatch.")]);
+  await flush();
+  assert.equal(a.isWatching("1"), true);
+  assert.equal(a.getSnapshot().watchStep, 1);
+  // a's own reply with no actions, while be still runs: the watch stays.
+  r.clientOf("a").reply(0, { reply: "Waiting on be." });
+  await flush();
+  assert.equal(a.isWatching("2"), true);
+  assert.equal(a.getSnapshot().watchStep, 1);
+  // be finishes: the next continuation's no-action reply ends the plan.
+  finish(be, "be done");
+  await flush();
+  assert.equal(r.clientOf("a").calls.length, 2);
+  r.clientOf("a").reply(1, { reply: "Everything is done." });
+  await flush();
+  assert.equal(a.isWatching("1"), false);
+  assert.equal(a.isWatching("2"), false);
+  assert.equal(a.getSnapshot().watchStep, 0);
+  assert.equal(r.clientOf("b").calls.length, 0);
+});
+
+test("QA blocks still enter history once while live watch keeps the chat changing", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a"], { tabs: [fe] });
+  const a = r.foreground();
+  const qa = r.deps.qa;
+  const ids = [];
+  const add = qa.add;
+  qa.add = (p) => {
+    const id = add(p);
+    ids.push(id);
+    return id;
+  };
+  a.setLiveWatch(true);
+  a.update((m) => [...m, asst(qaBlock([{ title: "Login", project: "fe", whatToCheck: "it logs in" }]))]);
+  await a.runAction("1:0", dispatch("fe", "go"));
+  finish(fe, "one");
+  await flush();
+  r.clientOf("a").reply(0, { reply: actionsBlock([{ action: "dispatch", project: "fe", prompt: "more" }]) });
+  await flush();
+  await a.runAction("3:0", dispatch("fe", "more"));
+  finish(fe, "two", 300);
+  await flush();
+  r.clientOf("a").reply(1, { reply: "done" });
+  await flush();
+  assert.equal(r.clientOf("a").calls.length, 2);
+  assert.ok(ids.length > 3, `add ran ${ids.length} times`);
+  assert.equal(new Set(ids).size, 1);
+  assert.equal(qa.sessions.length, 1);
+});
+
+test("the chat in front picks the stored watch back up once the tabs are there", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  finish(fe, "finished while away");
+  const r = await started(["a", "b"], { liveWatch: true, local: { "octoshell.watch": { ids: ["1"], steps: 3 } } });
+  r.get("b");
+  const calls = () => [...r.deps.clients.values()].reduce((n, c) => n + c.calls.length, 0);
+  assert.equal(calls(), 0);
+  r.host.list = [fe];
+  r.tabsChanged();
+  await flush();
+  const fg = r.foreground();
+  assert.match(lastSent(r.clientOf(fg.id)), WATCH_PING);
+  assert.equal(fg.getSnapshot().watchStep, 4);
+  assert.equal(calls(), 1);
+  // Once per launch.
+  r.tabsChanged();
+  await flush();
+  assert.equal(calls(), 1);
+});
+
+test("Stop everything stops each chat's turn and watch, and each busy agent once", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be", { agentBusy: true });
+  const r = await started(["a", "b"], { tabs: [fe, be] });
+  const a = r.foreground();
+  const b = r.get("b");
+  a.setLiveWatch(true);
+  await a.runAction("0:0", dispatch("fe", "go"));
+  b.send("q", false);
+  await flush();
+  assert.equal(b.getSnapshot().thinking, true);
+  r.stopAll();
+  assert.equal(b.getSnapshot().thinking, false);
+  assert.equal(a.isWatching("1"), false);
+  assert.equal(fe.cancels, 1);
+  assert.equal(be.cancels, 1);
+  assert.deepEqual(r.deps.storage.store.get("octoshell.watch"), { ids: [], steps: 0 });
+});
+
+test("a plan resets the steps of the chat it goes to, and a new chat clears the watch of the one it replaces", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a"], { tabs: [fe] });
+  const a = r.foreground();
+  a.setLiveWatch(true);
+  await a.runAction("0:0", dispatch("fe", "go"));
+  finish(fe, "done");
+  await flush();
+  assert.equal(a.getSnapshot().watchStep, 1);
+  const { sendPlanToOrchestrator } = await import("../../src/strategy/orchestratorBridge.ts");
+  sendPlanToOrchestrator({ text: "p", newChat: false });
+  assert.equal(a.getSnapshot().watchStep, 0);
+  assert.equal(a.isWatching("1"), true);
+  sendPlanToOrchestrator({ text: "p2", newChat: true });
+  assert.equal(a.isWatching("1"), false);
+  assert.notEqual(r.foreground().id, "a");
+});
+
+test("only chats with an engine listen to the tabs, and a deleted chat stops listening", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b", "c"], { tabs: [fe] });
+  // The registry's app-wide checks (controller + review), plus chat a's engine.
+  const base = fe.subCount();
+  assert.equal(base, 3);
+  r.get("b");
+  assert.equal(fe.subCount(), base + 1);
+  r.deleteSession("b");
+  assert.equal(fe.subCount(), base);
+  // A closed tab is let go of.
+  r.host.list = [];
+  r.tabsChanged();
+  assert.equal(fe.subCount(), 0);
+});
+
+test("a session on its own keeps today's single-panel behaviour", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const { s } = session({ tabs: [fe], liveWatch: true });
+  s.tabsChanged();
+  await s.runAction("0:0", dispatch("fe", "go"));
+  assert.deepEqual(s.host.selected, ["1"]);
+  assert.equal(s.isWatching("1"), true);
+  s.dispose();
+  assert.equal(fe.subCount(), 0);
+});

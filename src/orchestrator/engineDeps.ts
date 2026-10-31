@@ -28,8 +28,11 @@ import type { Autonomy } from "./chatState";
 import type { EngineController } from "./OrchestratorSession";
 import { buildSystem, memorySection } from "./prompt";
 import { SessionRegistry, type RegistryDeps } from "./sessionRegistry";
+import type { WatchSaved } from "./liveWatch";
+import type { TurnRecorderDeps } from "../memory/turnRecorder";
 
-/** Autonomy and live watch as the chat panel stores them (global until 3.4).
+/** Autonomy and live watch as the chat panel stores them (one global pair;
+ *  per chat in Task 4.3).
  *  `autoRun` is the old boolean; "autonomous" was a short-lived third state
  *  that is now what Auto means. */
 function flags(): { autonomy: Autonomy; liveWatch: boolean } {
@@ -79,6 +82,11 @@ const realDeps: RegistryDeps = {
   onSettings: (cb) => settingsStore.subscribe(cb),
   settings: () => settingsStore.getSnapshot(),
   flags,
+  setFlags: (f) => saveJSON(KEY.orchestrator, f),
+  watchSaved: {
+    load: () => loadJSON<WatchSaved>(KEY.watch, { ids: [], steps: 0 }),
+    save: (w) => saveJSON(KEY.watch, w),
+  },
   buildSystem,
   memorySection,
   accountsForPrompt: () => accountsForPrompt(settingsStore.getSnapshot()),
@@ -115,3 +123,9 @@ const realDeps: RegistryDeps = {
 };
 
 export const sessionRegistry = new SessionRegistry(realDeps);
+
+/** The memory recorder's real dependencies (App starts the one recorder). */
+export const turnRecorderDeps: TurnRecorderDeps = {
+  on: () => settingsStore.getSnapshot().memory.enabled,
+  remember: (m) => memoryStore.remember(m),
+};

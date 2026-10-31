@@ -268,15 +268,6 @@ test("a plan or a QA request naming a chat asks it in the background; the chat i
   assert.equal(r.clientOf("a").calls.length, 1);
 });
 
-test("a plan resets the live-watch steps and a new chat clears the watch", async () => {
-  const r = await started(["a"]);
-  const seen = [];
-  r.bindWatch({ clear: () => seen.push("clear"), resetSteps: () => seen.push("reset") });
-  sendPlanToOrchestrator({ text: "p", newChat: false });
-  sendPlanToOrchestrator({ text: "p2", newChat: true });
-  assert.deepEqual(seen, ["reset", "clear", "reset"]);
-});
-
 test("the phone's thinking, queue and stop cover the chat in front", async () => {
   const r = await started(["a", "b"], { live: true });
   const c = orchestratorControl();
