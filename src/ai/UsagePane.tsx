@@ -1,7 +1,7 @@
 /** How much of each account's allowance is left, next to the agents spending it.
  *
- *  One row per account from Settings → Accounts: the rolling 5-hour window and
- *  the weekly one, each with a bar and when it resets. The numbers come from the
+ *  One row per account from Settings → Accounts: the rolling 5-hour window (on
+ *  plans that have one) and the weekly one, each with a bar and when it resets. The numbers come from the
  *  same places the vendors' own tools read (see `usage.rs`), live for both.
  *
  *  Polls only while this pane is open and the window has focus, and not often:
@@ -121,7 +121,7 @@ export function UsagePane({ height }: { height: number }) {
             {u?.error && <div className="text-[11px] leading-snug text-amber-300/90">{u.error}</div>}
             {u && !u.error && (
               <div className="space-y-1.5">
-                {/* A plan with no 5-hour window (Codex Pro) reports only the week. */}
+                {/* A plan with no 5-hour window (Codex Pro, Claude's $200 plan) reports only the week. */}
                 <Bar label="Session" w={u.session} now={now} missing={u.week ? "no 5-hour limit on this plan" : "no data"} />
                 <Bar label="Week" w={u.week} now={now} missing="no data" />
                 {u.freeResets ? (

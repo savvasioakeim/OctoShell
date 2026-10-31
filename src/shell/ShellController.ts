@@ -473,8 +473,10 @@ export interface ShellSnapshot {
   /** True when the agent bills per-token (API key) → cost is shown. On a
    *  subscription it's false and cost is hidden. */
   agentApiKey: boolean;
-  /** Epoch seconds when the subscription rate-limit (5h) window resets, or null. */
+  /** Epoch seconds when the subscription's current rate-limit window resets, or null. */
   agentRateReset: number | null;
+  /** Which window that is ("five_hour", "seven_day"…), or null when the CLI didn't say. */
+  agentRateWindow: string | null;
   /** MCP servers of the live Claude session that failed or need a login. Empty
    *  when all is well or the tab has no live session. */
   agentMcp: McpProblem[];
@@ -726,6 +728,7 @@ export class ShellController {
   private agentApiKey = false;
   /** Epoch seconds of the next subscription rate-limit reset (account-wide). */
   private agentRateReset: number | null = null;
+  private agentRateWindow: string | null = null;
   /** When the window that REJECTED this turn resets (a rejected rate_limit_event). */
   private rateRejectedReset: number | null = null;
   /** See {@link ShellSnapshot.agentMcp}. */
@@ -852,6 +855,7 @@ export class ShellController {
     agentProgress: null,
     agentApiKey: false,
     agentRateReset: null,
+    agentRateWindow: null,
     agentMcp: [],
     agentLimits: null,
     agentLiveModel: null,
@@ -1022,6 +1026,7 @@ export class ShellController {
       agentProgress: this.shownProgress(),
       agentApiKey: this.agentApiKey,
       agentRateReset: this.agentRateReset,
+      agentRateWindow: this.agentRateWindow,
       agentMcp: this.agentMcp,
       agentLimits: this.agentLimits,
       agentLiveModel: this.agentLiveModel,
@@ -2613,6 +2618,7 @@ export class ShellController {
         this.agentApiKey = e.apiKey;
       } else if (e.rateReset !== undefined) {
         this.agentRateReset = e.rateReset;
+        this.agentRateWindow = e.rateWindow ?? null;
         if (e.rateRejected) this.rateRejectedReset = e.rateReset;
       } else if (e.rateStatus !== undefined) {
         this.agentRateStatus = e.rateStatus;

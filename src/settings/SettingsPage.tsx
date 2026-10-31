@@ -1790,7 +1790,7 @@ function AppearanceTab() {
       <Section title="Status row" desc="A thin line under each tab's input, and a short one in the orchestrator header.">
         <ToggleRow
           label="Status row"
-          desc="Shows the model, effort, how full the context is, the plan's 5-hour and weekly limits, the git branch and how loaded the machine is. Hover a part for its details."
+          desc="Shows the model, effort, how full the context is, the plan's usage limits (5-hour and weekly, whichever the plan has), the git branch and how loaded the machine is. Hover a part for its details."
           checked={appearance.statusRow}
           onChange={(v) => set({ statusRow: v })}
         />

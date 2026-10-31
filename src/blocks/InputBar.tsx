@@ -58,6 +58,8 @@ interface Props {
   agentApiKey: boolean;
   /** Epoch seconds of the next subscription rate-limit reset, or null. */
   agentRateReset: number | null;
+  /** Which window that reset belongs to ("five_hour", "seven_day"…), or null. */
+  agentRateWindow: string | null;
   /** Per-tool approval mode (Claude only). */
   agentApproval: boolean;
   /** MCP servers of the live session that failed or need a login. */
@@ -69,9 +71,18 @@ function fmtReset(epoch: number | null): string {
   if (!epoch) return "";
   const secs = epoch - Math.floor(Date.now() / 1000);
   if (secs <= 0) return "";
-  const h = Math.floor(secs / 3600);
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
   const m = Math.floor((secs % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+/** The reset pill's prefix and hover text for a rate_limit_event window. A plan
+ *  without a 5-hour window (the $200 one since 2026-10) reports its weekly one. */
+function resetLabel(kind: string | null): { prefix: string; title: string } {
+  if (kind === "five_hour") return { prefix: "", title: "When the 5-hour limit resets" };
+  if (kind?.startsWith("seven_day")) return { prefix: "wk ", title: "When the weekly limit resets" };
+  return { prefix: "", title: "When the plan's usage limit resets" };
 }
 
 /** Compact token count, e.g. 1234 → "1.2k", 45000 → "45k". */
@@ -122,7 +133,7 @@ export function looksLikeProse(line: string): boolean {
 }
 
 
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval, agentMcp }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentRateWindow, agentApproval, agentMcp }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -760,9 +771,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         {agent && !agentApiKey && fmtReset(agentRateReset) && (
           <span
             className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
-            title="When the subscription's 5-hour limit resets"
+            title={resetLabel(agentRateWindow).title}
           >
-            ↻ {fmtReset(agentRateReset)}
+            ↻ {resetLabel(agentRateWindow).prefix}{fmtReset(agentRateReset)}
           </span>
         )}
         <span className="flex-1" />
