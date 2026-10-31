@@ -63,6 +63,7 @@ import {
   type ChatSession,
   type CliState,
 } from "../orchestrator/chatState";
+import { planAction, briefKey } from "../orchestrator/actionPlan";
 import {
   buildUpdate as updateOf,
   firstLine,
@@ -77,11 +78,8 @@ import {
   truncate,
 } from "../orchestrator/digest";
 import {
-  findAllTabs as pickAll,
-  findWorktreeTab as pickWorktree,
   isWorktreeCwd,
   isWorktreeOf,
-  norm,
   resolveBackend as pickBackend,
   resolveByBranch as pickByBranch,
   resolveProject as pickProject,
@@ -161,9 +159,6 @@ const MAX_AUTO_STEPS = 15;
  *  conversation from a hand-off instead of resuming. Every turn re-reads the
  *  whole context, so a 800k conversation costs 800k per live-watch ping. */
 const HANDOFF_TOKENS = 250_000;
-/** An identical brief to the same target inside this window is refused unless
- *  the earlier one failed. The epic sent one brief four times around a limit. */
-const DUPLICATE_DISPATCH_MS = 30 * 60_000;
 /** Hard ceiling on the assembled `system` string (~22K tokens).
  *
  *  These caps were originally sized against Windows' ~32 KB command-line limit,
@@ -1239,15 +1234,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     [tabs, snaps],
   );
 
-  /** Find an ALREADY-OPEN worktree tab for this repo + branch. Strict: it must be a
-   *  worktree checkout of THIS repo sitting on THIS branch — never the base tab, so
-   *  a branch dispatch can't silently land on dev. Worktree tabs are named after the
-   *  sanitized branch (slashes → dashes), hence norm(). */
-  const findWorktreeTab = useCallback(
-    (project: string, branch: string): ProjectRef | undefined => pickWorktree(tabs.map((p) => refTab(p)), project, branch)?.ref,
-    [tabs],
-  );
-
   // Peer links need the tabs as they are NOW, not as this render saw them: "Run
   // all" fires every dispatch from one closure, so a worktree created by the
   // first is invisible to the second through `tabs` until React re-renders.
@@ -1256,15 +1242,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const createdRef = useRef<ProjectRef[]>([]);
   createdRef.current = createdRef.current.filter((c) => !tabs.some((t) => t.id === c.id));
   const openTabs = (): ProjectRef[] => [...tabsRef.current, ...createdRef.current];
-
-  /** EVERY open tab an action could mean, in the same match order as the single
-   *  resolvers above. A cancel has to reach all of them: when several tabs sat on
-   *  one worktree, `.find()` stopped exactly one agent of many and the card still
-   *  reported success, so "stop the duplicates" looked like it did nothing. */
-  const findAllTabs = useCallback(
-    (project: string, branch?: string | null): ProjectRef[] => pickAll(tabs.map((p) => refTab(p)), project, branch).map((t) => t.ref),
-    [tabs],
-  );
 
   /** Start watching a freshly-dispatched agent in live watch (follow to finish). */
   const watchDispatched = useCallback(
@@ -1349,83 +1326,32 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           text: `Task dispatched to ${target}:\n${a.prompt}`,
         });
       };
-      if (a.kind === "dispatch" && overSpendRef.current) {
-        fail("session cost limit reached — raise it in Settings, then retry.");
+      const noteSent = (t: ProjectRef) => {
+        if (a.kind === "dispatch") sentBriefsRef.current.set(briefKey(a), { at: Date.now(), tabId: t.id });
+      };
+      // The decision (which tab, create a worktree, or why not) is planAction's;
+      // what follows carries it out.
+      const plan = planAction(a, {
+        tabs: tabs.map((p) => {
+          const snap = p.controller.getSnapshot();
+          return { ...refTab(p, !!snaps.get(p.id)?.agentBusy), halt: snap.agentHalt, report: lastAgentReport(snap.blocks, 200) };
+        }),
+        overSpend: overSpendRef.current,
+        canCreateWorktree: !!onCreateWorktree,
+        sentBriefs: sentBriefsRef.current,
+        now: Date.now(),
+        fmtResume,
+      });
+      if (plan.kind === "fail") {
+        fail(plan.reason);
         return;
       }
-      // Idempotency: the same brief to the same target again is refused while
-      // the first one is running or has reported, unless that report was a
-      // failure. A re-emitted plan (after a limit, a reload, a repeated reply)
-      // then costs nothing instead of a second agent run.
-      const briefKey = a.kind === "dispatch" ? `${norm(a.project)}|${norm(a.branch ?? "")}|${a.prompt.trim()}` : "";
-      if (a.kind === "dispatch") {
-        const prior = sentBriefsRef.current.get(briefKey);
-        const priorTab = prior && Date.now() - prior.at < DUPLICATE_DISPATCH_MS ? tabs.find((t) => t.id === prior.tabId) : undefined;
-        if (prior && priorTab) {
-          const snap = priorTab.controller.getSnapshot();
-          const rep = lastAgentReport(snap.blocks, 200);
-          const failed = !snap.agentBusy && !snap.agentHalt && !!rep && rep.at >= prior.at && rep.text.startsWith("⚠️");
-          if (!failed) {
-            fail(
-              `this exact task went to "${priorTab.name}" ${fmtAge(prior.at)} and ${snap.agentBusy ? "is still running" : snap.agentHalt ? "is paused; it resumes by itself" : "has reported (see its report)"}. Send a different brief if more is needed.`,
-            );
-            return;
-          }
-        }
-      }
-      /** A paused agent resumes by itself (limit) or needs a person (login);
-       *  sending it a new task would throw the paused one away. */
-      const haltReason = (t: ProjectRef): string | null => {
-        const h = t.controller.getSnapshot().agentHalt;
-        if (!h) return null;
-        return h.kind === "login"
-          ? `the agent in "${t.name}" is paused because its account is not logged in. Log in or switch the tab's account first.`
-          : `the agent in "${t.name}" is paused on a usage limit${h.until ? ` and resumes by itself at ${fmtResume(h.until)}` : ""}. Switch its account to resume it now.`;
-      };
-      const noteSent = (t: ProjectRef) => {
-        if (a.kind === "dispatch") sentBriefsRef.current.set(briefKey, { at: Date.now(), tabId: t.id });
-      };
-      // Worktree dispatch: branch a fresh, isolated session off the named project
-      // and run the agent THERE — so it shows in the bar and gets its OWN agent,
-      // instead of the named project's single agent doing work across worktrees.
-      if (a.kind === "dispatch" && a.branch) {
-        // RE-DISPATCH FIRST: if a worktree for this repo+branch is already open, run
-        // the task THERE. Creating is only for the first dispatch — `git worktree add`
-        // fails once the worktree exists, which used to sink every follow-up task
-        // (post-review fixes landed nowhere and the card lied about the reason).
-        const open = findWorktreeTab(a.project, a.branch);
-        if (open) {
-          const why = haltReason(open);
-          if (why) {
-            fail(why);
-            return;
-          }
-          open.controller.setMode("agent");
-          await applyChoice(a, open.controller);
-          linkPeers(open);
-          if (!open.controller.runAgent(a.prompt, { orchestrated: true })) {
-            fail(`the agent in worktree "${open.name}" is still busy — stop it, then retry.`);
-            return;
-          }
-          noteSent(open);
-          watchDispatched(open.id);
-          onSelect(open.id);
-          rememberDispatch(open.name, open.controller.getCwd());
-          setActionState((s) => ({ ...s, [key]: "done" }));
-          return;
-        }
-        const src = resolveProject(a.project, "idle");
-        if (!src) {
-          fail(`no open project matches "${a.project}" — open the repo, then retry.`);
-          return;
-        }
-        if (!onCreateWorktree) {
-          fail("worktree creation is unavailable in this window.");
-          return;
-        }
-        const wt = await onCreateWorktree(src.id, a.branch);
+      if (plan.kind === "createWorktree") {
+        const src = tabs.find((t) => t.id === plan.sourceId)!;
+        if (a.kind !== "dispatch") return;
+        const wt = await onCreateWorktree!(src.id, plan.branch);
         if (!wt || "error" in wt) {
-          fail(`couldn't create worktree "${a.branch}" in ${src.name}: ${wt ? wt.error : "unknown error"}`);
+          fail(`couldn't create worktree "${plan.branch}" in ${src.name}: ${wt ? wt.error : "unknown error"}`);
           return;
         }
         createdRef.current = [...createdRef.current, wt];
@@ -1440,55 +1366,43 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         setActionState((s) => ({ ...s, [key]: "done" }));
         return;
       }
-
-      // cancel/review may carry a branch to pin down WHICH worktree they mean —
-      // "feat-x" can exist in both the fe and be repo, and by name alone the target
-      // was a coin flip. With a branch the match is exact; without one, fall back to
-      // name resolution as before.
-      const byBranch = a.kind !== "dispatch" && a.branch ? findWorktreeTab(a.project, a.branch) : undefined;
-      if (a.kind !== "dispatch" && a.branch && !byBranch) {
-        fail(`no open worktree for "${a.project}" on branch "${a.branch}" — open it, then retry.`);
-        return;
-      }
-      const p = byBranch ?? resolveProject(a.project, a.kind === "cancel" ? "running" : "idle");
-      if (!p) {
-        fail(`no open project matches "${a.project}" — open it, then retry.`);
-        return;
-      }
-      if (a.kind === "dispatch") {
-        const why = haltReason(p);
-        if (why) {
-          fail(why);
-          return;
-        }
+      if (plan.kind === "dispatch") {
+        const p = tabs.find((t) => t.id === plan.tabId)!;
+        if (a.kind !== "dispatch") return;
         p.controller.setMode("agent");
-        linkPeers(p);
+        if (plan.worktree) {
+          await applyChoice(a, p.controller);
+          linkPeers(p);
+        } else {
+          linkPeers(p);
+          await applyChoice(a, p.controller);
+        }
         // runAgent refuses (returns false) when that agent is already busy — an
         // orchestrated dispatch never preempts. Surface it instead of dropping it
         // silently (that's how QA fixes went missing before).
-        await applyChoice(a, p.controller);
-        const ok = p.controller.runAgent(a.prompt, { orchestrated: true });
-        if (!ok) {
-          fail(`the agent in "${p.name}" is still busy — stop it, then retry.`);
+        if (!p.controller.runAgent(a.prompt, { orchestrated: true })) {
+          fail(plan.worktree ? `the agent in worktree "${p.name}" is still busy — stop it, then retry.` : `the agent in "${p.name}" is still busy — stop it, then retry.`);
           return;
         }
         noteSent(p);
         watchDispatched(p.id);
+        if (plan.worktree) onSelect(p.id);
         rememberDispatch(p.name, p.controller.getCwd());
-      } else if (a.kind === "review") {
-        // Fire the independent built-in review agent on this project's diff.
-        void p.controller.requestReview();
-      } else {
-        // Stop every agent the action names. Cancelling is idempotent, so hitting
-        // an already-idle tab costs nothing, and a partial stop is the worse
-        // failure by far: it reads as "cancelled" while the work keeps running.
-        const targets = findAllTabs(a.project, a.branch);
-        for (const t of targets.length ? targets : [p]) t.controller.cancelAgent();
+        if (!plan.worktree) onSelect(p.id);
+        setActionState((s) => ({ ...s, [key]: "done" }));
+        return;
       }
-      onSelect(p.id);
+      if (plan.kind === "review") {
+        // Fire the independent built-in review agent on this project's diff.
+        void tabs.find((t) => t.id === plan.tabId)!.controller.requestReview();
+        onSelect(plan.tabId);
+      } else {
+        for (const id of plan.tabIds) tabs.find((t) => t.id === id)?.controller.cancelAgent();
+        onSelect(plan.selectId);
+      }
       setActionState((s) => ({ ...s, [key]: "done" }));
     },
-    [tabs, resolveProject, findWorktreeTab, findAllTabs, onSelect, onCreateWorktree, watchDispatched],
+    [tabs, snaps, onSelect, onCreateWorktree, watchDispatched],
   );
 
   /** Run a confirmed action exactly once. The guard is the whole point: worktree
