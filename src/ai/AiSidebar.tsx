@@ -44,6 +44,7 @@ import {
   statusOf,
   STATUS_COLOR,
   STATUS_SHORT,
+  STATUS_LABEL,
   STATUS_ORDER,
   isRunning,
   needsYou,
@@ -383,6 +384,19 @@ function useAllReviews(projects: ProjectRef[]): Map<string, ReviewSnapshot> {
  * about and coordinate work across all of them from one place. The "Agents"
  * overview lets the user jump to a project or cancel a running agent.
  */
+
+/** What the agent list says when the picked filter has nobody in it. */
+const EMPTY_FILTER: Record<AgentStatus | "all", string> = {
+  all: "No agents yet.",
+  active: "No agents working.",
+  quiet: "No agents working.",
+  stuck: "No agents working.",
+  waiting: "No agents waiting on you.",
+  blocked: "No agents waiting on you.",
+  error: "No agents with an error.",
+  done: "No finished agents.",
+  idle: "No idle agents.",
+};
 export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
   // The status colours are drawn through inline styles, so they are adapted
   // here rather than by the light-mode rules in styles.css.
@@ -2705,55 +2719,62 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         </div>
       )}
 
-      {/* Agents pane — status tabs (filter + live counts) + jump + cancel. */}
+      {/* Agents pane: the view switch on top, then, in Agents only, the status
+          filters (live counts) and the list. */}
       <div className="shrink-0 overflow-hidden rounded-lg border border-edge bg-card px-2 pt-2">
-        <div className="mb-1.5 flex flex-wrap items-center gap-1">
-          {agentTabs.map((t) => {
-            const active = agentFilter === t.id;
-            const empty = t.count === 0 && t.id !== "all";
-            const dot = t.id === "all" ? null : STATUS_COLOR[t.id];
-            return (
-              <button
-                key={t.id}
-                onClick={() => setAgentFilter(t.id)}
-                disabled={empty}
-                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                  active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-                } ${empty ? "opacity-40" : ""}`}
-              >
-                {dot && <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />}
-                {t.label}
-                <span className={active ? "text-accent" : "text-muted"}>{t.count}</span>
-              </button>
-            );
-          })}
-          <div className="ml-auto flex items-center gap-0.5">
-            {([
-              ["agents", "☰ Agents", "The agent list"],
-              ["usage", "◔ Usage", "Session and weekly usage for every account"],
-              ["system", "⌗ System", "This machine's CPU, memory and disk"],
-            ] as const).map(([id, label, title]) => (
-              <button
-                key={id}
-                onClick={() => setPane(id)}
-                title={title}
-                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                  pane === id ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div role="tablist" aria-label="Orchestrator pane" className="mb-1.5 flex gap-0.5 rounded-md border border-edge p-0.5">
+          {([
+            ["agents", "Agents", "The agent list"],
+            ["usage", "Usage", "Session and weekly usage for every account"],
+            ["system", "System", "This machine's CPU, memory and disk"],
+          ] as const).map(([id, label, title]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={pane === id}
+              onClick={() => setPane(id)}
+              title={title}
+              className={`flex-1 rounded-sm py-0.5 text-[11px] font-semibold transition-colors focus-visible:-outline-offset-2 ${
+                pane === id ? "bg-edge text-gray-100" : "text-muted hover:text-gray-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {pane === "system" ? (
           <SystemPane height={agentsPanelH} />
         ) : pane === "usage" ? (
           <UsagePane height={agentsPanelH} />
         ) : (
-        <div className="space-y-0.5 overflow-y-auto pr-0.5" style={{ height: agentsPanelH }}>
+        <div className="flex flex-col" style={{ height: agentsPanelH }}>
+        {/* Filters. A chip with nothing in it stays readable and clickable: the
+            list then says there's nothing there, rather than the chip going
+            dead and pale. */}
+        <div className="mb-1 flex shrink-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+          {agentTabs.map((t) => {
+            const active = agentFilter === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setAgentFilter(t.id)}
+                aria-pressed={active}
+                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+                }`}
+              >
+                {t.id !== "all" && (
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: adapt(STATUS_COLOR[t.id], MARK_CONTRAST) }} />
+                )}
+                {t.label}
+                <span className={`tabular-nums ${active ? "text-accent" : ""}`}>{t.count}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
           {visibleAgents.length === 0 && (
-            <div className="px-1.5 py-2 text-[11px] text-muted">No agents here.</div>
+            <div className="px-1.5 py-2 text-[11px] text-muted">{EMPTY_FILTER[agentFilter]}</div>
           )}
           {visibleAgents.map(({ p, status }) => {
             const running = isRunning(status);
@@ -2779,7 +2800,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 {/* 10px text, so it asks for the ratio text needs rather than
                     the lower one that suits the dot above. */}
                 <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], TEXT_CONTRAST) }}>
-                  {STATUS_SHORT[status]}
+                  {status === "waiting" ? STATUS_LABEL.waiting : STATUS_SHORT[status]}
                 </span>
                 {running && (
                   <button
@@ -2793,6 +2814,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               </div>
             );
           })}
+        </div>
         </div>
         )}
         {/* Drag to resize the agents panel vs. the chat below it. */}
