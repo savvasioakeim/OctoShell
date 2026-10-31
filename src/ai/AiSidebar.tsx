@@ -85,6 +85,7 @@ import {
   REPORT_CAP,
   truncate,
 } from "../orchestrator/digest";
+import { WatchState, type WatchTab } from "../orchestrator/liveWatch";
 import {
   isWorktreeCwd,
   isWorktreeOf,
@@ -114,6 +115,25 @@ const client = new AiClient();
  *  gate (Settings, Review) is still deciding whether its done counts. */
 function inFlight(s: ShellSnapshot | undefined): boolean {
   return !!s?.agentBusy || s?.agentDoneGate?.state === "running";
+}
+
+/** A tab as live watch sees it, read from the controller NOW (not from the
+ *  render-time snapshot map). The report and dispatch time are read lazily: the
+ *  watch only asks for them on a busy to idle edge, as before the move. */
+function watchTab(p: ProjectRef): WatchTab {
+  const snap = p.controller.getSnapshot();
+  return {
+    id: p.id,
+    name: p.name,
+    inFlight: inFlight(snap),
+    halted: !!snap.agentHalt,
+    get report() {
+      return lastAgentReport(snap.blocks, REPORT_CAP);
+    },
+    get lastDispatchAt() {
+      return lastDispatchAt(snap.blocks);
+    },
+  };
 }
 
 /** An agent that has not started a conversation yet. Smart dispatch sets up
@@ -149,11 +169,6 @@ function turnLabel(a: OrchestratorAction): string {
   const parts = [a.provider, a.account, a.model ?? a.tier, a.effort].filter(Boolean);
   return parts.join(" · ");
 }
-
-/** Max consecutive auto-continuations in live watch before pausing — a backstop
- *  against an agent/assistant ping-pong that never settles. Reset by any manual
- *  message. */
-const MAX_AUTO_STEPS = 15;
 
 /** Hard ceiling on the assembled `system` string (~22K tokens).
  *
@@ -364,13 +379,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // Project ids the orchestrator dispatched to and is now watching.
-  const watchedRef = useRef<Set<string>>(new Set());
-  // Last-seen agentBusy per project, to detect a busy→idle (turn finished) edge.
-  const prevBusyRef = useRef<Map<string, boolean>>(new Map());
-  // The report text each watched agent's last live-watch ping delivered, so the
-  // same report never pings twice.
-  const pingedReportRef = useRef<Map<string, string>>(new Map());
+  // Live watch's bookkeeping: the watched ids, the busy to idle edges, the
+  // reports already pinged, the step counter and the continuation flag.
+  const watchRef = useRef(new WatchState());
   // Action keys already auto-run, so the auto-run effect fires each once.
   const autoRanRef = useRef<Set<string>>(new Set());
   // Action keys currently executing. This ref, not the `running` state, is the
@@ -381,11 +392,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const inFlightRef = useRef<Set<string>>(new Set());
   // Briefs already sent, by target + text: when, and to which tab.
   const sentBriefsRef = useRef<Map<string, { at: number; tabId: string }>>(new Map());
-  // Auto-continuation steps since the last manual message — a runaway backstop.
-  const autoStepsRef = useRef(0);
-  // True between firing a watch continuation and consuming its reply (so a reply
-  // with no actions can end the watch — "plan complete").
-  const consumedContinuationRef = useRef(false);
   // Latest liveWatch, read inside the stable runAction callback.
   const liveWatchRef = useRef(liveWatch);
   liveWatchRef.current = liveWatch;
@@ -415,27 +421,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   // Persist the live-watch set + step counter so a dev-server reload or crash
   // doesn't silently drop the agents we're following (the refs themselves are
-  // ephemeral). Call after every mutation of watchedRef/autoStepsRef.
+  // ephemeral). Call after every mutation of watchRef.
   const saveWatch = useCallback(() => {
-    saveJSON(KEY.watch, { ids: [...watchedRef.current], steps: autoStepsRef.current });
+    saveJSON(KEY.watch, watchRef.current.toSaved());
   }, []);
 
   useEffect(() => {
     saveJSON(KEY.orchestrator, { autonomy, liveWatch });
-    if (!liveWatch) {
-      watchedRef.current.clear();
-      prevBusyRef.current.clear();
-      autoStepsRef.current = 0;
-    } else {
-      // Turning watch on mid-flight: adopt any agent that's already running, so a
-      // task dispatched before flipping the toggle still gets followed.
-      for (const p of tabs) {
-        if (inFlight(p.controller.getSnapshot())) {
-          watchedRef.current.add(p.id);
-          prevBusyRef.current.set(p.id, true);
-        }
-      }
-    }
+    watchRef.current.setEnabled(liveWatch, liveWatch ? tabs.map(watchTab) : []);
     saveWatch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autonomy, liveWatch]);
@@ -451,18 +444,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (!liveWatch) return;
     const saved = loadJSON<{ ids: string[]; steps: number }>(KEY.watch, { ids: [], steps: 0 });
     if (!saved.ids.length) return;
-    autoStepsRef.current = saved.steps;
-    let finished: ProjectRef | undefined;
-    for (const p of tabs) {
-      if (!saved.ids.includes(p.id)) continue;
-      const busy = inFlight(p.controller.getSnapshot());
-      watchedRef.current.add(p.id);
-      prevBusyRef.current.set(p.id, busy);
-      // Idle + still in the watch set = its completion was never consumed.
-      if (!busy && !finished) finished = p;
-    }
+    const finished = watchRef.current.reconcile(saved, tabs.map(watchTab));
     saveWatch();
-    if (finished && !thinking) continueAfterAgent(finished.name);
+    if (finished && !thinking) continueAfterAgent(finished);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, liveWatch]);
 
@@ -596,10 +580,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     setActionState({});
     setSessionMenu(false);
     // Reset orchestration runtime state so the fresh chat starts clean.
-    autoStepsRef.current = 0;
-    watchedRef.current.clear();
-    prevBusyRef.current.clear();
-    consumedContinuationRef.current = false;
+    watchRef.current.clear();
     saveWatch();
   }, [saveWatch]);
 
@@ -1106,7 +1087,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (pendingPlan == null) return;
     const text = pendingPlan;
     setPendingPlan(null);
-    autoStepsRef.current = 0;
+    watchRef.current.resetSteps();
     saveWatch();
     void ask(text);
   }, [pendingPlan, ask, saveWatch]);
@@ -1189,9 +1170,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     turnCancelledRef.current = true;
     setThinking(false);
     // Halt the autonomy loop so a finished agent can't re-ping the orchestrator.
-    watchedRef.current.clear();
-    autoStepsRef.current = 0;
-    consumedContinuationRef.current = false;
+    watchRef.current.clear();
     saveWatch();
     // Stop every agent that's currently working, and every pause waiting to
     // resume: stop means nothing starts again on its own.
@@ -1225,8 +1204,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const watchDispatched = useCallback(
     (id: string) => {
       if (!liveWatchRef.current) return;
-      watchedRef.current.add(id);
-      prevBusyRef.current.set(id, true); // it's about to be busy
+      watchRef.current.dispatched(id, true);
       saveWatch();
     },
     [saveWatch],
@@ -1741,21 +1719,12 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // While the orchestrator is parked a ping would hit the same limit and
       // push the parked message out; the resend reads fresh digests anyway.
       if (parkedRef.current) return;
-      if (autoStepsRef.current >= MAX_AUTO_STEPS) {
-        watchedRef.current.clear();
-        saveWatch();
-        setMessages((m) => [
-          ...m,
-          {
-            role: "assistant",
-            content: `⏹️ Stopped live watch (limit of ${MAX_AUTO_STEPS} automatic steps). Say "continue" if you want more.`,
-          },
-        ]);
+      const begun = watchRef.current.beginContinuation();
+      saveWatch();
+      if (!begun.ok) {
+        setMessages((m) => [...m, { role: "assistant", content: begun.stopMessage }]);
         return;
       }
-      autoStepsRef.current += 1;
-      saveWatch();
-      consumedContinuationRef.current = true;
       // Keep this message SHORT — the agent's actual report lives in the freshly
       // rebuilt system digest below (which never accumulates), so embedding it
       // here would bloat the thread every turn (and overflow the CLI prompt).
@@ -1835,21 +1804,19 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     // agent is still running — otherwise the agents still in flight must stay in
     // the watch set so their completion re-pings us. (Clearing it unconditionally
     // here was the bug where remaining parallel agents finished into silence.)
-    if (consumedContinuationRef.current) {
-      consumedContinuationRef.current = false;
+    const watch = watchRef.current;
+    if (watch.consumedContinuation) {
+      let stillRunning = false;
       if (actions.length === 0) {
         // A paused agent is still in flight: it resumes on its own, and its
         // report must still ping when it lands.
-        const stillRunning = [...watchedRef.current].some((id) => {
+        stillRunning = [...watch.watched].some((id) => {
           const snap = tabs.find((t) => t.id === id)?.controller.getSnapshot();
           return inFlight(snap) || !!snap?.agentHalt;
         });
-        if (!stillRunning) {
-          watchedRef.current.clear();
-          autoStepsRef.current = 0;
-          saveWatch();
-        }
       }
+      watch.afterReply(actions.length, stillRunning);
+      if (actions.length === 0 && !stillRunning) saveWatch();
     }
   }, [messages, autoRun, actionState, runAction, saveWatch, tabs]);
 
@@ -1857,43 +1824,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // array — it inspects the freshest snapshots on each render (the snapshot store
   // re-renders us whenever an agent's busy state flips).
   useEffect(() => {
-    for (const p of tabs) {
-      if (!watchedRef.current.has(p.id)) continue;
-      // Read the controller LIVE, not the render-time `snaps` map. A dispatch is
-      // fired from the auto-run effect in THIS SAME commit, and runAgent flips
-      // agentBusy synchronously — but `snaps` was captured before that and still
-      // says idle. Combined with watchDispatched's optimistic prev=true, the stale
-      // map manufactured a busy→idle edge the instant a task was sent, so every
-      // dispatch was immediately followed by a continuation about the PREVIOUS
-      // turn ("the dispatch didn't execute, re-sending" → "couldn't dispatch:
-      // agent busy"). The orchestrator was permanently one step behind.
-      // A turn whose Done gate is still running hasn't settled: its done
-      // counts, or turns into a failure, only once the gate answers.
-      const busy = inFlight(p.controller.getSnapshot());
-      const prev = prevBusyRef.current.get(p.id) ?? false;
-      // Preserve a busy→idle edge we can't act on yet: while the orchestrator is
-      // mid-turn (thinking) we can't fire a continuation, so DON'T overwrite prev
-      // — otherwise the edge is lost and that agent's completion goes unnoticed.
-      // When thinking clears, this effect re-runs and the edge fires then.
-      if (prev && !busy && thinking) continue;
-      prevBusyRef.current.set(p.id, busy);
-      if (prev && !busy && liveWatch && !thinking) {
-        // Ping only when the turn left a NEW report. A pause (usage limit, lost
-        // login) resumes on its own and a ping would only invite a re-dispatch;
-        // a turn that ended without a report, or with the same text as the one
-        // already delivered, gives the orchestrator nothing to act on. Each of
-        // those pings re-read its whole context: 46 of 121 in the epic ended
-        // with no action.
-        const snap = p.controller.getSnapshot();
-        if (snap.agentHalt) continue;
-        const report = lastAgentReport(snap.blocks, REPORT_CAP);
-        if (!report || report.at < lastDispatchAt(snap.blocks)) continue;
-        if (pingedReportRef.current.get(p.id) === report.text) continue;
-        pingedReportRef.current.set(p.id, report.text);
-        continueAfterAgent(p.name);
-        break; // one continuation per settle
-      }
-    }
+    // Read the controllers LIVE, not the render-time `snaps` map (see
+    // WatchState.scan for why that was a bug).
+    const name = watchRef.current.scan(
+      tabs.filter((p) => watchRef.current.watched.has(p.id)).map(watchTab),
+      { enabled: liveWatch, thinking },
+    );
+    if (name !== null) continueAfterAgent(name);
   });
 
   // Record every finished agent turn into workspace memory. Separate from live
@@ -1988,8 +1925,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // Stop pressed on this agent → drop it from live watch so the busy→idle edge
       // the cancel produces doesn't fire a continuation that re-drives it.
       p.controller.onUserStopped = () => {
-        watchedRef.current.delete(p.id);
-        prevBusyRef.current.set(p.id, false); // consume the pending edge
+        watchRef.current.userStopped(p.id);
         saveWatch();
       };
       p.controller.onAskAi = (block: CommandBlock) => {
@@ -1998,7 +1934,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           block.status === "error"
             ? `In project "${p.name}" this command failed (exit ${block.exitCode}). What went wrong and how do I fix it?\n\n$ ${block.command}\n${truncate(block.outputText)}`
             : `In project "${p.name}", explain this output:\n\n$ ${block.command}\n${truncate(block.outputText)}`;
-        autoStepsRef.current = 0;
+        watchRef.current.resetSteps();
         saveWatch();
         void ask(q);
       };
@@ -2007,9 +1943,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   // How many watched agents are currently working — the compact live status.
   const watchingNow = liveWatch
-    ? tabs.filter((p) => watchedRef.current.has(p.id) && inFlight(snaps.get(p.id))).length
+    ? watchRef.current.watchingNow(
+        tabs.map((p) => ({ id: p.id, name: p.name, inFlight: inFlight(snaps.get(p.id)), halted: false, report: null, lastDispatchAt: 0 })),
+      )
     : 0;
-  const watchStep = autoStepsRef.current;
+  const watchStep = watchRef.current.steps;
   // Anything in flight to stop: the orchestrator is thinking or any agent is busy.
   const anyAgentBusy = tabs.some((p) => snaps.get(p.id)?.agentBusy);
   const canStop = thinking || anyAgentBusy;
@@ -2326,7 +2264,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 <button onClick={() => onSelect(p.id)} className="flex-1 truncate text-left text-gray-200">
                   {p.name}
                 </button>
-                {watchedRef.current.has(p.id) && (
+                {watchRef.current.watched.has(p.id) && (
                   <span title="Being watched (live watch)" className="text-[10px] text-emerald-300/80">
                     👁
                   </span>
@@ -2543,7 +2481,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                   return;
                 }
                 history.push(input);
-                autoStepsRef.current = 0;
+                watchRef.current.resetSteps();
                 saveWatch();
                 if (thinking) sendDuringTurn(v, now);
                 else void ask(v);
