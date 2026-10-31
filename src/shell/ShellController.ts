@@ -720,6 +720,8 @@ export class ShellController {
   /** Whether the stored session state has been read back yet. Until it has,
    *  saving would persist this object's field defaults over it (see `persist`). */
   private hydrated = false;
+  /** Settles once the stored history is in `blocks` (see `historyLoaded`). */
+  private blocksLoaded: Promise<void> = Promise.resolve();
   /** Running token total for this session's agent (null = none reported yet). */
   private agentTokens: { input: number; output: number; costUsd: number } | null = null;
   /** Latest context-window occupancy reported by the agent. */
@@ -1229,7 +1231,13 @@ export class ShellController {
     this.agentEdits = loadJSON<Record<string, number>>(KEY.edits(this.sessionId), {});
     if (this.agentSessionId || this.agentModel || this.agentConfigDir || this.mode === "agent") this.emit();
     void this.refreshContextCli();
-    void this.hydrateBlocks();
+    this.blocksLoaded = this.hydrateBlocks();
+  }
+
+  /** Settles once `init` has read the stored history back. A reopened tab
+   *  waits for it, so it comes back with its feed already there. */
+  historyLoaded(): Promise<void> {
+    return this.blocksLoaded;
   }
 
   /** Load settled history from SQLite, migrating any old localStorage history. */
@@ -1728,13 +1736,6 @@ export class ShellController {
     this.dropRulesOwed();
     saveJSON(KEY.model(this.sessionId), null);
     this.emit();
-  }
-
-  /** Forget this session's persisted history (e.g. when the project is closed). */
-  forget(): void {
-    if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = null;
-    forgetSession(this.sessionId);
   }
 
   /** Start the agent's next turn from an EMPTY context window.

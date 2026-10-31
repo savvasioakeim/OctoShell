@@ -20,7 +20,7 @@ import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
-import { dedupeSaved, findByCwd, findByPath, insertWorktreeTab, parseUnopened, removeTab, toSaved } from "./projects/tabList";
+import { dedupeSaved, findByCwd, findByPath, insertWorktreeTab, parseUnopened, removeTab, samePath, toSaved } from "./projects/tabList";
 import type { SavedProject, WorktreeRef } from "./projects/tabList";
 import {
   addClosed,
@@ -519,10 +519,16 @@ export function App({ initial }: { initial: ShellController }) {
   };
 
   /** A closed tab back under its old id; `init` reads its history and agent
-   *  session by that id. */
+   *  session by that id. A tab that fails to start is torn down again. */
   const reviveTab = async (saved: SavedProject): Promise<Tab> => {
     const controller = new ShellController(saved.id);
-    await controller.init(saved.cwd);
+    try {
+      await controller.init(saved.cwd);
+      await controller.historyLoaded();
+    } catch (e) {
+      controller.dispose({ save: false });
+      throw e;
+    }
     return { id: saved.id, name: saved.name, cwd: saved.cwd, controller, worktree: saved.worktree };
   };
   const addRevived = (revived: Tab[]) =>
@@ -533,23 +539,65 @@ export function App({ initial }: { initial: ShellController }) {
       ),
     );
 
+  /** Start `saved` (an entry's root first), add the tabs that came up, and put
+   *  the ones that didn't back on the Closed list, so their history stays
+   *  reachable. A failed root goes back with the failed worktrees under it; a
+   *  failed worktree of a root that came up goes back on its own. Never rejects. */
+  const reviveAll = async (saved: SavedProject[], closedAt: number): Promise<Tab[]> => {
+    const results = await Promise.allSettled(saved.map(reviveTab));
+    const up: Tab[] = [];
+    const failed: SavedProject[] = [];
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") up.push(r.value);
+      else {
+        console.warn(`reopen of ${saved[i].cwd} failed`, r.reason);
+        failed.push(saved[i]);
+      }
+    });
+    if (failed.length) {
+      const back: ClosedProject[] =
+        failed[0] === saved[0]
+          ? [{ root: saved[0], worktrees: failed.slice(1), closedAt }]
+          : failed.map((w) => ({ root: w, worktrees: [], closedAt }));
+      commitClosed([...closedRef.current, ...back].sort((a, b) => b.closedAt - a.closedAt));
+    }
+    addRevived(up);
+    return up;
+  };
+
+  /** Reopens in flight, by tab id, so a second open of the same folder waits
+   *  for the first instead of making another tab. */
+  const reopeningRef = useRef<Map<string, { cwd: string; run: Promise<Tab | null> }>>(new Map());
+  const trackReopen = (id: string, cwd: string, run: Promise<Tab | null>) => {
+    reopeningRef.current.set(id, { cwd, run });
+    void run.finally(() => {
+      if (reopeningRef.current.get(id)?.run === run) reopeningRef.current.delete(id);
+    });
+  };
+  const trackRevive = (saved: SavedProject[], run: Promise<Tab[]>) => {
+    for (const s of saved) trackReopen(s.id, s.cwd, run.then((up) => up.find((t) => t.id === s.id) ?? null));
+  };
+  const reopeningAt = (cwd: string) =>
+    [...reopeningRef.current.values()].find((r) => samePath(r.cwd, cwd))?.run;
+
   /** Reopen a Closed entry: the repo and its worktrees, each under its old id.
    *  A folder that's gone stays listed and is marked missing; a missing repo
-   *  reopens nothing. Two calls for one entry share a run. */
-  const reopeningRef = useRef<Map<string, Promise<Tab | null>>>(new Map());
-  const reopenClosed = (rootId: string): Promise<Tab | null> => {
+   *  reopens nothing. `vouched` is a tab whose folder the caller just had in
+   *  hand (picked or listed by git), so it skips the check. */
+  const reopenClosed = (rootId: string, vouched?: string): Promise<Tab | null> => {
     const inFlight = reopeningRef.current.get(rootId);
-    if (inFlight) return inFlight;
-    const run = reopenClosedOnce(rootId).finally(() => reopeningRef.current.delete(rootId));
-    reopeningRef.current.set(rootId, run);
+    if (inFlight) return inFlight.run;
+    const found = closedRef.current.find((e) => e.root.id === rootId);
+    if (!found) return Promise.resolve(null);
+    const run = reopenClosedOnce(found, vouched);
+    trackReopen(rootId, found.root.cwd, run);
     return run;
   };
-  const reopenClosedOnce = async (rootId: string): Promise<Tab | null> => {
-    const found = closedRef.current.find((e) => e.root.id === rootId);
-    if (!found) return null;
+  const reopenClosedOnce = async (found: ClosedProject, vouched?: string): Promise<Tab | null> => {
+    const rootId = found.root.id;
     const all = [found.root, ...found.worktrees];
     const there = await Promise.all(
-      all.map((t) => invoke<boolean>("dir_exists", { path: t.cwd }).catch(() => false)),
+      all.map((t) => t.id === vouched || invoke<boolean>("dir_exists", { path: t.cwd }).catch(() => false)),
     );
     const gone = new Set(all.filter((_, i) => !there[i]).map((t) => t.id));
     markMissing(all.map((t) => t.id), gone);
@@ -563,28 +611,41 @@ export function App({ initial }: { initial: ShellController }) {
       .filter((w) => gone.has(w.id))
       .map((w): ClosedProject => ({ root: w, worktrees: [], closedAt: entry.closedAt }));
     commitClosed([...rest, ...left].sort((a, b) => b.closedAt - a.closedAt));
-    const revived = await Promise.all(
-      [entry.root, ...entry.worktrees.filter((w) => !gone.has(w.id))].map(reviveTab),
-    );
-    addRevived(revived);
-    setActiveId(rootId);
-    return revived[0];
+    const back = [entry.root, ...entry.worktrees.filter((w) => !gone.has(w.id))];
+    const run = reviveAll(back, entry.closedAt);
+    trackRevive(back, run);
+    const root = (await run).find((t) => t.id === rootId) ?? null;
+    if (root) setActiveId(rootId);
+    return root;
   };
 
-  /** Reopen one closed tab found by its folder. A repo closed with worktrees
-   *  comes back whole; anything else comes back alone, a worktree under
-   *  `worktree` when the caller knows today's parent. */
-  const reopenFound = async (
+  /** Reopen one closed tab found by its folder, which the caller vouches for.
+   *  A repo closed with worktrees comes back whole; anything else comes back
+   *  alone, a worktree under `worktree` when the caller knows today's parent.
+   *  Null when it couldn't start (it is back in the Closed list then). */
+  const reopenFound = (
     hit: { entry: ClosedProject; tab: SavedProject },
     worktree?: Tab["worktree"],
   ): Promise<Tab | null> => {
-    if (hit.tab.id === hit.entry.root.id && hit.entry.worktrees.length) return reopenClosed(hit.entry.root.id);
+    if (hit.tab.id === hit.entry.root.id && hit.entry.worktrees.length) return reopenClosed(hit.entry.root.id, hit.tab.id);
+    const inFlight = reopeningRef.current.get(hit.tab.id);
+    if (inFlight) return inFlight.run;
     const { list, dropped } = dropFromClosed(closedRef.current, hit.tab.id);
     commitClosed(list, dropped);
     markMissing([hit.tab.id], new Set());
-    const tab = await reviveTab({ ...hit.tab, worktree: worktree ?? hit.tab.worktree });
-    addRevived([tab]);
-    return tab;
+    const saved = { ...hit.tab, worktree: worktree ?? hit.tab.worktree };
+    const run = reviveAll([saved], hit.entry.closedAt);
+    trackRevive([saved], run);
+    return run.then((up) => up[0] ?? null);
+  };
+
+  /** A reopen for `cwd`: one already running, or a new one when the folder is
+   *  in the Closed list. Undefined when it is neither. */
+  const reopenAt = (cwd: string, worktree?: Tab["worktree"]): Promise<Tab | null> | undefined => {
+    const pending = reopeningAt(cwd);
+    if (pending) return pending;
+    const hit = findClosedByPath(closedRef.current, cwd);
+    return hit ? reopenFound(hit, worktree) : undefined;
   };
 
   /** Forget a Closed entry: every tab in it. Worktree folders stay on disk and
@@ -613,7 +674,11 @@ export function App({ initial }: { initial: ShellController }) {
   const newProject = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
     if (typeof folder !== "string") return;
-    await openProject(folder);
+    try {
+      await openProject(folder);
+    } catch (e) {
+      active.controller.setInput(`# Open folder: ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   /** Open `folder` as a project tab and focus it. Shared by the folder picker
@@ -623,9 +688,14 @@ export function App({ initial }: { initial: ShellController }) {
     const existing = findByCwd(tabsRef.current, folder);
     if (existing) { setActiveId(existing.id); return existing; }
     // Closed earlier? Bring it back under its old id, with its history (H14).
-    const hit = findClosedByPath(closedRef.current, folder);
-    const back = hit && (await reopenFound(hit));
-    if (back) { setActiveId(back.id); return back; }
+    // Never a fresh tab instead: closing that one later would forget the old.
+    const reopening = reopenAt(folder);
+    if (reopening) {
+      const back = await reopening;
+      if (!back) throw new Error(`Couldn't reopen ${folder}. It's still in the Closed list.`);
+      setActiveId(back.id);
+      return back;
+    }
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(folder);
     const tab: Tab = { id: controller.sessionId, name, cwd: folder, controller };
@@ -746,7 +816,11 @@ export function App({ initial }: { initial: ShellController }) {
         console.warn("post-worktree command failed", e);
       }
     }
-    return adoptWorktree(wtPath, dirName, repoRoot, src.id);
+    try {
+      return await adoptWorktree(wtPath, dirName, repoRoot, src.id);
+    } catch (e) {
+      return { error: String(e) };
+    }
   };
 
   /** Open an existing worktree directory as its own nested project tab. Shared by
@@ -767,9 +841,12 @@ export function App({ initial }: { initial: ShellController }) {
     const existing = findByPath(tabsRef.current, wtPath);
     if (existing) return existing;
     // A closed worktree comes back with its id and history, under today's parent (H14).
-    const hit = findClosedByPath(closedRef.current, wtPath);
-    const back = hit && (await reopenFound(hit, { repoRoot, parentId }));
-    if (back) return back;
+    const reopening = reopenAt(wtPath, { repoRoot, parentId });
+    if (reopening) {
+      const back = await reopening;
+      if (!back) throw new Error(`Couldn't reopen the worktree ${wtPath}. It's still in the Closed list.`);
+      return back;
+    }
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(wtPath);
     const tab: Tab = {
