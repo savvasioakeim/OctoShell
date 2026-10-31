@@ -100,6 +100,24 @@ export const KEY = {
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
 };
 
+/** Every key a tab stores under its id, which is what forgetting a tab removes.
+ *  `effort`, `pr`, `peers` and `declSeen` stay out on purpose: forget() has never
+ *  removed them. */
+export function sessionKeys(id: string): string[] {
+  return [
+    KEY.blocks(id), // legacy localStorage history, if any
+    KEY.agent(id),
+    KEY.mode(id),
+    KEY.turnFailed(id),
+    KEY.rulesOwed(id),
+    KEY.model(id),
+    KEY.provider(id),
+    KEY.agentCfgDir(id),
+    KEY.approval(id),
+    KEY.edits(id),
+  ];
+}
+
 /** The input mode a tab comes back in after a restart: the one it was left in.
  *  A tab saved before the mode was stored comes back as an agent when it has an
  *  agent conversation, since that is how it was being used. Before this, every
