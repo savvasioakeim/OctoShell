@@ -78,23 +78,34 @@ test("autonomy and live watch stay global: set in one chat, every chat reads the
   assert.equal(a.getSnapshot().liveWatch, false);
 });
 
-test("only the chat in front stores its watch set; a background chat keeps its own in memory", async () => {
+test("the watch set lives in memory only: no chat stores it, and a background chat keeps its own", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
   const be = fakeTab("2", "be", "/r/be");
   const r = await started(["a", "b"], { tabs: [fe, be] });
   const a = r.foreground();
   a.setLiveWatch(true);
   await a.runAction("0:0", dispatch("fe", "go"));
-  const stored = () => r.deps.storage.store.get("octoshell.watch");
-  assert.deepEqual(stored(), { ids: ["1"], steps: 0 });
   r.setForeground("b");
-  // The chat now in front stores its own (empty) set.
-  assert.deepEqual(stored(), { ids: [], steps: 0 });
   await a.runAction("0:1", dispatch("be", "go too"));
+  assert.equal(a.isWatching("1"), true);
   assert.equal(a.isWatching("2"), true);
-  assert.deepEqual(stored(), { ids: [], steps: 0 });
+  assert.equal(r.get("b").isWatching("1"), false);
   r.setForeground("a");
-  assert.deepEqual(stored(), { ids: ["1", "2"], steps: 0 });
+  a.resetWatchSteps();
+  a.userStopped("2");
+  r.stopAll();
+  // Nothing reads a stored watch set back (no launch resume), so nothing writes one.
+  assert.equal(r.deps.storage.store.has("octoshell.watch"), false);
+  assert.equal(r.deps.storage.writes.filter((k) => k === "octoshell.watch").length, 0);
+});
+
+test("launch removes the watch set an older build stored, once", async () => {
+  const r = await started(["a"], { local: { "octoshell.watch": { ids: ["1"], steps: 3 } } });
+  assert.equal(r.deps.storage.store.has("octoshell.watch"), false);
+  assert.deepEqual(r.deps.storage.removes.filter((k) => k === "octoshell.watch"), ["octoshell.watch"]);
+  await r.start(r.host);
+  r.tabsChanged();
+  assert.equal(r.deps.storage.removes.filter((k) => k === "octoshell.watch").length, 1);
 });
 
 test("only the chat in front selects a tab; a background chat's dispatch runs without taking focus", async () => {
@@ -321,6 +332,28 @@ test("nothing starts at launch from a stored watch set, even with its agents idl
   assert.equal(fe.runs.length, 0);
 });
 
+test("launch offers no QA: review stores start empty, and only a review that finishes in this run asks", async () => {
+  // A tab's review store is in memory only (ReviewAgentController starts
+  // inactive and restores nothing), so at launch every tab reads as no review.
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabs: [fe, be], settings: { reviewAgent: { enabled: true } }, aggregateReviews });
+  r.get("b");
+  r.tabsChanged();
+  fe.set({});
+  await flush();
+  const calls = () => [...r.deps.clients.values()].reduce((n, c) => n + c.calls.length, 0);
+  assert.equal(calls(), 0);
+  // A review that runs and passes now is what offers QA, once, in the chat in front.
+  fe.setReview({ active: true, busy: true });
+  await flush();
+  assert.equal(calls(), 0);
+  fe.setReview({ busy: false, verdict: { blocking: false, summary: "fine" } });
+  await flush();
+  assert.equal(calls(), 1);
+  assert.match(lastSent(r.clientOf("a")), /^👁 \(review agents\)/);
+});
+
 test("the review handoff waits while the chat in front thinks, then asks once it stops", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
   const r = await started(["a"], { tabs: [fe], settings: { reviewAgent: { enabled: true } }, aggregateReviews });
@@ -358,7 +391,7 @@ test("Stop everything stops each chat's turn and watch, and each busy agent once
   assert.equal(a.isWatching("1"), false);
   assert.equal(fe.cancels, 1);
   assert.equal(be.cancels, 1);
-  assert.deepEqual(r.deps.storage.store.get("octoshell.watch"), { ids: [], steps: 0 });
+  assert.equal(r.deps.storage.store.has("octoshell.watch"), false);
 });
 
 test("a plan resets the steps of the chat it goes to, and a new chat clears the watch of the one it replaces", async () => {

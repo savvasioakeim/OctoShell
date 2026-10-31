@@ -39,8 +39,9 @@ export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront"> {
   makeClient(id: string): EngineDeps["client"];
   /** The stored chat rows, or null when the database can't be read. */
   loadChats(): Promise<{ id: string; data: string }[] | null>;
-  /** The localStorage keys chats lived under before the database. */
-  legacy: { sessions: string; single: string; actions: string };
+  /** The localStorage keys chats lived under before the database, and the
+   *  live-watch set older builds stored (nothing reads it now). */
+  legacy: { sessions: string; single: string; actions: string; watch: string };
   /** Listen to a backend event (Tauri's `listen`). */
   listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<() => void>;
   /** Call `cb` on every settings change (C17: only engineDeps.ts reads the store). */
@@ -122,6 +123,9 @@ export class SessionRegistry {
   start(host: OrchestratorHost): Promise<void> {
     this.host = host;
     if (!this.starting) {
+      // Older builds stored the live-watch set on every change. Nothing resumes
+      // a watch at launch, so drop the key once (a no-op when it's gone).
+      this.deps.storage.remove(this.deps.legacy.watch);
       this.registerControl();
       this.listen();
       this.starting = this.hydrate();
@@ -169,7 +173,7 @@ export class SessionRegistry {
     this.fgId = id;
     // Stamped and saved as it comes to the front, as AiSidebar's sync did, so
     // a restart lands back on the chat that was open.
-    this.ensure(id)!.cameToFront();
+    this.ensure(id)!.touch();
     this.changed();
     return true;
   }
@@ -204,7 +208,7 @@ export class SessionRegistry {
     }
     if (id === this.fgId) {
       this.fgId = this.order[0];
-      this.ensure(this.fgId)!.cameToFront();
+      this.ensure(this.fgId)!.touch();
     }
     this.changed();
   }

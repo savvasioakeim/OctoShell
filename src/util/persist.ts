@@ -40,6 +40,7 @@ export const KEY = {
   actions: "octoshell.actions",
   assistantSessions: "octoshell.assistant.sessions",
   orchestrator: "octoshell.orchestrator",
+  // Read by nothing: the registry removes it once at launch (older builds stored the live-watch set).
   watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",
   aiModel: "octoshell.ai.model",

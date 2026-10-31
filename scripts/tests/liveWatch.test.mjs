@@ -30,9 +30,6 @@ test("watch on adopts running agents, off clears", () => {
   const w = new WatchState(); w.setEnabled(true, [wt("1", { inFlight: true }), wt("2")]); assert.deepEqual([...w.watched], ["1"]);
   w.setEnabled(false, []); assert.equal(w.watched.size, 0);
 });
-test("reconcile continues an agent that finished while away", () => {
-  const w = new WatchState(); assert.equal(w.reconcile({ ids: ["1", "2"], steps: 3 }, [wt("1", { inFlight: true }), wt("2")]), "n2"); assert.equal(w.steps, 3);
-});
 test("Stop on an agent drops it and eats its edge", () => { const w = new WatchState(); w.dispatched("1", true); w.userStopped("1"); assert.equal(w.scan([wt("1")], on), null); });
 
 // Edges the move must keep.
@@ -43,13 +40,9 @@ test("a reply that proposes actions keeps the watch but still consumes the conti
 });
 test("a continuation sets the flag and counts a step; reset and clear zero it", () => {
   const w = new WatchState(); w.dispatched("1", true); w.beginContinuation();
-  assert.equal(w.consumedContinuation, true); assert.equal(w.steps, 1); assert.deepEqual(w.toSaved(), { ids: ["1"], steps: 1 });
+  assert.equal(w.consumedContinuation, true); assert.equal(w.steps, 1); assert.deepEqual([...w.watched], ["1"]);
   w.resetSteps(); assert.equal(w.steps, 0); w.beginContinuation(); w.clear();
-  assert.deepEqual(w.toSaved(), { ids: [], steps: 0 }); assert.equal(w.consumedContinuation, false);
-});
-test("reconcile with nothing saved changes nothing; a still-running agent returns null", () => {
-  const w = new WatchState(); assert.equal(w.reconcile({ ids: [], steps: 9 }, [wt("1")]), null); assert.equal(w.steps, 0);
-  assert.equal(w.reconcile({ ids: ["1"], steps: 2 }, [wt("1", { inFlight: true })]), null); assert.equal(w.watched.size, 1);
+  assert.equal(w.watched.size, 0); assert.equal(w.steps, 0); assert.equal(w.consumedContinuation, false);
 });
 test("an unwatched agent never pings and watchingNow counts watched running ones", () => {
   const w = new WatchState(); w.dispatched("1", true); w.dispatched("2", true);
@@ -57,3 +50,8 @@ test("an unwatched agent never pings and watchingNow counts watched running ones
   assert.equal(w.watchingNow([wt("1", { inFlight: true }), wt("2"), wt("3", { inFlight: true })]), 1);
 });
 test("the step cap is 15", () => { assert.equal(MAX_AUTO_STEPS, 15); });
+test("the watch keeps no stored form: nothing reads one back since the launch resume was dropped", () => {
+  const w = new WatchState();
+  assert.equal("reconcile" in w, false);
+  assert.equal("toSaved" in w, false);
+});

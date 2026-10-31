@@ -18,7 +18,7 @@ export const row = (id, n, at, x = {}) => ({
   ...x,
 });
 
-export const LEGACY = { sessions: "octoshell.assistant.sessions", single: "octoshell.assistant", actions: "octoshell.actions" };
+export const LEGACY = { sessions: "octoshell.assistant.sessions", single: "octoshell.assistant", actions: "octoshell.actions", watch: "octoshell.watch" };
 
 /** A promise the test settles by hand. */
 function deferred() {
@@ -150,8 +150,6 @@ export function fakeDeps(over = {}) {
       flagState = { ...f };
       deps.flagWrites.push({ ...f });
     },
-    /** The stored live-watch set, under the app's one key. */
-    watchSaved: { save: (w) => deps.storage.save("octoshell.watch", w) },
     /** A session on its own is the chat on screen; the registry overrides this. */
     isFront: () => true,
     buildSystem: (i) => `SYSTEM names=${i.names} recalled=${i.recalled.length}`,
@@ -198,9 +196,18 @@ export function fakeDeps(over = {}) {
     },
     storage: {
       store,
+      /** Every key saved and removed, in order. */
+      writes: [],
+      removes: [],
       load: (k, f) => (store.has(k) ? structuredClone(store.get(k)) : f),
-      save: (k, v) => void store.set(k, structuredClone(v)),
-      remove: (k) => void store.delete(k),
+      save: (k, v) => {
+        deps.storage.writes.push(k);
+        store.set(k, structuredClone(v));
+      },
+      remove: (k) => {
+        deps.storage.removes.push(k);
+        store.delete(k);
+      },
     },
     legacy: LEGACY,
     now: () => ++clock,

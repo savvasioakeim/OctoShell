@@ -209,7 +209,6 @@ test("the phone sees which chat is in front, switches by id and starts new chats
   assert.equal(r.getSnapshot().foregroundId, c.view().chats.find((x) => x.active).id);
   // The chat the new one replaced in front stops following its agents.
   assert.equal(b.isWatching("1"), false);
-  assert.deepEqual(r.deps.storage.store.get("octoshell.watch"), { ids: [], steps: 0 });
 });
 
 test("a request naming a chat goes to it, otherwise to the chat in front", async () => {

@@ -14,13 +14,8 @@ export interface WatchTab {
   lastDispatchAt: number;
 }
 
-/** What survives a reload: the watched ids and the step counter. */
-export interface WatchSaved {
-  ids: string[];
-  steps: number;
-}
-
-/** Live watch's bookkeeping. The caller saves `toSaved()` after every change. */
+/** Live watch's bookkeeping, in memory only: nothing resumes a watch after a
+ *  relaunch, so nothing stores it. */
 export class WatchState {
   // Project ids the orchestrator dispatched to and is now watching.
   readonly watched: Set<string> = new Set();
@@ -52,27 +47,6 @@ export class WatchState {
         }
       }
     }
-  }
-
-  /** Reconcile after a reload/crash: the busy→idle edge the watcher relies on can
-   *  be lost if the component remounts while a watched agent runs (or finishes
-   *  while we're gone). Restore the persisted watch set, re-seed prevBusy from the
-   *  agents' REAL current state, and if a watched agent already went idle while we
-   *  were away, return its name so the plan resumes now instead of stalling
-   *  silently. Null when there is nothing to resume. */
-  reconcile(saved: WatchSaved, tabs: WatchTab[]): string | null {
-    if (!saved.ids.length) return null;
-    this.steps = saved.steps;
-    let finished: WatchTab | undefined;
-    for (const p of tabs) {
-      if (!saved.ids.includes(p.id)) continue;
-      const busy = p.inFlight;
-      this.watched.add(p.id);
-      this.prevBusy.set(p.id, busy);
-      // Idle + still in the watch set = its completion was never consumed.
-      if (!busy && !finished) finished = p;
-    }
-    return finished ? finished.name : null;
   }
 
   /** Start watching a freshly-dispatched agent in live watch (follow to finish). */
@@ -180,9 +154,5 @@ export class WatchState {
   /** How many watched agents are currently working — the compact live status. */
   watchingNow(tabs: WatchTab[]): number {
     return tabs.filter((p) => this.watched.has(p.id) && p.inFlight).length;
-  }
-
-  toSaved(): WatchSaved {
-    return { ids: [...this.watched], steps: this.steps };
   }
 }

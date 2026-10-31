@@ -28,7 +28,6 @@ import type { Autonomy } from "./chatState";
 import type { EngineController } from "./OrchestratorSession";
 import { buildSystem, memorySection } from "./prompt";
 import { SessionRegistry, type RegistryDeps } from "./sessionRegistry";
-import type { WatchSaved } from "./liveWatch";
 import type { TurnRecorderDeps } from "../memory/turnRecorder";
 
 /** Autonomy and live watch as the chat panel stores them (one global pair;
@@ -73,7 +72,7 @@ const realDeps: RegistryDeps = {
   deleteChat: deleteChatDb,
   loadChats: loadChatsDb,
   storage: { load: loadJSON, save: saveJSON, remove: removeKey },
-  legacy: { sessions: KEY.assistantSessions, single: KEY.assistant, actions: KEY.actions },
+  legacy: { sessions: KEY.assistantSessions, single: KEY.assistant, actions: KEY.actions, watch: KEY.watch },
   now: () => Date.now(),
   uuid: () => crypto.randomUUID(),
   // AiClient holds no state, so one per chat costs nothing (H1).
@@ -83,7 +82,6 @@ const realDeps: RegistryDeps = {
   settings: () => settingsStore.getSnapshot(),
   flags,
   setFlags: (f) => saveJSON(KEY.orchestrator, f),
-  watchSaved: { save: (w: WatchSaved) => saveJSON(KEY.watch, w) },
   buildSystem,
   memorySection,
   accountsForPrompt: () => accountsForPrompt(settingsStore.getSnapshot()),

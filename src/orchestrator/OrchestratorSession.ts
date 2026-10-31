@@ -29,7 +29,7 @@ import {
   projectDigests as digestsOf,
 } from "./digest.ts";
 import type { SystemInput } from "./prompt.ts";
-import { WatchState, type WatchSaved, type WatchTab } from "./liveWatch.ts";
+import { WatchState, type WatchTab } from "./liveWatch.ts";
 import {
   isWorktreeCwd,
   isWorktreeOf,
@@ -158,10 +158,8 @@ export interface EngineDeps {
   flags(): { autonomy: Autonomy; liveWatch: boolean };
   /** Store them. The registry then tells every live chat (`syncFlags`). */
   setFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void;
-  /** The stored live-watch set: one key, written by the chat in front only. */
-  watchSaved: { save(w: WatchSaved): void };
-  /** Whether chat `id` is the one on screen. Only that one selects tabs and
-   *  stores its watch set: a chat working behind it must not steal focus. */
+  /** Whether chat `id` is the one on screen. Only that one selects tabs: a
+   *  chat working behind it must not steal focus. */
   isFront(id: string): boolean;
   buildSystem(i: SystemInput): string;
   memorySection(items: Recalled[]): string;
@@ -366,14 +364,6 @@ export class OrchestratorSession {
   /** The chat came to the front: stamp it as used now, so a restart lands on it. */
   touch(): void {
     this.set({});
-  }
-
-  /** You switched to this chat: its watch set becomes the stored one. Nothing
-   *  resumes from the stored set at launch: nothing starts until you send
-   *  something (as before, where the panel's mount overwrote it). */
-  cameToFront(): void {
-    this.touch();
-    this.saveWatch();
   }
 
   /** Take a stored copy that is longer than what this chat holds (the read at
@@ -988,7 +978,6 @@ export class OrchestratorSession {
     this.deps.setFlags(f);
     this.syncFlags(f);
     this.watch.setEnabled(f.liveWatch, f.liveWatch ? this.host.tabs().map(watchTab) : []);
-    this.saveWatch();
     this.refreshWatch();
     this.queueAfter();
   }
@@ -998,10 +987,7 @@ export class OrchestratorSession {
   syncFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void {
     if (this.disposed || (f.autonomy === this.snap.autonomy && f.liveWatch === this.snap.liveWatch)) return;
     this.snap = { ...this.snap, autonomy: f.autonomy, liveWatch: f.liveWatch };
-    if (!f.liveWatch) {
-      this.watch.setEnabled(false, []);
-      this.saveWatch();
-    }
+    if (!f.liveWatch) this.watch.setEnabled(false, []);
     this.emit();
     this.refreshWatch();
   }
@@ -1043,21 +1029,18 @@ export class OrchestratorSession {
    *  to idle edge the cancel produces doesn't fire a continuation that re-drives it. */
   userStopped(tabId: string): void {
     this.watch.userStopped(tabId);
-    this.saveWatch();
     this.refreshWatch();
   }
 
   /** A message from you (or a plan) starts the step count again. */
   resetWatchSteps(): void {
     this.watch.resetSteps();
-    this.saveWatch();
     this.refreshWatch();
   }
 
   /** Forget the watched agents (a new chat replaced this one in front). */
   clearWatch(): void {
     this.watch.clear();
-    this.saveWatch();
     this.refreshWatch();
   }
 
@@ -1079,14 +1062,7 @@ export class OrchestratorSession {
   private watchDispatched(id: string): void {
     if (!this.snap.liveWatch) return;
     this.watch.dispatched(id, true);
-    this.saveWatch();
     this.refreshWatch();
-  }
-
-  /** Persist the watch set and step counter so a reload or crash doesn't drop
-   *  the agents being followed. One key: the chat in front writes it. */
-  private saveWatch(): void {
-    if (!this.disposed && this.deps.isFront(this.id)) this.deps.watchSaved.save(this.watch.toSaved());
   }
 
   /** The watched tabs, read live from their controllers. */
@@ -1131,7 +1107,6 @@ export class OrchestratorSession {
     // push the parked message out; the resend reads fresh digests anyway.
     if (this.snap.parked) return;
     const begun = this.watch.beginContinuation();
-    this.saveWatch();
     this.refreshWatch();
     if (!begun.ok) {
       this.update((m) => [...m, { role: "assistant", content: begun.stopMessage }]);
@@ -1166,7 +1141,6 @@ export class OrchestratorSession {
     }
     watch.afterReply(actions, stillRunning);
     if (actions === 0 && !stillRunning) {
-      this.saveWatch();
       this.refreshWatch();
     }
   }
