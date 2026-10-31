@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { AiClient, type ChatMessage, type ChatReply } from "./AiClient";
+import type { ChatMessage } from "./AiClient";
 import type { CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Markdown } from "../blocks/Markdown";
@@ -27,17 +26,12 @@ import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
 import { modelsFor, supportsProfile } from "../agents/providers";
 import { modelLabelFor } from "../agents/modelLabel";
-import { accountsForPrompt, resolveChoice } from "./dispatchChoice";
-import { guideDate, guideForPrompt, guideText } from "./modelGuide";
+import { resolveChoice } from "./dispatchChoice";
 import { usageStore } from "./usageStore";
-import { modStore } from "../mods/modStore";
-import { registerOrchestrator, registerQaRequester } from "../strategy/orchestratorBridge";
 import { settingsStore, useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
-import { memoryStore, type Recalled } from "../memory/memoryStore";
-import { fmtResume, haltKind, limitResetFor } from "./limits";
-import { taskJournal } from "../tasks/taskJournal";
-import { platform, shellLabel } from "../platform/platform";
+import { memoryStore } from "../memory/memoryStore";
+import { fmtResume } from "./limits";
 import { setTaskbarDot } from "../util/taskbarDot";
 import {
   statusOf,
@@ -49,35 +43,13 @@ import {
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
-import {
-  landing,
-  unqueued,
-  type ActionState,
-  type Autonomy,
-  type ChatSession,
-} from "../orchestrator/chatState";
+import type { ActionState, Autonomy } from "../orchestrator/chatState";
 import { sessionRegistry } from "../orchestrator/engineDeps";
 import type { OrchestratorSession } from "../orchestrator/OrchestratorSession";
 import { planAction, briefKey } from "../orchestrator/actionPlan";
 import {
-  appendReply,
-  chooseSend,
-  endOfTurnNotice,
-  insertMidTurnReply,
-  looksLikeLostSession,
-  markDelivered,
-  resendDecision,
-  steerRoute,
-} from "../orchestrator/turn";
-import {
-  buildUpdate as updateOf,
-  firstLine,
-  fmtAge,
-  handoffMessage as handoffOf,
   lastAgentReport,
   lastDispatchAt,
-  modesFingerprint as fingerprintOf,
-  projectDigests as digestsOf,
   REPORT_CAP,
   truncate,
 } from "../orchestrator/digest";
@@ -91,11 +63,6 @@ import {
   type ResolvableTab,
 } from "../orchestrator/resolve";
 
-/** The OS, as the orchestrator's system prompt names it. */
-function osName(): string {
-  return { windows: "Windows", macos: "macOS", linux: "Linux" }[platform().os];
-}
-
 /** Write into the chat in front. The chats live in the session registry; a
  *  turn writes into the chat that asked instead (see `ask`). */
 function setMessages(fn: (m: ChatMessage[]) => ChatMessage[]): void {
@@ -104,8 +71,6 @@ function setMessages(fn: (m: ChatMessage[]) => ChatMessage[]): void {
 function setActionState(fn: (s: Record<string, ActionState>) => Record<string, ActionState>): void {
   sessionRegistry.foreground().updateActions(fn);
 }
-
-const client = new AiClient();
 
 /** A turn the live watch still waits on: the agent is working, or its Done
  *  gate (Settings, Review) is still deciding whether its done counts. */
@@ -165,21 +130,6 @@ function turnLabel(a: OrchestratorAction): string {
   const parts = [a.provider, a.account, a.model ?? a.tier, a.effort].filter(Boolean);
   return parts.join(" · ");
 }
-
-/** Hard ceiling on the assembled `system` string (~22K tokens).
- *
- *  These caps were originally sized against Windows' ~32 KB command-line limit,
- *  back when the context rode on argv and overflowing it killed claude.exe with
- *  os error 206. That constraint is GONE: ai.rs sends the whole context over
- *  stdin, which has no length limit. What's left is a cost/attention budget, so
- *  it's set from what the model can actually use well rather than from an OS
- *  limit that no longer applies. Still far below the smallest window (200K). */
-const SYSTEM_CHAR_CAP = 90000;
-/** Budget for recalled memories. Taken OUT of SYSTEM_CHAR_CAP, never added on
- *  top of it, so enabling memory can never grow the total context. */
-const MEMORY_CHAR_CAP = 12000;
-/** Per-memory slice, so six memories fit the budget with room for their stamps. */
-const MEMORY_ITEM_CAP = 1500;
 
 export interface ProjectRef {
   id: string;
@@ -253,7 +203,7 @@ function useAllReviews(projects: ProjectRef[]): Map<string, ReviewSnapshot> {
  * about and coordinate work across all of them from one place. The "Agents"
  * overview lets the user jump to a project or cancel a running agent.
  */
-export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
+export function AiSidebar({ tabs, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
   // The status colours are drawn through inline styles, so they are adapted
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
@@ -274,24 +224,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const [armedDelete, setArmedDelete] = useState<string | null>(null);
   const messages = frontSnap.messages;
   const [input, setInput] = useState("");
-  const [thinking, setThinking] = useState(false);
-  // Messages that missed the turn they were typed into, asked once it's over
-  // (see sendDuringTurn). Stop empties it.
-  const [nextTurn, setNextTurn] = useState<string[]>([]);
-  // A turn stopped by a usage limit or a lost login, waiting to go out again
-  // (see ask's catch). `profileId` is the orchestrator account it failed on.
-  const [parked, setParked] = useState<{
-    text: string;
-    kind: "limit" | "login";
-    until: number | null;
-    profileId: string | null;
-    reason: string;
-  } | null>(null);
-  const parkedRef = useRef(parked);
-  parkedRef.current = parked;
-  // When the in-flight orchestrator turn started (vitals clock). The CLI answers
-  // in one piece, so "last output" is the start until the reply lands.
-  const [thinkingSince, setThinkingSince] = useState<number | null>(null);
+  // The chat in front's turn: whether one runs, since when (vitals clock; the
+  // CLI answers in one piece, so "last output" is the start until the reply
+  // lands), and a turn parked on a usage limit or a lost login. The turns
+  // themselves run in the session (OrchestratorSession.ask).
+  const thinking = frontSnap.thinking;
+  const thinkingSince = frontSnap.thinkingSince;
+  const parked = frontSnap.parked;
   // Files dropped onto the composer. Every orchestrator transport is text-only
   // (the claude/gemini CLIs and the ACP one-shot all take a single prompt
   // string), so an attachment rides along as its scratch-file PATH — which those
@@ -330,9 +269,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     const atts = drops.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(" ");
     return text ? `${text}\n\n${atts}` : atts;
   };
-  // A plan handed over from Strategy Mode, queued to be asked once (see effects
-  // below). Kept in state so the newChat-clear lands before ask() runs.
-  const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   // Which proposed actions the user already confirmed/dismissed — persisted so a
   // restart never re-shows a handled action as pending (and risks re-dispatch).
   const actionState = frontSnap.actionState;
@@ -393,22 +329,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   liveWatchRef.current = liveWatch;
   // Guards the one-shot reconcile so it runs once per mount, after tabs exist.
   const reconciledRef = useRef(false);
-  // The in-flight orchestrator turn's id (so Stop can cancel it), and the set of
-  // ids the user cancelled (so their late-arriving result/error is discarded).
-  const currentReqRef = useRef<string | null>(null);
-  /** The chat the turn in flight belongs to: its mid-turn events go nowhere
-   *  once another chat is on screen. */
-  const reqChatRef = useRef<string | null>(null);
-  /** Replies that landed mid-turn above a queued message, for auto-run: it
-   *  otherwise only looks at the last message. */
-  const freshRepliesRef = useRef(new Set<string>());
-  const cancelledReqRef = useRef<Set<string>>(new Set());
-  // Whether the in-flight turn can take a message typed meanwhile (the claude
-  // CLI can; the API and the other transports can't). Null until known.
-  const liveRef = useRef<{ reqId: string; live: boolean } | null>(null);
-  // Counts Stop presses, so a send still in flight when Stop was pressed knows
-  // not to queue anything afterwards.
-  const stopsRef = useRef(0);
   // Latest "over the spend limit" flag, read inside the stable runAction to block
   // new dispatches once the brake has tripped.
   const overSpendRef = useRef(false);
@@ -480,7 +400,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   }, [settings.memory.enabled, settings.memory.retentionMonths]);
 
   /** Start a fresh conversation (the current one stays saved in the list). The
-   *  registry tells this panel to reset its live watch (see bindView below). */
+   *  registry tells this panel to reset its live watch (see bindWatch below). */
   const newChat = useCallback(() => {
     sessionRegistry.newSession();
     setSessionMenu(false);
@@ -498,547 +418,68 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     setSessionMenu(false);
   }, []);
 
-  /** Render recalled memories as a prompt section.
-   *
-   *  Every entry is stamped with its age and origin. That is not decoration: the
-   *  orchestrator already has to distinguish current state from stale reports
-   *  (see the STALE handling below), and an unstamped memory reads as present
-   *  tense — which is how a two-week-old fix becomes a claim that something is
-   *  already done. */
-  const memorySection = useCallback((items: Recalled[]): string => {
-    if (!items.length) return "";
-    const degraded = items.some((m) => m.keywordOnly);
-    const head = [
-      "# Recalled from earlier work (PAST, not current state)",
-      "These are records of what happened before — possibly weeks ago. Treat them as",
-      "history: useful for context and precedent, NEVER as evidence that something is",
-      "currently true or already done. Verify against the live project digests below.",
-      degraded ? "⚠️ Semantic recall unavailable — keyword matches only, so this may be incomplete." : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    let used = head.length;
-    const lines: string[] = [];
-    for (const m of items) {
-      const where = m.branch ? `${m.project} · ${m.branch}` : m.project;
-      const body = truncate(m.text.trim(), MEMORY_ITEM_CAP);
-      const entry = `\n\n[${where} · ${m.kind} · ${fmtAge(m.createdAt)}]\n${body}`;
-      if (used + entry.length > MEMORY_CHAR_CAP) break;
-      used += entry.length;
-      lines.push(entry);
-    }
-    return lines.length ? head + lines.join("") : "";
-  }, []);
-
-  /** One live digest per project worth the bytes: the ones the user actually
-   *  touched this session (ran a command/agent in) plus the active tab. This
-   *  began as a fix for Windows' ~32 KB argv limit (since removed — the context
-   *  goes over stdin now), but it stands on its own merit: digesting all 15 open
-   *  projects is mostly noise, and noise costs attention as well as tokens. */
-  const projectDigests = useCallback(
-    (): { name: string; text: string }[] =>
-      digestsOf(
-        tabs.map((p) => ({ id: p.id, name: p.name, snap: snaps.get(p.id), review: p.controller.review.getSnapshot() })),
-        activeId,
-        { fmtResume },
-      ),
-    [tabs, snaps, activeId],
-  );
-
-  /** Everything whose change means the FULL instructions must be re-sent to a
-   *  resumed conversation: the modes, each of which has its own rule text. The
-   *  project list is not in here: a new worktree goes out as a one-line delta. */
-  const modesFingerprint = useCallback(
-    (): string =>
-      fingerprintOf({
-        autonomy,
-        liveWatch,
-        readonly: settings.orchestratorReadonly,
-        worktrees: settings.workspace.orchestratorWorktrees,
-        review: settings.reviewAgent.enabled,
-        tiers: settings.dispatchTiers.enabled,
-        preference: settings.dispatchTiers.preference,
-        guideStamp: `${guideDate(guideText(settings))?.toISOString() ?? ""}:${guideText(settings).length}`,
-      }),
-    [autonomy, liveWatch, settings],
-  );
-
-  /** The context for a RESUMED turn: only the project digests that changed since
-   *  the conversation last saw them (plus this turn's recalled memory). Unchanged
-   *  projects are named so the model knows they were not forgotten. */
-  const buildUpdate = useCallback(
-    (recalled: Recalled[], sent: Record<string, string>, sentProjects: string[] | undefined): string =>
-      updateOf({
-        digests: projectDigests(),
-        names: tabs.map((p) => p.name),
-        sent,
-        sentProjects,
-        memory: recalled.length ? memorySection(recalled) : "",
-        accounts: settings.dispatchTiers.enabled ? accountsForPrompt(settings) : null,
-      }),
-    [tabs, projectDigests, memorySection, settings],
-  );
-
-  const buildSystem = useCallback((recalled: Recalled[] = []): string => {
-    const sections = projectDigests()
-      .map((d) => d.text)
-      .join("\n\n");
-    // Names list still covers EVERY open project so the orchestrator can dispatch to
-    // any of them by exact name, even ones we didn't digest.
-    const names = tabs.map((p) => p.name).join(", ") || "(none)";
-    const system = [
-      `You are OctoShell's workspace assistant for a ${osName()} ${shellLabel()} dev environment.`,
-      "You can see every open project and what its terminal and its coding agent are doing.",
-      `Help the user understand, compare and coordinate work across all projects. When suggesting shell commands, target ${shellLabel()}.`,
-      // --- Orchestration protocol ---
-      [
-        "# Orchestration",
-        // What happens to a proposed action depends on the autonomy pill, so say
-        // it here rather than contradicting it three rules later: the epic ran
-        // with this paragraph promising a confirmation card while a later line
-        // said actions run themselves, and the model believed the paragraph.
-        autonomy === "confirm"
-          ? "You can act as an orchestrator: propose tasks for the projects' coding agents to carry out, or cancel a running agent. You DO NOT run anything yourself — every action you propose is shown to the user as a confirmation card and only runs if they click it. So always also explain in prose what you're proposing and why."
-          : "You can act as an orchestrator: propose tasks for the projects' coding agents to carry out, or cancel a running agent. Every action you propose RUNS BY ITSELF the moment you emit it — there is no confirmation card to wait for. So propose only what you actually mean to happen, and explain in prose what you are doing and why.",
-        "When (and only when) the user wants you to make an agent do work, or to coordinate/dispatch tasks, append ONE fenced block to your reply, exactly like:",
-        "```octo-actions",
-        '[{"action":"dispatch","project":"<exact project name>","prompt":"<clear, self-contained task for that project\'s agent>"}]',
-        "```",
-        "Rules:",
-        "- Use the EXACT project names from the list below. Available projects: " + names + ".",
-        '- "dispatch" sends a fresh prompt to that project\'s agent. Write the prompt as a complete instruction (the agent only sees that text, not this chat).',
-        '- RELATED WORK: add "peers" to a dispatch — the OTHER worktrees this task is tied to: [{"project":"<repo>","branch":"<its branch>"}, …]. Omit "branch" when that side has no worktree and runs from its base checkout. You already work this out for QA (a frontend feature and the backend that serves it); state it here too, and list ALL of them — one backend can feed several frontends. OctoShell then tells that agent where the others live (read-only), and when one of them declares a change to a shared contract (an endpoint, a field, a type, a column) the others are told at the start of their next turn. State the link once, on either dispatch: it works both ways.',
-        ...(settings.workspace.orchestratorWorktrees
-          ? ['- ISOLATED WORK → add a "branch": {"action":"dispatch","project":"<repo>","branch":"<branch-name>","prompt":"…"}. OctoShell then creates a git worktree off that repo as its OWN project (visible in the sidebar) with its OWN dedicated agent, and runs the prompt there. Use this for any task that should be isolated or run in parallel (e.g. a PR/feature per branch). Then DO NOT instruct the agent to run `git worktree add` itself — that makes an invisible folder handled by the wrong agent; let the "branch" field do it. Fan out parallel work as several branch-dispatches off the same repo, one per branch.']
-          : ['- WORKTREES ARE DISABLED in settings: do NOT use the "branch" field. Dispatch every task directly to the named project\'s own agent. If two tasks target the same project, run them sequentially (don\'t interrupt a busy agent).']),
-        '- "cancel" stops a running agent: {"action":"cancel","project":"<name>"}.',
-        '- ALWAYS add "branch" to a "cancel" or "review" whose target is a worktree: {"action":"cancel","project":"<repo>","branch":"<branch-name>"}. The same branch name can exist as a worktree in several repos (a ticket spanning fe+be), and project alone can then hit the wrong agent. With "branch" the target is exact.',
-        "- Prefer dispatching to idle agents; don't interrupt a busy one unless the user asks.",
-        "- NEVER instruct an agent to start a long-running server (`npm run dev`, `next dev`, `vite`, etc.) — a blocking server never returns, so the agent's turn hangs forever. Agents should only build/commit/test-with-exit. Running servers is OctoShell's job: the user (or QA mode) starts them as managed services with their own port. If a task needs a live server, say so in prose and let OctoShell run it — don't put it in a dispatch prompt.",
-        "- Propose multiple actions (one array, multiple objects) to fan work across projects in parallel.",
-        "- Emit the block ONLY when proposing real work. For plain questions, just answer — no block.",
-        "- TRUST the agents' reported results in the context. Never dispatch a task whose only purpose is to re-verify or re-confirm something an agent already reported done (e.g. don't ask 'did the PR get created?' if the agent said it created it). Read the context, believe it, and only dispatch a genuinely NEW next step.",
-        "- You are talking to the USER, not to the agents. Your prose is shown to the user; the agents only ever receive the exact `prompt` text inside a dispatch. So write your replies as updates to the user, and make dispatch prompts fully self-contained.",
-        // --- Output style (your replies render as Markdown) ---
-        "- FORMAT plans and multi-task status as a clean Markdown list — never a wall of prose. When you present steps or report progress across several tasks, use a numbered list (for an ordered plan) or bullets (for parallel work), ONE item per step/task. Start each item with a bold label and a status emoji, e.g. `1. **tracking-config-admin** (ridebly-fe) — ✅ done`, `2. **tracking-config-be** — 🔄 in progress`, `3. **client-injection** — ⏳ queued`. Add at most a short half-line of detail after the dash. Use ✅ done · 🔄 in progress · ⏳ pending/queued · ❌ failed.",
-        "- Keep the surrounding prose tight: a one-line intro before the list and a one-line next-step after it. Use `**bold**` for project/branch names and short `code` spans for commands, files and ports so they stand out.",
-        "- QA MODE: when the tasks you dispatched are DONE and there's something the user should manually verify, ask in prose if they want to QA, and append a separate ```octo-qa fenced block — a JSON array, one object per feature: {\"title\":\"…\",\"branch\":\"<worktree branch>\",\"project\":\"<repo>\",\"startCommand\":\"<command that starts its dev server, e.g. npm run dev>\",\"whatToCheck\":\"<one sentence: what this feature should now do>\",\"steps\":[\"<step 1>\",\"<step 2>\",\"…\"]}. OctoShell shows an \"Open QA Mode\" button that walks the user feature-by-feature (approve/decline + notes) and can start each server for them. You learned the ticket and what changed — put the checks in \"steps\": an ARRAY of strings, one step per element, in the order the user does them. Each step is ONE concrete action and what they should see, e.g. \"Open http://localhost:3000/login\", \"Enter a wrong password 5 times → the 6th attempt shows 'Too many attempts'\". Name the exact page/URL, button or field, the input to use, and the expected result. Never put several steps in one string, never number them yourself, and never write the checks as a paragraph — whatToCheck is only a one-line summary. Emit this block ONLY when there's real, finished work to QA.",
-        "- QA BACKEND: if a feature can't be tested without a backend running (e.g. a frontend feature that calls an API), add a \"backend\" field to that item: {\"backend\":{\"project\":\"<backend repo name>\",\"command\":\"<command that starts the backend, e.g. npm run dev>\"}}. The QA window then shows a second \"backend\" start button. OctoShell runs it from the worktree on the SAME branch if one exists, otherwise from the backend repo's base branch — so you only need to name the backend repo and its start command, not a path.",
-        "- QA BACKEND BRANCH: CRITICAL when one ticket spans repos on DIFFERENT branch names (e.g. a fe_be ticket where the BE branch is `feat/rental-booking-notes` but the FE branch is `feat/rental-notes`). The backend must run from ITS OWN worktree, not the feature's. Add the backend's real branch: {\"backend\":{\"project\":\"<repo>\",\"command\":\"…\",\"branch\":\"<the BACKEND's branch>\"}}. Without it, OctoShell matches the feature branch, finds no backend worktree, and silently runs the backend from base (dev) — which LACKS the new API, so the QA tests stale code. Always set backend.branch when the backend's branch name differs from the item's branch.",
-        ...(autonomy === "auto"
-          ? [
-              "- AUTO MODE: your actions run automatically (no user click), and you decide on your own whether to start, stop or re-dispatch agents. NEVER ask the user \"shall I dispatch…?\", \"want me to stop…?\" or \"should I continue?\": decide, say what you are doing in one line, and emit the block. Pause for the user ONLY on a product or business ruling you genuinely cannot infer from the context, the ticket or the rules; then ask ONE concrete question with the options spelled out, and emit no actions until it is answered.",
-            ]
-          : []),
-        ...(settings.orchestratorReadonly
-          ? [
-              "- READ-ONLY TOOLS: you have inspection tools — Read/Grep/Glob for files, and read-only shell commands (git status/log/diff/show/branch/worktree list, gh pr view/list/checks, ls/cat/rg/find). USE them to VERIFY reality before you claim or plan anything — e.g. run `git -C <repo> worktree list` to check a worktree exists, `git log --oneline dev..HEAD` to confirm a fix landed on a branch, `gh pr view <n>` for PR state. Never guess when you can check. You CANNOT write files or run any other command: you have NO Edit/Write and no general Bash — so NEVER try to implement, edit, or commit code yourself; always dispatch that to an agent. If a tool call is denied, it's outside your read-only set — adjust, don't retry.",
-            ]
-          : []),
-        ...(settings.dispatchTiers.enabled
-          ? [
-              `- SMART DISPATCH is on: for every dispatch that starts a NEW agent (a new worktree, or a project whose agent has not started yet) YOU choose who does it: add "provider" (claude, codex or gemini; only those listed under # Accounts), "account" (the account's name exactly as listed under # Accounts), "model" (exactly as the guide below writes it) and "effort" ("low" | "medium" | "high" | "xhigh" | "max"). An agent that is already in a conversation keeps its own account and model: leave these fields off for it. Choose from the MODEL GUIDE below by the task's real difficulty and risk, then by usage: never pick an account marked over its cap, and prefer the account with the most room. The user's preference: ${settings.dispatchTiers.preference === "cheapest" ? "CHEAPEST: the smallest model and effort that can still do the task properly" : settings.dispatchTiers.preference === "best" ? "BEST QUALITY: the strongest sensible model and effort for the task, usage second" : "BALANCED: the guide's recommendation for the task, no stronger"}. Say the choice in one short clause of your prose. OctoShell checks every choice against the real accounts and adjusts one that doesn't fit.\n\n# MODEL GUIDE\n${guideForPrompt(settings)}`,
-              "- DISPATCH BRIEFS: every prompt you send must be self-contained and finish with these working rules, verbatim: \"Work rules: one task, this one. Run commands in the foreground and keep each under a few minutes; never start a server or a background watcher. Run one test file or suite per command. Keep replies short: what you did, the evidence (test output, file:line), what is left. If you are blocked or the same command fails twice, stop and report instead of retrying. Do not commit or push unless the task says so.\"",
-            ]
-          : []),
-        ...(liveWatch
-          ? [
-              "- LIVE WATCH is on: after an agent finishes a turn you'll automatically be pinged to continue. Drive the whole task to completion across turns — each ping, evaluate the latest result and dispatch the NEXT concrete step (e.g. for a PR flow: make the change & open the PR, then on the next turn review/fix, then verify). When everything is truly complete, say so plainly and emit NO actions block — that ends the loop.",
-            ]
-          : []),
-        ...(settings.reviewAgent.enabled
-          ? [
-              "- REVIEW AGENT is enabled: after a dispatched task ends with a new commit or a new PR, OctoShell automatically runs an independent review agent over its diff BEFORE any QA. A task that commits nothing gets no review. Therefore do NOT emit an ```octo-qa block on your own initiative. When every review has passed with no blocking issues, OctoShell pings you with `👁 (review agents)` — ONLY then offer QA. If a review finds a blocking problem, the user resolves it with the review agent first; just keep driving the plan and don't offer QA.",
-              '- You can ALSO trigger that review agent yourself when the automatic pass didn\'t run (e.g. a finished task whose review never started): {"action":"review","project":"<name>"}. It launches the SAME independent reviewer (its own fresh agent, not the coding agent) on that project\'s current diff. Use it sparingly — normally the automatic pass covers it.',
-            ]
-          : []),
-      ].join("\n"),
-      // User's global rules apply to the orchestrator too (the agents get them
-      // via the dispatch prompt — see ShellController).
-      ...(settings.globalRules.trim()
-        ? [`# Global rules (from the user — always honour these)\n${settings.globalRules.trim()}`]
-        : []),
-      // Memory goes ABOVE the project digests: the cap below trims from the end,
-      // and digests are the cheaper thing to lose (they describe live state the
-      // orchestrator can re-inspect; recalled history it cannot).
-      ...(recalled.length ? [memorySection(recalled)] : []),
-      ...(settings.dispatchTiers.enabled ? [`# Accounts (for new agents)\n${accountsForPrompt(settings)}`] : []),
-      `# Open projects\n${sections}`,
-    ].join("\n\n");
-    // Final safeguard: never let the context blow past the cap, no matter how many
-    // projects got touched. Trim from the end (project digests live there) with a
-    // visible note rather than risk overflowing downstream.
-    return system.length > SYSTEM_CHAR_CAP
-      ? system.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
-      : system;
-  }, [tabs, projectDigests, autonomy, liveWatch, memorySection, settings]);
-
-  /** The first message of a fresh orchestrator conversation that replaces an
-   *  old one: the last few chat messages, each worktree's task journal tail, and
-   *  the newest message. The live project state comes with the full context. */
-  const handoffMessage = useCallback(
-    (chat: ChatMessage[]): ChatMessage =>
-      handoffOf(
-        chat,
-        tabs.map((p) => ({ name: p.name, entries: taskJournal.get(p.controller.getCwd())?.entries ?? [] })),
-      ),
-    [tabs],
-  );
-
+  /** Ask the chat in front. The turn runs in that chat's session and lands
+   *  there even if another chat is in front by then. */
   const ask = useCallback(
-    async (userText: string, opts0?: { resend?: boolean }) => {
-      // The chat this turn belongs to. Everything the turn writes goes into it,
-      // even if another chat is in front by the time the reply lands (H3).
-      const s = sessionRegistry.foreground();
-      // This render's messages are that chat's, unless the front changed since
-      // the render; then read the chat itself, never another chat's messages.
-      const base = s.id === chatId ? messages : s.getSnapshot().messages;
-      // A resend is a parked turn going out again: its user message is already
-      // the last one in the chat, so it must not be added twice.
-      // Something newer went out since it parked: that turn replaced it, and
-      // sending the old one now would be the duplicate this guards against.
-      const decision = resendDecision(base[base.length - 1], userText, !!opts0?.resend);
-      if (decision === "drop") {
-        setParked(null);
-        return;
-      }
-      const next = decision === "resendAsIs" ? base : [...base, { role: "user" as const, content: userText }];
-      s.update(() => next);
-      setParked(null);
-      setThinking(true);
-      setThinkingSince(Date.now());
-      const reqId = crypto.randomUUID();
-      currentReqRef.current = reqId;
-      reqChatRef.current = s.id;
-      liveRef.current = aiProvider === "claude" ? null : { reqId, live: false };
-      if (aiProvider === "claude") {
-        void client.liveInput(aiProvider, activeProfile?.configDir ?? null).then((live) => {
-          if (currentReqRef.current === reqId) liveRef.current = { reqId, live };
-        });
-      }
-      // Recall BEFORE the turn: every orchestrator transport takes one flattened
-      // prompt string (see AiClient), so there is no tool the model could call
-      // mid-turn to look something up. Pre-retrieval is what makes memory work
-      // on all four transports instead of only the Claude CLI.
-      // Internal live-watch continuations are skipped — they're machine pings,
-      // not questions, and recalling against them would be noise.
-      let recalled: Recalled[] = [];
-      if (settings.memory.enabled && !userText.startsWith("👁")) {
-        const active = tabs.find((p) => p.id === activeId)?.name;
-        recalled = await memoryStore.recall(userText, active, settings.memory.topK);
-      }
-      try {
-        const opts = {
-          provider: aiProvider,
-          model: aiModel,
-          // A profile (config/account dir) applies to any provider that has one
-          // (Claude native + Claude/Codex/Cursor/Copilot/OpenCode via ACP).
-          configDir: supportsProfile(aiProvider) ? activeProfile?.configDir ?? null : null,
-          requestId: reqId,
-          // Local orchestrator (acp-ollama): talk straight to Ollama's HTTP API.
-          baseUrl: aiProvider === "acp-ollama" ? settings.ollama.baseUrl : null,
-          numCtx: aiProvider === "acp-ollama" ? settings.ollama.contextWindow : null,
-          temperature: aiProvider === "acp-ollama" ? settings.ollama.temperature : null,
-          // MCP servers the user allowed the orchestrator to use (Settings → MCP).
-          allowedMcp: settings.orchestratorMcp,
-          // Where those servers get resolved from. The authenticated definition
-          // of a server (auth header, tokens in `env`) normally sits in the
-          // project-scoped part of the Claude config rather than the user-level
-          // one, so the backend needs the open projects' dirs to find it.
-          cwds: tabs.map((p) => p.controller.getSnapshot().cwd).filter(Boolean),
-          modMcp: modStore.mcpServers(),
-          // Read-only inspection tools (verify instead of guess; never write code).
-          readonly: settings.orchestratorReadonly,
-        };
-        // The native claude CLI keeps the conversation, so after the first turn we
-        // resume it and send only the new message plus what changed in the
-        // workspace. Everything else the model needs is already in that
-        // conversation — and in the API's prompt cache. The other transports are
-        // stateless: they get the whole chat and the whole context, as before.
-        // Smart dispatch plans with the accounts' usage: read it if it's old.
-        if (settings.dispatchTiers.enabled) await usageStore.ensureFresh(5 * 60_000);
-        const session = s.toRow();
-        const resumable = aiProvider === "claude";
-        const modes = modesFingerprint();
-        const projectNames = tabs.map((p) => p.name);
-        const digestsNow = () => Object.fromEntries(projectDigests().map((d) => [d.name, d.text]));
-        const latest = next[next.length - 1];
-        const plan = chooseSend({ resumable, session, modes, chatLength: next.length });
-        const tooBig = plan.kind === "full" && plan.tooBig;
-        // Full instructions + full digests; `resume` set = inside the existing
-        // conversation (a mode changed, its rules must be restated), unset = a
-        // fresh conversation. A fresh claude conversation gets a hand-off, never
-        // the whole chat: replaying 155k chars is what the epic did on a limit.
-        // Stateless transports still need the chat itself, every turn.
-        const sendFull = async (resume: string | null, handoff: boolean) => {
-          const digests = digestsNow();
-          const msgs = resume ? [latest] : handoff ? [handoffMessage(next)] : next;
-          const r = await client.chatSession(msgs, buildSystem(recalled), { ...opts, resume });
-          return { r, digests, memory: recalled.map((m) => m.id) };
-        };
-        const sendDelta = async (resume: string, s0: ChatSession) => {
-          const digests = digestsNow();
-          // A memory already shown in this conversation is still in it.
-          const seen = new Set(s0.sentMemory ?? []);
-          const fresh = recalled.filter((m) => !seen.has(m.id));
-          const r = await client.chatSession([latest], buildUpdate(fresh, s0.sentDigests ?? {}, s0.sentProjects), { ...opts, resume });
-          return { r, digests, memory: [...seen, ...fresh.map((m) => m.id)] };
-        };
-        let out: { r: ChatReply; digests: Record<string, string>; memory: string[] };
-        if (plan.kind === "full") {
-          out = await sendFull(plan.resume, plan.handoff);
-        } else {
-          try {
-            out = await sendDelta(plan.resume, session!);
-          } catch (err) {
-            if (cancelledReqRef.current.has(reqId)) return;
-            // The CLI no longer has that conversation (cleared history, another
-            // profile, a reinstall): start a fresh one from a hand-off, once.
-            if (!looksLikeLostSession(err)) throw err;
-            const fresh = chooseSend({ resumable, modes, chatLength: next.length });
-            out = await sendFull(null, fresh.kind === "full" && fresh.handoff);
-          }
-        }
-        if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
-        const handoffNote: ChatMessage[] = tooBig
-          ? [{ role: "assistant", content: `🔁 _(automated system note — not an orchestrator reply)_ The orchestrator's conversation passed ${Math.round((session?.cliContext ?? 0) / 1000)}k tokens, so this turn started a fresh one from a hand-off (recent messages, task journals, live project state).` }]
-          : [];
-        s.update((cur) => appendReply(cur, next, out.r.reply, handoffNote));
-        if (resumable) {
-          sessionRegistry.rememberCli(s.id, {
-            cliSessionId: out.r.sessionId ?? null,
-            sentDigests: out.digests,
-            sentModes: modes,
-            sentProjects: projectNames,
-            sentMemory: out.memory,
-            cliContext: out.r.contextTokens ?? undefined,
-          });
-        }
-        // A turn that proposed nothing is the orchestrator saying "your move":
-        // either the plan is done or it is asking you something. The pending
-        // strip announces the cards, so this only covers the quiet ending.
-        // Either way the turn landed, so the taskbar dot goes green through the
-        // same call; a turn that dispatched work only paints the dot.
-        const actionCount = parseActions(out.r.reply).actions.length;
-        const notice = endOfTurnNotice(out.r.reply, actionCount);
-        notifyEvent(
-          notice.event,
-          notice.event === "orchestratorQuestion" ? "❓" : "✅",
-          notice.title,
-          actionCount === 0 ? firstLine(out.r.reply) : "",
-          { project: "Orchestrator" },
-          { dot: "done", announce: notice.announce },
-        );
-      } catch (err) {
-        if (cancelledReqRef.current.has(reqId)) return;
-        // A usage limit or a lost login is not a failed turn to retry: park it.
-        // It goes out again, once, at the reset time or when the orchestrator's
-        // account changes. The user message stays as the chat's last line.
-        const halt = haltKind(String(err));
-        if (halt) {
-          const until =
-            halt === "limit"
-              ? await limitResetFor(aiProvider === "acp-codex" ? "codex" : "claude", activeProfile?.configDir ?? null)
-              : null;
-          setParked({ text: userText, kind: halt, until, profileId, reason: String(err) });
-          notifyEvent(
-            "orchestratorFailed",
-            "⏸",
-            halt === "limit" ? "The orchestrator is paused on a usage limit" : "The orchestrator's account is not logged in",
-            halt === "limit"
-              ? until ? `It resends its turn at ${fmtResume(until)}, or when you switch its account.` : "Switch its account to carry on."
-              : "Log in or switch its account; the turn goes out again then.",
-            { project: "Orchestrator" },
-            // Red: nothing moves until someone switches the account or logs in.
-            { dot: "error" },
-          );
-          return;
-        }
-        s.update((cur) => [...landing(cur, next), { role: "assistant", content: `⚠️ ${err}` }]);
-        notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" }, { dot: "error" });
-      } finally {
-        cancelledReqRef.current.delete(reqId);
-        // Anything still marked queued was never read (the turn was stopped).
-        // A turn that took this one over has its own marks.
-        if (currentReqRef.current === reqId || currentReqRef.current === null) s.update(unqueued);
-        if (currentReqRef.current === reqId) {
-          currentReqRef.current = null;
-          setThinking(false);
-        }
-      }
-    },
-    [messages, chatId, buildSystem, buildUpdate, projectDigests, modesFingerprint, handoffMessage, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
+    (text: string, o?: { resend?: boolean }) => sessionRegistry.foreground().ask(text, o),
+    [],
   );
 
-  // Strategy Mode → orchestrator handoff. Register a receiver; when a plan
-  // arrives, optionally start a fresh chat, then queue the plan text. The queued
-  // ask runs in a follow-up effect so it sees the cleared messages if newChat
-  // fired (both state updates batch into the same render). A plan that names
-  // a chat goes to that chat, brought to the front: until the turn engine moves
-  // into the session (3.2), turns run in the chat in front.
-  useEffect(
-    () =>
-      registerOrchestrator(({ text, newChat: fresh, sessionId }) => {
-        if (fresh) newChat();
-        else sessionRegistry.setForeground(sessionRegistry.route(sessionId).id);
-        setPendingPlan(text);
-      }),
-    [newChat],
-  );
-
-  /** Cancel just the orchestrator's in-flight turn, leaving every agent alone.
-   *
-   *  Split out from the emergency stop so the phone has something safe to
-   *  press: stopping a turn you started is undoing your own action, while
-   *  stopping every agent in the workspace is not, and the two should not share
-   *  a button on a small screen. */
-  const stopTurn = useCallback(() => {
-    const id = currentReqRef.current;
-    if (id) {
-      cancelledReqRef.current.add(id);
-      void client.cancel(id);
-      currentReqRef.current = null;
-    }
-    // Stop means nothing starts again on its own, the messages waiting for the
-    // next turn included.
-    stopsRef.current += 1;
-    setNextTurn([]);
-    turnCancelledRef.current = true;
-    setThinking(false);
-  }, []);
-
-  // Let outside drivers (the phone) read and steer this conversation. The
-  // registry publishes the chats and their messages; this panel still owns
-  // whether a turn runs and how to stop it. Refs, not the state values: the
-  // binding is made once, so it must read the latest at request time.
-  const thinkingRef = useRef(thinking);
-  thinkingRef.current = thinking;
 
   // The taskbar dot. The agents finishing one by one is not the event worth
   // leaving the window for; the orchestrator landing is, so that is what the
   // app icon reports: pulsing blue while it thinks, a green dot when the turn
   // lands, red when it failed or parked. The settled colours are painted by
-  // `ask` through `notifyEvent`, in the same call as the banner for that turn,
-  // so the two can't disagree or fire twice. Here: the pulse, and stopping a turn
-  // yourself, which is not a result, so it clears instead (the flag is a ref
-  // because `stopTurn` runs before the effect below sees `thinking` go false).
-  const turnCancelledRef = useRef(false);
+  // the session's `ask` through `notifyEvent`, in the same call as the banner
+  // for that turn, so the two can't disagree or fire twice. Here: the pulse
+  // while any chat's turn runs, and stopping a turn yourself, which is not a
+  // result, so it clears instead (a Stop counts in `stopCount` before the
+  // effect below sees the turn end).
+  const anyThinking = sessionRegistry.anyThinking();
+  const stopCount = sessionRegistry.stopCount();
+  const stopsSeenRef = useRef(stopCount);
   const wasThinkingRef = useRef(false);
   useEffect(() => {
-    if (thinking) {
+    if (anyThinking) {
       setTaskbarDot("working");
-    } else if (wasThinkingRef.current && turnCancelledRef.current) {
+    } else if (wasThinkingRef.current && stopsSeenRef.current !== stopCount) {
       setTaskbarDot("none");
     }
-    turnCancelledRef.current = false;
-    wasThinkingRef.current = thinking;
-  }, [thinking]);
-  const chatIdRef = useRef(chatId);
-  chatIdRef.current = chatId;
-  const stopTurnRef = useRef(stopTurn);
-  stopTurnRef.current = stopTurn;
+    stopsSeenRef.current = stopCount;
+    wasThinkingRef.current = anyThinking;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anyThinking]);
+  // A plan or a new chat resets this panel's live watch (it moves into the
+  // session in 3.4).
   useEffect(
     () =>
-      sessionRegistry.bindView({
-        thinking: () => thinkingRef.current,
-        stop: () => stopTurnRef.current(),
-        // Reset orchestration runtime state so a fresh chat starts clean.
-        onNewSession: () => {
+      sessionRegistry.bindWatch({
+        clear: () => {
           watchRef.current.clear();
+          saveWatch();
+        },
+        resetSteps: () => {
+          watchRef.current.resetSteps();
           saveWatch();
         },
       }),
     [saveWatch],
   );
-  useEffect(() => {
-    if (pendingPlan == null) return;
-    const text = pendingPlan;
-    setPendingPlan(null);
-    watchRef.current.resetSteps();
-    saveWatch();
-    void ask(text);
-  }, [pendingPlan, ask, saveWatch]);
-
-  useEffect(() => {
-    // Parked on a limit: sending now would hit it again and clear the park.
-    if (thinking || parked || nextTurn.length === 0) return;
-    setNextTurn(nextTurn.slice(1));
-    void ask(nextTurn[0]);
-  }, [thinking, parked, nextTurn, ask]);
-  // A message typed while the orchestrator thinks, as in an agent tab. The
-  // claude CLI takes it into the running turn: at its next step, or at once
-  // with `now`. The API and the other transports can't take input mid-turn,
-  // so the running turn is cancelled and asked again with this message added.
-  // Until the turn's transport is known (a few ms after it starts), the
-  // message waits for the next turn.
-  const sendDuringTurn = (text: string, now: boolean) => {
-    const reqId = currentReqRef.current;
-    const route = steerRoute(reqId, liveRef.current);
-    if (route === "next" || !reqId) {
-      setNextTurn((q) => [...q, text]);
-      return;
-    }
-    if (route === "restart") {
-      cancelledReqRef.current.add(reqId);
-      void client.cancel(reqId);
-      currentReqRef.current = null;
-      void ask(text);
-      return;
-    }
-    const uuid = crypto.randomUUID();
-    // The message goes into the turn's chat, which may no longer be in front
-    // (H3): that turn reads it, and that turn's end clears its mark.
-    const s = (reqChatRef.current && sessionRegistry.get(reqChatRef.current)) || sessionRegistry.foreground();
-    s.update((m) => [...m, { role: "user", content: text, id: uuid, queued: true }]);
-    const stops = stopsRef.current;
-    // The turn ended just before the message got there: it goes out next. If
-    // Stop was pressed meanwhile, it stays in the chat unread and nothing starts.
-    const runNext = () => {
-      if (stopsRef.current !== stops) return;
-      s.update((m) => m.filter((x) => x.id !== uuid));
-      setNextTurn((q) => [...q, text]);
-    };
-    client.steer(reqId, text, uuid, now).then((inTurn) => !inTurn && runNext(), runNext);
-  };
   // Send now on a queued message: end the turn's current step so it reads it.
-  const sendNow = () => {
-    const id = currentReqRef.current;
-    if (id) void client.sendNow(id);
-  };
-  // The CLI read a queued message: drop its mark. An answer it gave before
-  // reading one goes above it, so the chat reads in the order things happened.
-  useEffect(() => {
-    const offs = [
-      listen<{ requestId: string; uuid: string }>("ai://delivered", ({ payload }) => {
-        if (payload.requestId !== currentReqRef.current || reqChatRef.current !== chatIdRef.current) return;
-        setMessages((m) => markDelivered(m, payload.uuid));
-      }),
-      listen<{ requestId: string; reply: string }>("ai://reply", ({ payload }) => {
-        if (payload.requestId !== currentReqRef.current || reqChatRef.current !== chatIdRef.current) return;
-        const reply: ChatMessage = { role: "assistant", content: payload.reply, id: crypto.randomUUID() };
-        freshRepliesRef.current.add(reply.id!);
-        setMessages((m) => insertMidTurnReply(m, reply));
-      }),
-    ];
-    return () => offs.forEach((off) => void off.then((f) => f()));
-  }, []);
+  const sendNow = () => front.sendNow();
 
   /** Emergency stop — like hitting Escape on the whole workspace. Cancels the
    *  orchestrator's in-flight turn AND every running agent, and stops the live-
    *  watch loop so nothing auto-continues. */
   const stopAll = useCallback(() => {
-    const id = currentReqRef.current;
-    if (id) {
-      cancelledReqRef.current.add(id);
-      void client.cancel(id);
-      currentReqRef.current = null;
-    }
+    // Every chat's turn: the one in front, and any still running behind it.
     // Stop means nothing starts again on its own, the messages waiting for the
-    // next turn included.
-    stopsRef.current += 1;
-    setNextTurn([]);
-    turnCancelledRef.current = true;
-    setThinking(false);
+    // next turn and a parked turn included.
+    for (const id of sessionRegistry.liveIds()) {
+      const s = sessionRegistry.get(id)!;
+      s.stopTurn();
+      s.dismissParked();
+    }
     // Halt the autonomy loop so a finished agent can't re-ping the orchestrator.
     watchRef.current.clear();
     saveWatch();
@@ -1048,7 +489,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       if (p.controller.getSnapshot().agentBusy) p.controller.cancelAgent();
       p.controller.clearHalt();
     }
-    setParked(null);
   }, [tabs, saveWatch]);
 
 
@@ -1521,7 +961,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         state: "pending",
         onJump: () => jumpTo(messages.length - 1),
         onConfirm: () => void ask(parked.text, { resend: true }),
-        onDismiss: () => setParked(null),
+        onDismiss: () => sessionRegistry.foreground().dismissParked(),
       });
     }
     return out;
@@ -1551,20 +991,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   );
   const pendingItems = useMemo(() => [...chatItems, ...waitingItems], [chatItems, waitingItems]);
 
-  // A parked turn goes out again by itself: at the reset time, or as soon as
-  // the orchestrator is moved to another account. Once; if that fails the same
-  // way it parks again with the new reset time.
-  useEffect(() => {
-    if (!parked || thinking) return;
-    if (parked.profileId !== profileId) {
-      void ask(parked.text, { resend: true });
-      return;
-    }
-    if (!parked.until) return;
-    const ms = Math.max(0, parked.until * 1000 - Date.now()) + 60_000;
-    const t = setTimeout(() => void ask(parked.text, { resend: true }), ms);
-    return () => clearTimeout(t);
-  }, [parked, profileId, thinking, ask]);
 
   // Announce a new thing to answer. Only in Confirm mode for action cards: in
   // Auto they run themselves, and a banner for something that
@@ -1591,7 +1017,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     (name: string) => {
       // While the orchestrator is parked a ping would hit the same limit and
       // push the parked message out; the resend reads fresh digests anyway.
-      if (parkedRef.current) return;
+      if (sessionRegistry.foreground().getSnapshot().parked) return;
       const begun = watchRef.current.beginContinuation();
       saveWatch();
       if (!begun.ok) {
@@ -1608,35 +1034,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     [ask, saveWatch],
   );
 
-  // "QA this worktree" from a project's right-click menu. The orchestrator gets the
-  // worktree's task journal and answers with a one-item octo-qa block, which lands
-  // in QA history like any other.
-  useEffect(
-    () =>
-      registerQaRequester((r) => {
-        // A request that names a chat asks that chat, brought to the front.
-        if (r.sessionId) sessionRegistry.setForeground(sessionRegistry.route(r.sessionId).id);
-        const journal =
-          r.journal.trim() ||
-          "(No task journal was recorded for this worktree. Work out what it does from its branch name, commits and diff before writing the checks.)";
-        const where = r.branch ? `worktree "${r.project}" (branch "${r.branch}")` : `project "${r.project}"`;
-        void ask(
-          [
-            `🔍 QA request for ONE ${where}, at ${r.cwd}.`,
-            "",
-            "Its task journal (what its agent was asked, and what it reported):",
-            journal,
-            "",
-            "Write QA for THIS work only. Reply in one or two sentences, then append a ```octo-qa block with exactly ONE item for it:",
-            "title, project, branch, startCommand, whatToCheck (ONE sentence: what this work should now do), and steps.",
-            "steps is a JSON ARRAY of strings, one step per element, in order: each is ONE concrete action and what the person should see",
-            "(exact page/URL, button or field, the input to use, the expected result). Never several steps in one string, never numbered by you, never a paragraph.",
-            "Base the steps on what the journal says changed and how to verify it. Do NOT dispatch anything.",
-          ].join("\n"),
-        );
-      }),
-    [ask],
-  );
 
   // Every QA block the orchestrator writes goes into QA history as it arrives, so
   // it stays reachable from the header after the chat scrolls on or is replaced.
@@ -1666,7 +1063,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     };
     // A reply that landed mid-turn above a still-queued message isn't last.
     messages.forEach((x, i) => {
-      if (x.id && freshRepliesRef.current.delete(x.id)) runFrom(i);
+      if (x.id && front.freshReplies.delete(x.id)) runFrom(i);
     });
     const i = messages.length - 1;
     const m = messages[i];
@@ -1693,7 +1090,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       watch.afterReply(actions.length, stillRunning);
       if (actions.length === 0 && !stillRunning) saveWatch();
     }
-  }, [messages, autoRun, actionState, runAction, saveWatch, tabs]);
+  }, [messages, autoRun, actionState, runAction, saveWatch, tabs, front]);
 
   // Live watch: when a watched agent goes busy→idle, continue the plan. No dep
   // array — it inspects the freshest snapshots on each render (the snapshot store
@@ -1823,9 +1220,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       )
     : 0;
   const watchStep = watchRef.current.steps;
-  // Anything in flight to stop: the orchestrator is thinking or any agent is busy.
+  // Anything in flight to stop: any chat's orchestrator turn, or any busy agent.
   const anyAgentBusy = tabs.some((p) => snaps.get(p.id)?.agentBusy);
-  const canStop = thinking || anyAgentBusy;
+  const canStop = anyThinking || anyAgentBusy;
 
   // Session spend brake. Costs accumulate per agent only when billed per-token
   // (API key); on a subscription costUsd stays 0, so the brake is effectively
@@ -2358,8 +1755,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 history.push(input);
                 watchRef.current.resetSteps();
                 saveWatch();
-                if (thinking) sendDuringTurn(v, now);
-                else void ask(v);
+                front.send(v, now);
                 setInput("");
                 setDrops([]);
               } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {

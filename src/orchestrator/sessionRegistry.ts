@@ -1,9 +1,9 @@
 import type { ChatMessage } from "../ai/AiClient.ts";
 import { chatTitle, mergeStoredChats, parseChatRows } from "./chatState.ts";
-import type { ActionState, ChatSession, CliState } from "./chatState.ts";
+import type { ActionState, ChatSession } from "./chatState.ts";
 import { OrchestratorSession } from "./OrchestratorSession.ts";
 import type { EngineDeps, EngineTab, OrchestratorHost } from "./OrchestratorSession.ts";
-import { registerOrchestratorControl } from "../strategy/orchestratorBridge.ts";
+import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge.ts";
 
 // Every orchestrator chat, and which one is in front. Pure like the session:
 // engineDeps.ts builds the one instance the app uses.
@@ -12,6 +12,10 @@ import { registerOrchestratorControl } from "../strategy/orchestratorBridge.ts";
 // session object (the engine) is built the first time the chat comes to the
 // front or something is routed to it, and from then on that object is the
 // row's only writer (S2, lightness).
+//
+// Turns run in their own chat's session, in front or not. The registry holds
+// the one pair of backend listeners and hands each event to the session whose
+// request it is (H2), and passes settings changes to the live sessions.
 
 export interface ChatListRow {
   id: string;
@@ -25,20 +29,26 @@ export interface RegistrySnapshot {
   chats: ChatListRow[];
 }
 
-export interface RegistryDeps extends EngineDeps {
+export interface RegistryDeps extends Omit<EngineDeps, "client"> {
+  /** A fresh client for chat `id`'s session (H1). */
+  makeClient(id: string): EngineDeps["client"];
   /** The stored chat rows, or null when the database can't be read. */
   loadChats(): Promise<{ id: string; data: string }[] | null>;
   /** The localStorage keys chats lived under before the database. */
   legacy: { sessions: string; single: string; actions: string };
+  /** Listen to a backend event (Tauri's `listen`). */
+  listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<() => void>;
+  /** Call `cb` on every settings change (C17: only engineDeps.ts reads the store). */
+  onSettings(cb: () => void): () => void;
 }
 
-/** What the chat panel still owns until the turn engine moves into the
- *  session (3.2) and live watch follows (3.4). */
-export interface ViewBinding {
-  thinking(): boolean;
-  stop(): void;
-  /** A new chat started: the panel resets its live-watch state, as before. */
-  onNewSession(): void;
+/** The chat panel's live-watch state, which a plan or a new chat resets. Live
+ *  watch moves into the session in 3.4, and this goes with it. */
+export interface WatchBinding {
+  /** A new chat started: forget the watched agents. */
+  clear(): void;
+  /** A plan came in: the step counter starts again. */
+  resetSteps(): void;
 }
 
 const NO_HOST: OrchestratorHost = {
@@ -53,7 +63,7 @@ export class SessionRegistry {
   private readonly deps: RegistryDeps;
   /** What the sessions get: the same, except no save lands before the stored
    *  chats are read, so an empty first render never overwrites a richer row. */
-  private readonly engineDeps: EngineDeps;
+  private readonly engineDeps: Omit<EngineDeps, "client">;
   /** The list, in the order it shows. */
   private order: string[] = [];
   /** Rows of the chats that have no engine. */
@@ -63,7 +73,9 @@ export class SessionRegistry {
   private hydrated = false;
   private starting: Promise<void> | null = null;
   private host: OrchestratorHost = NO_HOST;
-  private view: ViewBinding | null = null;
+  private watch: WatchBinding | null = null;
+  /** Stops counted by sessions that were deleted since, so the total only grows. */
+  private retiredStops = 0;
   private snap: RegistrySnapshot;
   private readonly subs = new Set<() => void>();
   /** Hands the sessions the host passed to `start`, whenever they read it. */
@@ -77,7 +89,8 @@ export class SessionRegistry {
 
   constructor(deps: RegistryDeps) {
     this.deps = deps;
-    this.engineDeps = { ...deps, saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)) };
+    const { makeClient: _m, loadChats: _l, legacy: _g, listen: _n, onSettings: _o, ...shared } = deps;
+    this.engineDeps = { ...shared, saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)) };
     // Until the database answers, show what localStorage still has.
     const initial = this.loadLocal();
     for (const r of initial) {
@@ -89,12 +102,14 @@ export class SessionRegistry {
     this.snap = this.build();
   }
 
-  /** Read the stored chats once, move the localStorage copy over, and take the
-   *  phone's chat list. Safe to call again: it starts once. */
+  /** Read the stored chats once, move the localStorage copy over, take the
+   *  phone's control, plan handoff and QA requests, and listen for the
+   *  backend's mid-turn events. Safe to call again: it starts once. */
   start(host: OrchestratorHost): Promise<void> {
     this.host = host;
     if (!this.starting) {
       this.registerControl();
+      this.listen();
       this.starting = this.hydrate();
     }
     return this.starting;
@@ -152,13 +167,14 @@ export class SessionRegistry {
     this.rows.set(row.id, row);
     this.fgId = row.id;
     const s = this.ensure(row.id)!;
-    this.view?.onNewSession();
+    // Reset orchestration runtime state so a fresh chat starts clean.
+    this.watch?.clear();
     this.changed();
     return s;
   }
 
-  /** Delete a chat. If it was in front, the newest remaining one comes forward;
-   *  the list is never left empty. */
+  /** Delete a chat. Its turn, if one runs, is cancelled. If it was in front,
+   *  the newest remaining one comes forward; the list is never left empty. */
   deleteSession(id: string): void {
     if (!this.order.includes(id)) return;
     void this.deps.deleteChat(id);
@@ -177,21 +193,24 @@ export class SessionRegistry {
     this.changed();
   }
 
-  /** CLI state for the chat whose turn it was. The whole list also goes to the
-   *  legacy localStorage key, as before (H25 stops that in 3.2). */
-  rememberCli(id: string, state: CliState): void {
-    const s = this.engines.get(id)?.s;
-    if (s) s.rememberCli(state);
-    else if (this.rows.has(id)) this.rows.set(id, { ...this.rows.get(id)!, ...state });
-    else return;
-    this.deps.storage.save(this.deps.legacy.sessions, this.order.map((x) => this.row(x)!));
+  /** Whether any chat's turn is running, in front or not (the taskbar dot). */
+  anyThinking(): boolean {
+    for (const { s } of this.engines.values()) if (s.getSnapshot().thinking) return true;
+    return false;
   }
 
-  /** The chat panel's part of the phone's view, until 3.2 moves it here. */
-  bindView(v: ViewBinding): () => void {
-    this.view = v;
+  /** Every Stop so far, across the chats, deleted ones included. */
+  stopCount(): number {
+    let n = this.retiredStops;
+    for (const { s } of this.engines.values()) n += s.getSnapshot().stops;
+    return n;
+  }
+
+  /** The chat panel's live watch, until 3.4 moves it into the session. */
+  bindWatch(w: WatchBinding): () => void {
+    this.watch = w;
     return () => {
-      if (this.view === v) this.view = null;
+      if (this.watch === w) this.watch = null;
     };
   }
 
@@ -276,7 +295,7 @@ export class SessionRegistry {
     if (have) return have.s;
     const r = this.rows.get(id);
     if (!r) return undefined;
-    const s = new OrchestratorSession(r, this.hostProxy, this.engineDeps);
+    const s = new OrchestratorSession(r, this.hostProxy, { ...this.engineDeps, client: this.deps.makeClient(id) });
     this.rows.delete(id);
     // The list shows its title, so a change to it is a change to the list.
     const off = s.subscribe(() => this.changed());
@@ -289,6 +308,7 @@ export class SessionRegistry {
     if (e) {
       e.off();
       e.s.dispose();
+      this.retiredStops += e.s.getSnapshot().stops;
       this.engines.delete(id);
     }
     this.rows.delete(id);
@@ -311,13 +331,20 @@ export class SessionRegistry {
     for (const fn of [...this.subs]) fn();
   }
 
-  /** The phone reads and steers the conversation through this. Every field is
-   *  read at request time. */
+  /** The phone reads and steers the conversation through this, Strategy Mode
+   *  and the phone hand plans over, and a project's menu asks for QA. Every
+   *  field is read at request time. A request that names a chat goes to that
+   *  chat and runs there in the background; the chat in front stays. */
   private registerControl(): void {
+    registerOrchestrator(({ text, newChat: fresh, sessionId }) => {
+      const s = fresh ? this.newSession() : this.route(sessionId);
+      this.watch?.resetSteps();
+      s.receivePlan(text);
+    });
+    registerQaRequester((r) => this.route(r.sessionId).requestQa(r));
     registerOrchestratorControl({
       view: () => {
-        const messages = this.foreground().getSnapshot().messages;
-        const thinking = this.view?.thinking() ?? false;
+        const { messages, thinking } = this.foreground().getSnapshot();
         return {
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
           thinking,
@@ -329,7 +356,24 @@ export class SessionRegistry {
       newChat: () => {
         this.newSession();
       },
-      stop: () => this.view?.stop(),
+      stop: () => this.foreground().stopTurn(),
+    });
+  }
+
+  /** The backend's mid-turn events, each to the session whose turn it is (H2). */
+  private listen(): void {
+    const owner = (reqId: string) => {
+      for (const { s } of this.engines.values()) if (s.ownsRequest(reqId)) return s;
+      return undefined;
+    };
+    void this.deps.listen<{ requestId: string; uuid: string }>("ai://delivered", ({ payload }) => {
+      owner(payload.requestId)?.onDelivered(payload.requestId, payload.uuid);
+    });
+    void this.deps.listen<{ requestId: string; reply: string }>("ai://reply", ({ payload }) => {
+      owner(payload.requestId)?.onMidTurnReply(payload.requestId, payload.reply);
+    });
+    this.deps.onSettings(() => {
+      for (const { s } of this.engines.values()) s.settingsChanged();
     });
   }
 }

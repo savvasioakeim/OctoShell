@@ -192,21 +192,10 @@ test("an update that changes nothing does not save", async () => {
   assert.equal(r.deps.saved.length, n);
 });
 
-test("CLI state goes into the asking chat's row", async () => {
-  const r = await started(["a", "b"]);
-  const a = r.foreground();
-  r.setForeground("b");
-  r.rememberCli("a", { cliSessionId: "c1", sentModes: "m" });
-  await flush();
-  assert.equal(r.row("a").cliSessionId, "c1");
-  assert.equal(r.row("b").cliSessionId, undefined);
-  assert.equal(a.toRow().sentModes, "m");
-});
-
 test("the phone sees which chat is in front, switches by id and starts new chats", async () => {
   const r = await started(["a", "b"]);
   let fresh = 0;
-  r.bindView({ thinking: () => false, stop: () => {}, onNewSession: () => fresh++ });
+  r.bindWatch({ clear: () => fresh++, resetSteps: () => {} });
   const c = orchestratorControl();
   assert.equal(c.view().chats.find((x) => x.active).id, r.getSnapshot().foregroundId);
   assert.deepEqual(c.view().messages.map((m) => m.content), ["a0"]);
