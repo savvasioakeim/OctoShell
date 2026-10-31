@@ -41,13 +41,15 @@ export function closeGroup(
 }
 
 /** Newest first. An older entry for the same root folder is replaced; its tab
- *  ids come back in `dropped` so the caller can forget their saved state. */
+ *  ids come back in `dropped` so the caller can forget their saved state, minus
+ *  any id the new entry reuses (that tab's history must stay). */
 export function addClosed(
   list: ClosedProject[],
   entry: ClosedProject,
 ): { list: ClosedProject[]; dropped: string[] } {
   const same = (e: ClosedProject) => samePath(e.root.cwd, entry.root.cwd);
-  const dropped = list.filter(same).flatMap(allTabIds);
+  const keep = new Set(allTabIds(entry));
+  const dropped = list.filter(same).flatMap(allTabIds).filter((id) => !keep.has(id));
   return { list: [entry, ...list.filter((e) => !same(e))], dropped };
 }
 
@@ -73,11 +75,18 @@ export function findClosedByPath(
   return null;
 }
 
-/** A tab came back open: a worktree leaves its entry, the root ends the entry. */
-export function dropFromClosed(list: ClosedProject[], tabId: string): ClosedProject[] {
-  return list
+/** A tab came back open: a worktree leaves its entry, the root ends the entry.
+ *  `dropped` holds the tabs that left the list without being reopened (the
+ *  still-closed worktrees of a reopened root), so the caller can forget them. */
+export function dropFromClosed(
+  list: ClosedProject[],
+  tabId: string,
+): { list: ClosedProject[]; dropped: string[] } {
+  const dropped = list.filter((e) => e.root.id === tabId).flatMap((e) => e.worktrees.map((w) => w.id));
+  const next = list
     .filter((e) => e.root.id !== tabId)
     .map((e) => ({ ...e, worktrees: e.worktrees.filter((w) => w.id !== tabId) }));
+  return { list: next, dropped };
 }
 
 export function closedRows(list: ClosedProject[]): ClosedRow[] {
@@ -90,9 +99,24 @@ export function closedRows(list: ClosedProject[]): ClosedRow[] {
   }));
 }
 
+const isTab = (t: unknown): t is SavedProject =>
+  !!t && typeof t === "object" && typeof (t as SavedProject).id === "string" && typeof (t as SavedProject).cwd === "string";
+
+/** Stored junk is dropped entry by entry instead of breaking startup. */
 export function loadClosed(): ClosedProject[] {
   const v = loadJSON<unknown>(KEY.closedProjects, []);
-  return Array.isArray(v) ? (v as ClosedProject[]) : [];
+  if (!Array.isArray(v)) return [];
+  const out: ClosedProject[] = [];
+  for (const e of v) {
+    if (!e || typeof e !== "object" || !isTab((e as ClosedProject).root)) continue;
+    const { root, worktrees, closedAt } = e as Partial<ClosedProject> & { root: SavedProject };
+    out.push({
+      root,
+      worktrees: Array.isArray(worktrees) ? worktrees.filter(isTab) : [],
+      closedAt: typeof closedAt === "number" ? closedAt : 0,
+    });
+  }
+  return out;
 }
 
 export function saveClosed(list: ClosedProject[]): void {

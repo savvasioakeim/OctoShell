@@ -52,8 +52,19 @@ test("takeClosed pulls an entry out by its root id", () => {
 });
 test("reopening one worktree leaves the rest closed; reopening the root drops the entry", () => {
   const l = [{ root: fe, worktrees: [w1, w2], closedAt: 1 }];
-  assert.deepEqual(dropFromClosed(l, "w1")[0].worktrees.map((w) => w.id), ["w2"]);
-  assert.deepEqual(dropFromClosed(l, "fe"), []);
+  const r = dropFromClosed(l, "w1");
+  assert.deepEqual(r.list[0].worktrees.map((w) => w.id), ["w2"]); assert.deepEqual(r.dropped, []);
+  assert.deepEqual(dropFromClosed(l, "fe").list, []);
+});
+test("reopening a root hands back its still-closed worktrees so their state can be forgotten", () => {
+  const l = [{ root: fe, worktrees: [w1, w2], closedAt: 1 }, { root: be, worktrees: [], closedAt: 2 }];
+  const r = dropFromClosed(l, "fe");
+  assert.deepEqual(r.dropped, ["w1", "w2"]); assert.deepEqual(r.list.map((e) => e.root.id), ["be"]);
+});
+test("closing a tab again with the same id does not list it as dropped", () => {
+  const a = addClosed([], { root: fe, worktrees: [w1], closedAt: 1 });
+  const b = addClosed(a.list, { root: fe, worktrees: [w2], closedAt: 2 });
+  assert.deepEqual(b.dropped, ["w1"]);
 });
 test("allTabIds lists the root then its worktrees", () => assert.deepEqual(allTabIds({ root: fe, worktrees: [w1, w2], closedAt: 1 }), ["fe", "w1", "w2"]));
 test("the list survives a reload through its key", () => {
@@ -62,6 +73,13 @@ test("the list survives a reload through its key", () => {
   assert.deepEqual(loadClosed()[0].root.id, "fe");
   assert.equal(closedRows(loadClosed())[0].worktrees, 0);
   assert.ok(globalThis.localStorage.getItem("octoshell.projects.closed"));
+});
+test("junk entries in storage are skipped, partial ones repaired", () => {
+  globalThis.localStorage = new FakeStorage();
+  globalThis.localStorage.setItem("octoshell.projects.closed", JSON.stringify([null, 1, {}, { root: { id: "x" } }, { root: fe, worktrees: [null, w1, "z"] }]));
+  const l = loadClosed();
+  assert.equal(l.length, 1); assert.deepEqual(l[0].worktrees.map((w) => w.id), ["w1"]); assert.equal(l[0].closedAt, 0);
+  assert.doesNotThrow(() => findClosedByPath(l, "/x"));
 });
 test("loading junk gives an empty list", () => {
   globalThis.localStorage = new FakeStorage();
