@@ -40,7 +40,7 @@ function Bar({ label, w, now, missing }: { label: string; w: UsageWindow | null;
     return (
       <div className="flex items-baseline gap-2 text-[11px]">
         <span className="w-12 shrink-0 text-muted">{label}</span>
-        <span className="text-muted/70">{missing}</span>
+        <span className="text-muted">{missing}</span>
       </div>
     );
   }
@@ -52,7 +52,7 @@ function Bar({ label, w, now, missing }: { label: string; w: UsageWindow | null;
         <span className="font-medium tabular-nums" style={{ color }}>
           {Math.round(w.usedPercent)}%
         </span>
-        <span className="ml-auto truncate text-[10px] text-muted/80">{fmtIn(w.resetsAt, now)}</span>
+        <span className="ml-auto truncate text-[10px] text-muted">{fmtIn(w.resetsAt, now)}</span>
       </div>
       <div className="mt-1 h-1 overflow-hidden rounded-full bg-edge">
         <div
@@ -113,9 +113,9 @@ export function UsagePane({ height }: { height: number }) {
               <span className="rounded-sm bg-edge px-1 text-[9px] uppercase tracking-wider text-muted">{kind}</span>
               <span className="truncate font-medium text-gray-200" title={p.configDir}>{p.name}</span>
               {p.autoAllowed === false && (
-                <span className="text-[10px] text-muted/80" title="Automatic dispatch will not pick this account">· not for auto</span>
+                <span className="text-[10px] text-muted" title="Automatic dispatch will not pick this account">· not for auto</span>
               )}
-              {u?.plan && <span className="ml-auto shrink-0 text-[10px] capitalize text-muted/80">{u.plan}</span>}
+              {u?.plan && <span className="ml-auto shrink-0 text-[10px] capitalize text-muted">{u.plan}</span>}
             </div>
             {!u && <div className="text-[11px] text-muted">Reading…</div>}
             {u?.error && <div className="text-[11px] leading-snug text-amber-300/90">{u.error}</div>}

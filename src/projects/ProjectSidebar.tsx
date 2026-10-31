@@ -491,7 +491,7 @@ export function ProjectSidebar(props: Props) {
             <div
               key={w.path}
               style={{ paddingLeft: (depth + 1) * 14 + 8 }}
-              className="group flex items-center gap-1.5 rounded-sm py-0.5 pr-1 text-[12px] text-muted/70 hover:bg-edge/40"
+              className="group flex items-center gap-1.5 rounded-sm py-0.5 pr-1 text-[12px] text-muted hover:bg-edge/40"
               title={`${w.path}\nNot open — click to open it as a project`}
             >
               <button
@@ -507,7 +507,7 @@ export function ProjectSidebar(props: Props) {
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  className="h-3 w-3 shrink-0 text-muted/60"
+                  className="h-3 w-3 shrink-0 text-muted"
                   aria-label="git worktree (not open)"
                 >
                   <line x1="6" y1="3" x2="6" y2="15" />
@@ -516,12 +516,12 @@ export function ProjectSidebar(props: Props) {
                   <path d="M18 9a9 9 0 0 1-9 9" />
                 </svg>
                 <span className="truncate italic">{w.name}</span>
-                {w.branch && <span className="shrink-0 text-[10px] text-muted/50">{w.branch}</span>}
+                {w.branch && <span className="shrink-0 text-[10px] text-muted">{w.branch}</span>}
               </button>
               <button
                 onClick={() => onRemoveWorktree?.(w)}
                 title="Remove this worktree (frees its branch)"
-                className="shrink-0 rounded-sm px-1 text-muted/50 opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
+                className="shrink-0 rounded-sm px-1 text-muted opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
               >
                 ✕
               </button>
@@ -597,7 +597,7 @@ export function ProjectSidebar(props: Props) {
             {tabs.length === 0 && (
               // Without this the panel is a bare trace line hanging in the dark,
               // which reads as broken rather than empty.
-              <p className="px-3 py-2 text-[11px] leading-relaxed text-muted/80">
+              <p className="px-3 py-2 text-[11px] leading-relaxed text-muted">
                 No projects yet. Add a folder below and it appears here, with its branches and
                 worktrees underneath it.
               </p>
@@ -644,7 +644,7 @@ export function ProjectSidebar(props: Props) {
             }}
             onBlur={() => setWtInput(null)}
             placeholder="branch name… (Enter)"
-            className="w-full rounded-md border border-edge bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden focus:border-accent placeholder:text-muted/60"
+            className="w-full rounded-md border border-edge bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden focus:border-accent placeholder:text-muted"
           />
         ) : (
           <button
@@ -1022,7 +1022,7 @@ function ContextMenu({
                   if (e.key === "Enter" && projTab) dispatch([projTab.controller], ctx.id);
                 }}
                 placeholder="⚡ Give the agent a task…"
-                className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/60"
+                className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                 autoFocus
               />
             </div>
@@ -1211,7 +1211,7 @@ function ContextMenu({
                       if (e.key === "Enter") dispatch(groupMembers.map((m) => m.controller));
                         }}
                     placeholder="⚡ Task for every project…"
-                    className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/60"
+                    className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                     autoFocus
                   />
                 </div>

@@ -2556,7 +2556,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-semibold ${
               canStop
                 ? "bg-red-500/25 text-red-200 hover:bg-red-500/35"
-                : "border border-edge text-muted/50"
+                : "border border-edge text-muted"
             }`}
           >
             <span className="text-sm leading-none">⏹</span> Stop
@@ -2662,7 +2662,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 onChange={(e) => setChatSearch(e.target.value)}
                 autoFocus
                 placeholder="Search chats…"
-                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
               />
             </div>
             <ul className="min-h-0 flex-1 overflow-y-auto py-1">
@@ -2723,7 +2723,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               >
                 {dot && <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />}
                 {t.label}
-                <span className={active ? "text-accent" : "text-muted/70"}>{t.count}</span>
+                <span className={active ? "text-accent" : "text-muted"}>{t.count}</span>
               </button>
             );
           })}
@@ -2760,15 +2760,15 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             return (
               <div
                 key={p.id}
-                className={`flex items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-edge/50 ${
-                  status === "idle" ? "opacity-55" : ""
-                }`}
+                className="flex items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-edge/50"
               >
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? "animate-pulse" : ""}`}
                   style={{ background: adapt(STATUS_COLOR[status], MARK_CONTRAST) }}
                 />
-                <button onClick={() => onSelect(p.id)} className="flex-1 truncate text-left text-gray-200">
+                {/* An idle row is quieter by its name's colour, not by fading the whole
+                    row, which took its status word below 4.5:1. */}
+                <button onClick={() => onSelect(p.id)} className={`flex-1 truncate text-left ${status === "idle" ? "text-muted" : "text-gray-200"}`}>
                   {p.name}
                 </button>
                 {watchedRef.current.has(p.id) && (
@@ -2962,7 +2962,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         )}
         <div
           className={`flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
-            dropping ? "border-accent bg-accent/5" : "border-accent/40"
+            dropping ? "border-accent bg-accent/5" : "border-accent/90"
           }`}
         >
           {/* Same font-size + line-height as the textarea: the icon's line box
@@ -3006,7 +3006,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                   ? "Enter = the orchestrator reads it at its next step · Cmd+Enter = read it now"
                   : "Enter = stop this turn and ask again with this added"
             }
-            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
+            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
       </div>
@@ -3066,7 +3066,7 @@ function Meter({ label, pct, detail, warn = 75, bad = 90 }: {
         <span className="font-medium tabular-nums" style={{ color }}>
           {Math.round(pct)}%
         </span>
-        <span className="ml-auto truncate text-[10px] text-muted/80">{detail}</span>
+        <span className="ml-auto truncate text-[10px] text-muted">{detail}</span>
       </div>
       <div className="mt-1 h-1 overflow-hidden rounded-full bg-edge">
         <div
@@ -3158,13 +3158,13 @@ function WatchTick({ content }: { content: string }) {
     <div className="px-1">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="text-[10px] text-muted/60 hover:text-muted"
+        className="text-[10px] text-muted hover:text-muted"
         title="Internal live-watch step — click for details"
       >
         👁 live watch · continuation {open ? "▾" : "▸"}
       </button>
       {open && (
-        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted/70">
+        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted">
           {content}
         </div>
       )}

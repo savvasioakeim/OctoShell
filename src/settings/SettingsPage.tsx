@@ -270,7 +270,7 @@ function AiTab({
             <div key={kind} className="mb-3 last:mb-0">
               <div className="mb-1.5 flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted">
                 <span>{kind === "claude" ? "Claude" : "Codex"}</span>
-                <span className="normal-case tracking-normal text-muted/70">
+                <span className="normal-case tracking-normal text-muted">
                   {kind === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"}
                 </span>
               </div>
@@ -649,7 +649,7 @@ function OrchestratorMcpSection({ cwds }: { cwds: string[] }) {
       )}
       {modServers.length > 0 && (
         <div className="mt-2 space-y-1">
-          <p className="text-[11px] uppercase tracking-wider text-muted/70">From mods</p>
+          <p className="text-[11px] uppercase tracking-wider text-muted">From mods</p>
           {modServers.map((name) => {
             const shadowed = servers?.some((s) => s.name === name) ?? false;
             return (
@@ -1932,7 +1932,7 @@ function UpdatesSection() {
         <p className="mt-2 text-xs text-red-300">Couldn't check: {u.error}</p>
       )}
       {u.lastCheck > 0 && (
-        <p className="mt-2 text-[11px] text-muted/80">
+        <p className="mt-2 text-[11px] text-muted">
           Last checked {new Date(u.lastCheck).toLocaleString()}.
         </p>
       )}
@@ -2178,7 +2178,7 @@ function SkillsTab({ projects }: { projects: SettingsProject[] }) {
               </option>
             ))}
           </select>
-          <p className="text-[11px] text-muted/80">
+          <p className="text-[11px] text-muted">
             Reading personal and plugin skills from {configDir ? configDir : "~/.claude"}.
           </p>
         </div>
@@ -2258,7 +2258,7 @@ function ProjectScriptsTab({ projects, focusCwd }: { projects: SettingsProject[]
                 <ProjectScriptRow project={repo} focused={sameCwd(repo.cwd, focusCwd)} />
                 {worktrees.length > 0 && (
                   <div className="ml-3 space-y-2 border-l border-edge/70 pl-3">
-                    <div className="text-[10px] uppercase tracking-wider text-muted/70">Worktrees</div>
+                    <div className="text-[10px] uppercase tracking-wider text-muted">Worktrees</div>
                     {worktrees.map((wt) => (
                       <ProjectScriptRow key={wt.id} project={wt} focused={sameCwd(wt.cwd, focusCwd)} worktree />
                     ))}
@@ -2322,7 +2322,7 @@ function ProjectScriptRow({
             onChange={(e) => projectConfigStore.set(project.cwd, "dev", e.target.value)}
             aria-label={`Dev server for ${project.name}`}
             placeholder="e.g. npm run dev · npm start"
-            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/80"
           />
         </label>
         <label className="flex flex-col gap-1">
@@ -2332,7 +2332,7 @@ function ProjectScriptRow({
             onChange={(e) => projectConfigStore.set(project.cwd, "test", e.target.value)}
             aria-label={`Tests for ${project.name}`}
             placeholder="e.g. npm test"
-            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/80"
           />
         </label>
         <label className="flex flex-col gap-1 sm:col-span-2">
@@ -2342,7 +2342,7 @@ function ProjectScriptRow({
             onChange={(e) => projectConfigStore.set(project.cwd, "seed", e.target.value)}
             aria-label={`Seed test data for ${project.name}`}
             placeholder="e.g. npm run seed. Runs in the testing worktree after the PRs are merged."
-            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/80"
           />
         </label>
       </div>
@@ -2418,7 +2418,7 @@ function TrackedPortsField({ ports, onChange }: { ports: number[]; onChange: (v:
           onKeyDown={(e) => { if (e.key === "Enter") add(); }}
           onBlur={add}
           placeholder="add port…"
-          className="w-24 rounded-sm bg-ink px-2 py-0.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+          className="w-24 rounded-sm bg-ink px-2 py-0.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/80"
         />
       </div>
     </div>
@@ -2603,7 +2603,7 @@ function ModsSection() {
                   </ul>
                 )}
 
-                <p className="mt-1 truncate font-mono text-[10px] text-muted/70" title={m.path}>
+                <p className="mt-1 truncate font-mono text-[10px] text-muted" title={m.path}>
                   {m.dir}
                 </p>
               </div>

@@ -117,7 +117,7 @@ function ReviewInput({ controller, busy }: { controller: ShellController; busy: 
         }}
         rows={2}
         placeholder="Reply to Reviewer or approve changes… (Enter to send)"
-        className="w-full resize-none rounded-lg border border-purple-500/50 bg-card px-3 py-2 text-sm leading-relaxed text-gray-100 outline-hidden transition-colors placeholder:text-muted/60 focus:border-purple-400 focus:ring-1 focus:ring-purple-500/40"
+        className="w-full resize-none rounded-lg border border-purple-500/50 bg-card px-3 py-2 text-sm leading-relaxed text-gray-100 outline-hidden transition-colors placeholder:text-muted focus:border-purple-400 focus:ring-1 focus:ring-purple-500/40"
       />
     </div>
   );

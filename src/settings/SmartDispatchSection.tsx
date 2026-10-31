@@ -110,7 +110,7 @@ export function SmartDispatchSection() {
                 <div>
                   <div className="mb-1 flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted">
                     <span>Model guide</span>
-                    <span className="normal-case tracking-normal text-muted/80">
+                    <span className="normal-case tracking-normal text-muted">
                       {date ? `researched ${date.toISOString().slice(0, 10)}` : "no date"} · {d.guide ? "your version" : "built in"}
                     </span>
                   </div>

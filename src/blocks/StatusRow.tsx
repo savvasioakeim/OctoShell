@@ -176,7 +176,7 @@ const PRESSURE_TEXT: Record<Level, string> = {
 };
 
 function Sep() {
-  return <span className="text-muted/50" aria-hidden>·</span>;
+  return <span className="text-muted" aria-hidden>·</span>;
 }
 
 /** One part of the row, with its details on hover. */
@@ -383,7 +383,7 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
             {limits.session && <span className={limitTone(usedPct(limits.session))}>5h {usedPct(limits.session)}%</span>}
             {limits.week && (
               <span className="@max-[44rem]:hidden">
-                {limits.session && <span className="text-muted/50"> · </span>}
+                {limits.session && <span className="text-muted"> · </span>}
                 <span className={limitTone(usedPct(limits.week))}>wk {usedPct(limits.week)}%</span>
               </span>
             )}
@@ -484,7 +484,7 @@ function OrchestratorParts({ provider, profile, model }: { provider: AgentProvid
       {(session || week) && (
         <Part hint={hint}>
           {session && <span className={limitTone(usedPct(session))}>5h {usedPct(session)}%</span>}
-          {session && week && <span className="text-muted/50"> · </span>}
+          {session && week && <span className="text-muted"> · </span>}
           {week && <span className={limitTone(usedPct(week))}>wk {usedPct(week)}%</span>}
         </Part>
       )}

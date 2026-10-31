@@ -142,7 +142,7 @@ export function AgentApprovalBlockView({
           <div className="mt-2 flex gap-2">
             <button
               onClick={() => onRespond(block.requestId, true)}
-              className="rounded-sm bg-emerald-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+              className="rounded-sm bg-emerald-700 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-800"
             >
               ✓ Approve
             </button>
@@ -295,7 +295,7 @@ function AgentQuestionBlockView({
             <button
               onClick={submit}
               disabled={!complete}
-              className="rounded-sm bg-sky-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-sm bg-sky-700 px-3 py-1 text-xs font-medium text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
               ↩ Send answer{questions.length > 1 ? "s" : ""}
             </button>

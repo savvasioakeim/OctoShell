@@ -204,7 +204,7 @@ function SetupView({
           onChange={(e) => setRequest(e.target.value)}
           rows={4}
           placeholder="Describe the complex feature or task. The participants will debate the best implementation strategy…"
-          className="w-full resize-y rounded-lg border border-edge bg-card px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+          className="w-full resize-y rounded-lg border border-edge bg-card px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
         />
       </section>
 
@@ -244,7 +244,7 @@ function SetupView({
           className={`rounded-lg px-4 py-2 text-sm font-semibold ${
             canStart
               ? "bg-accentfill text-onaccent hover:bg-accentfill/80"
-              : "cursor-not-allowed border border-edge text-muted/50"
+              : "cursor-not-allowed border border-edge text-muted"
           }`}
         >
           ▶ Start discussion
@@ -479,7 +479,7 @@ function DiscussionView({
           disabled={session.busy || round === 0}
           className={`rounded-sm px-3 py-1.5 text-xs font-semibold ${
             session.busy || round === 0
-              ? "cursor-not-allowed border border-edge text-muted/50"
+              ? "cursor-not-allowed border border-edge text-muted"
               : "bg-edge text-gray-100 hover:bg-edge/70"
           }`}
           title="Continue the discussion with another round"
@@ -491,7 +491,7 @@ function DiscussionView({
           disabled={session.busy || round === 0}
           className={`rounded-sm px-3 py-1.5 text-xs font-semibold ${
             session.busy || round === 0
-              ? "cursor-not-allowed border border-edge text-muted/50"
+              ? "cursor-not-allowed border border-edge text-muted"
               : "bg-accentfill text-onaccent hover:bg-accentfill/80"
           }`}
           title="Synthesize the discussion into a Final Strategy Report"
@@ -552,7 +552,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
         onClick={() => setOpen(true)}
         disabled={busy}
         className={`self-start rounded-sm border border-dashed border-edge px-3 py-1.5 text-[11px] ${
-          busy ? "cursor-not-allowed text-muted/50" : "text-muted hover:border-accent/50 hover:text-gray-200"
+          busy ? "cursor-not-allowed text-muted" : "text-muted hover:border-accent/50 hover:text-gray-200"
         }`}
         title="Reply to what the participants just said; it is injected before the next round"
       >
@@ -574,7 +574,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
         disabled={busy}
         rows={3}
         placeholder="e.g. Drop the queue idea; assume we cannot add a service. Focus round 3 on migration risk."
-        className="w-full resize-y rounded-lg border border-edge bg-panel px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent disabled:opacity-60"
+        className="w-full resize-y rounded-lg border border-edge bg-panel px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent disabled:opacity-60"
       />
       <div className="mt-1.5 flex items-center gap-2">
         <button
@@ -582,7 +582,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
           disabled={busy || !dirty}
           className={`rounded-sm px-3 py-1 text-[11px] font-semibold ${
             busy || !dirty
-              ? "cursor-not-allowed border border-edge text-muted/50"
+              ? "cursor-not-allowed border border-edge text-muted"
               : "bg-accentfill text-onaccent hover:bg-accentfill/80"
           }`}
         >
@@ -771,7 +771,7 @@ function ReportView({
             className={`rounded-sm px-3 py-1.5 text-xs font-semibold ${
               orchestratorReady()
                 ? "bg-accentfill text-onaccent hover:bg-accentfill/80"
-                : "cursor-not-allowed border border-edge text-muted/50"
+                : "cursor-not-allowed border border-edge text-muted"
             }`}
           >
             🚀 Execute Plan
@@ -854,7 +854,7 @@ function PlanLibrary({
                 }}
                 disabled={!orchestratorReady()}
                 className={`rounded-sm px-2 py-1 text-[11px] font-semibold ${
-                  orchestratorReady() ? "bg-accentfill/80 text-onaccent hover:bg-accentfill" : "cursor-not-allowed border border-edge text-muted/50"
+                  orchestratorReady() ? "bg-accentfill/80 text-onaccent hover:bg-accentfill" : "cursor-not-allowed border border-edge text-muted"
                 }`}
                 title="Execute in a new orchestrator chat"
               >

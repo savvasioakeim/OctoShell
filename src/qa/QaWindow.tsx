@@ -375,7 +375,7 @@ export function QaWindow() {
             onDragLeave={() => setDropping(false)}
             onDrop={(e) => void onDropImages(e)}
             placeholder="Notes (optional · kept even if you close) — drop screenshots here…"
-            className={`mt-3 min-h-[72px] flex-1 resize-none rounded-lg border bg-card px-3 py-2 text-xs leading-relaxed text-gray-100 outline-hidden transition-colors placeholder:text-muted/60 focus:border-accent/60 focus:ring-1 focus:ring-accent/30 ${
+            className={`mt-3 min-h-[72px] flex-1 resize-none rounded-lg border bg-card px-3 py-2 text-xs leading-relaxed text-gray-100 outline-hidden transition-colors placeholder:text-muted focus:border-accent/60 focus:ring-1 focus:ring-accent/30 ${
               dropping ? "border-accent bg-accent/5" : "border-edge"
             }`}
           />
@@ -427,7 +427,7 @@ export function QaWindow() {
             >
               ← prev
             </button>
-            <span className="text-[10px] text-muted/60">
+            <span className="text-[10px] text-muted">
               {items.filter((it) => results[it.id]?.verdict).length}/{items.length} decided
             </span>
             <button

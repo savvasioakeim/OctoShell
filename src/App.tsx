@@ -1308,7 +1308,7 @@ function EmptyWorkspace({ onNew }: { onNew: () => void }) {
       >
         ＋ Add your first project
       </button>
-      <p className="text-xs text-muted/70">Any folder works. A git repository gets worktrees too.</p>
+      <p className="text-xs text-muted">Any folder works. A git repository gets worktrees too.</p>
     </div>
   );
 }

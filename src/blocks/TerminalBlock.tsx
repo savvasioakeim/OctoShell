@@ -99,7 +99,7 @@ export function TerminalBlock({
           <div onMouseDown={onFocusLive} className={interactive ? "cursor-text" : "min-h-[18px] cursor-text"}>
             <div ref={liveRef} />
             {!liveKeyboard && (
-              <div className="pointer-events-none mt-1 select-none text-[11px] text-muted/70">
+              <div className="pointer-events-none mt-1 select-none text-[11px] text-muted">
                 click to type directly into this command
               </div>
             )}

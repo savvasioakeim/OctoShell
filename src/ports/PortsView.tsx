@@ -108,7 +108,7 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
 function Group({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="mb-3">
-      <div className="px-1 pb-1 text-[10px] uppercase tracking-wider text-muted/80">{label}</div>
+      <div className="px-1 pb-1 text-[10px] uppercase tracking-wider text-muted">{label}</div>
       <div className="space-y-1">{children}</div>
     </div>
   );

@@ -53,7 +53,7 @@ export function ServiceBar() {
                 <button
                   onClick={() => void navigator.clipboard?.writeText(s.url!)}
                   title="Copy URL"
-                  className="text-[10px] text-sky-300/80 hover:text-sky-200"
+                  className="text-[10px] text-sky-300 hover:text-sky-200"
                 >
                   {s.url.replace(/^https?:\/\//, "")} ⧉
                 </button>

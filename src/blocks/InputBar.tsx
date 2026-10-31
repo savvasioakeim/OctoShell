@@ -774,7 +774,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
         <div
           className={`relative flex items-start gap-2 rounded-lg border bg-card py-2.5 pl-3 pr-2 ${
-            agent ? "border-accent/40 focus-within:border-accent" : "border-edge focus-within:border-accent/60"
+            agent ? "border-accent/90 focus-within:border-accent" : "border-edge focus-within:border-accent/60"
           }`}
         >
           {/* What's running sits on the box's top edge, so nothing above the
@@ -846,7 +846,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             onKeyDown={onKeyDown}
             spellCheck={false}
             placeholder={agent ? (agentBusy ? "Queue a message for the agent…" : "Ask the agent…") : "Type a command…"}
-            className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
+            className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
             autoFocus
           />
           <div className="flex shrink-0 flex-col gap-1 self-end">
@@ -871,4 +871,4 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 }
 
 /** The separator between two parts of the status row. */
-const Dot = () => <span className="text-muted/50" aria-hidden>·</span>;
+const Dot = () => <span className="text-muted" aria-hidden>·</span>;
