@@ -536,9 +536,12 @@ export function ProjectSidebar(props: Props) {
       className="relative flex shrink-0 flex-col overflow-hidden rounded-xl border border-edge bg-panel"
       style={{ width }}
     >
-      {/* Left-packed tabs; they truncate rather than overflow when the panel is
-          at its narrowest (160px), and a badge never truncates. */}
-      <div className="flex items-center gap-1 border-b border-edge px-2 py-1.5">
+      {/* Left-packed underline tabs. Plain words with no pill or letter spacing,
+          which is what lets all three fit the default 216px in a monospace font;
+          they truncate rather than overflow at the narrowest (160px), with the
+          name in the tooltip, and a badge never truncates. The current one is
+          marked twice, by colour and by the line under it. */}
+      <div className="flex h-[2.1rem] items-stretch gap-3 border-b border-edge px-3">
         {([
           { id: "projects", label: "Projects" },
           { id: "services", label: "Services", badge: services.length || undefined },
@@ -548,8 +551,9 @@ export function ProjectSidebar(props: Props) {
             key={t.id}
             onClick={() => setLeftTab(t.id)}
             title={t.label}
-            className={`flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
-              leftTab === t.id ? "bg-edge text-grad" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+            aria-current={leftTab === t.id ? "page" : undefined}
+            className={`-mb-px flex min-w-0 items-center gap-1 border-b-2 text-[11px] font-semibold transition-colors focus-visible:-outline-offset-2 ${
+              leftTab === t.id ? "border-accent text-accent" : "border-transparent text-muted hover:text-gray-200"
             }`}
           >
             <span className="truncate">{t.label}</span>

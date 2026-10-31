@@ -9,6 +9,7 @@ import { ReviewPanel, ReviewSwitch, useReview, type CenterView } from "./review/
 import { InputBar } from "./blocks/InputBar";
 import { AiSidebar } from "./ai/AiSidebar";
 import { TraceProgress } from "./blocks/TraceProgress";
+import { FrameHint } from "./blocks/FrameHint";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { serviceStore } from "./services/serviceStore";
@@ -1336,10 +1337,15 @@ const CenterPanel = memo(function CenterPanel({
     >
       <div className="flex shrink-0 items-center gap-2 rounded-lg border border-edge bg-card px-3 py-1.5">
         {/* Task progress lives up top: a trace bar that fills as the agent completes
-            its planned steps. Empty when there's no active plan (the cwd path now
-            lives under the Shell/Agent switch in the input bar). */}
-        <div className="min-w-0 flex-1">
-          {agentProgress && agentProgress.length > 0 && <TraceProgress steps={agentProgress} busy={agentBusy} />}
+            its planned steps. With no plan it shows one short hint instead of
+            sitting empty, at the trace's height so the feed doesn't move when a
+            plan arrives. */}
+        <div className="flex min-h-[1.9rem] min-w-0 flex-1 flex-col justify-center">
+          {agentProgress && agentProgress.length > 0 ? (
+            <TraceProgress steps={agentProgress} busy={agentBusy} />
+          ) : (
+            <FrameHint />
+          )}
         </div>
       </div>
       {/* Chat panel — the conversation feed with the command input pinned below.
