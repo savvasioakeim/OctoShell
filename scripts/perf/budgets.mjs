@@ -36,9 +36,15 @@ export function summarizeProcs(rows) {
   };
 }
 
-function median(xs) {
+export function median(xs) {
   const s = [...xs].sort((a, b) => a - b), m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/** Nearest-rank 90th percentile. */
+export function p90(xs) {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.max(0, Math.ceil(s.length * 0.9) - 1)];
 }
 
 /** The switch number: median of the interactive times when present, else the click timing median. */

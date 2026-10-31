@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeStore, encodeLocalStorageValue } from "../perf/synth.mjs";
-import { BUDGETS, checkBudgets, laneVerdict, summarizeProcs } from "../perf/budgets.mjs";
+import { BUDGETS, checkBudgets, laneVerdict, summarizeProcs, median, p90 } from "../perf/budgets.mjs";
 
 const opts = { chats: 10, tabs: 30, blocks: 200, messages: 40, seed: 1, root: "/sb", format: "today" };
 test("the store is chats × tabs × blocks and the same for a seed", () => {
@@ -50,4 +50,8 @@ test("summarizeProcs groups by kind and the budgets are the design's", () => {
   assert.deepEqual(s.byKind, { octoshell: 90, webview: 40, agents: 250, zsh: 3 });
   assert.equal(s.allMB, 383);
   assert.equal(BUDGETS.idleRssMB, 350);
+});
+test("median and p90 of switch times", () => {
+  assert.equal(median([5, 1, 3]), 3); assert.equal(median([1, 2, 3, 4]), 2.5);
+  assert.equal(p90([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 9); assert.equal(p90([7]), 7);
 });

@@ -14,6 +14,8 @@ export const BUILT = path.join(TARGET, 'debug/bundle/macos/OctoShell Test.app')
 const EP = path.join(HOME, 'Library/Caches/OctoShell-com.octoshell.test/test-bridge.json')
 export const SANDBOX = path.join(HOME, 'Library/Caches/octoshell-run/sandbox/fix')
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** When launch() last spawned the app (ms epoch), so callers can time from spawn. */
+export const launchInfo = { spawnedAt: 0 }
 
 export async function call(op, args = {}, { retryMs = 30000 } = {}) {
   const t0 = Date.now()
@@ -80,6 +82,7 @@ export async function launch({ fresh = true, copy = false } = {}) {
   const CLEAN = [`${HOME}/.local/bin`, `${HOME}/.cargo/bin`, `${HOME}/.local/share/fnm/aliases/default/bin`, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':')
   const user = os.userInfo().username
   const out = fs.openSync(path.join(RUN, 'app/app-stdout.log'), 'a')
+  launchInfo.spawnedAt = Date.now()
   // An explicit env: nothing from process.env (Claude Code vars would stall the agents).
   spawn(bin, [], { cwd: HOME, detached: true, stdio: ['ignore', out, out], env: { HOME, USER: user, LOGNAME: user, PATH: `${HOME}/Library/Caches/octoshell-run/shim:${CLEAN}`, SHELL: '/bin/zsh', ZDOTDIR: path.join(HOME, 'Library/Caches/octoshell-run/zdot'), CODEX_CONFIG: JSON.stringify({ 'mcp_servers.docs.enabled': false }), LANG: 'en_US.UTF-8', TMPDIR: os.tmpdir() } }).unref()
   await must('state', {})
