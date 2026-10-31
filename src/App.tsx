@@ -8,6 +8,7 @@ import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
 import { ReviewPanel, ReviewSwitch, useReview, type CenterView } from "./review/ReviewView";
 import { InputBar } from "./blocks/InputBar";
 import { AiSidebar } from "./ai/AiSidebar";
+import { sessionRegistry } from "./orchestrator/engineDeps";
 import { TraceProgress } from "./blocks/TraceProgress";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
@@ -1199,6 +1200,24 @@ export function App({ initial }: { initial: ShellController }) {
   // the driver never opens a folder that restore is about to bring back.
   const activeIdRef = useRef(active.id);
   activeIdRef.current = active.id;
+
+  // The orchestrator's chats: the registry reads the stored chats once and
+  // takes the phone's chat list. Its host reads the tabs through refs, so it is
+  // handed over once.
+  const orchestratorOpsRef = useRef({ createWorktreeForAgent, requestRemove });
+  orchestratorOpsRef.current = { createWorktreeForAgent, requestRemove };
+  useEffect(() => {
+    void sessionRegistry.start({
+      tabs: () =>
+        tabsRef.current
+          .filter((t) => t.id !== initial.sessionId)
+          .map((t) => ({ id: t.id, name: t.name, controller: t.controller })),
+      activeId: () => activeIdRef.current,
+      select: setActiveId,
+      createWorktree: (src, branch) => orchestratorOpsRef.current.createWorktreeForAgent(src, branch),
+      requestRemove: (id) => orchestratorOpsRef.current.requestRemove(id),
+    });
+  }, [initial.sessionId]);
   const openProjectRef = useRef(openProject);
   openProjectRef.current = openProject;
   const projectOpsRef = useRef({ closeProject, removeProject, reopenClosed, reopenAt, removeClosed });

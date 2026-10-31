@@ -10,6 +10,8 @@ export interface PlanHandoff {
   /** Start a brand-new orchestrator chat before injecting (vs. append to the
    *  current one). */
   newChat: boolean;
+  /** The chat to hand it to. The chat in front when unset or unknown. */
+  sessionId?: string;
 }
 
 type Handler = (payload: PlanHandoff) => void;
@@ -116,6 +118,8 @@ export interface WorktreeQaRequest {
   cwd: string;
   /** taskJournal.textFor(cwd): what was asked and what the agent reported. */
   journal: string;
+  /** The chat to ask. The chat in front when unset or unknown. */
+  sessionId?: string;
 }
 
 let qaRequester: ((r: WorktreeQaRequest) => void) | null = null;

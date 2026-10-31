@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AiClient, type ChatMessage, type ChatReply } from "./AiClient";
 import type { CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
-import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
-import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
+import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
 import { AgentVitals, useNow } from "../blocks/Vitals";
@@ -32,7 +31,7 @@ import { accountsForPrompt, resolveChoice } from "./dispatchChoice";
 import { guideDate, guideForPrompt, guideText } from "./modelGuide";
 import { usageStore } from "./usageStore";
 import { modStore } from "../mods/modStore";
-import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
+import { registerOrchestrator, registerQaRequester } from "../strategy/orchestratorBridge";
 import { settingsStore, useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
@@ -51,17 +50,14 @@ import {
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
 import {
-  chatTitle,
   landing,
-  mergeStoredChats,
-  parseChatRows,
-  settledActionState,
   unqueued,
   type ActionState,
   type Autonomy,
   type ChatSession,
-  type CliState,
 } from "../orchestrator/chatState";
+import { sessionRegistry } from "../orchestrator/engineDeps";
+import type { OrchestratorSession } from "../orchestrator/OrchestratorSession";
 import { planAction, briefKey } from "../orchestrator/actionPlan";
 import {
   appendReply,
@@ -100,13 +96,13 @@ function osName(): string {
   return { windows: "Windows", macos: "macOS", linux: "Linux" }[platform().os];
 }
 
-/** Load chat sessions, migrating the legacy single-chat storage on first run. */
-function loadSessions(): ChatSession[] {
-  const saved = loadJSON<ChatSession[]>(KEY.assistantSessions, []);
-  if (saved.length) return saved;
-  const messages = loadJSON<ChatMessage[]>(KEY.assistant, []);
-  const actionState = loadJSON<Record<string, ActionState>>(KEY.actions, {});
-  return [{ id: crypto.randomUUID(), title: chatTitle(messages), updatedAt: Date.now(), messages, actionState }];
+/** Write into the chat in front. The chats live in the session registry; a
+ *  turn writes into the chat that asked instead (see `ask`). */
+function setMessages(fn: (m: ChatMessage[]) => ChatMessage[]): void {
+  sessionRegistry.foreground().update(fn);
+}
+function setActionState(fn: (s: Record<string, ActionState>) => Record<string, ActionState>): void {
+  sessionRegistry.foreground().updateActions(fn);
 }
 
 const client = new AiClient();
@@ -263,20 +259,18 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const adapt = useAdapt();
   const snaps = useAllSnapshots(tabs);
   const reviews = useAllReviews(tabs);
-  // Chat sessions: the active session's content IS the live messages/actionState,
-  // so "New chat" clears the view without losing history.
-  const [sessions, setSessions] = useState<ChatSession[]>(loadSessions);
-  // Chats are stored in SQLite (see loadChatsDb). Until that read comes back we
-  // show whatever localStorage still has, and we do NOT write: an empty first
-  // render must never overwrite a richer stored chat.
-  const hydrated = useRef(false);
-  const [chatId, setChatId] = useState<string>(() => sessions[0].id);
+  // Chat sessions live in the registry (loaded, merged and stored there); the
+  // chat in front is what this panel shows.
+  const registry = useSyncExternalStore(sessionRegistry.subscribe, sessionRegistry.getSnapshot);
+  const sessions = registry.chats;
+  const chatId = registry.foregroundId;
+  const front = sessionRegistry.foreground();
+  const frontSnap = useSyncExternalStore(front.subscribe, front.getSnapshot);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
   /** The chat whose Delete was clicked once; a second click deletes it. */
   const [armedDelete, setArmedDelete] = useState<string | null>(null);
-  // A chat saved mid-turn can hold "queued" marks no turn will clear: drop them on load.
-  const [messages, setMessages] = useState<ChatMessage[]>(() => unqueued(sessions[0].messages));
+  const messages = frontSnap.messages;
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
   // Messages that missed the turn they were typed into, asked once it's over
@@ -339,7 +333,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   // Which proposed actions the user already confirmed/dismissed — persisted so a
   // restart never re-shows a handled action as pending (and risks re-dispatch).
-  const [actionState, setActionState] = useState<Record<string, ActionState>>(() => sessions[0].actionState);
+  const actionState = frontSnap.actionState;
   // Why an action failed, keyed like actionState. Session-local (not persisted):
   // a reason is only meaningful next to the run that produced it.
   const [actionErr, setActionErr] = useState<Record<string, string>>({});
@@ -474,80 +468,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [input]);
 
-  // Load the chats from SQLite once, and move any localStorage copy into it.
-  // Merging per id and keeping the longer conversation means a half-written
-  // localStorage copy can never truncate what the database already holds.
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      const rows = await loadChatsDb();
-      if (!live) return;
-      if (rows === null) {
-        hydrated.current = true; // database unavailable — carry on with what we have
-        return;
-      }
-      const stored = parseChatRows(rows);
-      if (stored.length) {
-        const { kept, dead } = mergeStoredChats(stored, sessionsRef.current);
-        for (const id of dead) void deleteChatDb(id);
-        setSessions(kept);
-        // Write every chat back, then drop the localStorage copy. Without this the
-        // old copy stays behind for good once the database has rows -- and since it
-        // is what filled localStorage to its cap, leaving it there means every
-        // OTHER setItem in the app keeps failing silently.
-        void (async () => {
-          const ok = await Promise.all(kept.map((s) => saveChatDb(s)));
-          if (ok.every(Boolean)) {
-            removeKey(KEY.assistantSessions);
-            removeKey(KEY.assistant); // the pre-sessions single chat, if any
-          }
-        })();
-        // The chat that was open, or else the one used last: a restart lands back
-        // where the work was left rather than on an empty composer.
-        const active = kept.find((s) => s.id === chatIdRef.current) ?? kept[0];
-        if (active) {
-          setChatId(active.id);
-          // Only adopt the stored messages when this chat is still untouched, so a
-          // message typed during the read is never thrown away.
-          if (messagesRef.current.length < active.messages.length) {
-            setMessages(unqueued(active.messages));
-            setActionState(active.actionState ?? {});
-          }
-        }
-      } else {
-        // First run on the database: carry the localStorage chats over, and only
-        // drop the old copy once every row is confirmed written.
-        const ok = await Promise.all(sessionsRef.current.map((s) => saveChatDb(s)));
-        if (ok.every(Boolean)) removeKey(KEY.assistantSessions);
-      }
-      hydrated.current = true;
-    })();
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Sync the live messages/actionState into the active session and store that one
-  // chat. Only the active row is written, so a long conversation costs one small
-  // upsert per message instead of rewriting every chat.
-  useEffect(() => {
-    if (!hydrated.current) return;
-    // Drop in-flight marks on the way to storage: a dispatch cannot survive a
-    // reload, so a persisted "running" would be a card frozen forever.
-    const settled = settledActionState(actionState);
-    setSessions((prev) => {
-      const next = prev.map((s) =>
-        s.id === chatId
-          ? { ...s, messages, actionState: settled, updatedAt: Date.now(), title: chatTitle(messages) }
-          : s,
-      );
-      const active = next.find((s) => s.id === chatId);
-      if (active) void saveChatDb(active);
-      return next;
-    });
-  }, [messages, actionState, chatId]);
-
   // Keep the memory store in step with settings. It owns the resident index, so
   // switching the toggle off frees the RAM rather than merely stopping writes.
   useEffect(() => {
@@ -557,69 +477,24 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     });
   }, [settings.memory.enabled, settings.memory.retentionMonths]);
 
-  /** Record which CLI conversation a chat continues and what it was last told,
-   *  so the next turn can resume it with only the changes. */
-  const rememberCliSession = useCallback(
-    (id: string, state: CliState) => {
-      setSessions((prev) => {
-        const next = prev.map((s) => (s.id === id ? { ...s, ...state } : s));
-        saveJSON(KEY.assistantSessions, next);
-        return next;
-      });
-    },
-    [],
-  );
-
-  /** Start a fresh conversation (the current one stays saved in the list). */
+  /** Start a fresh conversation (the current one stays saved in the list). The
+   *  registry tells this panel to reset its live watch (see bindView below). */
   const newChat = useCallback(() => {
-    const s: ChatSession = { id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} };
-    void saveChatDb(s);
-    setSessions((prev) => [s, ...prev]);
-    setChatId(s.id);
-    setMessages([]);
-    setActionState({});
+    sessionRegistry.newSession();
     setSessionMenu(false);
-    // Reset orchestration runtime state so the fresh chat starts clean.
-    watchRef.current.clear();
-    saveWatch();
-  }, [saveWatch]);
+  }, []);
 
-  /** Switch to an existing session (the current one is already synced to storage). */
-  const switchChat = useCallback(
-    (id: string) => {
-      setSessionMenu(false);
-      if (id === chatId) return;
-      const target = sessions.find((s) => s.id === id);
-      if (!target) return;
-      setChatId(id);
-      setMessages(unqueued(target.messages));
-      setActionState(target.actionState);
-    },
-    [chatId, sessions],
-  );
+  /** Switch to an existing session (each chat stores itself as it changes). */
+  const switchChat = useCallback((id: string) => {
+    setSessionMenu(false);
+    sessionRegistry.setForeground(id);
+  }, []);
 
   /** Delete a session; if it was active, fall back to the newest remaining one. */
-  const deleteChat = useCallback(
-    (id: string) => {
-      void deleteChatDb(id);
-      setSessions((prev) => {
-        let next = prev.filter((s) => s.id !== id);
-        if (next.length === 0) {
-          next = [{ id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} }];
-          void saveChatDb(next[0]);
-        }
-        if (id === chatId) {
-          const f = next[0];
-          setChatId(f.id);
-          setMessages(unqueued(f.messages));
-          setActionState(f.actionState);
-        }
-        return next;
-      });
-      setSessionMenu(false);
-    },
-    [chatId],
-  );
+  const deleteChat = useCallback((id: string) => {
+    sessionRegistry.deleteSession(id);
+    setSessionMenu(false);
+  }, []);
 
   /** Render recalled memories as a prompt section.
    *
@@ -810,23 +685,29 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   const ask = useCallback(
     async (userText: string, opts0?: { resend?: boolean }) => {
+      // The chat this turn belongs to. Everything the turn writes goes into it,
+      // even if another chat is in front by the time the reply lands (H3).
+      const s = sessionRegistry.foreground();
+      // This render's messages are that chat's, unless the front changed since
+      // the render; then read the chat itself, never another chat's messages.
+      const base = s.id === chatId ? messages : s.getSnapshot().messages;
       // A resend is a parked turn going out again: its user message is already
       // the last one in the chat, so it must not be added twice.
       // Something newer went out since it parked: that turn replaced it, and
       // sending the old one now would be the duplicate this guards against.
-      const decision = resendDecision(messages[messages.length - 1], userText, !!opts0?.resend);
+      const decision = resendDecision(base[base.length - 1], userText, !!opts0?.resend);
       if (decision === "drop") {
         setParked(null);
         return;
       }
-      const next = decision === "resendAsIs" ? messages : [...messages, { role: "user" as const, content: userText }];
-      setMessages(next);
+      const next = decision === "resendAsIs" ? base : [...base, { role: "user" as const, content: userText }];
+      s.update(() => next);
       setParked(null);
       setThinking(true);
       setThinkingSince(Date.now());
       const reqId = crypto.randomUUID();
       currentReqRef.current = reqId;
-      reqChatRef.current = chatIdRef.current;
+      reqChatRef.current = s.id;
       liveRef.current = aiProvider === "claude" ? null : { reqId, live: false };
       if (aiProvider === "claude") {
         void client.liveInput(aiProvider, activeProfile?.configDir ?? null).then((live) => {
@@ -874,7 +755,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // stateless: they get the whole chat and the whole context, as before.
         // Smart dispatch plans with the accounts' usage: read it if it's old.
         if (settings.dispatchTiers.enabled) await usageStore.ensureFresh(5 * 60_000);
-        const session = sessionsRef.current.find((s) => s.id === chatId);
+        const session = s.toRow();
         const resumable = aiProvider === "claude";
         const modes = modesFingerprint();
         const projectNames = tabs.map((p) => p.name);
@@ -920,9 +801,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         const handoffNote: ChatMessage[] = tooBig
           ? [{ role: "assistant", content: `🔁 _(automated system note — not an orchestrator reply)_ The orchestrator's conversation passed ${Math.round((session?.cliContext ?? 0) / 1000)}k tokens, so this turn started a fresh one from a hand-off (recent messages, task journals, live project state).` }]
           : [];
-        setMessages((cur) => appendReply(cur, next, out.r.reply, handoffNote));
+        s.update((cur) => appendReply(cur, next, out.r.reply, handoffNote));
         if (resumable) {
-          rememberCliSession(chatId, {
+          sessionRegistry.rememberCli(s.id, {
             cliSessionId: out.r.sessionId ?? null,
             sentDigests: out.digests,
             sentModes: modes,
@@ -971,30 +852,33 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           );
           return;
         }
-        setMessages((cur) => [...landing(cur, next), { role: "assistant", content: `⚠️ ${err}` }]);
+        s.update((cur) => [...landing(cur, next), { role: "assistant", content: `⚠️ ${err}` }]);
         notifyEvent("orchestratorFailed", "🛑", "The orchestrator's turn failed", String(err), { project: "Orchestrator" }, { dot: "error" });
       } finally {
         cancelledReqRef.current.delete(reqId);
         // Anything still marked queued was never read (the turn was stopped).
         // A turn that took this one over has its own marks.
-        if (currentReqRef.current === reqId || currentReqRef.current === null) setMessages(unqueued);
+        if (currentReqRef.current === reqId || currentReqRef.current === null) s.update(unqueued);
         if (currentReqRef.current === reqId) {
           currentReqRef.current = null;
           setThinking(false);
         }
       }
     },
-    [messages, chatId, buildSystem, buildUpdate, projectDigests, modesFingerprint, rememberCliSession, handoffMessage, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
+    [messages, chatId, buildSystem, buildUpdate, projectDigests, modesFingerprint, handoffMessage, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
   );
 
   // Strategy Mode → orchestrator handoff. Register a receiver; when a plan
   // arrives, optionally start a fresh chat, then queue the plan text. The queued
   // ask runs in a follow-up effect so it sees the cleared messages if newChat
-  // fired (both state updates batch into the same render).
+  // fired (both state updates batch into the same render). A plan that names
+  // a chat goes to that chat, brought to the front: until the turn engine moves
+  // into the session (3.2), turns run in the chat in front.
   useEffect(
     () =>
-      registerOrchestrator(({ text, newChat: fresh }) => {
+      registerOrchestrator(({ text, newChat: fresh, sessionId }) => {
         if (fresh) newChat();
+        else sessionRegistry.setForeground(sessionRegistry.route(sessionId).id);
         setPendingPlan(text);
       }),
     [newChat],
@@ -1021,12 +905,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     setThinking(false);
   }, []);
 
-  // Let outside drivers (the phone) read and steer this conversation. Refs, not
-  // the state values: the control object is registered once, so closing over
-  // `messages` would publish the empty array this component mounted with,
-  // forever. Same for the callbacks, which are rebuilt on most renders.
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  // Let outside drivers (the phone) read and steer this conversation. The
+  // registry publishes the chats and their messages; this panel still owns
+  // whether a turn runs and how to stop it. Refs, not the state values: the
+  // binding is made once, so it must read the latest at request time.
   const thinkingRef = useRef(thinking);
   thinkingRef.current = thinking;
 
@@ -1049,39 +931,22 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     turnCancelledRef.current = false;
     wasThinkingRef.current = thinking;
   }, [thinking]);
-  const sessionsRef = useRef(sessions);
-  sessionsRef.current = sessions;
   const chatIdRef = useRef(chatId);
   chatIdRef.current = chatId;
-  const switchChatRef = useRef(switchChat);
-  switchChatRef.current = switchChat;
-  const newChatRef = useRef(newChat);
-  newChatRef.current = newChat;
   const stopTurnRef = useRef(stopTurn);
   stopTurnRef.current = stopTurn;
   useEffect(
     () =>
-      registerOrchestratorControl({
-        view: () => ({
-          messages: messagesRef.current.map((m) => ({ role: m.role, content: m.content })),
-          thinking: thinkingRef.current,
-          queue: thinkingRef.current ? messagesRef.current.filter((m) => m.queued).map((m) => m.content) : [],
-          chats: sessionsRef.current.map((c) => ({
-            id: c.id,
-            title: c.title,
-            updatedAt: c.updatedAt,
-            active: c.id === chatIdRef.current,
-          })),
-        }),
-        switchChat: (id) => {
-          if (!sessionsRef.current.some((c) => c.id === id)) return false;
-          switchChatRef.current(id);
-          return true;
-        },
-        newChat: () => newChatRef.current(),
+      sessionRegistry.bindView({
+        thinking: () => thinkingRef.current,
         stop: () => stopTurnRef.current(),
+        // Reset orchestration runtime state so a fresh chat starts clean.
+        onNewSession: () => {
+          watchRef.current.clear();
+          saveWatch();
+        },
       }),
-    [],
+    [saveWatch],
   );
   useEffect(() => {
     if (pendingPlan == null) return;
@@ -1119,13 +984,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       return;
     }
     const uuid = crypto.randomUUID();
-    setMessages((m) => [...m, { role: "user", content: text, id: uuid, queued: true }]);
+    const s = sessionRegistry.foreground();
+    s.update((m) => [...m, { role: "user", content: text, id: uuid, queued: true }]);
     const stops = stopsRef.current;
     // The turn ended just before the message got there: it goes out next. If
     // Stop was pressed meanwhile, it stays in the chat unread and nothing starts.
     const runNext = () => {
       if (stopsRef.current !== stops) return;
-      setMessages((m) => m.filter((x) => x.id !== uuid));
+      s.update((m) => m.filter((x) => x.id !== uuid));
       setNextTurn((q) => [...q, text]);
     };
     client.steer(reqId, text, uuid, now).then((inTurn) => !inTurn && runNext(), runNext);
@@ -1213,14 +1079,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   /** Execute a confirmed action against the resolved project's controller. Never
    *  call this directly — `runAction` wraps it with the in-flight guard. */
   const execAction = useCallback(
-    async (key: string, a: OrchestratorAction) => {
+    async (key: string, a: OrchestratorAction, s: OrchestratorSession) => {
       // Spend brake: refuse NEW agent work once the session cost limit is hit
       // (cancels still go through).
       // Every failure path records WHY (rendered on the card) — a dispatch that
       // doesn't land must never look like a no-op.
       const fail = (reason: string) => {
         setActionErr((e) => ({ ...e, [key]: reason }));
-        setActionState((s) => ({ ...s, [key]: "error" }));
+        s.updateActions((st) => ({ ...st, [key]: "error" }));
       };
       /** Record what was asked for. The agent's own report (stored separately when
        *  its turn ends) says what happened; this says what the intent was — which
@@ -1319,7 +1185,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         watchDispatched(wt.id);
         onSelect(wt.id);
         rememberDispatch(wt.name, wt.controller.getCwd());
-        setActionState((s) => ({ ...s, [key]: "done" }));
+        s.updateActions((st) => ({ ...st, [key]: "done" }));
         return;
       }
       if (plan.kind === "dispatch") {
@@ -1345,7 +1211,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         if (plan.worktree) onSelect(p.id);
         rememberDispatch(p.name, p.controller.getCwd());
         if (!plan.worktree) onSelect(p.id);
-        setActionState((s) => ({ ...s, [key]: "done" }));
+        s.updateActions((st) => ({ ...st, [key]: "done" }));
         return;
       }
       if (plan.kind === "review") {
@@ -1356,7 +1222,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         for (const id of plan.tabIds) tabs.find((t) => t.id === id)?.controller.cancelAgent();
         onSelect(plan.selectId);
       }
-      setActionState((s) => ({ ...s, [key]: "done" }));
+      s.updateActions((st) => ({ ...st, [key]: "done" }));
     },
     [tabs, snaps, onSelect, onCreateWorktree, watchDispatched],
   );
@@ -1371,17 +1237,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     async (key: string, a: OrchestratorAction) => {
       if (inFlightRef.current.has(key)) return;
       inFlightRef.current.add(key);
-      setActionState((s) => ({ ...s, [key]: "running" }));
+      // The chat whose card this is: its state lands there even if another
+      // chat is in front by the time the dispatch settles.
+      const s = sessionRegistry.foreground();
+      s.updateActions((st) => ({ ...st, [key]: "running" }));
       try {
-        await execAction(key, a);
+        await execAction(key, a, s);
       } catch (e) {
         setActionErr((prev) => ({ ...prev, [key]: String(e) }));
-        setActionState((s) => ({ ...s, [key]: "error" }));
+        s.updateActions((st) => ({ ...st, [key]: "error" }));
       } finally {
         inFlightRef.current.delete(key);
         // Belt and braces: an exec path that returned without settling would
         // otherwise leave the card spinning with no way back.
-        setActionState((s) => (s[key] === "running" ? { ...s, [key]: "error" } : s));
+        s.updateActions((st) => (st[key] === "running" ? { ...st, [key]: "error" } : st));
       }
     },
     [execAction],
@@ -1741,6 +1610,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   useEffect(
     () =>
       registerQaRequester((r) => {
+        // A request that names a chat asks that chat, brought to the front.
+        if (r.sessionId) sessionRegistry.setForeground(sessionRegistry.route(r.sessionId).id);
         const journal =
           r.journal.trim() ||
           "(No task journal was recorded for this worktree. Work out what it does from its branch name, commits and diff before writing the checks.)";
