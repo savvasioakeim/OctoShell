@@ -266,7 +266,7 @@ Reopens a closed project under its old id: `id` is a Closed row's id (a repo com
 
 ### remove_project `{tab | id, delete_from_disk?}`
 
-Does what Remove from OctoShell does once confirmed, without the dialog. `tab` is an open tab (id or name), `id` an open tab's id or a Closed row's. Its history, agent session and per-tab keys are deleted, and the folder stays on disk unless `delete_from_disk` is true on an open worktree, which runs `git worktree remove --force` and deletes the folder. Removing a Closed row forgets the worktrees closed with it too; their folders stay. Answers `{removed: [ids]}` once none of them is listed. The deleted history's space comes back with the next automatic VACUUM, about 10 s later (see `state.vacuum`).
+Does what Remove from OctoShell does once confirmed, without the dialog. `tab` is an open tab (id or name), `id` an open tab's id or a Closed row's. Its history, agent session and per-tab keys are deleted, and the folder stays on disk unless `delete_from_disk` is true on an open worktree, which runs `git worktree remove --force` and deletes the folder. `delete_from_disk` is refused, with an error, for any tab outside `~/Library/Caches/octoshell-run/sandbox/`. Removing a Closed row forgets the worktrees closed with it too; their folders stay. Answers `{removed: [ids]}` once none of them is listed. The deleted history's space comes back with the next automatic VACUUM, about 10 s later (see `state.vacuum`).
 
 ### storage_keys `{match}`
 

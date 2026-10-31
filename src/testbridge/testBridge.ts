@@ -8,6 +8,7 @@
 
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { homeDir } from "@tauri-apps/api/path";
 import type { Block, ShellController } from "../shell/ShellController";
 import { statusOf } from "../shell/agentStatus";
 import { PROVIDER_DEFS, type AgentProvider } from "../agents/providers";
@@ -760,6 +761,15 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "remove_project": {
       const id = str(a.tab) ? findTab(host, a.tab).id : str(a.id);
       if (!id) throw new BridgeError("remove_project needs tab (an open one) or id (an open tab's or a Closed row's)");
+      if (a.delete_from_disk === true) {
+        // The bridge never deletes a folder outside the test sandbox: `git worktree
+        // remove --force` and rm -rf run with no dialog here.
+        const sandbox = `${(await homeDir()).replace(/\/+$/, "")}/Library/Caches/octoshell-run/sandbox/`;
+        const cwd = host.tabs().find((t) => t.id === id)?.cwd ?? "";
+        if (!cwd.startsWith(sandbox) || cwd.split("/").includes("..")) {
+          throw new BridgeError(`remove_project: delete_from_disk only works on an open tab under ${sandbox} (this one is ${cwd || "not open"})`);
+        }
+      }
       const removed = host.remove(id, a.delete_from_disk === true);
       if (!removed.length) throw new BridgeError(`remove_project: nothing removed for ${id} (not open, not in closed, or the last project)`);
       const gone = new Set(removed);

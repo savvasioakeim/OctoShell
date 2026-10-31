@@ -7,6 +7,7 @@
 // then remove it. CK6 writes a synthetic store into the quit test build. Idle and
 // pressure gates: see lib.mjs.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { quit } from "../test-bridge/client.mjs";
@@ -27,18 +28,43 @@ function sql(query) {
 }
 const rowCount = (id) => Number(sql(`SELECT count(*) FROM blocks WHERE session_id = '${id.replace(/'/g, "''")}'`));
 
-/** The pids of processes whose command line holds any of `texts` (pgrep -f), minus this
- *  one. Pids only: an agent CLI's command line carries MCP tokens. A tab's CLI holds the
- *  tab id (OCTO_SESSION in --mcp-config) and, once resumed, its session id. */
-function pgrep(...texts) {
-  const out = new Set();
-  for (const t of texts) {
-    try {
-      for (const pid of execFileSync("pgrep", ["-f", t]).toString().trim().split("\n")) if (pid && Number(pid) !== process.pid) out.add(Number(pid));
-    } catch {}
+const ENDPOINT = path.join(os.homedir(), "Library/Caches/OctoShell-com.octoshell.test/test-bridge.json");
+
+/** The test build's process tree, from its pid in the bridge endpoint. */
+function appTree() {
+  const root = JSON.parse(fs.readFileSync(ENDPOINT, "utf8")).pid;
+  const out = [root];
+  for (let i = 0; i < out.length; i++) {
+    try { for (const c of execFileSync("pgrep", ["-P", String(out[i])]).toString().trim().split("\n")) if (c) out.push(Number(c)); } catch {}
   }
-  return [...out];
+  return out;
 }
+
+/** The pids of the `claude` CLIs the test build runs in `cwd` (its process tree, read
+ *  with ps and lsof). Pids only: a CLI's command line carries MCP tokens, so it is
+ *  parsed here and never kept. */
+function cliPids(cwd) {
+  const tree = appTree();
+  let ps = "";
+  try { ps = execFileSync("ps", ["-o", "pid=,args=", "-p", tree.join(",")]).toString(); } catch (e) { ps = e.stdout?.toString() ?? ""; }
+  const clis = ps.split("\n").map((l) => l.trim().match(/^(\d+)\s+(\S+)/)).filter((m) => m && /(^|\/)claude$/.test(m[2])).map((m) => Number(m[1]));
+  if (!clis.length) return [];
+  let lsof = "";
+  try { lsof = execFileSync("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", clis.join(",")]).toString(); } catch (e) { lsof = e.stdout?.toString() ?? ""; }
+  const want = fs.realpathSync(cwd);
+  const hits = [];
+  let pid = 0;
+  for (const l of lsof.split("\n")) {
+    if (l.startsWith("p")) pid = Number(l.slice(1));
+    else if (l.startsWith("n") && l.slice(1) === want) hits.push(pid);
+  }
+  return hits;
+}
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+/** CLIs of `cwd` still running: any of `before` still alive, plus any the tree shows now. */
+const cliLeft = (cwd, before) => [...new Set([...before.filter(alive), ...cliPids(cwd)])];
 
 const du = (dir) => Number(execFileSync("du", ["-sk", dir]).toString().split(/\s/)[0]) * 1024;
 
@@ -66,13 +92,13 @@ async function ckAgent() {
   const B = first.blockCount;
 
   // CK1: Close drops the tab, lists it as closed, and stops its CLI.
-  const procsBefore = pgrep(S, a.id);
+  const procsBefore = cliPids(a.cwd);
   const r = await b("close_project", { tab: a.id });
   const s1 = await state();
-  const procs = await until("no process holding the tab or session id", () => pgrep(S, a.id).length === 0, 10000, 500).then(() => [], () => pgrep(S, a.id));
+  const procs = await until("ck-a's CLI to exit", () => cliLeft(a.cwd, procsBefore).length === 0, 10000, 500).then(() => [], () => cliLeft(a.cwd, procsBefore));
   check(
-    "CK1 close_project drops ck-a from tabs, puts it in closed, and leaves no process holding its tab or session id",
-    r.closed?.id === a.id && !s1.tabs.some((t) => t.id === a.id) && s1.closed.some((c) => c.id === a.id) && procs.length === 0,
+    "CK1 close_project drops ck-a from tabs, puts it in closed, and stops the claude CLI it ran (seen before, gone after)",
+    r.closed?.id === a.id && !s1.tabs.some((t) => t.id === a.id) && s1.closed.some((c) => c.id === a.id) && procsBefore.length > 0 && procs.length === 0,
     { closed: r.closed, inTabs: s1.tabs.some((t) => t.id === a.id), inClosed: s1.closed.some((c) => c.id === a.id), processesBefore: procsBefore.length, processes: procs },
   );
   evidence("CK1", { sessionId: S, blocks: B, closed: r.closed, stateClosed: s1.closed, processesBefore: procsBefore, processes: procs, state: slim(s1) });
@@ -103,7 +129,7 @@ async function ckAgent() {
   // so they are listed as left behind, not failed.
   const keysBefore = (await b("storage_keys", { match: a.id })).keys;
   const rowBefore = rowCount(a.id);
-  const procsBeforeRemove = pgrep(S, a.id);
+  const procsBeforeRemove = cliPids(a.cwd);
   const rm = await b("remove_project", { tab: a.id });
   const t0 = Date.now();
   const look = async () => {
@@ -114,11 +140,11 @@ async function ckAgent() {
   while ((at2.keys.length || at2.row) && Date.now() - t0 < 2000) { await pause(200); at2 = await look(); }
   await pause(2000);
   const later = await look();
-  const procsAfter = await until("no process holding the tab or session id", () => pgrep(S, a.id).length === 0, 10000, 500).then(() => [], () => pgrep(S, a.id));
+  const procsAfter = await until("ck-a's CLI to exit", () => cliLeft(a.cwd, procsBeforeRemove).length === 0, 10000, 500).then(() => [], () => cliLeft(a.cwd, procsBeforeRemove));
   const s4 = await state();
   check(
-    "CK4 remove_project leaves no key (but risk 7's) and no blocks row for ck-a within 2 s, and 2 s later, and no process holding its tab or session id",
-    rm.removed?.includes(a.id) && keysBefore.length > 0 && rowBefore === 1 && at2.ms <= 2000 && !at2.keys.length && !at2.row && !later.keys.length && !later.row && !procsAfter.length && !s4.tabs.some((t) => t.id === a.id) && !s4.closed.some((c) => c.id === a.id),
+    "CK4 remove_project leaves no key (but risk 7's) and no blocks row for ck-a within 2 s, and 2 s later, and stops the claude CLI (seen before, gone after)",
+    rm.removed?.includes(a.id) && keysBefore.length > 0 && rowBefore === 1 && at2.ms <= 2000 && !at2.keys.length && !at2.row && !later.keys.length && !later.row && procsBeforeRemove.length > 0 && !procsAfter.length && !s4.tabs.some((t) => t.id === a.id) && !s4.closed.some((c) => c.id === a.id),
     { removed: rm.removed, before: { keys: keysBefore.length, row: rowBefore, processes: procsBeforeRemove.length }, within2s: at2, twoSecondsLater: later, processes: procsAfter },
     later.leftBehind.length ? { knownLeftover: `risk 7: ${later.leftBehind.join(", ")}` } : {},
   );
@@ -200,17 +226,27 @@ async function ck6() {
   const t0 = Date.now();
   const removed = [];
   for (const id of ids) removed.push(...(await b("remove_project", { tab: id })).removed);
-  const vac = await until("an automatic VACUUM after the removes", (s) => s.vacuum && s.vacuum.at >= t0 && s.vacuum, 30000, 500).then((x) => x.v, () => null);
+  const lastRemoveAt = Date.now();
+  // The VACUUM that counts follows the last remove (each one restarts its 10 s timer), never
+  // the one a minute after launch. Its own sizes are the reclaim: the folder's du also
+  // holds the WAL, whose TRUNCATE alone would pass.
+  let vac = null;
+  let lastVacuum = null;
+  for (const end = Date.now() + 30000; Date.now() < end; ) {
+    lastVacuum = (await b("state", { blocks: 0 })).vacuum;
+    if (lastVacuum && lastVacuum.at >= lastRemoveAt) { vac = lastVacuum; break; }
+    await pause(500);
+  }
   await pause(1000);
   const after = du(DB_DIR);
   const left = Number(sql(`SELECT count(*) FROM blocks WHERE session_id IN (${list})`));
-  const freed = before - after;
+  const reclaimed = vac ? vac.before - vac.after : 0;
   check(
-    "CK6 removing 5 tabs runs a VACUUM that shrinks the database, and the folder gives back at least 70% of their rows' bytes",
-    removed.length === 5 && rows === 5 && left === 0 && !!vac && vac.after < vac.before && freed >= 0.7 * rowBytes,
-    { rows, rowBytes, duBefore: before, duAfter: after, freed, needed: Math.round(0.7 * rowBytes), vacuum: vac, left },
+    "CK6 removing 5 tabs runs a VACUUM after the last remove that gives back at least 70% of their rows' bytes",
+    removed.length === 5 && rows === 5 && left === 0 && !!vac && reclaimed >= 0.7 * rowBytes,
+    { rows, rowBytes, needed: Math.round(0.7 * rowBytes), reclaimed, vacuum: vac, t0, lastRemoveAt, ...(vac ? {} : { lastAutoVacuum: lastVacuum }), duBefore: before, duAfter: after, left },
   );
-  evidence("CK6", { written, ids, rows, rowBytes, duBefore: before, duAfter: after, freed, vacuum: vac, left, removed });
+  evidence("CK6", { written, ids, rows, rowBytes, reclaimed, vacuum: vac, t0, lastRemoveAt, lastAutoVacuum: lastVacuum, duBefore: before, duAfter: after, left, removed });
 }
 
 await main("close-keeps", [
