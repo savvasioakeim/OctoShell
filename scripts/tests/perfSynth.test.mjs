@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeStore, encodeLocalStorageValue } from "../perf/synth.mjs";
-import { BUDGETS, checkBudgets, laneVerdict, summarizeProcs, median, p90 } from "../perf/budgets.mjs";
+import { BUDGETS, checkBudgets, laneVerdict, summarizeProcs, median, p90, parsePsOutput } from "../perf/budgets.mjs";
 
 const opts = { chats: 10, tabs: 30, blocks: 200, messages: 40, seed: 1, root: "/sb", format: "today" };
 test("the store is chats × tabs × blocks and the same for a seed", () => {
@@ -54,4 +54,12 @@ test("summarizeProcs groups by kind and the budgets are the design's", () => {
 test("median and p90 of switch times", () => {
   assert.equal(median([5, 1, 3]), 3); assert.equal(median([1, 2, 3, 4]), 2.5);
   assert.equal(p90([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 9); assert.equal(p90([7]), 7);
+});
+test("ps output parsing keeps live rows when others died, and skips junk", () => {
+  const out = "  101 20480 0:01.50 /x/octoshell\n  202 10240 1:02:03.5 /y/com.apple.WebKit.WebContent\nps: no such pid\n\n";
+  const rows = parsePsOutput(out);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], { pid: 101, rssMB: 20, cpuS: 1.5, comm: "octoshell" });
+  assert.equal(rows[1].cpuS, 3723.5);
+  assert.deepEqual(parsePsOutput(""), []); assert.deepEqual(parsePsOutput(undefined), []);
 });

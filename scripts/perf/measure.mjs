@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { launch, quit, kill, must, call, sleep, APP, launchInfo } from "../test-bridge/client.mjs";
-import { checkBudgets, laneVerdict, summarizeProcs, median, p90 } from "./budgets.mjs";
+import { checkBudgets, laneVerdict, summarizeProcs, median, p90, parsePsOutput } from "./budgets.mjs";
 import { makeStore } from "./synth.mjs";
 import { writeStore, DEFAULTS, DB_DIR, WEBKIT_DIR } from "./writeStore.mjs";
 
@@ -43,25 +43,23 @@ async function waitIdleStretch(why) {
 export const pids = (pat) => { try { return execFileSync("pgrep", ["-f", pat]).toString().trim().split("\n").filter(Boolean).map(Number); } catch { return []; } };
 export function children(p) { try { return execFileSync("pgrep", ["-P", String(p)]).toString().trim().split("\n").filter(Boolean).map(Number); } catch { return []; } }
 export function tree(root) { const out = [root]; for (let i = 0; i < out.length; i++) for (const c of children(out[i])) out.push(c); return out; }
-const secs = (t) => t.split(":").reduce((acc, x) => acc * 60 + Number(x), 0);
+/** `ps -p` exits 1 when a listed pid died after pgrep, but still prints the live ones: use that output. */
 export function ps(list) {
   if (!list.length) return [];
   try {
-    return execFileSync("ps", ["-o", "pid=,rss=,time=,comm=", "-p", list.join(",")]).toString().trim().split("\n").map((l) => {
-      const [pid, rss, time, ...comm] = l.trim().split(/\s+/);
-      return { pid: Number(pid), rssMB: Number(rss) / 1024, cpuS: secs(time), comm: path.basename(comm.join(" ")) };
-    });
-  } catch { return []; }
+    return parsePsOutput(execFileSync("ps", ["-o", "pid=,rss=,time=,comm=", "-p", list.join(",")]).toString());
+  } catch (e) { return parsePsOutput(e?.stdout?.toString?.() ?? ""); }
 }
 const webkit = () => pids("com.apple.WebKit");
 
 /** Samples for `ms`: memory from the last reading, CPU (% of one core) from CPU-time deltas. */
 export async function sample(procsFn, ms = 60000) {
   const a = ps(procsFn()), t0 = Date.now(); let last = a;
-  while (Date.now() - t0 < ms) { await nap(2000); last = ps(procsFn()); }
+  while (Date.now() - t0 < ms) { await nap(2000); const now = ps(procsFn()); if (now.length) last = now; }
   const cpu0 = Object.fromEntries(a.map((p) => [p.pid, p.cpuS]));
   const cpuS = last.reduce((s, p) => s + (p.cpuS - (cpu0[p.pid] ?? p.cpuS)), 0);
   const sum = summarizeProcs(last);
+  if (!sum.byKind.octoshell) throw new Error("sample: no octoshell process in the final reading, refusing to record zeros");
   return { coreWebkitMB: sum.coreWebkitMB, allMB: sum.allMB, cpuPct: Math.round((cpuS / ((Date.now() - t0) / 1000)) * 1000) / 10, byKind: sum.byKind };
 }
 

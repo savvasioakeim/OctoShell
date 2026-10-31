@@ -15,6 +15,19 @@ export const BUDGETS = { idleRssMB: 350, idleCpuPct: 2, switchMs: 300, launchMs:
 const round = (n) => Math.round(n * 10) / 10;
 const base = (comm) => String(comm).split("/").pop();
 
+const secs = (t) => t.split(":").reduce((acc, x) => acc * 60 + Number(x), 0);
+
+/** Parse `ps -o pid=,rss=,time=,comm=` output into rows. Skips blank or malformed lines. */
+export function parsePsOutput(text) {
+  const rows = [];
+  for (const l of String(text ?? "").split("\n")) {
+    const [pid, rss, time, ...comm] = l.trim().split(/\s+/);
+    if (!/^\d+$/.test(pid ?? "") || !/^\d+$/.test(rss ?? "") || !time || !comm.length) continue;
+    rows.push({ pid: Number(pid), rssMB: Number(rss) / 1024, cpuS: secs(time), comm: base(comm.join(" ")) });
+  }
+  return rows;
+}
+
 /** Group process rows by kind. Core plus WebKit = octoshell + webview + webkit-other. */
 export function summarizeProcs(rows) {
   const byKind = {};
