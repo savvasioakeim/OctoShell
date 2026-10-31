@@ -432,7 +432,12 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       setMenu(null);
     }
 
+    // Tab completes what's before the cursor. With nothing there, and always with
+    // Shift, it moves focus like anywhere else, so the keyboard can leave the box
+    // for the status line and the orchestrator column.
     if (e.key === "Tab") {
+      const cursor = e.currentTarget.selectionStart ?? value.length;
+      if (e.shiftKey || !value.slice(0, cursor).trim()) return;
       e.preventDefault();
       void doComplete();
       return;
