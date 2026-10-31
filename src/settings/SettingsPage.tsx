@@ -2398,7 +2398,7 @@ function ProjectScriptRow({
                 ? `From its repo: ${inheritedDirs.map(foldDots).join(", ")}`
                 : "One folder per line, e.g. ~/Projects/acme"
             }
-            className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+            className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/50"
           />
           <span className="text-xs text-muted">
             Claude agents here can work in these folders as in their own and use their skills. A worktree without its own uses its repo’s.
