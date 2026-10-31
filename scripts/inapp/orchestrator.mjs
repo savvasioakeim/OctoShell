@@ -236,10 +236,35 @@ async function o9() {
   const ms = Date.now() - t0;
   // Still thinking: the turn read the message, it didn't just end and hand it to the next one.
   check("O9 Ctrl+Enter on the empty box empties the queue within 15 s, mid-turn", ms <= 15000 && emptied.s.orchestrator.thinking === true, `${ms} ms, thinking ${emptied.s.orchestrator.thinking}`);
-  const replied = await until("a reply with QUEUED-OK", (s) => msgs(s).some((m) => m.role === "assistant" && m.text.includes("QUEUED-OK")), 180000, 500);
-  check("O9 a reply contains QUEUED-OK", true, `${replied.ms} ms after the queue emptied`);
   const end = await until("the turn to end", (s) => !s.orchestrator.thinking, 180000, 500);
-  evidence("O9", { state: slim(end.s), queueEmptiedMs: ms, emptied: slim(emptied.s).orchestrator });
+  // The bridge cuts long messages short, and the story is long, so read the
+  // answer from the chat's stored row: a reply after the queued message says QUEUED-OK.
+  let answered = null;
+  const t1 = Date.now();
+  while (!answered && Date.now() - t1 < 15000) {
+    answered = storedO9Answer();
+    if (!answered) await pause(500);
+  }
+  check("O9 the stored chat row has a reply after the queued message with QUEUED-OK", !!answered,
+    answered ? `${Date.now() - t0} ms after the queue emptied` : "no assistant message with QUEUED-OK after \"Also say QUEUED-OK.\" in SQLite 15 s after the turn ended");
+  evidence("O9", { state: slim(end.s), queueEmptiedMs: ms, emptied: slim(emptied.s).orchestrator, storedAnswer: answered?.slice(-400) ?? null });
+}
+
+/** The stored chats' rows, as message lists, read with `sqlite3 -readonly`. */
+function storedRows() {
+  const out = execFileSync("sqlite3", ["-readonly", "-json", DB, "SELECT data FROM chats"], { timeout: 10000 }).toString().trim();
+  return (out ? JSON.parse(out) : []).map((r) => JSON.parse(r.data).messages);
+}
+
+/** O9's answer in the stored rows: an assistant message after the queued one
+ *  that says QUEUED-OK (its text, or null). */
+function storedO9Answer() {
+  for (const m of storedRows()) {
+    const q = m.findLastIndex((x) => x.role === "user" && x.content.includes("Also say QUEUED-OK."));
+    const hit = q < 0 ? undefined : m.slice(q + 1).find((x) => x.role === "assistant" && x.content.includes("QUEUED-OK"));
+    if (hit) return hit.content;
+  }
+  return null;
 }
 
 async function o10() {
@@ -281,9 +306,8 @@ async function o11() {
 /** The messages of every stored chat row that mentions O12, read from the test
  *  build's database with `sqlite3 -readonly`. */
 function storedO12Rows() {
-  const out = execFileSync("sqlite3", ["-readonly", "-json", DB, "SELECT data FROM chats"], { timeout: 10000 }).toString().trim();
-  return (out ? JSON.parse(out) : [])
-    .map((r) => JSON.parse(r.data).messages.map((m) => m.content))
+  return storedRows()
+    .map((m) => m.map((x) => x.content))
     .filter((m) => m.some((c) => c.startsWith("O12")));
 }
 
