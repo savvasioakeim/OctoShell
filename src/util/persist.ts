@@ -33,6 +33,7 @@ export const SEND_NOW_USES = "octoshell.tips.sendNowUses";
 
 export const KEY = {
   projects: "octoshell.projects",
+  closedProjects: "octoshell.projects.closed",
   assistant: "octoshell.assistant",
   layout: "octoshell.layout",
   groups: "octoshell.groups",
