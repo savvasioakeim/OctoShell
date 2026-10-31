@@ -50,59 +50,23 @@ import {
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
-
-/** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
-/** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
- *  plus a dependency copy — seconds, and far longer on a loaded machine. Without a
- *  state to occupy that window the card kept offering Confirm and "Run all" kept
- *  counting the action as pending, so every impatient re-click started ANOTHER
- *  dispatch. It is deliberately NOT persisted (see the session-sync effect): a
- *  reload must never resurrect a card stuck mid-flight. */
-type ActionState = "running" | "done" | "dismissed" | "error";
-type Autonomy = "confirm" | "auto";
-
-/** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
-/** One saved assistant conversation. The active session's content is the live
- *  `messages`/`actionState`; the rest sit in storage until switched to. */
-interface ChatSession {
-  id: string;
-  title: string;
-  updatedAt: number;
-  messages: ChatMessage[];
-  actionState: Record<string, ActionState>;
-  /** The native `claude` CLI conversation this chat continues, once it has one.
-   *  Every later turn resumes it and sends only what is new, so the orchestration
-   *  rules and the earlier workspace digests are read from the CLI's own history
-   *  (and its prompt cache) instead of being re-sent and re-billed each turn. */
-  cliSessionId?: string | null;
-  /** What that conversation was last told, keyed by project name, so the next
-   *  turn can send only the digests that changed. */
-  sentDigests?: Record<string, string>;
-  /** The modes fingerprint the conversation was last told. Any change re-sends
-   *  the full instructions (a mode's rules live there). */
-  sentModes?: string;
-  /** The project names it was last told. A change goes out as a one-line
-   *  delta; it used to re-send the whole 10k-char instruction block. */
-  sentProjects?: string[];
-  /** Recalled memories already shown to it, so a resumed turn never repeats one. */
-  sentMemory?: string[];
-  /** Its context size on the last turn, in tokens (the CLI's last request).
-   *  Past HANDOFF_TOKENS the next turn starts a fresh conversation. */
-  cliContext?: number;
-}
-
-/** What `rememberCliSession` records after a resumable turn. */
-type CliState = Pick<ChatSession, "cliSessionId" | "sentDigests" | "sentModes" | "sentProjects" | "sentMemory" | "cliContext">;
+import {
+  chatTitle,
+  landing,
+  mergeStoredChats,
+  parseChatRows,
+  read,
+  settledActionState,
+  unqueued,
+  type ActionState,
+  type Autonomy,
+  type ChatSession,
+  type CliState,
+} from "../orchestrator/chatState";
 
 /** The OS, as the orchestrator's system prompt names it. */
 function osName(): string {
   return { windows: "Windows", macos: "macOS", linux: "Linux" }[platform().os];
-}
-
-/** First real user line → a short title (skips internal live-watch breadcrumbs). */
-function chatTitle(messages: ChatMessage[]): string {
-  const first = messages.find((m) => m.role === "user" && !m.content.startsWith("👁"));
-  return first ? first.content.replace(/\s+/g, " ").slice(0, 40) : "New chat";
 }
 
 /** Load chat sessions, migrating the legacy single-chat storage on first run. */
@@ -115,25 +79,6 @@ function loadSessions(): ChatSession[] {
 }
 
 const client = new AiClient();
-
-/** A message without its "queued" mark. Its id stays. */
-function read(x: ChatMessage): ChatMessage {
-  return x.id ? { role: x.role, content: x.content, id: x.id } : { role: x.role, content: x.content };
-}
-
-/** The messages without their "queued" marks: the turn they were typed into
- *  has read them, or has ended. */
-function unqueued(m: ChatMessage[]): ChatMessage[] {
-  return m.some((x) => x.queued) ? m.map((x) => (x.queued ? read(x) : x)) : m;
-}
-
-/** The chat a turn's answer goes into: the one on screen, which holds what the
- *  turn sent plus whatever was typed meanwhile. If the chat was switched under
- *  the turn, it's what the turn sent, as before. */
-function landing(cur: ChatMessage[], sent: ChatMessage[]): ChatMessage[] {
-  const at = sent.length - 1;
-  return unqueued(cur[at] === sent[at] ? cur : sent);
-}
 
 /** A turn the live watch still waits on: the agent is working, or its Done
  *  gate (Settings, Review) is still deciding whether its done counts. */
@@ -642,33 +587,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         hydrated.current = true; // database unavailable — carry on with what we have
         return;
       }
-      const stored: ChatSession[] = [];
-      for (const r of rows) {
-        try {
-          const s = JSON.parse(r.data) as ChatSession;
-          if (s && typeof s.id === "string") stored.push(s);
-        } catch {
-          /* a corrupt row is skipped, not fatal */
-        }
-      }
+      const stored = parseChatRows(rows);
       if (stored.length) {
-        const byId = new Map(stored.map((s) => [s.id, s]));
-        for (const local of sessionsRef.current) {
-          const db = byId.get(local.id);
-          // Skip the placeholder `loadSessions` mounts us with: it has no messages
-          // and no row, and adopting it is what used to open a blank chat on every
-          // launch. Its `updatedAt` is now, so it sorted first, became the active
-          // chat, and got written back -- one dead "New chat" row per start.
-          if (!db && !local.messages.length) continue;
-          if (!db || local.messages.length > db.messages.length) byId.set(local.id, local);
-        }
-        const merged = [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-        // Clear out the empty chats earlier versions left behind. An empty chat
-        // holds nothing to lose, and leaving them means the chat list is mostly
-        // "New chat". Keep one if that is all there is, so the list is never bare.
-        const empty = merged.filter((s) => !s.messages.length);
-        const kept = merged.length > empty.length ? merged.filter((s) => s.messages.length) : merged;
-        for (const dead of merged.filter((s) => !kept.includes(s))) void deleteChatDb(dead.id);
+        const { kept, dead } = mergeStoredChats(stored, sessionsRef.current);
+        for (const id of dead) void deleteChatDb(id);
         setSessions(kept);
         // Write every chat back, then drop the localStorage copy. Without this the
         // old copy stays behind for good once the database has rows -- and since it
@@ -714,7 +636,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (!hydrated.current) return;
     // Drop in-flight marks on the way to storage: a dispatch cannot survive a
     // reload, so a persisted "running" would be a card frozen forever.
-    const settled = Object.fromEntries(Object.entries(actionState).filter(([, v]) => v !== "running"));
+    const settled = settledActionState(actionState);
     setSessions((prev) => {
       const next = prev.map((s) =>
         s.id === chatId
