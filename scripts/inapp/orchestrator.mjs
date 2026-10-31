@@ -352,6 +352,7 @@ async function o12({ expect }) {
   const data = { screen, askingMsgs, otherAgain, rows, rowsAfter, stored };
   const detail = `reply landed in ${where}; ${JSON.stringify(data)}`;
   if (expect.has("fixed")) {
+    check("O12 the asking chat's turn landed within 20 s", landed.ms !== null, landed.ms === null ? "no orchestrator notice with O12-REPLY in the notify log within 20 s" : `${landed.ms} ms`);
     check("O12 (H3) a reply lands in the chat that asked", same(askingMsgs, ["O12-ASK", "O12-REPLY"]), detail);
     check("O12 (H3) the chat on screen is unchanged", same(screen, ["O12-OTHER", "O12-OTHER-REPLY"]), detail);
     const t = titles(rowsAfter);
