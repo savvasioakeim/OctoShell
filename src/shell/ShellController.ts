@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, loadMode, removeKey, saveJSON, SEND_NOW_USES, sessionKeys } from "../util/persist";
+import { chainWrite } from "../util/writeChain";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
@@ -77,8 +78,8 @@ const blockWrites = new Map<string, Promise<unknown>>();
 export function forgetSession(id: string): void {
   // The delete waits for a block write already issued (say, from a Close's
   // save), so a late upsert cannot bring the row back.
-  const pending = blockWrites.get(id) ?? Promise.resolve();
-  void pending.then(() => deleteBlocksDb(id));
+  // The delete joins the same chain, so a later write for a reused id lands after it.
+  void chainWrite(blockWrites, id, () => deleteBlocksDb(id));
   for (const key of sessionKeys(id)) removeKey(key);
 }
 /** How many files the agent-edits record keeps (the newest ones). */
@@ -1269,7 +1270,10 @@ export class ShellController {
   private scheduleSave(): void {
     if (this.disposed) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.persist(), 400);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.persist();
+    }, 400);
   }
 
   /** History safe to store: nothing still in flight, capped to the newest N. */
@@ -1301,11 +1305,7 @@ export class ShellController {
     const id = this.sessionId;
     const data = JSON.stringify(this.settledBlocks());
     const at = Date.now();
-    const write = (blockWrites.get(id) ?? Promise.resolve()).then(() => saveBlocksDb(id, data, at));
-    blockWrites.set(id, write);
-    void write.finally(() => {
-      if (blockWrites.get(id) === write) blockWrites.delete(id);
-    });
+    void chainWrite(blockWrites, id, () => saveBlocksDb(id, data, at));
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
     // "Open in terminal" runs the agent's session in the shell; that terminal is
     // gone after a restart, so the tab comes back as the agent.
@@ -1730,6 +1730,7 @@ export class ShellController {
   /** Forget this session's persisted history (e.g. when the project is closed). */
   forget(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     forgetSession(this.sessionId);
   }
 
@@ -3460,7 +3461,9 @@ export class ShellController {
 
   /** Tear the tab down. By default a save still waiting on the debounce is
    *  written first, so Close keeps the newest blocks (H11). `save: false` drops
-   *  it, for Remove, which forgets the tab right after. */
+   *  it, for Remove, which forgets the tab right after. A Close before
+   *  hydration finishes writes nothing, so the stored row stays intact.
+   *  `saveTimer` is set only while a save is pending. */
   dispose(opts: { save?: boolean } = {}): void {
     if (opts.save !== false && this.saveTimer && this.hydrated) this.persist();
     // Set first: nothing below may schedule or write a save (H12).
@@ -3486,6 +3489,7 @@ export class ShellController {
     }
     if (this.mcpTimer) clearTimeout(this.mcpTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     this.unlisteners.forEach((u) => u());
     invoke("close_tab", { id: this.sessionId }).catch(() => {});
     // Closing ends the whole session, where Stop keeps a Codex one.
