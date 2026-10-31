@@ -16,13 +16,14 @@
   --color-card: #15181f; /* block surfaces, the main reading surface */
   --color-well: #0d0f14; /* code wells inside blocks, the darkest layer */
   --color-edge: #313747; /* borders and selection */
-  --color-accent: #7c5cff; /* neon violet, the worktree gradient's violet stop */
+  --color-accent: #8d70ff; /* neon violet, a step lighter than the worktree gradient's stop so it reads at 4.5:1 on the panel */
   --color-muted: #8087a8; /* secondary text */
 
   /* The accent as a filled surface: buttons, the selected row, a toggle that
-     is on. The same violet here, and deeper than --color-accent on any light
-     theme, where a fully saturated fill is the loudest thing on the page. */
-  --color-accentfill: #7c5cff;
+     is on. The gradient's violet a touch deeper here, so white on it reads at
+     4.5:1, and deeper than --color-accent on any light theme, where a fully
+     saturated fill is the loudest thing on the page. */
+  --color-accentfill: #7958fb;
 
   /* Text drawn on top of an accent fill. White on our violet, and set from
      the palette for any other theme, because a pale accent needs dark ink.
@@ -105,7 +106,9 @@ html {
    to the glyphs. A colour can't be a gradient, so this is a reusable class for
    prominent accent text (titles, labels) rather than a blanket text-accent swap. */
 .text-grad {
-  background-image: linear-gradient(180deg, #e879f9 0%, #7c5cff 100%);
+  /* The violet end a step lighter than the accent it came from: at #7c5cff
+     the bottom of the letters was 3.7:1 on the panel. */
+  background-image: linear-gradient(180deg, #e879f9 0%, #8d71ff 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -266,29 +269,32 @@ html {
    on a light one. Each of those shades is redefined here as the deep shade of
    the same hue, so `text-red-300` keeps meaning "this is an error" and starts
    meaning it in a red you can read. The values are Tailwind's own, lifted from
-   its default theme, so the hues stay the hues.
+   its default theme, so the hues stay the hues. Five are a little deeper than
+   Tailwind's: red, amber and yellow 400 (context, limits, "running…") and
+   amber and emerald 300 (Auto and Watch on their tints), each the least
+   change that reaches 4.5:1 on Sand, the dimmest light page.
 
    One attribute carries it, set by applyPalette alongside the colours. */
 :root[data-palette="light"] {
     --color-red-100: oklch(39.6% 0.141 25.723);
     --color-red-200: oklch(44.4% 0.177 26.899);
     --color-red-300: oklch(50.5% 0.213 27.518);
-    --color-red-400: oklch(57.7% 0.245 27.325);
+    --color-red-400: oklch(55.2% 0.245 27.325);
     --color-amber-100: oklch(41.4% 0.112 45.904);
     --color-amber-200: oklch(47.3% 0.137 46.201);
-    --color-amber-300: oklch(55.5% 0.163 48.998);
-    --color-amber-400: oklch(66.6% 0.179 58.318);
+    --color-amber-300: oklch(51.5% 0.163 48.998);
+    --color-amber-400: oklch(54.6% 0.179 58.318);
     --color-yellow-100: oklch(42.1% 0.095 57.708);
     --color-yellow-200: oklch(47.6% 0.114 61.907);
     --color-yellow-300: oklch(55.4% 0.135 66.442);
-    --color-yellow-400: oklch(68.1% 0.162 75.834);
+    --color-yellow-400: oklch(54.1% 0.162 75.834);
     --color-green-100: oklch(39.3% 0.095 152.535);
     --color-green-200: oklch(44.8% 0.119 151.328);
     --color-green-300: oklch(52.7% 0.154 150.069);
     --color-green-400: oklch(62.7% 0.194 149.214);
     --color-emerald-100: oklch(37.8% 0.077 168.94);
     --color-emerald-200: oklch(43.2% 0.095 166.913);
-    --color-emerald-300: oklch(50.8% 0.118 165.612);
+    --color-emerald-300: oklch(47% 0.118 165.612);
     --color-emerald-400: oklch(59.6% 0.145 163.225);
     --color-cyan-100: oklch(39.8% 0.07 227.392);
     --color-cyan-200: oklch(45% 0.085 224.283);

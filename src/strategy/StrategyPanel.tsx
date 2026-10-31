@@ -8,6 +8,7 @@ import { PROVIDERS } from "../agents/providers";
 import { modelsFor, useSettings } from "../settings/settingsStore";
 import { PARTICIPANT_COLORS, strategyStore, useStrategy } from "./strategyStore";
 import { useAdapt } from "../util/usePalette";
+import { MARK_CONTRAST } from "../util/theme";
 import { useDismiss } from "../util/useDismiss";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
 import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
@@ -294,7 +295,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
   return (
     <div
       className={`rounded-lg border bg-card p-2.5 ${p.enabled ? "border-edge" : "border-edge/40 opacity-60"}`}
-      style={p.enabled ? { borderLeft: `3px solid ${adapt(p.color, 2.2)}` } : undefined}
+      style={p.enabled ? { borderLeft: `3px solid ${adapt(p.color, MARK_CONTRAST)}` } : undefined}
     >
       <div className="mb-2 flex items-center gap-2">
         <input
@@ -362,7 +363,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
               key={c}
               onClick={() => up({ color: c })}
               className={`h-4 w-4 rounded-full ${p.color === c ? "ring-2 ring-accent" : ""}`}
-              style={{ background: adapt(c, 2.2) }}
+              style={{ background: adapt(c, MARK_CONTRAST) }}
               title="Set colour"
             />
           ))}

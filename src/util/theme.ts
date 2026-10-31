@@ -134,13 +134,16 @@ export const OCTO_PALETTE: Palette = {
   card: "#15181f",
   well: "#0d0f14",
   edge: "#313747",
-  accent: "#7c5cff",
+  // A step lighter than the worktree gradient's #7c5cff, which is 3.7:1 on the
+  // panel; this is the least change that reads at 4.5:1 there.
+  accent: "#8d70ff",
   muted: "#8087a8",
   fg: "#babed8",
   mode: "dark",
-  // The same violet: on a dark window a fill and an outline want the same
-  // colour, and this palette is the one the app was drawn against.
-  accentFill: "#7c5cff",
+  // The original violet, a touch deeper, so white on a filled button reads at
+  // 4.5:1. The word above went lighter for the same reason, which is why the
+  // two are no longer the same colour.
+  accentFill: "#7958fb",
   // Tailwind grey 100/200/300/400 spelled out. The app was written against
   // these exact values, so the default theme keeps them to the digit and
   // choosing it changes nothing about the shipped look.
@@ -216,8 +219,31 @@ function shade(c: Rgb, t: number): Rgb {
   return mix(c, target, Math.abs(t));
 }
 
-/** Contrast ratio between two colours, the WCAG shape of it (1 = identical). */
+/** WCAG 2 relative luminance: luma taken on linear light, not on the
+ *  gamma-encoded values `luma` uses. */
+function luminance(c: Rgb): number {
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+}
+
+/** Contrast ratio exactly as WCAG 2 defines it, so a 4.5 target here is the
+ *  4.5:1 a checker measures. It used to be taken on `luma`, which reads most
+ *  pairs as closer than they are (muted on Paper came out 2.61 where WCAG says
+ *  6.79), so every legibility target meant something else. */
 function contrast(a: Rgb, b: Rgb): number {
+  const l1 = luminance(a) + 0.05;
+  const l2 = luminance(b) + 0.05;
+  return l1 > l2 ? l1 / l2 : l2 / l1;
+}
+
+/** How far apart two surfaces read, for layering only. This is the old ratio
+ *  on `luma`, kept because LAYERS were measured with it (card to panel 1.22 in
+ *  the app's own palette); moving the surfaces is not what fixing the text
+ *  contrast is for. Never use it for legibility. */
+function separation(a: Rgb, b: Rgb): number {
   const l1 = luma(a) + 0.05;
   const l2 = luma(b) + 0.05;
   return l1 > l2 ? l1 / l2 : l2 / l1;
@@ -247,7 +273,7 @@ function atRatio(base: Rgb, ratio: number, dir: 1 | -1): Rgb {
   let hi = 1;
   for (let i = 0; i < 18; i++) {
     const mid = (lo + hi) / 2;
-    if (contrast(shade(base, dir * mid), base) < ratio) lo = mid;
+    if (separation(shade(base, dir * mid), base) < ratio) lo = mid;
     else hi = mid;
   }
   return shade(base, dir * hi);
@@ -293,6 +319,25 @@ const LAYERS = {
  *  pure white and throw away the thing we came for. So this walks towards
  *  the target and stops either when it arrives or when a step stops
  *  helping. */
+/** The least shift of `c` towards white (`dir` +1) or black (-1) that reaches
+ *  `target` contrast on `on`, found by bisection, so the colour moves no
+ *  further than legibility needs. Unchanged when it already reads. */
+function reach(c: Rgb, surface: Rgb, target: number, dir: 1 | -1): Rgb {
+  // Measured on both colours as they will be written out: rounding to hex can
+  // take a value found at exactly 4.5 to 4.49.
+  const on = parseHex(toHex(surface))!;
+  if (contrast(parseHex(toHex(c))!, on) >= target) return c;
+  const at = (t: number) => parseHex(toHex(shade(c, dir * t)))!;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 18; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrast(at(mid), on) < target) lo = mid;
+    else hi = mid;
+  }
+  return at(hi);
+}
+
 function toContrast(c: Rgb, on: Rgb, target: number, dir: 1 | -1): Rgb {
   let out = c;
   for (let i = 0; i < 24 && contrast(out, on) < target; i++) {
@@ -380,7 +425,7 @@ export function paletteFrom(colors: ThemeColors): Palette {
     // Contrast rather than raw lightness for the lower bound: 0.02 of luma is
     // a visible step on a dark panel and nothing at all on a light one, which
     // is how the light themes first came out with borders you could not see.
-    if (d < 0.2 && contrast(flat, panel) >= 1.25 && saturation(flat) < 0.55) {
+    if (d < 0.2 && separation(flat, panel) >= 1.25 && saturation(flat) < 0.55) {
       edge = flat;
       break;
     }
@@ -407,7 +452,7 @@ export function paletteFrom(colors: ThemeColors): Palette {
     if (!c) continue;
     const flat = flatten(c, card);
     const tooPale = light ? luma(flat) >= 0.62 : luma(flat) > 0.72;
-    if (saturation(flat) >= 0.15 && !tooPale && contrast(flat, card) >= 2.2) {
+    if (saturation(flat) >= 0.15 && !tooPale && separation(flat, card) >= 2.2) {
       accent = flat;
       break;
     }
@@ -415,6 +460,10 @@ export function paletteFrom(colors: ThemeColors): Palette {
   // Nothing usable: keep our violet, darkened on a light theme so it still reads
   // as a filled button rather than a pastel one.
   accent ??= light ? shade(parseHex(OCTO_PALETTE.accent)!, -0.3) : parseHex(OCTO_PALETTE.accent)!;
+  // Accent is also a word ("Agent", links, the current item), and the panel is
+  // the lowest-contrast surface it sits on, so it reaches 4.5:1 there: the same
+  // hue, as little lighter or darker as that takes.
+  accent = reach(accent, panel, 4.5, sign);
 
   // The accent as a fill. Darkened on a light window, towards a near-black
   // neutral rather than towards pure black, so it loses a little chroma with
@@ -451,12 +500,14 @@ export function paletteFrom(colors: ThemeColors): Palette {
   // theme eats half the available contrast on a light one.
   const body = contrast(text, card);
   const textStrong = shade(text, sign * 0.3);
-  const textSoft = towards(text, card, 0.16, Math.min(3.2, body * 0.72));
-  const textDim = towards(text, card, 0.34, Math.min(2.4, body * 0.52));
+  const textSoft = towards(text, card, 0.16, Math.min(4.5, body * 0.72));
+  const textDim = towards(text, card, 0.34, Math.min(4.5, body * 0.52));
 
   // Secondary text: the body text pulled towards the surface, far enough to read
   // as quieter but not so far it stops being legible.
-  const muted = towards(text, card, 0.42, Math.min(2.6, body * 0.56));
+  // It's still text, so it reads at 4.5:1 on the panel as well as the card:
+  // the panel is the dimmest surface it's used on.
+  const muted = reach(towards(text, card, 0.42, Math.min(4.5, body * 0.56)), panel, 4.5, sign);
 
   // The terminal. A theme that states its ANSI colours knows better than we do;
   // one that does not gets the set that suits its background.
@@ -499,6 +550,11 @@ export function paletteFrom(colors: ThemeColors): Palette {
   };
 }
 
+/** WCAG AA for text, and for marks that carry meaning (dots, bars, icons). The
+ *  targets callers pass to `adapt`. */
+export const TEXT_CONTRAST = 4.5;
+export const MARK_CONTRAST = 3;
+
 /**
  * Adapt a colour picked for a dark window so it still reads on this one.
  *
@@ -515,15 +571,16 @@ export function paletteFrom(colors: ThemeColors): Palette {
  * move. On a derived dark theme it is nearly all of them -- what it does catch
  * is the one or two that the theme's own background would have swallowed, the
  * idle grey on the lighter dark themes above all (Catppuccin Frappe, Nord,
- * Gruvbox Soft, Everforest). `target` is lower for a filled dot than for text,
- * because a solid 8px disc is visible at a ratio text would disappear at.
+ * Gruvbox Soft, Everforest). `target` is TEXT_CONTRAST for a word and
+ * MARK_CONTRAST for a dot or a bar: a solid 8px disc is seen at a ratio text
+ * would disappear at, and WCAG asks 3:1 of it.
  */
-export function adapt(hex: string, target = 2.6, p: Palette = current): string {
+export function adapt(hex: string, target = MARK_CONTRAST, p: Palette = current): string {
   const c = parseHex(hex);
   if (!c) return hex;
   const card = parseHex(p.card);
   if (!card) return hex;
-  return toHex(toContrast(flatten(c, card), card, target, p.mode === "light" ? -1 : 1));
+  return toHex(reach(flatten(c, card), card, target, p.mode === "light" ? -1 : 1));
 }
 
 // --- OctoShell's own themes -------------------------------------------------

@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import type { AgentStep } from "../agents/providers";
 import { useAdapt } from "../util/usePalette";
+import { MARK_CONTRAST } from "../util/theme";
 
 // Neon endpoints for the trace: purple (#A855F7) → blue (#38BDF8). A node/segment
 // at fraction t along the route is colored by interpolating between them, so the
@@ -25,7 +26,7 @@ function traceHex(t: number): string {
  */
 export function TraceProgress({ steps }: { steps: AgentStep[] | null }) {
   const adapt = useAdapt();
-  const traceColor = (t: number) => adapt(traceHex(t), 2.2);
+  const traceColor = (t: number) => adapt(traceHex(t), MARK_CONTRAST);
   if (!steps || steps.length === 0) return null;
   const total = steps.length;
   const completed = steps.filter((s) => s.status === "completed").length;

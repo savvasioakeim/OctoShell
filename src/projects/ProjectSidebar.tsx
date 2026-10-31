@@ -15,6 +15,7 @@ import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell
 import { useNow } from "../blocks/Vitals";
 import { useDismiss } from "../util/useDismiss";
 import { useAdapt, usePalette } from "../util/usePalette";
+import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { ServicesView } from "../services/ServicesView";
 import { useServices, serviceStore } from "../services/serviceStore";
@@ -180,10 +181,10 @@ export function ProjectSidebar(props: Props) {
   // draws one (label, chevron, tint, spine trace, node fill, menu dot). On a
   // dark theme `adapt` returns them unchanged.
   const adapt = useAdapt();
-  const adaptText = (hex: string) => adapt(hex, 4);
+  const adaptText = (hex: string) => adapt(hex, TEXT_CONTRAST);
   const lightWindow = usePalette().mode === "light";
   const groups = useMemo(
-    () => rawGroups.map((g) => ({ ...g, color: adapt(g.color, 2.2) })),
+    () => rawGroups.map((g) => ({ ...g, color: adapt(g.color, MARK_CONTRAST) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- adapt is new on every palette change, which is the point
     [rawGroups, adapt],
   );
@@ -801,7 +802,7 @@ function Board({
     const st = statusOf(snaps.get(t.id), now);
     const isActive = t.id === activeId;
     const orch = orchestrated(t.id);
-    const fill = adapt(COLOR[st], 2.2);
+    const fill = adapt(COLOR[st], MARK_CONTRAST);
     const g = groupOf(t.id);
     // Orchestrated nodes get an accent ring + strong glow (the tentacle's grip);
     // otherwise active = accent highlight, idle = group/neutral ring.

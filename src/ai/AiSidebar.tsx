@@ -50,6 +50,7 @@ import {
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
 /** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
@@ -2765,7 +2766,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               >
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? "animate-pulse" : ""}`}
-                  style={{ background: adapt(STATUS_COLOR[status], 2.2) }}
+                  style={{ background: adapt(STATUS_COLOR[status], MARK_CONTRAST) }}
                 />
                 <button onClick={() => onSelect(p.id)} className="flex-1 truncate text-left text-gray-200">
                   {p.name}
@@ -2777,7 +2778,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 )}
                 {/* 10px text, so it asks for the ratio text needs rather than
                     the lower one that suits the dot above. */}
-                <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], 4) }}>
+                <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], TEXT_CONTRAST) }}>
                   {STATUS_SHORT[status]}
                 </span>
                 {running && (
