@@ -74,8 +74,6 @@ export class SessionRegistry {
   /** The app-wide checks' listeners, per tab: its controller and its review store. */
   private readonly tabSubs = new Map<string, () => void>();
   private appQueued = false;
-  /** The stored watch set is picked back up once per launch, once tabs exist. */
-  private reconciled = false;
   /** The spend brake fired; it re-arms once the total is back under the limit. */
   private spendTripped = false;
   /** The review handoff asked already; it re-arms once reviews run, go or block. */
@@ -226,8 +224,7 @@ export class SessionRegistry {
 
   /** The open tabs changed (App calls this). Each new controller's Ask AI and
    *  Stop hooks are pointed here once, the app-wide checks listen to each tab,
-   *  every live chat re-subscribes, and the chat in front picks the stored
-   *  watch set back up the first time there are tabs. */
+   *  and every live chat re-subscribes. */
   tabsChanged(): void {
     const tabs = this.host.tabs();
     for (const t of tabs) {
@@ -257,10 +254,6 @@ export class SessionRegistry {
       });
     }
     for (const { s } of [...this.engines.values()]) s.tabsChanged();
-    if (!this.reconciled && tabs.length) {
-      this.reconciled = true;
-      this.foreground().reconcileWatch();
-    }
     this.queueApp();
   }
 

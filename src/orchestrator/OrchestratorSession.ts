@@ -159,7 +159,7 @@ export interface EngineDeps {
   /** Store them. The registry then tells every live chat (`syncFlags`). */
   setFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void;
   /** The stored live-watch set: one key, written by the chat in front only. */
-  watchSaved: { load(): WatchSaved; save(w: WatchSaved): void };
+  watchSaved: { save(w: WatchSaved): void };
   /** Whether chat `id` is the one on screen. Only that one selects tabs and
    *  stores its watch set: a chat working behind it must not steal focus. */
   isFront(id: string): boolean;
@@ -368,8 +368,9 @@ export class OrchestratorSession {
     this.set({});
   }
 
-  /** You switched to this chat: its watch set becomes the stored one. Not at
-   *  launch, where the stored set is still waiting to be picked back up. */
+  /** You switched to this chat: its watch set becomes the stored one. Nothing
+   *  resumes from the stored set at launch: nothing starts until you send
+   *  something (as before, where the panel's mount overwrote it). */
   cameToFront(): void {
     this.touch();
     this.saveWatch();
@@ -1025,19 +1026,6 @@ export class OrchestratorSession {
     this.queueWatch();
   }
 
-  /** After a reload: pick the stored watch set back up, re-read each agent's
-   *  real state, and resume the plan if a watched agent finished meanwhile.
-   *  The registry calls this once, on the chat in front, once tabs exist. */
-  reconcileWatch(): void {
-    if (this.disposed || !this.snap.liveWatch) return;
-    const saved = this.deps.watchSaved.load();
-    if (!saved.ids.length) return;
-    const finished = this.watch.reconcile(saved, this.host.tabs().map(watchTab));
-    this.saveWatch();
-    this.refreshWatch();
-    if (finished && !this.snap.thinking) this.continueAfterAgent(finished);
-  }
-
   /** "Ask AI" on a block in tab `tabId` (the registry routes it to the chat in front). */
   askAboutBlock(tabId: string, block: CommandBlock): void {
     const p = this.host.tabs().find((t) => t.id === tabId);
@@ -1106,10 +1094,11 @@ export class OrchestratorSession {
     return this.host.tabs().filter((t) => this.watch.watched.has(t.id)).map(watchTab);
   }
 
-  /** Bring `watchingNow` and `watchStep` up to date; emits only on a change. */
-  private refreshWatch(): void {
+  /** Bring `watchingNow` and `watchStep` up to date; emits only on a change.
+   *  `watched`: the watched tabs, when the caller has just read them. */
+  private refreshWatch(watched?: WatchTab[]): void {
     if (this.disposed) return;
-    const watchingNow = this.snap.liveWatch && this.watch.watched.size ? this.watch.watchingNow(this.watchedTabs()) : 0;
+    const watchingNow = this.snap.liveWatch && this.watch.watched.size ? this.watch.watchingNow(watched ?? this.watchedTabs()) : 0;
     const watchStep = this.watch.steps;
     if (watchingNow === this.snap.watchingNow && watchStep === this.snap.watchStep) return;
     this.snap = { ...this.snap, watchingNow, watchStep };
@@ -1130,8 +1119,9 @@ export class OrchestratorSession {
    *  Reads the controllers live (see WatchState.scan for why that matters). */
   private scanWatch(): void {
     if (this.disposed) return;
-    const name = this.watch.scan(this.watchedTabs(), { enabled: this.snap.liveWatch, thinking: this.snap.thinking });
-    this.refreshWatch();
+    const watched = this.watchedTabs();
+    const name = this.watch.scan(watched, { enabled: this.snap.liveWatch, thinking: this.snap.thinking });
+    this.refreshWatch(watched);
     if (name !== null) this.continueAfterAgent(name);
   }
 

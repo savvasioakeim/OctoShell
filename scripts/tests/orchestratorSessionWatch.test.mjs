@@ -303,24 +303,43 @@ test("QA blocks still enter history once while live watch keeps the chat changin
   assert.equal(qa.sessions.length, 1);
 });
 
-test("the chat in front picks the stored watch back up once the tabs are there", async () => {
+test("nothing starts at launch from a stored watch set, even with its agents idle and live watch on", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
   finish(fe, "finished while away");
-  const r = await started(["a", "b"], { liveWatch: true, local: { "octoshell.watch": { ids: ["1"], steps: 3 } } });
+  const r = await started(["a", "b"], { liveWatch: true, autonomy: "auto", local: { "octoshell.watch": { ids: ["1"], steps: 3 } } });
   r.get("b");
   const calls = () => [...r.deps.clients.values()].reduce((n, c) => n + c.calls.length, 0);
-  assert.equal(calls(), 0);
   r.host.list = [fe];
   r.tabsChanged();
   await flush();
-  const fg = r.foreground();
-  assert.match(lastSent(r.clientOf(fg.id)), WATCH_PING);
-  assert.equal(fg.getSnapshot().watchStep, 4);
-  assert.equal(calls(), 1);
-  // Once per launch.
   r.tabsChanged();
+  fe.set({});
   await flush();
-  assert.equal(calls(), 1);
+  assert.equal(calls(), 0);
+  assert.equal(r.foreground().isWatching("1"), false);
+  assert.equal(r.foreground().getSnapshot().watchStep, 0);
+  assert.equal(fe.runs.length, 0);
+});
+
+test("the review handoff waits while the chat in front thinks, then asks once it stops", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a"], { tabs: [fe], settings: { reviewAgent: { enabled: true } }, aggregateReviews });
+  const a = r.foreground();
+  const client = r.clientOf("a");
+  a.send("busy", false);
+  await flush();
+  assert.equal(a.getSnapshot().thinking, true);
+  fe.setReview({ active: true, busy: false, verdict: { blocking: false, summary: "fine" } });
+  await flush();
+  assert.equal(client.calls.length, 1);
+  client.reply(0, { reply: "ok" });
+  await flush();
+  await flush();
+  assert.equal(client.calls.length, 2);
+  assert.match(lastSent(client), /^👁 \(review agents\) All automated code reviews finished with NO blocking issues\./);
+  fe.setReview({});
+  await flush();
+  assert.equal(client.calls.length, 2);
 });
 
 test("Stop everything stops each chat's turn and watch, and each busy agent once", async () => {

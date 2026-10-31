@@ -219,6 +219,32 @@ test("QA blocks go into QA history as they arrive, once each", async () => {
   assert.equal(deps.qa.sessions.length, 1);
 });
 
+test("a user message last is no reply: only the reply to a watch continuation can end the plan", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const { s, client } = session({ tabs: [fe], liveWatch: true });
+  s.tabsChanged();
+  await s.runAction("0:0", { kind: "dispatch", project: "fe", prompt: "go" });
+  fe.set({
+    agentBusy: false,
+    blocks: [
+      { id: "u", kind: "agentText", role: "user", text: "go", startedAt: 100 },
+      { id: "r", kind: "agentText", role: "assistant", text: "done", startedAt: 101 },
+    ],
+  });
+  await flush();
+  assert.match(texts(s).at(-1), /^👁 \(live watch\)/);
+  // The continuation and a message after it are user lines: nothing ends the plan.
+  s.update((m) => [...m, user("again")]);
+  await flush();
+  assert.equal(s.isWatching("1"), true);
+  assert.equal(s.getSnapshot().watchStep, 1);
+  // Its reply, proposing nothing, with nothing running: the plan is complete.
+  client.reply(0, { reply: "All done." });
+  await flush();
+  assert.equal(s.isWatching("1"), false);
+  assert.equal(s.getSnapshot().watchStep, 0);
+});
+
 test("finishing QA groups the fixes per tab into one dispatch and posts the summary", async () => {
   const wt = fakeTab("1", "feat-x", "/r/fe/.octoshell/worktrees/feat-x");
   const { s, deps } = session({ tabs: [wt], liveWatch: true });

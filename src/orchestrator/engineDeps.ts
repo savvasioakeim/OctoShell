@@ -83,10 +83,7 @@ const realDeps: RegistryDeps = {
   settings: () => settingsStore.getSnapshot(),
   flags,
   setFlags: (f) => saveJSON(KEY.orchestrator, f),
-  watchSaved: {
-    load: () => loadJSON<WatchSaved>(KEY.watch, { ids: [], steps: 0 }),
-    save: (w) => saveJSON(KEY.watch, w),
-  },
+  watchSaved: { save: (w: WatchSaved) => saveJSON(KEY.watch, w) },
   buildSystem,
   memorySection,
   accountsForPrompt: () => accountsForPrompt(settingsStore.getSnapshot()),

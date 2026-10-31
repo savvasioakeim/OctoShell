@@ -151,10 +151,7 @@ export function fakeDeps(over = {}) {
       deps.flagWrites.push({ ...f });
     },
     /** The stored live-watch set, under the app's one key. */
-    watchSaved: {
-      load: () => deps.storage.load("octoshell.watch", { ids: [], steps: 0 }),
-      save: (w) => deps.storage.save("octoshell.watch", w),
-    },
+    watchSaved: { save: (w) => deps.storage.save("octoshell.watch", w) },
     /** A session on its own is the chat on screen; the registry overrides this. */
     isFront: () => true,
     buildSystem: (i) => `SYSTEM names=${i.names} recalled=${i.recalled.length}`,

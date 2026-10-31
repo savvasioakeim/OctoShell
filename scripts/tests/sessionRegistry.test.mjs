@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SessionRegistry } from "../../src/orchestrator/sessionRegistry.ts";
 import { orchestratorControl } from "../../src/strategy/orchestratorBridge.ts";
-import { fakeDeps, fakeHost, flush, lastSaved, row, started, user, asst, LEGACY } from "./fixtures/engineFakes.mjs";
+import { fakeDeps, fakeHost, fakeTab, flush, lastSaved, row, started, user, asst, LEGACY } from "./fixtures/engineFakes.mjs";
 
 const texts = (s) => s.getSnapshot().messages.map((m) => m.content);
 
@@ -193,16 +193,23 @@ test("an update that changes nothing does not save", async () => {
 });
 
 test("the phone sees which chat is in front, switches by id and starts new chats", async () => {
-  const r = await started(["a", "b"]);
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b"], { tabs: [fe], liveWatch: true });
   const c = orchestratorControl();
   assert.equal(c.view().chats.find((x) => x.active).id, r.getSnapshot().foregroundId);
   assert.deepEqual(c.view().messages.map((m) => m.content), ["a0"]);
   assert.equal(c.switchChat("zz"), false);
   assert.equal(c.switchChat("b"), true);
   assert.equal(r.getSnapshot().foregroundId, "b");
+  const b = r.get("b");
+  await b.runAction("0:0", { kind: "dispatch", project: "fe", prompt: "go" });
+  assert.equal(b.isWatching("1"), true);
   c.newChat();
   assert.equal(r.getSnapshot().chats.length, 3);
   assert.equal(r.getSnapshot().foregroundId, c.view().chats.find((x) => x.active).id);
+  // The chat the new one replaced in front stops following its agents.
+  assert.equal(b.isWatching("1"), false);
+  assert.deepEqual(r.deps.storage.store.get("octoshell.watch"), { ids: [], steps: 0 });
 });
 
 test("a request naming a chat goes to it, otherwise to the chat in front", async () => {
