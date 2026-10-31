@@ -6,17 +6,34 @@ import type { SettingsState } from "../settings/settingsStore.ts";
 import type { NotifyEventId } from "../notifications/events.ts";
 import type { JournalEntry } from "../tasks/taskJournal.ts";
 import type { WorktreeQaRequest } from "../strategy/orchestratorBridge.ts";
-import { parseActions } from "../ai/actions.ts";
+import type { MemoryInput } from "../memory/memoryDb.ts";
+import type { ReviewAggregate, ReviewSnapshot } from "../review/ReviewAgentController.ts";
+import type { QaSession } from "../qa/qaHistory.ts";
+import type { QaHandlers } from "../qa/qaHost.ts";
+import type { QaItem, QaResult } from "../qa/qaTypes.ts";
+import type { PeerLink } from "../shell/ShellController.ts";
+import { parseActions, type OrchestratorAction } from "../ai/actions.ts";
+import { parseQa, stepsOf } from "../qa/parseQa.ts";
+import { briefKey, planAction } from "./actionPlan.ts";
 import { chatTitle, landing, settledActionState, unqueued } from "./chatState.ts";
 import type { ActionState, Autonomy, ChatSession, CliState } from "./chatState.ts";
 import {
   buildUpdate as updateOf,
   firstLine,
+  lastAgentReport,
   handoffMessage as handoffOf,
   modesFingerprint as fingerprintOf,
   projectDigests as digestsOf,
 } from "./digest.ts";
 import type { SystemInput } from "./prompt.ts";
+import {
+  isWorktreeCwd,
+  isWorktreeOf,
+  resolveBackend as pickBackend,
+  resolveByBranch as pickByBranch,
+  resolveProject as pickProject,
+  type ResolvableTab,
+} from "./resolve.ts";
 import {
   appendReply,
   chooseSend,
@@ -41,6 +58,10 @@ import {
 // running turn, Send now, Stop, parking on a usage limit and the resend. Each
 // session has its own AiClient (H1), and the registry routes the backend's
 // mid-turn events to the session that owns the request (H2).
+//
+// 3.3 runs the chat's action cards here (confirmed, or on their own in Auto)
+// and its QA passes. What used to be React effects on the panel's render runs
+// in `afterChange`, on a microtask after each change to the chat.
 
 /** The slice of a tab's controller the engine drives. */
 export type EngineController = Pick<
@@ -59,6 +80,11 @@ export type EngineController = Pick<
   | "dismissWaiting"
   | "onAskAi"
   | "onUserStopped"
+  // Smart dispatch sets a new agent up (deps.applyChoice).
+  | "setAgentProvider"
+  | "setAgentConfigDir"
+  | "setAgentModel"
+  | "setAgentEffort"
 > & { review: Pick<ReviewAgentController, "getSnapshot" | "subscribe"> };
 
 export interface EngineTab {
@@ -106,6 +132,16 @@ export interface SessionSnapshot {
   stops: number;
 }
 
+/** The chat panel's live watch, which a dispatch and a landed reply report to.
+ *  It moves into the session in 3.4, and this goes with it. */
+export interface WatchHooks {
+  /** An agent was just given a task: follow it to its end (when watch is on). */
+  dispatched(tabId: string): void;
+  /** Chat `chatId`'s newest message is a reply proposing `actionCount` actions:
+   *  if it answers a watch continuation, it may end the plan. */
+  afterReply(chatId: string, actionCount: number): void;
+}
+
 /** What a session needs from outside. Everything Tauri-backed comes in here;
  *  the action and watch tasks (3.3, 3.4) add their members. */
 export interface EngineDeps {
@@ -143,7 +179,38 @@ export interface EngineDeps {
   journal(cwd: string): JournalEntry[];
   modMcp(): Record<string, unknown>;
   timers: { set(fn: () => void, ms: number): unknown; clear(h: unknown): void };
+  /** Smart dispatch: set a NEW agent up with the provider, account, model and
+   *  effort the orchestrator proposed (see dispatchChoice.ts). */
+  applyChoice(a: Extract<OrchestratorAction, { kind: "dispatch" }>, c: EngineController): Promise<void>;
+  remember(m: MemoryInput): void;
+  /** Briefs already sent, by target and text: when, and to which tab. One map
+   *  for the whole app, as the panel's was, so a brief counts whichever chat sent it. */
+  sentBriefs: Map<string, { at: number; tabId: string }>;
+  normCwd(cwd: string): string;
+  aggregateReviews(snaps: ReviewSnapshot[]): ReviewAggregate;
+  /** QA history and the floating QA window. */
+  qa: {
+    add(p: { items: QaItem[]; key?: string }): string;
+    get(id: string): Pick<QaSession, "items" | "results"> | undefined;
+    setResults(id: string, r: QaResult[]): void;
+    open(items: QaItem[], h: QaHandlers, results?: QaResult[]): Promise<void>;
+    /** The QA history key of a message's text. */
+    key(text: string): string;
+  };
+  services: {
+    start(o: { name: string; cwd: string; command: string; startedBy?: string }): Promise<{ id: string; url?: string; reused?: boolean; refused?: string }>;
+    stop(id: string): Promise<void>;
+  };
+  /** The dev command pinned in a project's scripts, if any. */
+  projectDev(cwd: string): string | undefined;
+  watch: WatchHooks;
 }
+
+/** A tab as the resolvers see it, with the tab it came from. */
+type RefTab = ResolvableTab & { ref: EngineTab };
+const refTab = (t: EngineTab, busy = false): RefTab => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), busy, ref: t });
+/** Whether a tab's agent is working, read from its controller now. */
+const busyNow = (t: EngineTab): boolean => !!t.controller.getSnapshot().agentBusy;
 
 export class OrchestratorSession {
   readonly id: string;
@@ -165,11 +232,24 @@ export class OrchestratorSession {
   private resendTimer: unknown = null;
   private settleQueued = false;
   /** Replies that landed mid-turn above a queued message, for auto-run: it
-   *  otherwise only looks at the last message. The panel's auto-run reads and
-   *  empties it until 3.3 moves auto-run here. */
-  readonly freshReplies = new Set<string>();
-  /** Kept for the turn, action and watch tasks, which act on the tabs. */
+   *  otherwise only looks at the last message. */
+  private readonly freshReplies = new Set<string>();
+  /** The tabs, and the few things the orchestrator may do to them. */
   readonly host: OrchestratorHost;
+  /** Action keys being carried out now. This, not the "running" state, is the
+   *  double-fire guard: two clicks in one tick (a double-click, or "Run all"
+   *  pressed twice) must not both pass. */
+  private readonly inFlight = new Set<string>();
+  /** Action keys auto-run already, so each fires once. Every key already in the
+   *  chat when this object is built counts as run (S2): only replies that land
+   *  later run on their own, and nothing re-dispatches at launch. */
+  private readonly autoRan = new Set<string>();
+  /** Worktrees a dispatch made that the host's tab list may not show yet ("Run
+   *  all" fires every dispatch before the app renders the first one's tab). */
+  private created: EngineTab[] = [];
+  private afterQueued = false;
+  /** Each message's QA block, parsed once. */
+  private readonly qaParsed = new WeakMap<ChatMessage, { items: QaItem[]; key: string } | null>();
 
   constructor(row: ChatSession, host: OrchestratorHost, deps: EngineDeps) {
     this.id = row.id;
@@ -194,6 +274,10 @@ export class OrchestratorSession {
       lastTurnFailed: false,
       stops: 0,
     };
+    this.seedAutoRan();
+    // What the panel's effects did when a chat came on screen: its QA blocks
+    // go into QA history.
+    this.queueAfter();
   }
 
   subscribe = (fn: () => void): (() => void) => {
@@ -247,7 +331,9 @@ export class OrchestratorSession {
     if (this.snap.messages.length >= row.messages.length) return false;
     this.row = row;
     this.snap = { ...this.snap, title: row.title, messages: unqueued(row.messages), actionState: row.actionState ?? {} };
+    this.seedAutoRan();
     this.emit();
+    this.queueAfter();
     return true;
   }
 
@@ -263,6 +349,12 @@ export class OrchestratorSession {
     this.clearResend();
     this.disposed = true;
     this.subs.clear();
+  }
+
+  /** Autonomy or live watch changed (the panel owns them until 3.4). Auto-run
+   *  looks at the newest reply again, as the panel's effect did on the toggle. */
+  flagsChanged(): void {
+    this.queueAfter();
   }
 
   // ---------------------------------------------------------------- turns
@@ -628,6 +720,383 @@ export class OrchestratorSession {
     this.deps.client.steer(reqId, text, uuid, now).then((inTurn) => !inTurn && runNext(), runNext);
   }
 
+  // -------------------------------------------------------------- actions
+
+  /** Run a confirmed action exactly once. The guard is the whole point: worktree
+   *  dispatch is async, so between the click and the result there is a window in
+   *  which the card still looks unconfirmed. Re-clicking it (or "Run all") used to
+   *  start a second, third, … dispatch of the same task — each one adopting the
+   *  same worktree as a fresh tab with its own agent, so eight agents ended up
+   *  editing one directory. */
+  async runAction(key: string, a: OrchestratorAction): Promise<void> {
+    if (this.disposed || this.inFlight.has(key)) return;
+    this.inFlight.add(key);
+    this.updateActions((st) => ({ ...st, [key]: "running" }));
+    try {
+      await this.execAction(key, a);
+    } catch (e) {
+      this.setErr(key, String(e));
+      this.updateActions((st) => ({ ...st, [key]: "error" }));
+    } finally {
+      this.inFlight.delete(key);
+      // Belt and braces: an exec path that returned without settling would
+      // otherwise leave the card spinning with no way back.
+      this.updateActions((st) => (st[key] === "running" ? { ...st, [key]: "error" } : st));
+    }
+  }
+
+  dismissAction(key: string): void {
+    this.updateActions((s) => ({ ...s, [key]: "dismissed" }));
+  }
+
+  /** Why an action failed, keyed like actionState. Not stored: a reason is only
+   *  meaningful next to the run that produced it. */
+  private setErr(key: string, reason: string): void {
+    this.snap = { ...this.snap, actionErr: { ...this.snap.actionErr, [key]: reason } };
+    this.emit();
+  }
+
+  /** The open tabs as they are NOW, plus worktrees made since that the host's
+   *  list doesn't show yet. */
+  private openTabs(): EngineTab[] {
+    const tabs = this.host.tabs();
+    this.created = this.created.filter((c) => !tabs.some((t) => t.id === c.id));
+    return [...tabs, ...this.created];
+  }
+
+  /** The session cost limit is hit: refuse new agent work. Costs accumulate per
+   *  agent only when billed per-token (API key); on a subscription costUsd stays
+   *  0, so the brake is effectively inert there. */
+  private overSpend(): boolean {
+    const limit = this.deps.settings().spendLimitUsd;
+    if (limit == null) return false;
+    const total = this.host.tabs().reduce((sum, t) => sum + (t.controller.getSnapshot().agentTokens?.costUsd ?? 0), 0);
+    return total >= limit;
+  }
+
+  /** Execute a confirmed action against the resolved project's controller. Never
+   *  call this directly — `runAction` wraps it with the in-flight guard. */
+  private async execAction(key: string, a: OrchestratorAction): Promise<void> {
+    const { deps, host } = this;
+    // Every failure path records WHY (rendered on the card) — a dispatch that
+    // doesn't land must never look like a no-op.
+    const fail = (reason: string) => {
+      this.setErr(key, reason);
+      this.updateActions((st) => ({ ...st, [key]: "error" }));
+    };
+    /** Resolve the orchestrator's peer list to real worktrees, so the agent gets
+     *  paths it can actually read. A peer that isn't open stays listed by name. */
+    const resolvePeers = (): PeerLink[] => {
+      if (a.kind !== "dispatch" || !a.peers?.length) return [];
+      return a.peers.map((p) => {
+        // A peer is looked up by name only; whether its agent is busy is irrelevant here.
+        const tab = p.branch
+          ? this.openTabs().find((t) => isWorktreeOf(refTab(t), p.project, p.branch!))
+          : pickProject(host.tabs().map((t) => refTab(t, busyNow(t))), p.project, "idle")?.ref;
+        return {
+          name: tab?.name ?? (p.branch ? `${p.project} (${p.branch})` : p.project),
+          cwd: tab?.controller.getCwd(),
+          branch: p.branch,
+          project: p.project,
+        };
+      });
+    };
+    /** Give `target` its peers, then make every link run both ways. An open
+     *  peer named here learns about `target`, and a tab dispatched earlier that
+     *  named `target` before its worktree existed (what "Run all" does when it
+     *  creates both sides) gets the path now. Without that, a declared contract
+     *  change reached nobody. */
+    const linkPeers = (target: EngineTab) => {
+      if (a.kind !== "dispatch") return;
+      const mine = resolvePeers();
+      target.controller.setPeers(mine);
+      const cwd = target.controller.getCwd();
+      if (!cwd) return;
+      const self: PeerLink = { name: target.name, cwd, branch: a.branch, project: a.project };
+      const isTarget = (l: PeerLink) =>
+        !!l.project &&
+        (l.branch && a.branch
+          ? isWorktreeOf(refTab(target), l.project, l.branch)
+          : !l.branch && !a.branch && l.project.toLowerCase().trim() === target.name.toLowerCase().trim());
+      for (const t of this.openTabs()) {
+        if (t.id === target.id) continue;
+        const theirs = t.controller.getCwd();
+        if (!theirs) continue;
+        const namedByMe = mine.some((l) => l.cwd && deps.normCwd(l.cwd) === deps.normCwd(theirs));
+        const namesMe = t.controller
+          .getPeers()
+          .some((l) => (l.cwd ? deps.normCwd(l.cwd) === deps.normCwd(cwd) : isTarget(l)));
+        if (!namedByMe && !namesMe) continue;
+        t.controller.addPeer(self, isTarget);
+        target.controller.addPeer({ name: t.name, cwd: theirs });
+      }
+    };
+    /** Record what was asked for. The agent's own report (stored separately when
+     *  its turn ends) says what happened; this says what the intent was — which
+     *  is what "why did we do this?" questions are actually asking about. */
+    const rememberDispatch = (target: string, cwd: string) => {
+      if (a.kind !== "dispatch") return;
+      deps.remember({
+        kind: "dispatch",
+        project: a.project,
+        branch: a.branch ?? null,
+        cwd,
+        text: `Task dispatched to ${target}:\n${a.prompt}`,
+      });
+    };
+    const noteSent = (t: EngineTab) => {
+      if (a.kind === "dispatch") deps.sentBriefs.set(briefKey(a), { at: deps.now(), tabId: t.id });
+    };
+    // The decision (which tab, create a worktree, or why not) is planAction's;
+    // what follows carries it out. Busy is read from each controller now, not
+    // from a render's snapshot.
+    const tabs = host.tabs();
+    const plan = planAction(a, {
+      tabs: tabs.map((t) => {
+        const snap = t.controller.getSnapshot();
+        return { ...refTab(t, !!snap.agentBusy), halt: snap.agentHalt, report: lastAgentReport(snap.blocks, 200) };
+      }),
+      overSpend: this.overSpend(),
+      canCreateWorktree: true,
+      sentBriefs: deps.sentBriefs,
+      now: deps.now(),
+      fmtResume: deps.fmtResume,
+    });
+    if (plan.kind === "fail") {
+      fail(plan.reason);
+      return;
+    }
+    if (plan.kind === "createWorktree") {
+      const src = tabs.find((t) => t.id === plan.sourceId)!;
+      if (a.kind !== "dispatch") return;
+      const wt = await host.createWorktree(src.id, plan.branch);
+      if (!wt || "error" in wt) {
+        fail(`couldn't create worktree "${plan.branch}" in ${src.name}: ${wt ? wt.error : "unknown error"}`);
+        return;
+      }
+      this.created = [...this.created, wt];
+      wt.controller.setMode("agent");
+      await deps.applyChoice(a, wt.controller);
+      linkPeers(wt);
+      wt.controller.runAgent(a.prompt, { orchestrated: true });
+      noteSent(wt);
+      deps.watch.dispatched(wt.id);
+      host.select(wt.id);
+      rememberDispatch(wt.name, wt.controller.getCwd());
+      this.updateActions((st) => ({ ...st, [key]: "done" }));
+      return;
+    }
+    if (plan.kind === "dispatch") {
+      const p = tabs.find((t) => t.id === plan.tabId)!;
+      if (a.kind !== "dispatch") return;
+      p.controller.setMode("agent");
+      if (plan.worktree) {
+        await deps.applyChoice(a, p.controller);
+        linkPeers(p);
+      } else {
+        linkPeers(p);
+        await deps.applyChoice(a, p.controller);
+      }
+      // runAgent refuses (returns false) when that agent is already busy — an
+      // orchestrated dispatch never preempts. Surface it instead of dropping it
+      // silently (that's how QA fixes went missing before).
+      if (!p.controller.runAgent(a.prompt, { orchestrated: true })) {
+        fail(plan.worktree ? `the agent in worktree "${p.name}" is still busy — stop it, then retry.` : `the agent in "${p.name}" is still busy — stop it, then retry.`);
+        return;
+      }
+      noteSent(p);
+      deps.watch.dispatched(p.id);
+      if (plan.worktree) host.select(p.id);
+      rememberDispatch(p.name, p.controller.getCwd());
+      if (!plan.worktree) host.select(p.id);
+      this.updateActions((st) => ({ ...st, [key]: "done" }));
+      return;
+    }
+    if (plan.kind === "review") {
+      // Fire the independent built-in review agent on this project's diff.
+      void tabs.find((t) => t.id === plan.tabId)!.controller.requestReview();
+      host.select(plan.tabId);
+    } else {
+      for (const id of plan.tabIds) tabs.find((t) => t.id === id)?.controller.cancelAgent();
+      host.select(plan.selectId);
+    }
+    this.updateActions((st) => ({ ...st, [key]: "done" }));
+  }
+
+  // ------------------------------------------------------------------- QA
+
+  /** Resolve the open worktree/project a QA item refers to (by branch, then
+   *  project name). Worktree tabs are named after the sanitized branch. */
+  private resolveByBranch(item: QaItem): EngineTab | undefined {
+    return pickByBranch(this.host.tabs().map((t) => refTab(t)), item)?.ref;
+  }
+
+  /** Resolve which open project a feature's BACKEND should run from: prefer a
+   *  worktree on the SAME branch that belongs to the backend repo (matched via its
+   *  working dir), else fall back to the backend repo's base project. */
+  private resolveBackend(item: QaItem): EngineTab | undefined {
+    return pickBackend(this.host.tabs().map((t) => refTab(t)), item)?.ref;
+  }
+
+  /** Open the floating QA window for these items, wiring server-start (both the
+   *  feature's own server and any backend it needs) and the finish handler. */
+  startQa(passed: QaItem[], qaId?: string): void {
+    const { deps } = this;
+    // Every QA runs as a history session. Reopening one uses the items it was
+    // saved with (ids included), so the verdicts restored below still line up.
+    const sid = qaId ?? deps.qa.add({ items: passed });
+    const session = deps.qa.get(sid);
+    const items = session?.items ?? passed;
+    // Servers this pass started, stopped when it closes. One you already had
+    // running is reused and left alone.
+    const qaServers = new Set<string>();
+    void deps.qa.open(items, {
+      onStartServer: async (item, role) => {
+        if (role === "backend") {
+          if (!item.backend) throw new Error("This item has no backend configured.");
+          const tab = this.resolveBackend(item);
+          const wantBranch = item.backend.branch || item.branch;
+          if (!tab) {
+            throw new Error(
+              `No open project/worktree for backend "${item.backend.project}"` +
+                (wantBranch ? ` (branch "${wantBranch}")` : "") +
+                ". Open it in OctoShell, then retry.",
+            );
+          }
+          const cwd = tab.controller.getCwd();
+          // A user-pinned dev command wins over the orchestrator's guess.
+          const command = deps.projectDev(cwd) || item.backend.command;
+          const { id: svc, url, reused, refused } = await deps.services.start({ name: `${tab.name} (backend)`, cwd, command, startedBy: "QA" });
+          if (!reused) qaServers.add(svc);
+          if (refused) throw new Error(refused);
+          // LOUD fallback: a branch was expected but we resolved to a base checkout.
+          const warning =
+            wantBranch && !isWorktreeCwd(cwd)
+              ? `⚠️ Backend started from the BASE checkout (${tab.name}), not a worktree for "${wantBranch}". If that branch isn't merged into base yet, its new API is MISSING and the QA will test stale code. Open the backend worktree (or set backend.branch), then restart this server.`
+              : undefined;
+          return { url, warning };
+        }
+        const tab = this.resolveByBranch(item);
+        if (!tab) {
+          throw new Error(
+            `No open project/worktree for "${item.project}"` +
+              (item.branch ? ` (branch "${item.branch}")` : "") +
+              ". Open it in OctoShell, then retry.",
+          );
+        }
+        const cwd = tab.controller.getCwd();
+        const command = deps.projectDev(cwd) || item.startCommand;
+        if (!command) {
+          throw new Error(
+            `No start command for "${item.title}". Set a dev script (right-click the project → Project scripts) or add startCommand to the QA block.`,
+          );
+        }
+        const { id: svc, url, reused, refused } = await deps.services.start({ name: tab.name, cwd, command, startedBy: "QA" });
+        if (!reused) qaServers.add(svc);
+        if (refused) throw new Error(refused);
+        const warning =
+          item.branch && !isWorktreeCwd(cwd)
+            ? `⚠️ Started from the BASE checkout (${tab.name}), not a worktree for "${item.branch}". You may be testing stale code — open the feature's worktree, then restart this server.`
+            : undefined;
+        return { url, warning };
+      },
+      onClosed: (results) => {
+        for (const svc of qaServers) void deps.services.stop(svc);
+        deps.qa.setResults(sid, results);
+        this.finishQa(results, items);
+      },
+    }, session?.results ?? undefined);
+  }
+
+  /** Reviewer finished: batch the outcomes into fresh dispatches — declines (and
+   *  approvals that carry a note) become a fix task on that feature's branch agent;
+   *  clean approvals and skips do nothing. Then post a summary to the chat. */
+  private finishQa(results: QaResult[], items: QaItem[]): void {
+    const byId = new Map(items.map((i) => [i.id, i]));
+    const cleaned: string[] = [];
+    const failed: string[] = [];
+    const autoClean = this.deps.settings().workspace.autoClean;
+    // Several QA items usually live on the SAME worktree (one branch, many
+    // tickets). Dispatching them one-by-one only landed the FIRST — the agent
+    // was then busy and every later orchestrated runAgent was refused. So
+    // group all fix prompts per tab and send ONE combined dispatch.
+    const perTab = new Map<string, { tab: EngineTab; prompts: string[]; titles: string[] }>();
+    for (const r of results) {
+      const item = byId.get(r.id);
+      if (!item) continue;
+      const notes = r.notes?.trim();
+      let prompt: string | null = null;
+      // Screenshots the reviewer dropped in, as paths the agent can open.
+      const shots = r.images?.length
+        ? ` Screenshots from QA (open these image files to see exactly what the reviewer saw): ${r.images.join(", ")}.`
+        : "";
+      // What was being checked: the steps when the QA has them. An item written
+      // with steps may carry no whatToCheck at all, and the agent needs the checks.
+      const steps = stepsOf(item);
+      const checked = steps.length ? steps.map((s, n) => `${n + 1}) ${s}`).join(" ") : item.whatToCheck;
+      if (r.verdict === "decline") {
+        prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}`;
+      } else if (r.verdict === "approve" && (notes || r.images?.length)) {
+        prompt = `The feature "${item.title}" passed QA with one note: ${notes || "see the screenshots"}.${shots} Apply that tweak and nothing else.`;
+      }
+      if (prompt) {
+        const tab = this.resolveByBranch(item);
+        if (!tab) {
+          failed.push(`${item.title} (no worktree found)`);
+          continue;
+        }
+        const g = perTab.get(tab.id) ?? { tab, prompts: [], titles: [] };
+        g.prompts.push(prompt);
+        g.titles.push(item.title);
+        perTab.set(tab.id, g);
+        continue;
+      }
+      // CLEAN approve (no fix follow-up) → optionally remove its worktree. Since
+      // 2.3 that is Remove, which asks first (H13).
+      if (r.verdict === "approve" && autoClean === "onApprove") {
+        const tab = this.resolveByBranch(item);
+        if (tab && item.branch) {
+          this.host.requestRemove(tab.id);
+          cleaned.push(item.title);
+        }
+      }
+    }
+    const dispatched: string[] = [];
+    for (const { tab, prompts, titles } of perTab.values()) {
+      const prompt =
+        prompts.length === 1
+          ? prompts[0]
+          : `QA produced ${prompts.length} fixes — do ALL of them:\n\n` +
+            prompts.map((p, i) => `${i + 1}. ${p}`).join("\n\n");
+      tab.controller.setMode("agent");
+      if (tab.controller.runAgent(prompt, { orchestrated: true })) {
+        this.deps.watch.dispatched(tab.id);
+        dispatched.push(...titles);
+      } else {
+        failed.push(...titles.map((t) => `${t} (the agent in "${tab.name}" was busy)`));
+      }
+    }
+    // The summary doubles as the orchestrator's ONLY record of the QA: it
+    // reads the chat history, so verdicts AND the reviewer's notes must be in
+    // it (they used to vanish — the orchestrator never saw the notes).
+    const lines = results
+      .map((r) => {
+        const item = byId.get(r.id);
+        if (!item) return null;
+        const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "— no verdict";
+        const notes = r.notes?.trim();
+        return `- **${item.title}** — ${v}${notes ? ` · note: ${notes}` : ""}`;
+      })
+      .filter(Boolean)
+      .join("\n");
+    const summary =
+      `🔍 _(automated system note — not an orchestrator reply)_ QA finished:\n${lines || "- (no results)"}` +
+      (dispatched.length ? `\n\n🚀 Dispatched fixes: ${dispatched.join(", ")}.` : "") +
+      (failed.length ? `\n\n⚠️ NOT dispatched: ${failed.join(", ")}.` : "") +
+      (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "");
+    this.update((m) => [...m, { role: "assistant", content: summary }]);
+  }
+
   private setParked(parked: Parked | null): void {
     if (parked === this.snap.parked) return;
     this.patch({ parked });
@@ -692,6 +1161,79 @@ export class OrchestratorSession {
     this.snap = { ...this.snap, ...p, title };
     this.queueSave();
     this.emit();
+    this.queueAfter();
+  }
+
+  /** Run `afterChange` once after the current burst of changes. */
+  private queueAfter(): void {
+    if (this.afterQueued || this.disposed) return;
+    this.afterQueued = true;
+    queueMicrotask(() => {
+      this.afterQueued = false;
+      this.afterChange();
+    });
+  }
+
+  /** What follows a change to the chat, in the order the panel's effects ran:
+   *  QA blocks go into QA history, new cards run on their own in Auto, and a
+   *  reply goes to live watch's plan-complete check. */
+  private afterChange(): void {
+    if (this.disposed) return;
+    const { messages, actionState } = this.snap;
+    // Every QA block the orchestrator writes goes into QA history as it arrives,
+    // so it stays reachable from the header after the chat scrolls on or is
+    // replaced. Keyed by the message text: running again, or this chat coming
+    // back, finds the session it already made.
+    for (const m of messages) {
+      const qa = this.qaOf(m);
+      if (qa) this.deps.qa.add(qa);
+    }
+    // Auto-run proposed actions (when enabled). Each action fires at most once.
+    let auto: boolean | null = null;
+    const runFrom = (i: number) => {
+      const m = messages[i];
+      if (!m || m.role !== "assistant") return;
+      auto ??= this.deps.flags().autonomy !== "confirm";
+      if (!auto) return;
+      parseActions(m.content).actions.forEach((a, j) => {
+        const key = `${i}:${j}`;
+        if (!actionState[key] && !this.autoRan.has(key)) {
+          this.autoRan.add(key);
+          void this.runAction(key, a);
+        }
+      });
+    };
+    // A reply that landed mid-turn above a still-queued message isn't last.
+    if (this.freshReplies.size) {
+      messages.forEach((x, i) => {
+        if (x.id && this.freshReplies.delete(x.id)) runFrom(i);
+      });
+    }
+    const i = messages.length - 1;
+    const last = messages[i];
+    if (!last || last.role !== "assistant") return;
+    runFrom(i);
+    this.deps.watch.afterReply(this.id, parseActions(last.content).actions.length);
+  }
+
+  /** A message's QA block, or null. Parsed once per message. */
+  private qaOf(m: ChatMessage): { items: QaItem[]; key: string } | null {
+    if (m.role !== "assistant") return null;
+    let qa = this.qaParsed.get(m);
+    if (qa === undefined) {
+      const { items } = parseQa(parseActions(m.content).clean);
+      qa = items.length ? { items, key: this.deps.qa.key(m.content) } : null;
+      this.qaParsed.set(m, qa);
+    }
+    return qa;
+  }
+
+  /** Count every action already in the chat as run (S2). */
+  private seedAutoRan(): void {
+    this.snap.messages.forEach((m, i) => {
+      if (m.role !== "assistant") return;
+      parseActions(m.content).actions.forEach((_, j) => this.autoRan.add(`${i}:${j}`));
+    });
   }
 
   /** One save per tick, however many changes it held (React batched them the same way). */

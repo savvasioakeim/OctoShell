@@ -158,6 +158,27 @@ export function fakeDeps(over = {}) {
     },
     journal: () => [],
     modMcp: () => ({}),
+    remembered: [],
+    remember(m) {
+      deps.remembered.push(m);
+    },
+    applyChoice: async () => {},
+    sentBriefs: new Map(),
+    normCwd: (cwd) => cwd.trim().split("\\").join("/").replace(/\/+$/, "").toLowerCase(),
+    aggregateReviews: () => ({ anyActive: false, pending: 0, blocking: [], readyForQa: false }),
+    qa: fakeQa(),
+    services: fakeServices(),
+    projectDev: () => undefined,
+    /** The panel's live watch, as the registry hands it over until 3.4. */
+    watch: {
+      log: [],
+      dispatched(id) {
+        this.log.push(["dispatched", id]);
+      },
+      afterReply(chat, n) {
+        this.log.push(["afterReply", chat, n]);
+      },
+    },
     osName: () => "macOS",
     shellLabel: () => "zsh",
     db: rows === null ? null : new Map(rows.map((r) => [r.id, r])),
@@ -189,42 +210,165 @@ export function fakeDeps(over = {}) {
 }
 
 /** One session on its own, outside a registry, with its own fake client.
- *  `o`: fakeDeps overrides plus `row` (the stored chat), `host`, `provider`,
- *  `reset` (the usage-limit reset, epoch seconds). */
+ *  `o`: fakeDeps overrides plus `row` (the stored chat), `host`, `tabs` (the
+ *  host's open tabs, see fakeTab), `provider`, `autonomy`, `reset` (the
+ *  usage-limit reset, epoch seconds). */
 export function session(o = {}) {
-  const { row: r, host = fakeHost(), provider, reset, ...over } = o;
+  const { row: r, tabs = [], host = fakeHost({ list: tabs }), provider, reset, autonomy, ...over } = o;
   const deps = fakeDeps({
     ...(provider ? { settings: { orchestrator: { provider, model: null, profileId: "p1" } } } : {}),
     ...(reset !== undefined ? { limitResetFor: async () => reset } : {}),
+    ...(autonomy ? { flags: () => ({ autonomy, liveWatch: false }) } : {}),
     ...over,
   });
   deps.timers = over.timers ?? deps.timers;
   const client = deps.makeClient("s");
   const s = new OrchestratorSession(r ?? { id: "s", title: "New chat", updatedAt: 1, messages: [], actionState: {} }, host, { ...deps, client });
-  return { s, client, deps, host };
+  return { s, client, deps, host, tabs };
 }
 
-/** A host with no tabs. */
+/** A host over the tabs in `list` (none by default). It records every tab it
+ *  selects, every worktree it is asked for (and the tab it made), and every
+ *  Remove. A new worktree is not in `list` yet, as in the app until React
+ *  renders it. */
 export function fakeHost(over = {}) {
-  return {
+  const h = {
+    list: [],
     selected: [],
-    tabs: () => [],
+    created: [],
+    createdTabs: [],
+    removed: [],
+    tabs: () => h.list,
     activeId: () => "",
-    select(id) { this.selected.push(id); },
-    createWorktree: async () => null,
-    requestRemove: () => {},
+    select(id) {
+      h.selected.push(id);
+    },
+    async createWorktree(src, branch) {
+      h.created.push([src, branch]);
+      const from = h.list.find((t) => t.id === src);
+      const name = branch.replace(/\//g, "-");
+      const t = fakeTab(`wt${h.created.length}`, name, `${from?.controller.getCwd() ?? ""}/.octoshell/worktrees/${name}`);
+      h.createdTabs.push(t);
+      return t;
+    },
+    requestRemove(id) {
+      h.removed.push(id);
+    },
     ...over,
   };
+  return h;
+}
+
+/** An open tab whose controller records what the engine does to it. `snap`
+ *  overrides the controller's snapshot (agentBusy, agentHalt, blocks, …);
+ *  `set(p)` changes it later. runAgent refuses while the agent is busy, and
+ *  otherwise makes it busy, as the real one does. */
+export function fakeTab(id, name, cwd, snap = {}) {
+  let s = { cwd, agentBusy: false, agentHalt: null, agentTokens: null, agentWaiting: null, blocks: [], ...snap };
+  let peers = [];
+  const subs = new Set();
+  const t = {
+    id,
+    name,
+    runs: [],
+    cancels: 0,
+    reviews: 0,
+    modes: [],
+    set(p) {
+      s = { ...s, ...p };
+      for (const fn of [...subs]) fn();
+    },
+    controller: {
+      getSnapshot: () => s,
+      subscribe(fn) {
+        subs.add(fn);
+        return () => subs.delete(fn);
+      },
+      getCwd: () => s.cwd,
+      setMode: (m) => void t.modes.push(m),
+      runAgent(prompt, opts) {
+        if (s.agentBusy) return false;
+        t.runs.push({ prompt, opts });
+        t.set({ agentBusy: true });
+        return true;
+      },
+      cancelAgent() {
+        t.cancels++;
+        t.set({ agentBusy: false });
+      },
+      clearHalt: () => {},
+      requestReview: async () => void t.reviews++,
+      setPeers: (p) => void (peers = p),
+      getPeers: () => peers,
+      addPeer: (l) => void (peers = [...peers, l]),
+      dismissWaiting: () => {},
+      setAgentProvider: () => {},
+      setAgentConfigDir: () => {},
+      setAgentModel: () => {},
+      setAgentEffort: () => {},
+      onAskAi: null,
+      onUserStopped: null,
+      review: { getSnapshot: () => ({ active: false, busy: false, verdict: null }), subscribe: () => () => {} },
+    },
+  };
+  return t;
+}
+
+/** QA history and the QA window. `open` records each opening with its handlers,
+ *  so a test can start a server or close the window by hand. */
+export function fakeQa() {
+  let n = 0;
+  const q = {
+    sessions: [],
+    opened: [],
+    add({ items, key }) {
+      const have = key && q.sessions.find((s) => s.key === key);
+      if (have) return have.id;
+      const s = { id: `qa${++n}`, key, items, results: null };
+      q.sessions.push(s);
+      return s.id;
+    },
+    get: (id) => q.sessions.find((s) => s.id === id),
+    setResults(id, results) {
+      const s = q.get(id);
+      if (s) s.results = results;
+    },
+    async open(items, handlers, results) {
+      q.opened.push({ items, handlers, results });
+    },
+    key: (text) => `k:${text}`,
+  };
+  return q;
+}
+
+/** Managed dev servers: records starts and stops. */
+export function fakeServices() {
+  let n = 0;
+  const v = {
+    started: [],
+    stopped: [],
+    async start(o) {
+      v.started.push(o);
+      return { id: `svc${++n}`, url: `http://localhost:${5000 + n}` };
+    },
+    async stop(id) {
+      v.stopped.push(id);
+    },
+  };
+  return v;
 }
 
 /** The last stored copy of chat `id`. */
 export const lastSaved = (deps, id) => deps.saved.filter((c) => c.id === id).at(-1);
 
-/** A started registry over chats `ids`, each with one message, the first newest. */
+/** A started registry over chats `ids`, each with one message, the first newest
+ *  (or the stored `rows` given), with a host over `tabs`. */
 export async function started(ids, over = {}) {
-  const deps = fakeDeps({ rows: ids.map((id, i) => row(id, 1, 1000 - i)), ...over });
+  const { tabs = [], rows, ...rest } = over;
+  const deps = fakeDeps({ rows: rows ?? ids.map((id, i) => row(id, 1, 1000 - i)), ...rest });
   const r = new SessionRegistry(deps);
-  await r.start(fakeHost());
+  r.host = fakeHost({ list: tabs });
+  await r.start(r.host);
   r.deps = deps;
   /** The fake client of chat `id`, building its session if need be. */
   r.clientOf = (id) => (r.get(id), deps.clients.get(id));

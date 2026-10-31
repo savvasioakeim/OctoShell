@@ -277,7 +277,7 @@ test("a plan resets the live-watch steps and a new chat clears the watch", async
   assert.deepEqual(seen, ["reset", "clear", "reset"]);
 });
 
-test("the phone's thinking, queue and stop read the chat in front", async () => {
+test("the phone's thinking, queue and stop cover the chat in front", async () => {
   const r = await started(["a", "b"], { live: true });
   const c = orchestratorControl();
   assert.equal(c.view().thinking, false);
@@ -292,6 +292,27 @@ test("the phone's thinking, queue and stop read the chat in front", async () => 
   c.stop();
   assert.equal(a.getSnapshot().thinking, false);
   assert.deepEqual(r.clientOf("a").cancels, [req]);
+  assert.equal(c.view().thinking, false);
+});
+
+test("the phone sees thinking while any chat thinks, and its Stop stops every chat's turn", async () => {
+  const r = await started(["a", "b"]);
+  const c = orchestratorControl();
+  const b = r.get("b");
+  b.send("in the background", false);
+  // The chat in front is idle; the one behind it is not.
+  assert.equal(r.foreground().id, "a");
+  assert.equal(r.foreground().getSnapshot().thinking, false);
+  assert.equal(c.view().thinking, true);
+  const a = r.foreground();
+  a.send("in front", false);
+  const reqA = r.clientOf("a").lastReq();
+  const reqB = r.clientOf("b").lastReq();
+  c.stop();
+  assert.deepEqual(r.clientOf("a").cancels, [reqA]);
+  assert.deepEqual(r.clientOf("b").cancels, [reqB]);
+  assert.equal(a.getSnapshot().thinking, false);
+  assert.equal(b.getSnapshot().thinking, false);
   assert.equal(c.view().thinking, false);
 });
 

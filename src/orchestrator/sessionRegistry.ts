@@ -2,7 +2,7 @@ import type { ChatMessage } from "../ai/AiClient.ts";
 import { chatTitle, mergeStoredChats, parseChatRows } from "./chatState.ts";
 import type { ActionState, ChatSession } from "./chatState.ts";
 import { OrchestratorSession } from "./OrchestratorSession.ts";
-import type { EngineDeps, EngineTab, OrchestratorHost } from "./OrchestratorSession.ts";
+import type { EngineDeps, EngineTab, OrchestratorHost, WatchHooks } from "./OrchestratorSession.ts";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge.ts";
 
 // Every orchestrator chat, and which one is in front. Pure like the session:
@@ -29,7 +29,7 @@ export interface RegistrySnapshot {
   chats: ChatListRow[];
 }
 
-export interface RegistryDeps extends Omit<EngineDeps, "client"> {
+export interface RegistryDeps extends Omit<EngineDeps, "client" | "watch"> {
   /** A fresh client for chat `id`'s session (H1). */
   makeClient(id: string): EngineDeps["client"];
   /** The stored chat rows, or null when the database can't be read. */
@@ -42,9 +42,10 @@ export interface RegistryDeps extends Omit<EngineDeps, "client"> {
   onSettings(cb: () => void): () => void;
 }
 
-/** The chat panel's live-watch state, which a plan or a new chat resets. Live
- *  watch moves into the session in 3.4, and this goes with it. */
-export interface WatchBinding {
+/** The chat panel's live-watch state: a plan or a new chat resets it, and the
+ *  sessions report dispatches and replies to it. Live watch moves into the
+ *  session in 3.4, and this goes with it. */
+export interface WatchBinding extends WatchHooks {
   /** A new chat started: forget the watched agents. */
   clear(): void;
   /** A plan came in: the step counter starts again. */
@@ -64,6 +65,11 @@ export class SessionRegistry {
   /** What the sessions get: the same, except no save lands before the stored
    *  chats are read, so an empty first render never overwrites a richer row. */
   private readonly engineDeps: Omit<EngineDeps, "client">;
+  /** Hands the sessions the panel's live watch, whenever one is bound. */
+  private readonly watchProxy: WatchHooks = {
+    dispatched: (id) => this.watch?.dispatched(id),
+    afterReply: (chat, n) => this.watch?.afterReply(chat, n),
+  };
   /** The list, in the order it shows. */
   private order: string[] = [];
   /** Rows of the chats that have no engine. */
@@ -90,7 +96,11 @@ export class SessionRegistry {
   constructor(deps: RegistryDeps) {
     this.deps = deps;
     const { makeClient: _m, loadChats: _l, legacy: _g, listen: _n, onSettings: _o, ...shared } = deps;
-    this.engineDeps = { ...shared, saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)) };
+    this.engineDeps = {
+      ...shared,
+      saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)),
+      watch: this.watchProxy,
+    };
     // Until the database answers, show what localStorage still has.
     const initial = this.loadLocal();
     for (const r of initial) {
@@ -343,11 +353,14 @@ export class SessionRegistry {
     });
     registerQaRequester((r) => this.route(r.sessionId).requestQa(r));
     registerOrchestratorControl({
+      // The phone shows the chat in front, but thinking covers every chat, and
+      // its Stop stops every chat's turn, as the panel's Stop does: before the
+      // chats had their own turns, the phone could see and stop the one turn.
       view: () => {
         const { messages, thinking } = this.foreground().getSnapshot();
         return {
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
-          thinking,
+          thinking: this.anyThinking(),
           queue: thinking ? messages.filter((m) => m.queued).map((m) => m.content) : [],
           chats: this.snap.chats.map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, active: c.foreground })),
         };
@@ -356,7 +369,9 @@ export class SessionRegistry {
       newChat: () => {
         this.newSession();
       },
-      stop: () => this.foreground().stopTurn(),
+      stop: () => {
+        for (const { s } of [...this.engines.values()]) s.stopTurn();
+      },
     });
   }
 
