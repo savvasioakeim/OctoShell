@@ -111,8 +111,27 @@ test("nothing is written before the stored chats are read", async () => {
   assert.equal(deps.saved.length, 0);
   release();
   await done;
-  // The stored chat is longer and replaces the untouched-looking placeholder... unless typed into.
-  assert.ok(r.getSnapshot().chats.some((c) => c.id === "a"));
+  await flush();
+  // The placeholder that was typed into is kept, stays in front and is saved.
+  const id = r.getSnapshot().foregroundId;
+  assert.notEqual(id, "a");
+  assert.deepEqual(r.getSnapshot().chats.map((c) => c.id).sort(), [id, "a"].sort());
+  assert.deepEqual(lastSaved(deps, id).messages.map((m) => m.content), ["typed early"]);
+  assert.ok(lastSaved(deps, "a"));
+});
+
+test("the chat in front takes a longer stored copy at launch while other chats wait in the list", async () => {
+  // The legacy key holds a shorter copy of the front chat (it's rewritten every turn).
+  const deps = fakeDeps({ rows: [row("a", 3, 300), row("b", 1, 200)], local: { [LEGACY.sessions]: [row("a", 1, 300), row("b", 1, 200)] } });
+  const r = new SessionRegistry(deps);
+  await r.start(fakeHost());
+  assert.equal(r.getSnapshot().foregroundId, "a");
+  assert.deepEqual(r.getSnapshot().chats.map((c) => c.id), ["a", "b"]);
+  assert.equal(r.foreground().getSnapshot().messages.length, 3);
+  r.foreground().update((m) => [...m, user("after")]);
+  await flush();
+  assert.equal(lastSaved(deps, "a").messages.length, 4);
+  assert.equal(deps.storage.store.has(LEGACY.sessions), false);
 });
 
 test("an unavailable database leaves the local chats as they are", async () => {

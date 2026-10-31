@@ -5,7 +5,7 @@ import type { ChatMessage } from "../ai/AiClient";
  *  plus a dependency copy — seconds, and far longer on a loaded machine. Without a
  *  state to occupy that window the card kept offering Confirm and "Run all" kept
  *  counting the action as pending, so every impatient re-click started ANOTHER
- *  dispatch. It is deliberately NOT persisted (see the session-sync effect): a
+ *  dispatch. It is deliberately NOT persisted (see OrchestratorSession.toRow): a
  *  reload must never resurrect a card stuck mid-flight. */
 export type ActionState = "running" | "done" | "dismissed" | "error";
 export type Autonomy = "confirm" | "auto";
@@ -60,9 +60,9 @@ export function unqueued(m: ChatMessage[]): ChatMessage[] {
   return m.some((x) => x.queued) ? m.map((x) => (x.queued ? read(x) : x)) : m;
 }
 
-/** The chat a turn's answer goes into: the one on screen, which holds what the
- *  turn sent plus whatever was typed meanwhile. If the chat was switched under
- *  the turn, it's what the turn sent, as before. */
+/** The messages a turn's answer goes after, given the asking chat's messages
+ *  now (`cur`): those, which hold what the turn sent plus whatever was typed
+ *  meanwhile, unless they no longer start with what it sent; then what it sent. */
 export function landing(cur: ChatMessage[], sent: ChatMessage[]): ChatMessage[] {
   const at = sent.length - 1;
   return unqueued(cur[at] === sent[at] ? cur : sent);

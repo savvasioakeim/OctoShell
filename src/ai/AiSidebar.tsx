@@ -267,6 +267,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const front = sessionRegistry.foreground();
   const frontSnap = useSyncExternalStore(front.subscribe, front.getSnapshot);
   const [sessionMenu, setSessionMenu] = useState(false);
+  // A switch from anywhere (the phone too) closes the Chats popover.
+  useEffect(() => setSessionMenu(false), [chatId]);
   const [chatSearch, setChatSearch] = useState("");
   /** The chat whose Delete was clicked once; a second click deletes it. */
   const [armedDelete, setArmedDelete] = useState<string | null>(null);
@@ -984,7 +986,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       return;
     }
     const uuid = crypto.randomUUID();
-    const s = sessionRegistry.foreground();
+    // The message goes into the turn's chat, which may no longer be in front
+    // (H3): that turn reads it, and that turn's end clears its mark.
+    const s = (reqChatRef.current && sessionRegistry.get(reqChatRef.current)) || sessionRegistry.foreground();
     s.update((m) => [...m, { role: "user", content: text, id: uuid, queued: true }]);
     const stops = stopsRef.current;
     // The turn ended just before the message got there: it goes out next. If

@@ -228,24 +228,26 @@ export class SessionRegistry {
       return;
     }
     const { kept, dead } = mergeStoredChats(stored, local);
+    const prev = this.fgId;
     for (const id of dead) void deps.deleteChat(id);
     const keptIds = new Set(kept.map((s) => s.id));
     for (const id of [...this.engines.keys()]) if (!keptIds.has(id)) this.drop(id);
+    // The list and the rows first: adopting below emits, and the list is
+    // rebuilt from them on every emit.
     this.rows.clear();
-    let adopted = false;
-    for (const r of kept) {
-      const e = this.engines.get(r.id)?.s;
-      // Only adopt the stored messages when this chat is still untouched, so a
-      // message typed during the read is never thrown away.
-      if (e) adopted = e.adopt(r) || adopted;
-      else this.rows.set(r.id, r);
-    }
+    for (const r of kept) if (!this.engines.has(r.id)) this.rows.set(r.id, r);
     this.order = kept.map((s) => s.id);
-    this.hydrated = true;
     // The chat that was open, or else the one used last: a restart lands back
     // where the work was left rather than on an empty composer.
-    const prev = this.fgId;
-    this.fgId = keptIds.has(prev) ? prev : this.order[0];
+    if (!keptIds.has(this.fgId)) this.fgId = this.order[0];
+    let adopted = false;
+    for (const r of kept) {
+      // Only adopt the stored messages when this chat is still untouched, so a
+      // message typed during the read is never thrown away.
+      const e = this.engines.get(r.id)?.s;
+      if (e) adopted = e.adopt(r) || adopted;
+    }
+    this.hydrated = true;
     const fg = this.ensure(this.fgId)!;
     if (this.fgId !== prev || adopted) fg.touch();
     this.changed();

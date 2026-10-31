@@ -6,12 +6,16 @@
 //
 // --expect fixed flips O12 (H3) from recording where the reply lands to asserting it lands
 // in the chat that asked. Idle and pressure gates: see lib.mjs.
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { DB_DIR } from "../perf/writeStore.mjs";
 import {
   agentTab, b, check, evidence, folder, installStub, main, pause, removeStub, shellTab,
   slim, start, state, stubPrompts, tabNamed, until, untilShown,
 } from "./lib.mjs";
 
 const BOX = "Message the orchestrator";
+const DB = path.join(DB_DIR, "octoshell.db");
 const actions = (list) => `Here is the next step.\n\`\`\`octo-actions\n${JSON.stringify(list)}\n\`\`\``;
 const dispatch = (project, prompt, extra = {}) => actions([{ action: "dispatch", project, prompt, ...extra }]);
 const userBlocks = (t, prompt) => (t?.blocks ?? []).filter((x) => x.kind === "agentText" && x.role === "user" && x.text.includes(prompt)).length;
@@ -274,6 +278,15 @@ async function o11() {
   evidence("O11", { state: slim(await state()), notify: entry, limitText: limit });
 }
 
+/** The messages of every stored chat row that mentions O12, read from the test
+ *  build's database with `sqlite3 -readonly`. */
+function storedO12Rows() {
+  const out = execFileSync("sqlite3", ["-readonly", "-json", DB, "SELECT data FROM chats"], { timeout: 10000 }).toString().trim();
+  return (out ? JSON.parse(out) : [])
+    .map((r) => JSON.parse(r.data).messages.map((m) => m.content))
+    .filter((m) => m.some((c) => c.startsWith("O12")));
+}
+
 async function o12({ expect }) {
   await start();
   installStub([
@@ -322,7 +335,11 @@ async function o12({ expect }) {
   const inAsking = askingMsgs.includes("O12-REPLY");
   const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
   const where = inAsking && inOther ? "both chats" : inAsking ? "the asking chat" : inOther ? "the chat on screen (the other chat)" : "nowhere";
-  const data = { screen, askingMsgs, otherAgain, rows, rowsAfter };
+  // Each chat's row as SQLite holds it: what a restart would read. The panel
+  // shows a chat's in-memory copy, so a broken save would still look right there.
+  await pause(500);
+  const stored = storedO12Rows();
+  const data = { screen, askingMsgs, otherAgain, rows, rowsAfter, stored };
   const detail = `reply landed in ${where}; ${JSON.stringify(data)}`;
   if (expect.has("fixed")) {
     check("O12 (H3) a reply lands in the chat that asked", same(askingMsgs, ["O12-ASK", "O12-REPLY"]), detail);
@@ -330,6 +347,9 @@ async function o12({ expect }) {
     const t = titles(rowsAfter);
     check("O12 (H3) the Chats list holds one O12-OTHER and one O12-ASK", t.filter((x) => x === "O12-OTHER").length === 1 && t.filter((x) => x === "O12-ASK").length === 1, detail);
     check("O12 (H3) the other chat's stored row still holds its own messages", same(otherAgain, ["O12-OTHER", "O12-OTHER-REPLY"]), detail);
+    const has = (want) => stored.filter((r) => same(r, want)).length === 1;
+    check("O12 (H3) SQLite holds each chat's row with exactly its own messages",
+      stored.length === 2 && has(["O12-ASK", "O12-REPLY"]) && has(["O12-OTHER", "O12-OTHER-REPLY"]), detail);
   } else {
     const otherChatKept = same(otherAgain, ["O12-OTHER", "O12-OTHER-REPLY"]);
     check("O12 (H3) recorded where a reply lands after a mid-turn chat switch", where !== "nowhere", detail, { knownBug: "H3", landed: where, otherChatKept, ...data });
