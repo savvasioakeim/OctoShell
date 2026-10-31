@@ -20,6 +20,8 @@ import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
+import { dedupeSaved, findByCwd, findByPath, insertWorktreeTab, parseUnopened, removeTab, toSaved } from "./projects/tabList";
+import type { SavedProject, WorktreeRef } from "./projects/tabList";
 import {
   accountKind,
   accountKindFor,
@@ -61,22 +63,7 @@ interface Tab {
   worktree?: { repoRoot: string; parentId: string };
 }
 
-/** A worktree that exists in the repo but isn't open as a tab. */
-export interface WorktreeRef {
-  path: string;
-  name: string;
-  /** Branch it has checked out — the reason the base repo can't check it out. */
-  branch: string;
-  repoRoot: string;
-  parentId: string;
-}
-
-interface SavedProject {
-  id: string;
-  name: string;
-  cwd: string;
-  worktree?: { repoRoot: string; parentId: string };
-}
+export type { WorktreeRef };
 
 function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path;
@@ -463,8 +450,7 @@ export function App({ initial }: { initial: ShellController }) {
     if (didRestore.current) return;
     didRestore.current = true;
     const saved = loadJSON<SavedProject[]>(KEY.projects, []);
-    const seen = new Set<string>();
-    const unique = saved.filter((p) => p.cwd && !seen.has(p.cwd) && (seen.add(p.cwd), true));
+    const unique = dedupeSaved(saved);
     let cancelled = false;
     (async () => {
       const restored: Tab[] = [];
@@ -489,10 +475,7 @@ export function App({ initial }: { initial: ShellController }) {
   // deduped by folder so the stored list can never grow unbounded.
   useEffect(() => {
     if (!hydrated) return;
-    const seen = new Set<string>();
-    const saved: SavedProject[] = tabs
-      .filter((t) => t.id !== initial.sessionId && t.cwd && !seen.has(t.cwd) && (seen.add(t.cwd), true))
-      .map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, worktree: t.worktree }));
+    const saved: SavedProject[] = toSaved(tabs, initial.sessionId);
     saveJSON(KEY.projects, saved);
   }, [tabs, hydrated, initial.sessionId]);
 
@@ -506,7 +489,7 @@ export function App({ initial }: { initial: ShellController }) {
    *  and the test bridge. */
   const openProject = async (folder: string, name = basename(folder)): Promise<Tab> => {
     // Already open? Just focus it instead of spawning a duplicate.
-    const existing = tabsRef.current.find((t) => t.cwd === folder);
+    const existing = findByCwd(tabsRef.current, folder);
     if (existing) { setActiveId(existing.id); return existing; }
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(folder);
@@ -646,9 +629,7 @@ export function App({ initial }: { initial: ShellController }) {
     // the same files. Two agents editing one checkout corrupt each other's edits
     // ("File has been modified since read"), so the duplicate is refused here, at
     // the one place every caller goes through.
-    const existing = tabsRef.current.find(
-      (t) => t.cwd.replace(/\\/g, "/").toLowerCase() === wtPath.replace(/\\/g, "/").toLowerCase(),
-    );
+    const existing = findByPath(tabsRef.current, wtPath);
     if (existing) return existing;
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(wtPath);
@@ -660,15 +641,7 @@ export function App({ initial }: { initial: ShellController }) {
       worktree: { repoRoot, parentId },
     };
     // Insert right after the parent (and its existing worktrees) so it nests.
-    setTabs((t) => {
-      const arr = [...t];
-      let idx = arr.findIndex((x) => x.id === parentId);
-      if (idx < 0) { arr.push(tab); return arr; }
-      idx += 1;
-      while (idx < arr.length && arr[idx].worktree?.parentId === parentId) idx += 1;
-      arr.splice(idx, 0, tab);
-      return arr;
-    });
+    setTabs((t) => insertWorktreeTab(t, tab));
     return tab;
   };
 
@@ -690,25 +663,7 @@ export function App({ initial }: { initial: ShellController }) {
         } catch {
           continue; // not a repo (or git unavailable) — nothing to surface
         }
-        const list: WorktreeRef[] = [];
-        // Porcelain: blank-line separated records, "worktree <path>" + "branch <ref>".
-        // The first record is always the main checkout; every other one is a
-        // worktree, wherever it lives. Matching on "/.octoshell/worktrees/" missed
-        // sibling roots (`<repo>--wt/…`) and the ones agents make with plain git.
-        const records = out.split(/\r?\n\r?\n/);
-        for (const rec of records.slice(1)) {
-          const path = rec.match(/^worktree (.+)$/m)?.[1]?.trim().replace(/\\/g, "/");
-          if (!path) continue;
-          const open = tabs.some((t) => t.cwd.replace(/\\/g, "/").toLowerCase() === path.toLowerCase());
-          if (open) continue;
-          list.push({
-            path,
-            name: path.split("/").pop() || path,
-            branch: rec.match(/^branch (.+)$/m)?.[1]?.replace("refs/heads/", "").trim() ?? "",
-            repoRoot: root.cwd.replace(/\\/g, "/"),
-            parentId: root.id,
-          });
-        }
+        const list = parseUnopened(out, root, tabs);
         if (list.length) found[root.id] = list;
       }
       if (!cancelled) setUnopened(found);
@@ -861,12 +816,9 @@ export function App({ initial }: { initial: ShellController }) {
       taskJournal.clear(tab.cwd);
     }
     setTabs((prev) => {
-      if (prev.length <= 1) return prev;
-      const remaining = prev.filter((t) => t.id !== id);
-      if (id === activeId && !remaining.some((t) => t.id === activeId)) {
-        setActiveId(remaining[remaining.length - 1].id);
-      }
-      return remaining;
+      const next = removeTab(prev, id, activeId);
+      if (next.activeId !== activeId) setActiveId(next.activeId);
+      return next.tabs;
     });
   };
 
