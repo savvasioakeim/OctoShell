@@ -15,7 +15,7 @@ import type { CommandBlock, PeerLink, ShellSnapshot } from "../shell/ShellContro
 import { parseActions, type OrchestratorAction } from "../ai/actions.ts";
 import { parseQa, stepsOf } from "../qa/parseQa.ts";
 import { briefKey, planAction } from "./actionPlan.ts";
-import { chatTitle, landing, settledActionState, unqueued } from "./chatState.ts";
+import { chatTitle, landing, settledActionState, unqueued, withStoredProjects } from "./chatState.ts";
 import type { ActionState, Autonomy, ChatSession, CliState } from "./chatState.ts";
 import {
   buildUpdate as updateOf,
@@ -350,6 +350,12 @@ export class OrchestratorSession {
     return this.row.activeTabId ?? null;
   }
 
+  /** Take the projects the launch move gave this chat (Task 4.2). Not saved
+   *  here: the registry saves the row and checks that the save landed. */
+  setProjects(p: Pick<ChatSession, "projects" | "activeTabId">): void {
+    this.row = { ...this.row, projects: p.projects, activeTabId: p.activeTabId };
+  }
+
   /** Whether this chat's live watch follows tab `tabId`. */
   isWatching(tabId: string): boolean {
     return this.watch.watched.has(tabId);
@@ -389,7 +395,12 @@ export class OrchestratorSession {
   /** Take a stored copy that is longer than what this chat holds (the read at
    *  launch). Nothing typed meanwhile is thrown away: a shorter copy is ignored. */
   adopt(row: ChatSession): boolean {
-    if (this.snap.messages.length >= row.messages.length) return false;
+    if (this.snap.messages.length >= row.messages.length) {
+      // The stored copy's projects still count when its messages don't: this
+      // chat may have come from an old local copy that predates them.
+      this.row = withStoredProjects(this.row, row);
+      return false;
+    }
     this.row = row;
     this.activity = row.updatedAt;
     this.snap = { ...this.snap, title: row.title, messages: unqueued(row.messages), actionState: row.actionState ?? {} };

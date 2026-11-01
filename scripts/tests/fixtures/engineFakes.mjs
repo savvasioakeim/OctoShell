@@ -20,6 +20,8 @@ export const row = (id, n, at, x = {}) => ({
 });
 
 export const LEGACY = { sessions: "octoshell.assistant.sessions", single: "octoshell.assistant", actions: "octoshell.actions", watch: "octoshell.watch" };
+/** Where today's tab lists live, and the mark that they moved into the chats (Task 4.2). */
+export const PROJECT_KEYS = { open: "octoshell.projects", closed: "octoshell.projects.closed", migrated: "octoshell.sessions.v1" };
 
 /** A promise the test settles by hand. */
 function deferred() {
@@ -211,6 +213,7 @@ export function fakeDeps(over = {}) {
       },
     },
     legacy: LEGACY,
+    projectKeys: PROJECT_KEYS,
     /** Each registry's own session store, so tests don't share rows. */
     sessions: createSessionStore(),
     now: () => ++clock,

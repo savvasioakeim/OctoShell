@@ -74,6 +74,7 @@ const realDeps: RegistryDeps = {
   loadChats: loadChatsDb,
   storage: { load: loadJSON, save: saveJSON, remove: removeKey },
   legacy: { sessions: KEY.assistantSessions, single: KEY.assistant, actions: KEY.actions, watch: KEY.watch },
+  projectKeys: { open: KEY.projects, closed: KEY.closedProjects, migrated: KEY.sessionsMigrated },
   now: () => Date.now(),
   uuid: () => crypto.randomUUID(),
   // AiClient holds no state, so one per chat costs nothing (H1).

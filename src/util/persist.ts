@@ -34,6 +34,9 @@ export const SEND_NOW_USES = "octoshell.tips.sendNowUses";
 export const KEY = {
   projects: "octoshell.projects",
   closedProjects: "octoshell.projects.closed",
+  // Set once today's open and closed tabs have moved into the chats (Task 4.2).
+  // `projects` above stays behind for a rollback; Task 4.3 removes `closedProjects`.
+  sessionsMigrated: "octoshell.sessions.v1",
   assistant: "octoshell.assistant",
   layout: "octoshell.layout",
   groups: "octoshell.groups",

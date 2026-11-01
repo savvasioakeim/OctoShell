@@ -84,18 +84,32 @@ export function settledActionState(s: Record<string, ActionState>): Record<strin
   return Object.fromEntries(Object.entries(s).filter(([, v]) => v !== "running"));
 }
 
-/** The chats in the database rows. A corrupt row is skipped, not fatal. */
+/** The chats in the database rows. A corrupt row is skipped, not fatal (and
+ *  kept: only parsed chats can be swept). So is one whose messages are there
+ *  but not a list. One with no messages field, or no valid action states,
+ *  reads as an empty chat, so the merge and the projects move never trip. */
 export function parseChatRows(rows: { id: string; data: string }[]): ChatSession[] {
   const stored: ChatSession[] = [];
   for (const r of rows) {
     try {
       const s = JSON.parse(r.data) as ChatSession;
-      if (s && typeof s.id === "string") stored.push(s);
+      if (!s || typeof s !== "object" || typeof s.id !== "string") continue;
+      if (s.messages === undefined) s.messages = [];
+      else if (!Array.isArray(s.messages)) continue;
+      if (!s.actionState || typeof s.actionState !== "object" || Array.isArray(s.actionState)) s.actionState = {};
+      stored.push(s);
     } catch {
       /* a corrupt row is skipped, not fatal */
     }
   }
   return stored;
+}
+
+/** `row` with the stored copy's projects and front tab when it has none of its
+ *  own. An old local copy (written before chats owned projects) must not wipe
+ *  them when its conversation wins. */
+export function withStoredProjects(row: ChatSession, stored: ChatSession | undefined): ChatSession {
+  return !row.projects && stored?.projects ? { ...row, projects: stored.projects, activeTabId: stored.activeTabId } : row;
 }
 
 /** Merge per id, keeping the longer conversation, newest first. `dead` are the
@@ -109,13 +123,15 @@ export function mergeStoredChats(stored: ChatSession[], local: ChatSession[]): {
     // launch. Its `updatedAt` is now, so it sorted first, became the active
     // chat, and got written back -- one dead "New chat" row per start.
     if (!db && !l.messages.length) continue;
-    if (!db || l.messages.length > db.messages.length) byId.set(l.id, l);
+    if (!db || l.messages.length > db.messages.length) byId.set(l.id, withStoredProjects(l, db));
   }
   const merged = [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   // Clear out the empty chats earlier versions left behind. An empty chat
   // holds nothing to lose, and leaving them means the chat list is mostly
   // "New chat". Keep one if that is all there is, so the list is never bare.
-  const empty = merged.filter((s) => !s.messages.length);
-  const kept = merged.length > empty.length ? merged.filter((s) => s.messages.length) : merged;
+  // A chat that owns projects, open or closed, holds them and is never empty.
+  const holds = (s: ChatSession) => s.messages.length > 0 || !!s.projects?.open?.length || !!s.projects?.closed?.length;
+  const empty = merged.filter((s) => !holds(s));
+  const kept = merged.length > empty.length ? merged.filter(holds) : merged;
   return { kept, dead: merged.filter((s) => !kept.includes(s)).map((s) => s.id) };
 }

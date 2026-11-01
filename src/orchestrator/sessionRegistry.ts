@@ -8,6 +8,7 @@ import { registerOrchestrator, registerOrchestratorControl, registerQaRequester 
 import { deriveStatus, type AgentInput } from "../sessions/sessionStatus.ts";
 import type { SessionStore } from "../sessions/sessionStore.ts";
 import type { SessionRow, SessionsSnapshot } from "../sessions/sessionTypes.ts";
+import { migrateToSessions, readClosed, readTabs } from "../sessions/migrate.ts";
 
 // Every orchestrator chat, and which one is in front. Pure like the session:
 // engineDeps.ts builds the one instance the app uses.
@@ -54,6 +55,9 @@ export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront"> {
   /** The localStorage keys chats lived under before the database, and the
    *  live-watch set older builds stored (nothing reads it now). */
   legacy: { sessions: string; single: string; actions: string; watch: string };
+  /** Where today's app-wide tab lists live, and the mark that says they moved
+   *  into the chats (Task 4.2). */
+  projectKeys: { open: string; closed: string; migrated: string };
   /** Listen to a backend event (Tauri's `listen`). */
   listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<() => void>;
   /** Call `cb` on every settings change (C17: only engineDeps.ts reads the store). */
@@ -133,7 +137,7 @@ export class SessionRegistry {
   constructor(deps: RegistryDeps) {
     this.deps = deps;
     this.store = deps.sessions;
-    const { makeClient: _m, loadChats: _l, legacy: _g, listen: _n, onSettings: _o, sessions: _s, ...shared } = deps;
+    const { makeClient: _m, loadChats: _l, legacy: _g, projectKeys: _k, listen: _n, onSettings: _o, sessions: _s, ...shared } = deps;
     this.engineDeps = {
       ...shared,
       saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)),
@@ -354,8 +358,11 @@ export class SessionRegistry {
       // First run on the database: carry the localStorage chats over, and only
       // drop the old copy once every row is confirmed written.
       this.hydrated = true;
-      const ok = await Promise.all(this.order.map((id) => this.save(id)));
+      const changed = this.migrate();
+      const ids = [...this.order];
+      const ok = await Promise.all(ids.map((id) => this.save(id)));
       if (ok.every(Boolean)) deps.storage.remove(deps.legacy.sessions);
+      this.migrated(changed, ids, ok);
       return;
     }
     const { kept, dead } = mergeStoredChats(stored, local);
@@ -379,6 +386,7 @@ export class SessionRegistry {
       if (e) adopted = e.adopt(r) || adopted;
     }
     this.hydrated = true;
+    const changed = this.migrate();
     const fg = this.ensure(this.fgId)!;
     if (this.fgId !== prev || adopted) fg.touch();
     this.sync();
@@ -386,12 +394,51 @@ export class SessionRegistry {
     // old copy stays behind for good once the database has rows, and since it
     // is what filled localStorage to its cap, leaving it there means every
     // OTHER setItem in the app keeps failing silently.
-    void Promise.all(this.order.map((id) => this.save(id))).then((ok) => {
+    // The rows the projects move changed are among them.
+    const ids = [...this.order];
+    void Promise.all(ids.map((id) => this.save(id))).then((ok) => {
       if (ok.every(Boolean)) {
         deps.storage.remove(deps.legacy.sessions);
         deps.storage.remove(deps.legacy.single); // the pre-sessions single chat, if any
       }
+      this.migrated(changed, ids, ok);
     });
+  }
+
+  /** Move today's app-wide open and closed tabs into the chats (Task 4.2, H20)
+   *  unless that is marked done. Returns the chats whose rows the caller must
+   *  save before marking it, or null when it was done already. Until the mark
+   *  is set every launch runs it again, and each run gives the tabs no chat
+   *  owns to the newest chat, so a crash between the saves loses none (B1). */
+  private migrate(): string[] | null {
+    const { storage, projectKeys: k } = this.deps;
+    if (storage.load<unknown>(k.migrated, false)) return null;
+    const { chats, changed } = migrateToSessions(
+      this.order.map((id) => this.row(id)!),
+      readTabs(storage.load<unknown>(k.open, [])),
+      readClosed(storage.load<unknown>(k.closed, [])),
+      this.deps.now(),
+      this.deps.uuid,
+    );
+    for (const c of chats) {
+      if (!changed.includes(c.id)) continue;
+      const e = this.engines.get(c.id)?.s;
+      if (e) e.setProjects(c);
+      else this.rows.set(c.id, c);
+      // A made chat: only when there were none, which never holds here.
+      if (!this.order.includes(c.id)) this.order.unshift(c.id);
+      this.publish(c.id);
+    }
+    return changed;
+  }
+
+  /** Mark the move done once every row it changed was saved (`ok` holds the
+   *  saves of `ids`, in order). Both old lists stay: the open one for a
+   *  rollback (risk 11), the closed one because App reads it until 4.3, which
+   *  removes it once App reads closed projects from the chat rows. */
+  private migrated(changed: string[] | null, ids: string[], ok: boolean[]): void {
+    if (!changed || !changed.every((id) => ok[ids.indexOf(id)])) return;
+    this.deps.storage.save(this.deps.projectKeys.migrated, true);
   }
 
   /** Save a chat through its one writer. */
