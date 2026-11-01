@@ -9,6 +9,8 @@ import { startedByOctoShell } from "./portOwner";
 import { useSettings } from "../settings/settingsStore";
 import { useServices } from "../services/serviceStore";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
+import { OpenInBrowserButton } from "../ui/OpenInBrowser";
+import { portUrl } from "./browserUrl";
 
 interface Row {
   port: number;
@@ -134,6 +136,7 @@ function PortRow({ row, killing, onKill }: { row: Row; killing: boolean; onKill:
       <span className="min-w-0 flex-1 truncate text-muted" title={proc}>
         {inUse ? proc : "free"}
       </span>
+      {inUse && portUrl(row.port) && <OpenInBrowserButton url={portUrl(row.port)!} className="-my-1" />}
       {inUse && (
         <button
           onClick={onKill}

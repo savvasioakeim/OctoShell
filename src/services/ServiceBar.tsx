@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { serviceStore, useServices, type ServiceEntry } from "./serviceStore";
+import { httpOnly } from "../ports/browserUrl";
+import { OpenInBrowserButton } from "../ui/OpenInBrowser";
 
 /** A status dot reflecting the service lifecycle. */
 function StatusDot({ status }: { status: ServiceEntry["status"] }) {
@@ -58,6 +60,7 @@ export function ServiceBar() {
                   {s.url.replace(/^https?:\/\//, "")} ⧉
                 </button>
               )}
+              {s.status === "running" && httpOnly(s.url) && <OpenInBrowserButton url={httpOnly(s.url)!} className="-my-1" />}
               <button
                 onClick={() => void serviceStore.restart(s.id)}
                 title="Restart the server"

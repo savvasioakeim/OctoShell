@@ -4,6 +4,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { serviceStore, useServices, type ServiceEntry } from "./serviceStore";
+import { httpOnly } from "../ports/browserUrl";
+import { OpenInBrowserButton } from "../ui/OpenInBrowser";
 
 function StatusDot({ status }: { status: ServiceEntry["status"] }) {
   const cls =
@@ -103,6 +105,7 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
           ) : (
             <span className="flex-1" />
           )}
+          {s.status === "running" && httpOnly(s.url) && <OpenInBrowserButton url={httpOnly(s.url)!} className="-my-1" />}
           {/* The outer guard already excludes "exited"; TS narrows it here. */}
           {s.pid && (
             <span
