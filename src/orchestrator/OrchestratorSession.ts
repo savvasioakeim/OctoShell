@@ -249,6 +249,8 @@ export class OrchestratorSession {
   private snap: SessionSnapshot;
   private readonly subs = new Set<() => void>();
   private saveQueued = false;
+  /** See `activityAt`. */
+  private activity: number;
   private disposed = false;
   private readonly deps: EngineDeps;
   /** The turn in flight (so Stop can cancel it, and the backend's mid-turn
@@ -289,6 +291,7 @@ export class OrchestratorSession {
   constructor(row: ChatSession, host: OrchestratorHost, deps: EngineDeps) {
     this.id = row.id;
     this.row = row;
+    this.activity = row.updatedAt;
     this.host = host;
     this.deps = deps;
     const flags = deps.flags();
@@ -325,9 +328,26 @@ export class OrchestratorSession {
 
   getSnapshot = (): SessionSnapshot => this.snap;
 
-  /** When this chat last changed (the list and the phone show it). */
+  /** When this chat was last stamped, coming to the front included (stored,
+   *  so a restart lands on the chat that was open). */
   get updatedAt(): number {
     return this.row.updatedAt;
+  }
+
+  /** When this chat's messages or actions last changed. The Chats list orders
+   *  by this, so viewing a chat doesn't move it. */
+  get activityAt(): number {
+    return this.activity;
+  }
+
+  /** The chat's own projects and the tab it had in front, as stored (the
+   *  Chats list shows them). */
+  get projects(): ChatSession["projects"] {
+    return this.row.projects;
+  }
+
+  get activeTabId(): string | null {
+    return this.row.activeTabId ?? null;
   }
 
   /** Whether this chat's live watch follows tab `tabId`. */
@@ -371,6 +391,7 @@ export class OrchestratorSession {
   adopt(row: ChatSession): boolean {
     if (this.snap.messages.length >= row.messages.length) return false;
     this.row = row;
+    this.activity = row.updatedAt;
     this.snap = { ...this.snap, title: row.title, messages: unqueued(row.messages), actionState: row.actionState ?? {} };
     this.seedAutoRan();
     this.emit();
@@ -1381,7 +1402,10 @@ export class OrchestratorSession {
   private set(p: Partial<Pick<SessionSnapshot, "messages" | "actionState">>): void {
     const messages = p.messages ?? this.snap.messages;
     const title = chatTitle(messages);
-    this.row = { ...this.row, title, updatedAt: this.deps.now() };
+    const now = this.deps.now();
+    this.row = { ...this.row, title, updatedAt: now };
+    // `touch` is set({}): it stamps the row, not the activity.
+    if (p.messages || p.actionState) this.activity = now;
     this.snap = { ...this.snap, ...p, title };
     this.queueSave();
     this.emit();

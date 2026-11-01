@@ -20,6 +20,7 @@ import { qaHistory, qaKey } from "../qa/qaHistory";
 import { openQaWindow } from "../qa/qaHost";
 import { aggregateReviews } from "../review/ReviewAgentController";
 import { serviceStore } from "../services/serviceStore";
+import { sessionStore } from "../sessions/sessionStore";
 import { settingsStore } from "../settings/settingsStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
@@ -79,6 +80,7 @@ const realDeps: RegistryDeps = {
   makeClient: () => new AiClient(),
   listen: (event, cb) => listen(event, cb),
   onSettings: (cb) => settingsStore.subscribe(cb),
+  sessions: sessionStore,
   settings: () => settingsStore.getSnapshot(),
   flags,
   setFlags: (f) => saveJSON(KEY.orchestrator, f),

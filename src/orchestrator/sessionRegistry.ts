@@ -1,9 +1,13 @@
 import type { ChatMessage } from "../ai/AiClient.ts";
+import { parseActions } from "../ai/actions.ts";
 import { chatTitle, mergeStoredChats, parseChatRows } from "./chatState.ts";
 import type { ActionState, ChatSession } from "./chatState.ts";
 import { OrchestratorSession } from "./OrchestratorSession.ts";
 import type { EngineController, EngineDeps, EngineTab, OrchestratorHost } from "./OrchestratorSession.ts";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge.ts";
+import { deriveStatus, type AgentInput } from "../sessions/sessionStatus.ts";
+import type { SessionStore } from "../sessions/sessionStore.ts";
+import type { SessionRow, SessionsSnapshot } from "../sessions/sessionTypes.ts";
 
 // Every orchestrator chat, and which one is in front. Pure like the session:
 // engineDeps.ts builds the one instance the app uses.
@@ -21,7 +25,15 @@ import { registerOrchestrator, registerOrchestratorControl, registerQaRequester 
 // Stop hooks (H7: set once per controller, routed from here), Stop everything,
 // the spend brake (S18: the sum over every tab, one message to the chat in
 // front) and the review handoff (one QA offer to the chat in front).
+//
+// Each chat's row for the Chats list (title, time, status, counts, projects)
+// goes to the session store (4.1, C10), the one copy the UI reads. A row is
+// rebuilt when its chat emits or an agent's state changes in a tab, and the
+// store drops a publish that changes nothing, so a background chat's work the
+// list doesn't show re-renders nobody. Until 4.3 scopes them, every chat sees
+// every tab, so the agent counts are the same on every row.
 
+/** The registry's list, read from the session store (kept for the phone and the tests). */
 export interface ChatListRow {
   id: string;
   title: string;
@@ -46,7 +58,21 @@ export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront"> {
   listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<() => void>;
   /** Call `cb` on every settings change (C17: only engineDeps.ts reads the store). */
   onSettings(cb: () => void): () => void;
+  /** Where each chat's row goes for the UI (the app's `sessionStore`). */
+  sessions: SessionStore;
 }
+
+const NO_ACTIONS: Record<string, ActionState> = {};
+
+/** The status inputs read from one tab's agent. */
+function agentOf(t: EngineTab): AgentInput {
+  const s = t.controller.getSnapshot();
+  return { busy: !!s.agentBusy, needsInput: !!s.agentNeedsInput, waiting: !!s.agentWaiting, blocked: !!s.agentBlocked };
+}
+
+const sameAgents = (a: AgentInput[], b: AgentInput[]): boolean =>
+  a.length === b.length &&
+  a.every((x, i) => x.busy === b[i].busy && x.needsInput === b[i].needsInput && x.waiting === b[i].waiting && x.blocked === b[i].blocked);
 
 const NO_HOST: OrchestratorHost = {
   tabs: () => [],
@@ -82,8 +108,19 @@ export class SessionRegistry {
   private readonly blockingSeen = new Set<string>();
   /** Stops counted by sessions that were deleted since, so the total only grows. */
   private retiredStops = 0;
-  private snap: RegistrySnapshot;
-  private readonly subs = new Set<() => void>();
+  private readonly store: SessionStore;
+  /** The registry's list, derived from the store's snapshot when read. */
+  private derived: { from: SessionsSnapshot; snap: RegistrySnapshot } | null = null;
+  /** Every tab's agent, as the rows' status reads it (every chat sees every
+   *  tab until 4.3). Re-read once per burst of tab changes. */
+  private agents: AgentInput[] = [];
+  /** How many action cards each message holds, parsed once per message. */
+  private readonly cardCount = new WeakMap<ChatMessage, number>();
+  /** Each chat's unconfirmed cards, for the messages and states they were counted on. */
+  private readonly pending = new Map<string, { m: ChatMessage[]; a: Record<string, ActionState>; n: number }>();
+  /** Whether any chat's turn runs, as last told to `subscribeThinking`. */
+  private thinkingNow = false;
+  private readonly thinkingSubs = new Set<() => void>();
   /** Hands the sessions the host passed to `start`, whenever they read it. */
   private readonly hostProxy: OrchestratorHost = {
     tabs: () => this.host.tabs(),
@@ -95,7 +132,8 @@ export class SessionRegistry {
 
   constructor(deps: RegistryDeps) {
     this.deps = deps;
-    const { makeClient: _m, loadChats: _l, legacy: _g, listen: _n, onSettings: _o, ...shared } = deps;
+    this.store = deps.sessions;
+    const { makeClient: _m, loadChats: _l, legacy: _g, listen: _n, onSettings: _o, sessions: _s, ...shared } = deps;
     this.engineDeps = {
       ...shared,
       saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)),
@@ -114,7 +152,7 @@ export class SessionRegistry {
     }
     this.fgId = initial[0].id;
     this.ensure(this.fgId);
-    this.snap = this.build();
+    this.sync();
   }
 
   /** Read the stored chats once, move the localStorage copy over, take the
@@ -134,14 +172,27 @@ export class SessionRegistry {
     return this.starting;
   }
 
-  subscribe = (fn: () => void): (() => void) => {
-    this.subs.add(fn);
-    return () => {
-      this.subs.delete(fn);
-    };
+  /** A change to the list: the session store's. */
+  subscribe = (fn: () => void): (() => void) => this.store.subscribe(fn);
+
+  getSnapshot = (): RegistrySnapshot => {
+    const from = this.store.getSnapshot();
+    if (this.derived?.from !== from) {
+      const fg = from.foregroundId ?? this.fgId;
+      const chats = from.rows.map((r) => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, foreground: r.id === fg }));
+      this.derived = { from, snap: { foregroundId: fg, chats } };
+    }
+    return this.derived.snap;
   };
 
-  getSnapshot = (): RegistrySnapshot => this.snap;
+  /** Called when any chat starts or stops thinking (the taskbar dot and Stop).
+   *  A row's status can't say it: a chat that is also waiting reads waiting. */
+  subscribeThinking = (fn: () => void): (() => void) => {
+    this.thinkingSubs.add(fn);
+    return () => {
+      this.thinkingSubs.delete(fn);
+    };
+  };
 
   foreground(): OrchestratorSession {
     return this.ensure(this.fgId)!;
@@ -174,7 +225,7 @@ export class SessionRegistry {
     // Stamped and saved as it comes to the front, as AiSidebar's sync did, so
     // a restart lands back on the chat that was open.
     this.ensure(id)!.touch();
-    this.changed();
+    this.store.setForeground(id);
     return true;
   }
 
@@ -189,7 +240,7 @@ export class SessionRegistry {
     this.rows.set(row.id, row);
     this.fgId = row.id;
     const s = this.ensure(row.id)!;
-    this.changed();
+    this.store.setForeground(row.id);
     return s;
   }
 
@@ -205,19 +256,22 @@ export class SessionRegistry {
       void this.deps.saveChat(row);
       this.order = [row.id];
       this.rows.set(row.id, row);
+      this.publish(row.id);
     }
     if (id === this.fgId) {
-      this.fgId = this.order[0];
+      // The newest remaining chat (C2), as the list orders them.
+      this.fgId = this.store.getSnapshot().rows.find((r) => r.id !== id)?.id ?? this.order[0];
       this.ensure(this.fgId)!.touch();
+      this.store.setForeground(this.fgId);
     }
-    this.changed();
+    this.thinkingChanged();
   }
 
   /** Whether any chat's turn is running, in front or not (the taskbar dot). */
-  anyThinking(): boolean {
+  anyThinking = (): boolean => {
     for (const { s } of this.engines.values()) if (s.getSnapshot().thinking) return true;
     return false;
-  }
+  };
 
   /** Every Stop so far, across the chats, deleted ones included. */
   stopCount(): number {
@@ -327,7 +381,7 @@ export class SessionRegistry {
     this.hydrated = true;
     const fg = this.ensure(this.fgId)!;
     if (this.fgId !== prev || adopted) fg.touch();
-    this.changed();
+    this.sync();
     // Write every chat back, then drop the localStorage copy. Without this the
     // old copy stays behind for good once the database has rows, and since it
     // is what filled localStorage to its cap, leaving it there means every
@@ -355,14 +409,17 @@ export class SessionRegistry {
     if (!r) return undefined;
     const s = new OrchestratorSession(r, this.hostProxy, { ...this.engineDeps, client: this.deps.makeClient(id) });
     this.rows.delete(id);
-    // The list shows its title, so a change to it is a change to the list. The
-    // review handoff waits for the chat in front to stop thinking.
+    // Its row is rebuilt on every emit; the store keeps it when nothing the
+    // list shows changed. The review handoff waits for the chat in front to
+    // stop thinking.
     const off = s.subscribe(() => {
-      this.changed();
+      this.publish(id);
+      this.thinkingChanged();
       if (id === this.fgId) this.queueApp();
     });
     this.engines.set(id, { s, off });
     s.tabsChanged();
+    this.publish(id); // it is live now
     return s;
   }
 
@@ -375,23 +432,98 @@ export class SessionRegistry {
       this.engines.delete(id);
     }
     this.rows.delete(id);
+    this.pending.delete(id);
+    this.store.remove(id);
   }
 
-  private build(): RegistrySnapshot {
+  /** Chat `id`'s row as the list shows it. */
+  private rowFor(id: string): SessionRow {
+    const e = this.engines.get(id)?.s;
+    let title: string, updatedAt: number, projects: ChatSession["projects"], activeTabId: string | null;
+    let thinking = false, lastTurnFailed = false, parked = false, pendingConfirms: number;
+    if (e) {
+      const snap = e.getSnapshot();
+      ({ title, thinking, lastTurnFailed } = snap);
+      parked = !!snap.parked;
+      updatedAt = e.activityAt;
+      projects = e.projects;
+      activeTabId = e.activeTabId;
+      pendingConfirms = this.pendingOf(id, snap.messages, snap.actionState);
+    } else {
+      const r = this.rows.get(id)!;
+      ({ title, updatedAt, projects } = r);
+      activeTabId = r.activeTabId ?? null;
+      pendingConfirms = this.pendingOf(id, r.messages, r.actionState ?? NO_ACTIONS);
+    }
+    const { status, counts } = deriveStatus({ thinking, lastTurnFailed, parked, pendingConfirms, agents: this.agents });
+    const open = projects?.open ?? [];
     return {
-      foregroundId: this.fgId,
-      chats: this.order.map((id) => {
-        const e = this.engines.get(id)?.s;
-        if (e) return { id, title: e.getSnapshot().title, updatedAt: e.updatedAt, foreground: id === this.fgId };
-        const r = this.rows.get(id)!;
-        return { id, title: r.title, updatedAt: r.updatedAt, foreground: id === this.fgId };
-      }),
+      id,
+      title,
+      updatedAt,
+      status,
+      counts,
+      projects: open.map((p) => (p.worktree ? { id: p.id, name: p.name, cwd: p.cwd, parentId: p.worktree.parentId } : { id: p.id, name: p.name, cwd: p.cwd })),
+      tabIds: open.map((p) => p.id),
+      // closedRows() inlined: closedProjects.ts pulls in persist.ts, and this
+      // module value-imports only pure ones.
+      closed: (projects?.closed ?? []).map((c) => ({
+        id: c.root.id,
+        name: c.root.name,
+        cwd: c.root.cwd,
+        closedAt: c.closedAt,
+        worktrees: c.worktrees.length,
+      })),
+      activeTabId,
+      live: !!e,
     };
   }
 
-  private changed(): void {
-    this.snap = this.build();
-    for (const fn of [...this.subs]) fn();
+  /** The action cards in `messages` with no state yet: neither confirmed nor
+   *  dismissed. Counted again only when the messages or the states change. */
+  private pendingOf(id: string, m: ChatMessage[], a: Record<string, ActionState>): number {
+    const memo = this.pending.get(id);
+    if (memo && memo.m === m && memo.a === a) return memo.n;
+    let n = 0;
+    m.forEach((msg, i) => {
+      if (msg.role !== "assistant") return;
+      let cards = this.cardCount.get(msg);
+      if (cards === undefined) {
+        cards = parseActions(msg.content).actions.length;
+        this.cardCount.set(msg, cards);
+      }
+      for (let j = 0; j < cards; j++) if (!a[`${i}:${j}`]) n++;
+    });
+    this.pending.set(id, { m, a, n });
+    return n;
+  }
+
+  private publish(id: string): void {
+    this.store.publish(this.rowFor(id));
+  }
+
+  /** Every chat's row, the chat in front, and no row for a chat that's gone. */
+  private sync(): void {
+    const keep = new Set(this.order);
+    for (const r of this.store.getSnapshot().rows) if (!keep.has(r.id)) this.store.remove(r.id);
+    for (const id of this.order) this.publish(id);
+    this.store.setForeground(this.fgId);
+    this.thinkingChanged();
+  }
+
+  /** Re-read every tab's agent; when one changed, every row's status may have. */
+  private agentsChanged(): void {
+    const next = this.host.tabs().map(agentOf);
+    if (sameAgents(next, this.agents)) return;
+    this.agents = next;
+    for (const id of this.order) this.publish(id);
+  }
+
+  private thinkingChanged(): void {
+    const now = this.anyThinking();
+    if (now === this.thinkingNow) return;
+    this.thinkingNow = now;
+    for (const fn of [...this.thinkingSubs]) fn();
   }
 
   /** The phone reads and steers the conversation through this, Strategy Mode
@@ -415,7 +547,7 @@ export class SessionRegistry {
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
           thinking: this.anyThinking(),
           queue: thinking ? messages.filter((m) => m.queued).map((m) => m.content) : [],
-          chats: this.snap.chats.map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, active: c.foreground })),
+          chats: this.getSnapshot().chats.map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, active: c.foreground })),
         };
       },
       switchChat: (id) => this.setForeground(id),
@@ -452,6 +584,7 @@ export class SessionRegistry {
     this.appQueued = true;
     queueMicrotask(() => {
       this.appQueued = false;
+      this.agentsChanged();
       this.reviewGate();
       this.spendBrake();
     });

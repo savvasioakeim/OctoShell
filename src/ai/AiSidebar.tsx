@@ -36,6 +36,7 @@ import {
 import { useAdapt } from "../util/usePalette";
 import type { ActionState, Autonomy } from "../orchestrator/chatState";
 import { sessionRegistry } from "../orchestrator/engineDeps";
+import { useSessions } from "../sessions/sessionHooks";
 
 /** What the orchestrator asked for, for the card ("codex · work · gpt-6-sol ·
  *  medium"); OctoShell may adjust it when it runs, and the tab's pills show the
@@ -97,11 +98,10 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
   const snaps = useAllSnapshots(tabs);
-  // Chat sessions live in the registry (loaded, merged and stored there); the
-  // chat in front is what this panel shows.
-  const registry = useSyncExternalStore(sessionRegistry.subscribe, sessionRegistry.getSnapshot);
-  const sessions = registry.chats;
-  const chatId = registry.foregroundId;
+  // Chat sessions live in the registry (loaded, merged and stored there), and
+  // their rows in the session store, which only changes when something the
+  // Chats list shows does. The chat in front is what this panel shows.
+  const { rows: sessions, foregroundId: chatId } = useSessions();
   const front = sessionRegistry.foreground();
   const frontSnap = useSyncExternalStore(front.subscribe, front.getSnapshot);
   const [sessionMenu, setSessionMenu] = useState(false);
@@ -264,7 +264,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
   // while any chat's turn runs, and stopping a turn yourself, which is not a
   // result, so it clears instead (a Stop counts in `stopCount` before the
   // effect below sees the turn end).
-  const anyThinking = sessionRegistry.anyThinking();
+  const anyThinking = useSyncExternalStore(sessionRegistry.subscribeThinking, sessionRegistry.anyThinking);
   const stopCount = sessionRegistry.stopCount();
   const stopsSeenRef = useRef(stopCount);
   const wasThinkingRef = useRef(false);

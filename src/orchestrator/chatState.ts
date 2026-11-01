@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../ai/AiClient";
+import type { SessionCounts, SessionProjects, SessionStatus } from "../sessions/sessionTypes";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
 /** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
@@ -38,6 +39,15 @@ export interface ChatSession {
   /** Its context size on the last turn, in tokens (the CLI's last request).
    *  Past HANDOFF_TOKENS the next turn starts a fresh conversation. */
   cliContext?: number;
+  /** The chat's own projects (Lane 4). Missing on rows older than the move. */
+  projects?: SessionProjects;
+  /** The tab the chat had in front, restored when it comes back. */
+  activeTabId?: string | null;
+  /** Reserved for the list's last-known status and counts. Nothing writes them
+   *  in 4.1: the registry derives both live and publishes them to sessionStore,
+   *  and storing them would mean a save on every status change. */
+  status?: SessionStatus;
+  counts?: SessionCounts;
 }
 
 /** What `rememberCliSession` records after a resumable turn. */

@@ -1,6 +1,7 @@
 // Node fakes for the orchestrator engine (lane 3). Pure data, no Tauri.
 import { SessionRegistry } from "../../../src/orchestrator/sessionRegistry.ts";
 import { OrchestratorSession } from "../../../src/orchestrator/OrchestratorSession.ts";
+import { createSessionStore } from "../../../src/sessions/sessionStore.ts";
 
 /** Let pending promises and queued microtasks run. */
 export const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -210,6 +211,8 @@ export function fakeDeps(over = {}) {
       },
     },
     legacy: LEGACY,
+    /** Each registry's own session store, so tests don't share rows. */
+    sessions: createSessionStore(),
     now: () => ++clock,
     uuid: () => `id-${++n}`,
     ...rest,
