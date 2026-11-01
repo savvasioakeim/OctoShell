@@ -1,7 +1,8 @@
 // Perf run against the "OctoShell Test" build and the synthetic store (see budgets.mjs for the numbers).
 //   node scripts/perf/measure.mjs [--blocks N] [--chats N] [--tabs N] [--messages N]
-//        [--format today|sessions] [--compare <json>] [--enforce] [--out <json>]
-// Writes ~/Documents/Code/octoshell-run/perf/baseline-<sha>.json (run-<sha>.json with --compare).
+//        [--label <name>] [--format today|sessions] [--compare <json>] [--enforce] [--out <json>]
+// Writes ~/Documents/Code/octoshell-run/perf/baseline-<label>.json (run-<label>.json with --compare); label defaults to the buildId.
+// buildId is read from the built app (CFBundleVersion + Info.plist mtime), not the script's worktree, so A/B arms are labelled by what they ran.
 // --enforce exits 1 when the verdict against --compare fails. IDLE_S (default 300) is the HID idle
 // wait before each phase. Importing this file starts nothing; only run() launches the app.
 // sample, tree, children and ps are ported from octoshell-run/perf/perf.mjs; the idle guard lives in ../test-bridge/idle.mjs.
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { launch, quit, kill, must, call, sleep, APP, launchInfo } from "../test-bridge/client.mjs";
 import { guard, nap, phase } from "../test-bridge/idle.mjs";
-import { checkBudgets, laneVerdict, summarizeProcs, median, p90, parsePsOutput } from "./budgets.mjs";
+import { checkBudgets, laneVerdict, summarizeProcs, summarizeFootprint, parseTopOutput, parseVmStat, parseSwapUsedMB, pressureLevel, median, p90, parsePsOutput } from "./budgets.mjs";
 import { makeStore } from "./synth.mjs";
 import { writeStore, DEFAULTS, DB_DIR, WEBKIT_DIR } from "./writeStore.mjs";
 
@@ -32,7 +33,32 @@ export function ps(list) {
     return parsePsOutput(execFileSync("ps", ["-o", "pid=,rss=,time=,comm=", "-p", list.join(",")]).toString());
   } catch (e) { return parsePsOutput(e?.stdout?.toString?.() ?? ""); }
 }
+/** The built app's identity: CFBundleVersion plus the bundle binary's mtime. */
+export function buildId() {
+  let v = "unknown", t = "";
+  try { v = execFileSync("defaults", ["read", `${APP}/Contents/Info`, "CFBundleVersion"]).toString().trim(); } catch {}
+  try { t = fs.statSync(`${APP}/Contents/Info.plist`).mtime.toISOString(); } catch {}
+  return `${v}@${t}`;
+}
 const webkit = () => pids("com.apple.WebKit");
+
+/**
+ * Physical footprint per pid. Chosen: one `top -l 1 -stats pid,mem,cmprs` call for the whole set, filtered by pid.
+ * `footprint -p` forks once per pid (31 shells plus webkit) and wants extra privileges for other users' processes;
+ * top's MEM column is the same phys_footprint and one call costs far less on a machine already under pressure.
+ * Unlike RSS it does not count clean shared pages the kernel reclaims, so it is stable across pressure.
+ */
+export function footprints(list) {
+  if (!list.length) return [];
+  try { return parseTopOutput(execFileSync("top", ["-l", "1", "-stats", "pid,mem,cmprs", "-n", "5000"], { maxBuffer: 64 << 20 }).toString()); } catch { return []; }
+}
+const sh = (cmd, args) => { try { return execFileSync(cmd, args).toString(); } catch { return ""; } };
+/** System memory state at sample time, plus the per-zsh control from the footprint summary. */
+export function pressureNow(fpSum) {
+  const vm = parseVmStat(sh("vm_stat", []));
+  const level = pressureLevel(sh("sysctl", ["-n", "kern.memorystatus_vm_pressure_level"]).trim());
+  return { perZshRssMB: fpSum.perZshRssMB, perZshFootprintMB: fpSum.perZshFootprintMB, freeMB: vm.freeMB, compressorMB: vm.compressorMB, swapUsedMB: parseSwapUsedMB(sh("sysctl", ["-n", "vm.swapusage"])), level };
+}
 
 /** Samples for `ms`: memory from the last reading, CPU (% of one core) from CPU-time deltas. */
 export async function sample(procsFn, ms = 60000) {
@@ -42,7 +68,11 @@ export async function sample(procsFn, ms = 60000) {
   const cpuS = last.reduce((s, p) => s + (p.cpuS - (cpu0[p.pid] ?? p.cpuS)), 0);
   const sum = summarizeProcs(last);
   if (!sum.byKind.octoshell) throw new Error("sample: no octoshell process in the final reading, refusing to record zeros");
-  return { coreWebkitMB: sum.coreWebkitMB, allMB: sum.allMB, cpuPct: Math.round((cpuS / ((Date.now() - t0) / 1000)) * 1000) / 10, byKind: sum.byKind };
+  const fpSum = summarizeFootprint(last, footprints(last.map((p) => p.pid)));
+  return {
+    coreWebkitMB: sum.coreWebkitMB, allMB: sum.allMB, cpuPct: Math.round((cpuS / ((Date.now() - t0) / 1000)) * 1000) / 10, byKind: sum.byKind,
+    footprintMB: fpSum.footprintMB, byKindFootprint: fpSum.byKindFootprint, pressure: pressureNow(fpSum),
+  };
 }
 
 // ---- storage ----
@@ -141,13 +171,14 @@ async function storagePhase(cfg) {
 }
 
 export function parseArgs(argv) {
-  const o = { ...DEFAULTS, git: true, enforce: false, compare: null, out: null };
+  const o = { ...DEFAULTS, git: true, enforce: false, compare: null, out: null, label: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--enforce") o.enforce = true;
     else if (["--blocks", "--chats", "--tabs", "--messages"].includes(a)) o[a.slice(2)] = Number(argv[++i]);
     else if (a === "--format") o.format = argv[++i];
     else if (a === "--compare") o.compare = argv[++i];
+    else if (a === "--label") o.label = argv[++i];
     else if (a === "--out") o.out = argv[++i];
     else throw new Error(`unknown flag ${a}`);
   }
@@ -155,7 +186,8 @@ export function parseArgs(argv) {
 }
 
 export async function run(o) {
-  const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: path.dirname(fileURLToPath(import.meta.url)) }).toString().trim();
+  const build = buildId();
+  const label = o.label ?? build.replace(/[^\w.-]+/g, "_");
   const baseline = o.compare ? JSON.parse(fs.readFileSync(o.compare, "utf8")) : null;
   const cfg = { chats: o.chats, tabs: o.tabs, blocks: o.blocks, messages: o.messages, format: o.format, git: o.git, seed: o.seed };
   const m = await phase("main", () => mainPhase(cfg));
@@ -163,7 +195,7 @@ export async function run(o) {
   const per = (bytes, blocks) => Math.round(bytes / (cfg.chats * cfg.tabs * blocks));
   const b200 = per(m.disk.totalBytes, cfg.blocks), b50 = per(s50.totalBytes, 50);
   const r = {
-    sha, at: new Date().toISOString(),
+    label, buildId: build, at: new Date().toISOString(),
     store: { chats: cfg.chats, tabs: cfg.tabs, blocks: cfg.blocks, messages: cfg.messages },
     launchMs: median(m.launches), launches: m.launches,
     idle: m.sampled,
@@ -173,7 +205,7 @@ export async function run(o) {
   r.over = checkBudgets(r);
   if (baseline) r.verdict = laneVerdict(r, baseline);
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const file = o.out ?? path.join(OUT_DIR, `${baseline ? "run" : "baseline"}-${sha}.json`);
+  const file = o.out ?? path.join(OUT_DIR, `${baseline ? "run" : "baseline"}-${label}.json`);
   fs.writeFileSync(file, JSON.stringify(r, null, 2));
   console.log(JSON.stringify(r, null, 2)); log(`wrote ${file}`);
   return r;
