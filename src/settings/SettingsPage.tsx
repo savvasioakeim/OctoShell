@@ -1684,7 +1684,7 @@ function NotificationsTab() {
 // Tab 3 — Appearance
 // ---------------------------------------------------------------------------
 function AppearanceTab() {
-  const { appearance, sttEngine } = useSettings();
+  const { appearance, sttEngine, dictationLanguage } = useSettings();
   const set = (patch: Parameters<typeof settingsStore.setAppearance>[0]) => settingsStore.setAppearance(patch);
   // Probed once per visit to this tab: a font installed while the app is open
   // is rare, and probing on every render would run the check two dozen times a
@@ -1798,7 +1798,7 @@ function AppearanceTab() {
 
       <Section
         title="Speech-to-text (dictation)"
-        desc="The 🎤 button in the input and in QA notes. “Web” is the webview’s own engine: free, and text appears as you speak, but it sends audio to the browser vendor’s service — and that service has been rejecting WebView2 since Runtime 153, so it currently fails on most machines. Whisper will run on this machine instead: nothing leaves it, no connection needed, at the cost of a one-off model download and a wait after you stop talking."
+        desc="The 🎤 button in the input and in QA notes. “Web” is the webview’s own speech service: free, with text appearing as you speak and nothing to install, but the audio goes to the browser vendor’s service. Whisper runs on this machine instead: nothing leaves it and no connection is needed, at the cost of a one-off model download and a wait after you stop talking."
       >
         <Field label="Engine">
           <Select
@@ -1806,20 +1806,42 @@ function AppearanceTab() {
             onChange={(v) => settingsStore.setSttEngine(v as SttEngine)}
             options={[
               { label: "Web (free)", value: "web" },
-              { label: "Whisper (local · not available yet)", value: "whisper" },
+              { label: "Whisper (on this machine)", value: "whisper" },
             ]}
           />
         </Field>
-        {sttEngine === "whisper" && (
-          <>
-            <p className="text-[11px] text-amber-300">
-              Recognition isn’t wired up yet, so dictation still uses Web. Downloading a model here is
-              safe and is what the engine will use once it lands.
+        <Field label="Language">
+          <Select
+            value={dictationLanguage}
+            onChange={(v) => settingsStore.setDictationLanguage(v)}
+            options={[
+              { label: "Same as this computer", value: "auto" },
+              { label: "English", value: "en" },
+              { label: "Greek — Ελληνικά", value: "el" },
+              { label: "German — Deutsch", value: "de" },
+              { label: "French — Français", value: "fr" },
+              { label: "Spanish — Español", value: "es" },
+              { label: "Italian — Italiano", value: "it" },
+            ]}
+          />
+          {sttEngine === "whisper" ? (
+            <p className="mt-1 text-[11px] leading-snug text-muted">
+              Whisper works out the spoken language from the recording itself, so this choice only
+              applies when the engine is Web.
             </p>
-            <Field label="Model">
-              <WhisperPanel />
-            </Field>
-          </>
+          ) : (
+            <p className="mt-1 text-[11px] leading-snug text-muted">
+              What you intend to speak, which is not always what the computer is set to: running an
+              English Windows is no reason to dictate in English. The recogniser is told this language
+              outright rather than left to guess, and guessing wrong returns the right sounds spelled
+              in the wrong language.
+            </p>
+          )}
+        </Field>
+        {sttEngine === "whisper" && (
+          <Field label="Model">
+            <WhisperPanel />
+          </Field>
         )}
       </Section>
     </>
