@@ -78,7 +78,10 @@ sysinfo = { version = "0.39", default-features = false, features = ["system", "d
 # (i.e. every modern window). The geometry is identical either way, so the
 # failure is silent: a correctly marked screenshot of nothing.
 xcap = { version = "0.9", features = ["wgc"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+# webp, jpeg and gif are for agent images in the feed (images.rs): lossless WebP
+# storage and reading the formats tools send. fastembed already builds `image`
+# with its default formats, so these add no crate and no codec to the binary.
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg", "gif"] }
 tauri-plugin-updater = "2.11.0"
 tauri-plugin-process = "2.3.1"
 # A QA screenshot has to fire while the app UNDER TEST has focus, so the trigger

@@ -739,6 +739,9 @@ async fn run_session(
     let term_kill = terminals.clone();
     let term_rel = terminals.clone();
     let term_notif = terminals.clone();
+    // Images leave the update stream before the webview sees them (images.rs).
+    // Per session: it remembers which call read which file.
+    let spill_notif = Arc::new(Mutex::new(crate::images::SpillCtx::new(crate::images::tab_dir(&app, &id))));
     // The worktree used for sandboxed terminal commands (the session's cwd).
     let term_worktree = start_dir.clone();
     // Per-TURN completion signal. An ACP session is long-lived across turns, so
@@ -761,6 +764,15 @@ async fn run_session(
                     // Terminal tool calls reference output we hold; inline it so the
                     // feed can show the command's real output (and failures).
                     inject_terminal_output(&mut v, &term_notif);
+                    // Noting a read is a few lookups; storing an image means a
+                    // decode and an encode, so that part runs off the runtime
+                    // workers, and only for an update that carries one.
+                    crate::images::note_acp_reads(&v, &mut spill_notif.lock().unwrap_or_else(|e| e.into_inner()));
+                    if crate::images::acp_has_image(&v) {
+                        // A failed spill still returns the update, its images
+                        // turned into error parts, so the block can finish.
+                        v = crate::images::spill_acp_off_thread(v, spill_notif.clone(), crate::images::spill_acp).await;
+                    }
                     if let Ok(data) = serde_json::to_string(&v) {
                         #[cfg(all(debug_assertions, test_bridge))]
                         crate::testbridge::record(&id_notif, &data);

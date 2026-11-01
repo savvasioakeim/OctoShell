@@ -10,6 +10,7 @@ mod completion;
 mod docker;
 mod embed;
 mod idle_compact;
+mod images;
 mod jobctl;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -396,6 +397,8 @@ pub fn run() {
             mods::mods_list,
             mods::mods_dir_path,
             capture::capture_pointer,
+            images::read_image,
+            images::delete_tab_images,
             write_text_file,
             save_dropped_file,
         ])
