@@ -3,6 +3,7 @@ import type { ShellController } from "../shell/ShellController";
 import { STATUS_COLOR, STATUS_LABEL, isRunning, needsYou, statusOf, type AgentStatus } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
+import { Icon } from "../ui/icons";
 
 /** A sidebar folded into a 44px rail: what it holds at a glance, and one click
  *  to open it in full. Folding happens when the window is too narrow for three
@@ -45,12 +46,7 @@ const ICON_BTN =
   "grid h-7 w-7 place-items-center rounded-lg text-muted transition-colors hover:bg-edge/60 hover:text-gray-200";
 
 function PanelIcon({ side }: { side: "left" | "right" }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4" aria-hidden>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d={side === "left" ? "M9 4v16" : "M15 4v16"} />
-    </svg>
-  );
+  return <Icon name={side === "left" ? "panel-left" : "panel-right"} />;
 }
 
 export function ProjectsRail({
@@ -119,8 +115,8 @@ export function OrchestratorRail({
       <button onClick={onOpen} title="Open the Orchestrator" aria-label="Open the Orchestrator" className={ICON_BTN}>
         <PanelIcon side={side} />
       </button>
-      <button onClick={onOpen} title="Open the Orchestrator" className="grid h-7 w-7 place-items-center rounded-lg text-accent hover:bg-edge/60">
-        ✦
+      <button onClick={onOpen} title="Open the Orchestrator" className="grid h-7 w-7 place-items-center rounded-lg hover:bg-edge/60">
+        <Icon name="orchestrator" brand />
       </button>
       {working > 0 && (
         <button
@@ -150,6 +146,8 @@ export function OrchestratorRail({
  *  when it's open over the work panel from its rail, keep it open again. */
 export interface FoldControl {
   folded: boolean;
+  /** Which edge the column sits on, so the icon points the right way. */
+  side?: "left" | "right";
   onClick: () => void;
 }
 
@@ -162,10 +160,7 @@ export function FoldButton({ fold, framed = false }: { fold?: FoldControl; frame
     : `${ICON_BTN} h-6 w-6 shrink-0`;
   return (
     <button onClick={fold.onClick} title={label} aria-label={label} className={cls}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-4 w-4" aria-hidden>
-        <rect x="3" y="4" width="18" height="16" rx="2" />
-        {fold.folded ? <path d="M9 4v16M13 10l3 2-3 2" /> : <path d="M9 4v16M16 10l-3 2 3 2" />}
-      </svg>
+      <Icon name={`panel-${fold.side ?? "left"}-${fold.folded ? "open" : "close"}` as const} />
     </button>
   );
 }

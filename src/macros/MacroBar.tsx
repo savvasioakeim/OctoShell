@@ -6,17 +6,20 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { SmartPrButton } from "./SmartPrButton";
 import { captureOut } from "../util/capture";
+import { Icon, type IconName } from "../ui/icons";
 
 interface Macro {
   label: string;
   title: string;
+  icon?: IconName;
   run: (c: ShellController) => Promise<void>;
 }
 
 const MACROS: Macro[] = [
   {
-    label: "🆚 VSCode",
+    label: "VSCode",
     title: "Open the project folder in VS Code",
+    icon: "code-xml",
     run: async (controller) => {
       const cwd = controller.getCwd();
       if (!cwd) {
@@ -27,8 +30,9 @@ const MACROS: Macro[] = [
     },
   },
   {
-    label: "🧪 Run tests",
+    label: "Run tests",
     title: "Run the project tests (auto-detect: npm / cargo / pytest / go)",
+    icon: "flask-conical",
     run: async (controller) => {
       const cwd = controller.getCwd();
       // One round trip: ask which marker files exist (and, for JS projects, which
@@ -92,7 +96,7 @@ export function MacroBar({ controller, active = true }: { controller: ShellContr
           onClick={() => setMoreOpen((o) => !o)}
           className="rounded-md bg-edge/70 px-2.5 py-1 text-xs hover:bg-accent/30 disabled:opacity-50"
         >
-          {busy !== null ? <span className="octo-spinner" aria-hidden /> : "⋯"}
+          {busy !== null ? <span className="octo-spinner" aria-hidden /> : <Icon name="ellipsis" className="h-3.5 w-3.5" />}
         </button>
         {moreOpen && (
           <ul
@@ -110,6 +114,7 @@ export function MacroBar({ controller, active = true }: { controller: ShellContr
                 >
                   <span className="inline-flex items-center gap-1.5">
                     {busy === m.label && <span className="octo-spinner" aria-hidden />}
+                    {m.icon && <Icon name={m.icon} className="h-3.5 w-3.5" />}
                     {m.label}
                   </span>
                 </button>

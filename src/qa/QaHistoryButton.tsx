@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { useDismiss } from "../util/useDismiss";
 import { qaHistory, tally, useQaHistory, type QaSession } from "./qaHistory";
+import { Icon } from "../ui/icons";
 
 function ago(ts: number): string {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -44,7 +45,7 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
             : "border-emerald-500/40 text-muted hover:bg-emerald-500/15 hover:text-gray-200"
         }`}
       >
-        <span className="text-sm leading-none">🔍</span>
+        <Icon name="qa" brand className="h-4 w-4" />
         QA
         {unreviewed > 0 && (
           <span className="rounded-sm bg-emerald-500/30 px-1 text-[9px] font-semibold text-emerald-100">{unreviewed}</span>
@@ -86,8 +87,8 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
                         <span className="text-emerald-300">not reviewed</span>
                       ) : (
                         <>
-                          {t.approved > 0 && <span className="text-emerald-300">✓ {t.approved}</span>}
-                          {t.declined > 0 && <span className="text-red-300">✗ {t.declined}</span>}
+                          {t.approved > 0 && <span className="inline-flex items-center gap-0.5 text-emerald-300"><Icon name="circle-check" className="h-3 w-3" /> {t.approved}</span>}
+                          {t.declined > 0 && <span className="inline-flex items-center gap-0.5 text-red-300"><Icon name="circle-x" className="h-3 w-3" /> {t.declined}</span>}
                           {t.pending > 0 && <span>· {t.pending} open</span>}
                         </>
                       )}
@@ -98,7 +99,7 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
                     title="Remove from history"
                     className="shrink-0 rounded-sm px-1 text-muted opacity-0 hover:text-red-300 focus-visible:opacity-100 group-hover:opacity-100"
                   >
-                    ✕
+                    <Icon name="trash-2" className="h-3.5 w-3.5" />
                   </button>
                 </div>
               );

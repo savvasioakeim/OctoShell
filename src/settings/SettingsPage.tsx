@@ -11,6 +11,7 @@ import { modStore, useMods } from "../mods/modStore";
 import { PERMISSION_LABELS } from "../mods/modTypes";
 import { exportWorkspace, importWorkspace, peekWorkspace, type Snapshot } from "../util/workspaceTransfer";
 import { WhisperPanel } from "../voice/WhisperPanel";
+import { Icon, type IconName } from "../ui/icons";
 import {
   modelsFor,
   settingsStore,
@@ -191,9 +192,9 @@ export function SettingsPage({
         <h1 className="text-lg font-semibold text-gray-100">Settings</h1>
         <button
           onClick={onClose}
-          className="rounded-md px-3 py-1 text-sm text-muted transition-colors hover:bg-edge hover:text-gray-200"
+          className="inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm text-muted transition-colors hover:bg-edge hover:text-gray-200"
         >
-          ✕ Close
+          <Icon name="x" className="h-4 w-4" /> Close
         </button>
       </div>
 
@@ -297,15 +298,15 @@ function AiTab({
                       title="Remove this account from OctoShell (the folder is not touched)"
                       className="text-muted hover:text-red-300"
                     >
-                      ✕
+                      <Icon name="trash-2" className="h-4 w-4" />
                     </button>
                   </div>
                 ))}
                 <button
                   onClick={() => void addProfile(kind)}
-                  className="rounded-sm border border-edge px-3 py-1 text-xs text-gray-200 hover:bg-edge"
+                  className="inline-flex items-center gap-1.5 rounded-sm border border-edge px-3 py-1 text-xs text-gray-200 hover:bg-edge"
                 >
-                  + Add {kind === "claude" ? "Claude" : "Codex"} account…
+                  <Icon name="plus" className="h-3.5 w-3.5" /> Add {kind === "claude" ? "Claude" : "Codex"} account…
                 </button>
               </div>
             </div>
@@ -701,7 +702,7 @@ function LocalLlmTab() {
   const [pullTag, setPullTag] = useState("");
   const [browse, setBrowse] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [pull, setPull] = useState<{ active: boolean; pct: number; status: string }>({
+  const [pull, setPull] = useState<{ active: boolean; pct: number; status: string; icon?: IconName }>({
     active: false,
     pct: -1,
     status: "",
@@ -751,12 +752,12 @@ function LocalLlmTab() {
     setPull({ active: true, pct: -1, status: `starting ${tag}…` });
     try {
       await invoke("ollama_pull", { baseUrl: ollama.baseUrl, model: tag });
-      setPull({ active: false, pct: 100, status: `✓ pulled ${tag}` });
+      setPull({ active: false, pct: 100, status: `pulled ${tag}`, icon: "circle-check" });
       setPullTag("");
       void refreshModels(ollama.baseUrl);
       void refreshOllamaModels(); // keep the shared list (InputBar, selects) in sync
     } catch (e) {
-      setPull({ active: false, pct: -1, status: `✕ ${String(e)}` });
+      setPull({ active: false, pct: -1, status: String(e), icon: "circle-x" });
     }
   };
 
@@ -764,11 +765,11 @@ function LocalLlmTab() {
     setConfirmDelete(null);
     try {
       await invoke("ollama_delete", { baseUrl: ollama.baseUrl, model: tag });
-      setPull({ active: false, pct: -1, status: `🗑 deleted ${tag}` });
+      setPull({ active: false, pct: -1, status: `deleted ${tag}`, icon: "trash-2" });
       void refreshModels(ollama.baseUrl);
       void refreshOllamaModels();
     } catch (e) {
-      setPull({ active: false, pct: -1, status: `✕ ${String(e)}` });
+      setPull({ active: false, pct: -1, status: String(e), icon: "circle-x" });
     }
   };
 
@@ -847,7 +848,7 @@ function LocalLlmTab() {
                     title={`Delete ${m}`}
                     className="rounded-full px-1 text-muted transition-colors hover:bg-red-500/20 hover:text-red-300 disabled:opacity-40"
                   >
-                    ✕
+                    <Icon name="trash-2" className="h-3 w-3" />
                   </button>
                 </span>
               ))}
@@ -868,9 +869,9 @@ function LocalLlmTab() {
           <button
             onClick={() => void runPull(pullTag)}
             disabled={pull.active || !pullTag.trim()}
-            className="rounded-lg bg-amber-500/20 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-500/30 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-500/30 disabled:opacity-60"
           >
-            {pull.active ? "Pulling…" : "⬇ Pull model"}
+            {pull.active ? "Pulling…" : <><Icon name="download" className="h-4 w-4" /> Pull model</>}
           </button>
           <button
             onClick={() => setBrowse(true)}
@@ -884,7 +885,10 @@ function LocalLlmTab() {
         {(pull.active || pull.status) && (
           <div className="mt-3">
             <div className="mb-1 flex items-center justify-between text-[11px] text-muted">
-              <span className="truncate">{pull.status || "Pulling…"}</span>
+              <span className="flex min-w-0 items-center gap-1">
+                {pull.icon && <Icon name={pull.icon} className="h-3 w-3" />}
+                <span className="truncate">{pull.status || "Pulling…"}</span>
+              </span>
               {pull.pct >= 0 && <span className="tabular-nums text-amber-300">{pull.pct}%</span>}
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-well">
@@ -929,7 +933,7 @@ function LocalLlmTab() {
             onModel={(v) => settingsStore.setReviewAgent({ model: v })}
           />
           <p className="rounded-lg border border-edge bg-well px-3 py-2 text-xs leading-relaxed text-muted">
-            💡 Pro-tip: assign a pedantic local model (e.g. <span className="font-mono text-gray-300">qwen2.5-coder:14b</span>)
+            <Icon name="lightbulb" className="mr-1 inline-block align-[-0.125em] h-3.5 w-3.5" />Pro-tip: assign a pedantic local model (e.g. <span className="font-mono text-gray-300">qwen2.5-coder:14b</span>)
             exclusively to the Reviewer agent to scan for regressions offline at zero token cost. Small models
             (&lt;7B) often lack reliable tool-calling — prefer Qwen2.5-Coder ≥7B for agentic work.
           </p>
@@ -1079,7 +1083,7 @@ function ModelCatalog({
       title={`Delete ${tag}`}
       className="shrink-0 rounded-md px-2 py-0.5 text-xs text-muted transition-colors hover:bg-red-500/20 hover:text-red-300"
     >
-      ✕
+      <Icon name="trash-2" className="h-3.5 w-3.5" />
     </button>
   );
   const q = filter.trim().toLowerCase();
@@ -1097,11 +1101,11 @@ function ModelCatalog({
       >
         <div className="flex items-center justify-between border-b border-edge px-4 py-3">
           <div>
-            <h3 className="text-sm font-semibold text-gray-100">📚 Browse models</h3>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-100"><Icon name="package-search" className="h-4 w-4" /> Browse models</h3>
             <p className="text-[11px] text-muted">Recommended picks + the live Ollama library.</p>
           </div>
           <button onClick={onClose} aria-label="Close" className="text-muted hover:text-gray-200">
-            ✕
+            <Icon name="x" className="h-4 w-4" />
           </button>
         </div>
 
@@ -1128,15 +1132,15 @@ function ModelCatalog({
               </div>
               {hasTag(m.tag) ? (
                 <div className="flex shrink-0 items-center gap-1">
-                  <span className="text-xs text-emerald-300">✓ Installed</span>
+                  <span className="inline-flex items-center gap-1 text-xs text-emerald-300"><Icon name="circle-check" className="h-3.5 w-3.5" /> Installed</span>
                   <DeleteBtn tag={m.tag} />
                 </div>
               ) : (
                 <button
                   onClick={() => onPull(m.tag)}
-                  className="shrink-0 rounded-md bg-amber-500/20 px-3 py-1 text-xs text-amber-300 hover:bg-amber-500/30"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-amber-500/20 px-3 py-1 text-xs text-amber-300 hover:bg-amber-500/30"
                 >
-                  ⬇ Pull
+                  <Icon name="download" className="h-3.5 w-3.5" /> Pull
                 </button>
               )}
             </div>
@@ -1172,15 +1176,15 @@ function ModelCatalog({
                 </span>
                 {hasFamily(name) ? (
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="text-xs text-emerald-300">✓</span>
+                    <span className="text-xs text-emerald-300"><Icon name="circle-check" className="h-3.5 w-3.5" /></span>
                     <DeleteBtn tag={familyTag(name)} />
                   </div>
                 ) : (
                   <button
                     onClick={() => onPull(name)}
-                    className="shrink-0 rounded-md border border-edge px-2.5 py-0.5 text-xs text-gray-200 hover:bg-edge"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-edge px-2.5 py-0.5 text-xs text-gray-200 hover:bg-edge"
                   >
-                    ⬇ Pull
+                    <Icon name="download" className="h-3.5 w-3.5" /> Pull
                   </button>
                 )}
               </div>
@@ -1287,7 +1291,7 @@ function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
           <span className="h-3.5 w-0.5 rounded-full bg-accent/70" />
           Advanced — context & sampling
         </h2>
-        <span className={`text-muted transition-transform ${open ? "rotate-180" : ""}`}>⌄</span>
+        <Icon name="chevron-down" className={`h-4 w-4 text-muted transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
         <div className="space-y-5 border-t border-edge/60 p-4">
@@ -1456,7 +1460,7 @@ function WorkspaceTab() {
         </Field>
         {!effectiveShell(workspace.defaultShell).semantic && (
           <p className="mt-2 text-xs text-amber-300/80">
-            ⚠️ Per-command blocks & exit codes need a shell OctoShell integrates with (
+            <Icon name="triangle-alert" className="mr-1 inline-block align-[-0.125em] h-3.5 w-3.5" />Per-command blocks & exit codes need a shell OctoShell integrates with (
             {platform().shells.filter((s) => s.semantic).map((s) => s.label).join(", ")}). In{" "}
             {effectiveShell(workspace.defaultShell).label} the terminal works, but without semantic
             command parsing. Applies to NEW terminals.
@@ -1561,9 +1565,9 @@ function NotificationsTab() {
               />
               <button
                 onClick={() => void playSound("bundled:notification", notifications.volume)}
-                className="shrink-0 cursor-pointer rounded-sm border border-edge px-2 py-1 text-xs text-gray-200 hover:bg-edge"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-edge px-2 py-1 text-xs text-gray-200 hover:bg-edge"
               >
-                ▶ Test
+                <Icon name="play" className="h-3.5 w-3.5" /> Test
               </button>
             </div>
           </Field>
@@ -1581,7 +1585,7 @@ function NotificationsTab() {
             <span className="h-3.5 w-0.5 rounded-full bg-accent/70" />
             Advanced: each event
           </h2>
-          <span className={`text-muted transition-transform ${advanced ? "rotate-180" : ""}`}>⌄</span>
+          <Icon name="chevron-down" className={`h-4 w-4 text-muted transition-transform ${advanced ? "rotate-180" : ""}`} />
         </button>
         {advanced && (
           <div className="space-y-5 border-t border-edge/60 p-4">
@@ -1650,9 +1654,9 @@ function NotificationsTab() {
                             )}
                             <button
                               onClick={() => void preview(e.id)}
-                              className="cursor-pointer rounded-sm border border-edge px-2 py-1 text-[11px] text-gray-200 hover:bg-edge"
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-edge px-2 py-1 text-[11px] text-gray-200 hover:bg-edge"
                             >
-                              ▶ Preview
+                              <Icon name="play" className="h-3 w-3" /> Preview
                             </button>
                             {!done && (
                               <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
@@ -1805,7 +1809,7 @@ function AppearanceTab() {
 
       <Section
         title="Speech-to-text (dictation)"
-        desc="The 🎤 button in the input and in QA notes. “Web” is the webview’s own engine: free, and text appears as you speak, but it sends audio to the browser vendor’s service — and that service has been rejecting WebView2 since Runtime 153, so it currently fails on most machines. Whisper will run on this machine instead: nothing leaves it, no connection needed, at the cost of a one-off model download and a wait after you stop talking."
+        desc={<>The <Icon name="mic" className="inline-block align-[-0.125em] h-3.5 w-3.5" /> button in the input and in QA notes. “Web” is the webview’s own engine: free, and text appears as you speak, but it sends audio to the browser vendor’s service — and that service has been rejecting WebView2 since Runtime 153, so it currently fails on most machines. Whisper will run on this machine instead: nothing leaves it, no connection needed, at the cost of a one-off model download and a wait after you stop talking.</>}
       >
         <Field label="Engine">
           <Select
@@ -1985,7 +1989,7 @@ function ChangelogSection() {
                 onClick={() => toggle(r.version)}
                 className="flex w-full items-center gap-2 bg-panel/40 px-3 py-1.5 text-left hover:bg-edge/30"
               >
-                <span className={`text-[10px] transition-transform ${isOpen ? "rotate-90" : ""}`}>▶</span>
+                <Icon name="chevron-right" className={`h-3 w-3 transition-transform ${isOpen ? "rotate-90" : ""}`} />
                 <span className="text-xs font-semibold text-gray-100">{r.version}</span>
                 {r.date && <span className="text-[11px] text-muted">{r.date}</span>}
                 {running && (
@@ -2346,7 +2350,7 @@ function ProjectScriptRow({
       }`}
     >
       <div className="mb-2.5 flex items-center gap-2">
-        <span className={worktree ? "text-accent/70" : "text-muted"}>{worktree ? "⑃" : "▼"}</span>
+        {worktree ? <Icon name="worktree" brand className="h-4 w-4" /> : <Icon name="folder" className="h-4 w-4 text-muted" />}
         <span className="text-sm font-semibold text-gray-100">{project.name}</span>
         {configured && (
           <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
@@ -2467,7 +2471,7 @@ function TrackedPortsField({ ports, onChange }: { ports: number[]; onChange: (v:
           <span key={p} className="flex items-center gap-1 rounded-sm border border-edge bg-well/50 px-1.5 py-0.5 font-mono text-xs text-gray-200">
             :{p}
             <button onClick={() => onChange(ports.filter((x) => x !== p))} title="Remove" className="text-muted hover:text-red-300">
-              ✕
+              <Icon name="x" className="h-3.5 w-3.5" />
             </button>
           </span>
         ))}
@@ -2656,7 +2660,7 @@ function ModsSection() {
                   <ul className="mt-1 space-y-0.5">
                     {m.errors.map((e, i) => (
                       <li key={i} className="text-[11px] text-red-300">
-                        ✕ {e}
+                        <Icon name="circle-x" className="mr-1 inline-block align-[-0.125em] h-3 w-3" />{e}
                       </li>
                     ))}
                   </ul>
@@ -2781,7 +2785,7 @@ function MobileSharingSection() {
       <div className="mb-3">
         <ToggleRow
           label="Let the phone send tasks to agents"
-          desc="Without this, the phone can read and answer approvals but never start work. With it, anyone holding the access code can make an agent run code on this machine. Tasks that arrive this way are marked 📱 in the feed so they are never mistaken for something you typed here."
+          desc={<>Without this, the phone can read and answer approvals but never start work. With it, anyone holding the access code can make an agent run code on this machine. Tasks that arrive this way are marked <Icon name="smartphone" className="inline-block align-[-0.125em] h-3.5 w-3.5" /> in the feed so they are never mistaken for something you typed here.</>}
           checked={mobileCfg.allowDispatch}
           onChange={(v) => settingsStore.setMobile({ allowDispatch: v })}
         />
@@ -2856,10 +2860,10 @@ function MobileSharingSection() {
                 <>
                   <button
                     onClick={() => void navigator.clipboard?.writeText(`http://${m.lanAddress}:${m.port}`)}
-                    className="block w-full truncate text-left font-mono text-sm text-sky-300 hover:text-sky-200"
+                    className="flex w-full items-center gap-1 text-left font-mono text-sm text-sky-300 hover:text-sky-200"
                     title="Copy"
                   >
-                    http://{m.lanAddress}:{m.port} ⧉
+                    <span className="truncate">http://{m.lanAddress}:{m.port}</span> <Icon name="copy" className="h-4 w-4" />
                   </button>
                   <TunnelQr url={`http://${m.lanAddress}:${m.port}`} />
                   <p className="mt-1 text-xs text-muted">
@@ -2880,10 +2884,10 @@ function MobileSharingSection() {
                 <p className="text-[10px] uppercase tracking-widest text-muted">Open this on your phone</p>
                 <button
                   onClick={() => void navigator.clipboard?.writeText(m.tunnelUrl!)}
-                  className="block w-full truncate text-left font-mono text-sm text-sky-300 hover:text-sky-200"
+                  className="flex w-full items-center gap-1 text-left font-mono text-sm text-sky-300 hover:text-sky-200"
                   title="Copy"
                 >
-                  {m.tunnelUrl} ⧉
+                  <span className="truncate">{m.tunnelUrl}</span> <Icon name="copy" className="h-4 w-4" />
                 </button>
                 {/* The point of the QR: this address is a random string of words
                     that nobody wants to retype on a phone keyboard. */}
@@ -3035,7 +3039,7 @@ function MemorySection() {
   );
 }
 
-export function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
+export function Section({ title, desc, children }: { title: string; desc: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="overflow-hidden rounded-xl border border-edge bg-card transition-colors hover:border-edge/80">
       <div className="border-b border-edge/60 bg-linear-to-r from-accent/[0.07] to-transparent px-4 py-2.5">
@@ -3166,7 +3170,7 @@ export function ToggleRow({
   onChange,
 }: {
   label: string;
-  desc: string;
+  desc: React.ReactNode;
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
@@ -3223,9 +3227,9 @@ function StrategyRolesTab() {
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">Your roles</div>
           <button
             onClick={() => strategyStore.addRole()}
-            className="rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
+            className="inline-flex items-center gap-1.5 rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
           >
-            ＋ Add role
+            <Icon name="plus" className="h-3 w-3" /> Add role
           </button>
         </div>
         {custom.length === 0 && (
@@ -3248,7 +3252,7 @@ function RoleCard({ role }: { role: StrategyRole }) {
       <div className="flex items-center gap-2 px-3 py-2">
         {role.builtin ? (
           <>
-            <span className="text-xs">🔒</span>
+            <Icon name="lock" className="h-3.5 w-3.5" />
             <span className="flex-1 text-sm font-medium text-gray-100">{role.name}</span>
             <button
               onClick={() => setOpen((v) => !v)}
@@ -3258,10 +3262,10 @@ function RoleCard({ role }: { role: StrategyRole }) {
             </button>
             <button
               onClick={() => strategyStore.cloneRole(role.id)}
-              className="rounded-sm border border-edge px-2 py-0.5 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
+              className="inline-flex items-center gap-1.5 rounded-sm border border-edge px-2 py-0.5 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
               title="Copy into an editable custom role"
             >
-              ⎘ Clone
+              <Icon name="copy-plus" className="h-3 w-3" /> Clone
             </button>
           </>
         ) : (
@@ -3276,7 +3280,7 @@ function RoleCard({ role }: { role: StrategyRole }) {
               className="rounded-sm px-1.5 py-1 text-[11px] text-muted hover:text-red-300"
               title="Delete role"
             >
-              ✕
+              <Icon name="trash-2" className="h-3 w-3" />
             </button>
           </>
         )}

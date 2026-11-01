@@ -8,6 +8,7 @@ import { useState, useSyncExternalStore } from "react";
 import type { ShellController } from "../shell/ShellController";
 import type { ReviewSnapshot } from "./ReviewAgentController";
 import { Feed } from "../blocks/Feed";
+import { Icon } from "../ui/icons";
 
 export type CenterView = "coding" | "review";
 
@@ -65,8 +66,8 @@ function PinnedContext({ text }: { text: string }) {
     <div className="shrink-0 border-b border-edge bg-well/50 px-3 py-2">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-            📌 Task context
+          <div className="mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+            <Icon name="info" className="h-3 w-3" /> Task context
           </div>
           <p className={`whitespace-pre-wrap text-xs leading-relaxed text-gray-400 ${open ? "" : "line-clamp-2"}`}>
             {text}
@@ -77,17 +78,7 @@ function PinnedContext({ text }: { text: string }) {
           title={open ? "Collapse" : "Expand"}
           className="mt-0.5 shrink-0 rounded-sm p-0.5 text-muted transition-colors hover:bg-edge hover:text-gray-200"
         >
-          <svg
-            viewBox="0 0 12 12"
-            className={`h-3.5 w-3.5 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M3 4.5 6 7.5l3-3" />
-          </svg>
+          <Icon name="chevron-down" className={`h-3.5 w-3.5 transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
         </button>
       </div>
     </div>

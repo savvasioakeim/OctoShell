@@ -53,6 +53,7 @@ import { autoVacuumSoon } from "./util/db";
 import { debugOverrides } from "./util/debugOverrides";
 import { buildTestingBranch, openManualTesting, testingBranchFor } from "./qa/manualTesting";
 import { runAutoQa } from "./qa/autoQa";
+import { BrandGradient, Icon } from "./ui/icons";
 
 interface Tab {
   id: string;
@@ -1048,12 +1049,14 @@ export function App({ initial }: { initial: ShellController }) {
   // The fold button in a sidebar's header: fold an open column into its rail,
   // or, when it's open over the work panel from a rail, keep it open again if
   // the window has room for it.
-  const foldControl = (id: keyof PanelWidths) =>
-    !fold[id]
-      ? { folded: false, onClick: () => setFolded((f) => ({ ...f, [id]: true })) }
+  const foldControl = (id: keyof PanelWidths) => {
+    const side = columns.indexOf(id) < columns.indexOf("work") ? ("left" as const) : ("right" as const);
+    return !fold[id]
+      ? { folded: false, side, onClick: () => setFolded((f) => ({ ...f, [id]: true })) }
       : folded[id] && canUnfold(id)
-      ? { folded: true, onClick: () => { setFolded((f) => ({ ...f, [id]: false })); setPeek(null); } }
+      ? { folded: true, side, onClick: () => { setFolded((f) => ({ ...f, [id]: false })); setPeek(null); } }
       : undefined;
+  };
 
   // Each column's content, by id. Built here rather than inline in the loop so
   // the JSX below is the layout and nothing else.
@@ -1207,6 +1210,7 @@ export function App({ initial }: { initial: ShellController }) {
   return (
     <div className="flex h-full flex-col">
       <ThemeApplier />
+      <BrandGradient />
       {onboarding && <OnboardingOverlay onDone={() => setOnboarding(false)} />}
       {!onboarding && preloading && <StartupOverlay progress={preloadProgress} count={tabs.length} />}
       <Titlebar />
@@ -1325,7 +1329,7 @@ function StartupOverlay({ progress, count }: { progress: number; count: number }
   const pct = Math.round(progress * 100);
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-5 bg-ink">
-      <div className="octo-spinner text-5xl">🐙</div>
+      <Icon name="orchestrator" brand className="h-12 w-12 animate-spin [animation-duration:2.4s] motion-reduce:animate-none" />
       <div className="text-sm font-medium text-gray-200">Loading OctoShell…</div>
       <div className="h-1.5 w-64 overflow-hidden rounded-full bg-edge">
         <div
@@ -1385,8 +1389,8 @@ function ThemeApplier() {
 function EmptyWorkspace({ onNew }: { onNew: () => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 p-8 text-center">
-      <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-edge bg-card text-2xl">
-        📁
+      <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-edge bg-card text-muted">
+        <Icon name="folder" className="h-7 w-7" />
       </div>
       <div>
         <h2 className="text-lg font-semibold text-gray-100">No projects yet</h2>
@@ -1397,9 +1401,10 @@ function EmptyWorkspace({ onNew }: { onNew: () => void }) {
       </div>
       <button
         onClick={onNew}
-        className="rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
+        className="inline-flex items-center gap-2 rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
       >
-        ＋ Add your first project
+        <Icon name="plus" className="h-4 w-4" />
+        Add your first project
       </button>
       <p className="text-xs text-muted">Any folder works. A git repository gets worktrees too.</p>
     </div>

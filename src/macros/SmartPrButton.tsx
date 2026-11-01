@@ -10,6 +10,7 @@ import {
   pushBranchScript,
 } from "../platform/shellScripts";
 import { captureOut } from "../util/capture";
+import { Icon, type IconName } from "../ui/icons";
 import { settingsStore } from "../settings/settingsStore";
 
 /**
@@ -258,12 +259,12 @@ export function SmartPrButton({
   const n = entry?.pr ? ` #${entry.pr}` : "";
   const highlight = "border border-accent/60 bg-accent/25 hover:bg-accent/30 text-gray-100";
   const plain = "bg-edge/70 hover:bg-accent/30";
-  const cfg: Record<Phase, { label: string; onClick: () => void; cls: string }> = {
-    create: { label: "🚀 Create PR", onClick: doCreate, cls: plain },
-    check: { label: `🔍 Check PR${n}`, onClick: doCheck, cls: plain },
-    resolve: { label: `🤖 Resolve changes${n}`, onClick: doResolve, cls: highlight },
-    update: { label: `⬆️ Update PR${n}`, onClick: doUpdate, cls: highlight },
-    done: { label: `✅ Merged${n}`, onClick: doDone, cls: plain },
+  const cfg: Record<Phase, { label: string; icon: IconName; brand?: boolean; onClick: () => void; cls: string }> = {
+    create: { label: "Create PR", icon: "git-pull-request-create", onClick: doCreate, cls: plain },
+    check: { label: `Check PR${n}`, icon: "git-pull-request", onClick: doCheck, cls: plain },
+    resolve: { label: `Resolve changes${n}`, icon: "agent", brand: true, onClick: doResolve, cls: highlight },
+    update: { label: `Update PR${n}`, icon: "git-pull-request", onClick: doUpdate, cls: highlight },
+    done: { label: `Merged${n}`, icon: "circle-check", onClick: doDone, cls: plain },
   };
   const c = cfg[phase];
   // Resolve/Update need the user's attention — flag them even inside the menu.
@@ -280,8 +281,9 @@ export function SmartPrButton({
             actionable ? "text-accent" : "text-gray-200"
           }`}
         >
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-2">
             {busy && <span className="octo-spinner" aria-hidden />}
+            <Icon name={c.icon} brand={c.brand} className="h-3.5 w-3.5" />
             {c.label}
           </span>
         </button>
@@ -307,6 +309,7 @@ export function SmartPrButton({
       >
         <span className="inline-flex items-center gap-1.5">
           {busy && <span className="octo-spinner" aria-hidden />}
+          <Icon name={c.icon} brand={c.brand} className="h-3.5 w-3.5" />
           {c.label}
         </span>
       </button>

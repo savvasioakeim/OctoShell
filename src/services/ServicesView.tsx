@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { serviceStore, useServices, type ServiceEntry } from "./serviceStore";
+import { Icon } from "../ui/icons";
 
 function StatusDot({ status }: { status: ServiceEntry["status"] }) {
   const cls =
@@ -75,15 +76,15 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
           title="Restart"
           className="shrink-0 text-muted hover:text-accent"
         >
-          ↻
+          <Icon name="rotate-cw" className="h-3.5 w-3.5" />
         </button>
         {s.status === "exited" ? (
           <button onClick={() => serviceStore.remove(s.id)} title="Clear" className="shrink-0 text-muted hover:text-gray-200">
-            ✕
+            <Icon name="x" className="h-3.5 w-3.5" />
           </button>
         ) : (
           <button onClick={() => void serviceStore.stop(s.id)} title="Stop" className="shrink-0 text-red-300 hover:text-red-200">
-            ◼
+            <Icon name="square" className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
@@ -96,9 +97,9 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
             <button
               onClick={() => void navigator.clipboard?.writeText(s.url!)}
               title="Copy URL"
-              className="min-w-0 flex-1 truncate text-left text-sky-300 hover:text-sky-200"
+              className="flex min-w-0 flex-1 items-center gap-1 text-left text-sky-300 hover:text-sky-200"
             >
-              {s.url} ⧉
+              <span className="truncate">{s.url}</span> <Icon name="copy" className="h-3 w-3" />
             </button>
           ) : (
             <span className="flex-1" />

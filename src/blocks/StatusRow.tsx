@@ -8,6 +8,7 @@ import { usageStore, useUsage, type Usage, type UsageWindow } from "../ai/usageS
 import { HoverHint } from "../ai/HoverHint";
 import { useDismiss } from "../util/useDismiss";
 import { fmtTokens } from "./InputBar";
+import { Icon } from "../ui/icons";
 
 // The status row: one thin line under a tab's input. On the left, the tab's
 // controls (mode, model, effort, account, approval), passed in by the input
@@ -438,7 +439,7 @@ function LimitsMenu({ usage, provider, configDir, profiles, onPick }: {
           <div className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted">Account</div>
           <button role="menuitem" onClick={() => onPick(null)} className={`${MENU_ROW} hover:bg-edge ${!configDir ? "text-accent" : "text-gray-200"}`}>
             Default (home)
-            {!configDir && <span>✓</span>}
+            {!configDir && <Icon name="check" className="h-3.5 w-3.5" />}
           </button>
           {accounts.map((p) => (
             <button
@@ -449,7 +450,7 @@ function LimitsMenu({ usage, provider, configDir, profiles, onPick }: {
               className={`${MENU_ROW} hover:bg-edge ${p.configDir === configDir ? "text-accent" : "text-gray-200"}`}
             >
               <span className="truncate">{p.name}</span>
-              {p.configDir === configDir && <span>✓</span>}
+              {p.configDir === configDir && <Icon name="check" className="h-3.5 w-3.5" />}
             </button>
           ))}
         </>

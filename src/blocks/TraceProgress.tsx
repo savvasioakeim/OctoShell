@@ -1,6 +1,7 @@
 import type { AgentStep } from "../agents/providers";
 import { useAdapt } from "../util/usePalette";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
+import { Icon } from "../ui/icons";
 
 // Neon endpoints for the trace: purple (#A855F7) → blue (#38BDF8). The route is
 // one gradient from the first to the last node, and a node takes the colour the
@@ -54,9 +55,8 @@ export function TraceProgress({ steps, busy }: { steps: AgentStep[] | null; busy
   const allDone = completed === total;
   const curIdx = activeIdx >= 0 ? activeIdx : allDone ? total - 1 : Math.min(completed, total - 1);
   const curText = steps[curIdx]?.text?.trim() || `Step ${curIdx + 1}`;
-  const curLabel = allDone ? `✓ ${curText}` : curText;
   // The node that carries the eye. Once everything is done nothing is focal —
-  // the ✓ in the title says it instead.
+  // the check in the title says it instead.
   const focusIdx = allDone ? -1 : curIdx;
 
   // One gradient for the whole route, sampled every tenth so `adapt` can keep
@@ -76,9 +76,10 @@ export function TraceProgress({ steps, busy }: { steps: AgentStep[] | null; busy
       <div
         className="truncate text-center text-[11px] font-medium leading-none"
         style={{ color: textColor(fracAt(curIdx)) }}
-        title={curLabel}
+        title={curText}
       >
-        {curLabel}
+        {allDone && <Icon name="circle-check" className="mr-1 inline-block h-3 w-3 align-[-0.15em]" />}
+        {curText}
       </div>
       <div className="flex min-w-0 items-center gap-2 text-[11px]">
         <div className="relative h-3 min-w-0 flex-1">

@@ -10,6 +10,7 @@ import {
 import type { Block, ShellController } from "../shell/ShellController";
 import { TerminalBlock } from "./TerminalBlock";
 import { AgentApprovalBlockView, AgentCommandBlockView, AgentCompactBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
+import { Icon } from "../ui/icons";
 
 interface Props {
   blocks: Block[];
@@ -179,7 +180,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
               {newCount}
             </span>
           )}
-          <span>↓ {newCount > 0 ? "new" : "Bottom"}</span>
+          <span className="inline-flex items-center gap-1"><Icon name="arrow-down" className="h-3 w-3" />{newCount > 0 ? "new" : "Bottom"}</span>
         </button>
       )}
     </div>

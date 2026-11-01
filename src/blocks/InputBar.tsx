@@ -17,8 +17,9 @@ import { usePromptHistory } from "../util/promptHistory";
 import { loadJSON, SEND_NOW_USES } from "../util/persist";
 import { isMac } from "../platform/platform";
 import { useDictation } from "../voice/useDictation";
-import attachIcon from "../assets/attach.png";
-import micIcon from "../assets/mic.png";
+import { Icon } from "../ui/icons";
+import { useAdapt } from "../util/usePalette";
+import { TEXT_CONTRAST } from "../util/theme";
 
 interface Props {
   controller: ShellController;
@@ -103,6 +104,7 @@ export function looksLikeProse(line: string): boolean {
 
 
 export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentApproval, agentMcp }: Props) {
+  const adapt = useAdapt();
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -444,7 +446,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         title={agent ? `Agent mode. Click or ${modeKey} for Shell. Enter sends, Shift+Enter adds a line, Tab completes a path.` : `Shell mode. Click or ${modeKey} for Agent. Enter runs, Shift+Enter adds a line, Tab completes.`}
         className={`${seg} font-medium ${agent ? "text-accent" : "text-sky-300"}`}
       >
-        {agent ? "✦ Agent" : "❯ Shell"}
+        <span className="inline-flex items-center gap-1">
+          <Icon name={agent ? "agent" : "shell"} brand className="h-3 w-3" />
+          {agent ? "Agent" : "Shell"}
+        </span>
       </button>
 
       {agent && agentProvider === "claude" && agentMcp.length > 0 && (
@@ -484,7 +489,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     }`}
                   >
                     {m.value === null && liveModel ? `Default (${prettyModel(liveModel)})` : m.label}
-                    {m.value === agentModel && <span>✓</span>}
+                    {m.value === agentModel && <Icon name="check" className="h-3 w-3" />}
                   </button>
                 ))}
                 {/* The agent CLI behind the tab: native CLIs and ACP adapters. */}
@@ -504,7 +509,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                         }`}
                       >
                         {p.label.replace(" (ACP)", "")}
-                        {p.value === agentProvider && <span>✓</span>}
+                        {p.value === agentProvider && <Icon name="check" className="h-3 w-3" />}
                       </button>
                     ))}
                   </div>
@@ -540,7 +545,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     }`}
                   >
                     {e.label}
-                    {e.value === agentEffort && <span>✓</span>}
+                    {e.value === agentEffort && <Icon name="check" className="h-3 w-3" />}
                   </button>
                 ))}
               </div>
@@ -570,7 +575,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${!agentConfigDir ? "text-accent" : "text-gray-200"}`}
                 >
                   Default (home)
-                  {!agentConfigDir && <span>✓</span>}
+                  {!agentConfigDir && <Icon name="check" className="h-3 w-3" />}
                 </button>
                 {profilesFor(settings.profiles, agentProvider).map((p) => (
                   <button
@@ -581,7 +586,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${p.configDir === agentConfigDir ? "text-accent" : "text-gray-200"}`}
                   >
                     <span className="truncate">{p.name}</span>
-                    {p.configDir === agentConfigDir && <span>✓</span>}
+                    {p.configDir === agentConfigDir && <Icon name="check" className="h-3 w-3" />}
                   </button>
                 ))}
                 <button role="menuitem" onClick={() => void addAgentProfile()} className="mt-1 w-full border-t border-edge px-2.5 pb-1 pt-1.5 text-left text-accent hover:bg-edge">
@@ -639,7 +644,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
       {serverOffer && (
         <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-sm border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px]">
-          <span className="text-sky-200">🌐 Looks like a server — run it managed (own port, own logs)?</span>
+          <span className="inline-flex items-center gap-1.5 text-sky-200"><Icon name="server" className="h-3 w-3" />Looks like a server — run it managed (own port, own logs)?</span>
           <button
             onClick={() => runManaged(serverOffer)}
             className="rounded-sm bg-sky-500/30 px-1.5 py-0.5 text-sky-100 hover:bg-sky-500/40"
@@ -657,14 +662,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             title="Cancel"
             className="ml-auto text-muted hover:text-gray-200"
           >
-            ✕
+            <Icon name="x" className="h-3 w-3" />
           </button>
         </div>
       )}
 
       {proseOffer && (
         <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-sm border border-accent/40 bg-accent/10 px-2 py-1 text-[11px]">
-          <span className="text-gray-200">💬 This reads like a message, and the pill is on Shell. Send it to the agent?</span>
+          <span className="inline-flex items-center gap-1.5 text-gray-200"><Icon name="messages-square" className="h-3 w-3" />This reads like a message, and the pill is on Shell. Send it to the agent?</span>
           <button
             onClick={() => sendProseToAgent(proseOffer)}
             className="rounded-sm bg-accent/30 px-1.5 py-0.5 text-gray-100 hover:bg-accent/40"
@@ -682,7 +687,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             title="Cancel"
             className="ml-auto text-muted hover:text-gray-200"
           >
-            ✕
+            <Icon name="x" className="h-3 w-3" />
           </button>
         </div>
       )}
@@ -691,7 +696,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
           <span className="flex-1">{dropErr}</span>
           <button onClick={() => setDropErr(null)} title="Dismiss" className="text-red-300/70 hover:text-red-200">
-            ✕
+            <Icon name="x" className="h-3 w-3" />
           </button>
         </div>
       )}
@@ -708,14 +713,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               key={`${p}-${i}`}
               className="flex items-center gap-1 rounded-sm border border-edge bg-card px-1.5 py-0.5 text-[11px] text-gray-200"
             >
-              <span className="shrink-0">📎</span>
+              <Icon name="paperclip" className="h-3 w-3" />
               <span className="max-w-[160px] truncate" title={p}>{p.split(/[\\/]/).pop() || p}</span>
               <button
                 onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}
                 title="Remove"
                 className="text-muted hover:text-red-300"
               >
-                ✕
+                <Icon name="x" className="h-3 w-3" />
               </button>
             </span>
           ))}
@@ -767,9 +772,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     <button
                       onClick={() => setThoughtOpen((o) => !o)}
                       title="Show what the agent is reasoning about"
-                      className="shrink-0 hover:text-gray-200"
+                      className="inline-flex shrink-0 items-center gap-0.5 hover:text-gray-200"
                     >
-                      {thoughtOpen ? "▾" : "▸"} thinking
+                      <Icon name="chevron-right" className={`h-3 w-3 transition-transform ${thoughtOpen ? "rotate-90" : ""}`} /> thinking
                     </button>
                   )}
                   <button
@@ -805,7 +810,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             title={agent ? `Agent mode. Click or ${modeKey} for Shell` : `Shell mode. Click or ${modeKey} for Agent`}
             className={`select-none text-sm font-semibold leading-relaxed ${agent ? "text-accent" : "text-sky-300"}`}
           >
-            <span className="inline-block -translate-y-px">{agent ? "✦" : "❯"}</span>
+            {agent ? <Icon name="agent" brand className="h-4 w-4" /> : <span className="inline-block -translate-y-px">❯</span>}
           </button>
           <textarea
             ref={ref}
@@ -820,8 +825,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           />
           <div className="flex shrink-0 flex-col gap-1 self-end">
             {/* Attach a file: its path rides along as an attachment chip. */}
-            <button onClick={() => void pickFiles()} title="Attach a file (path)" className="rounded-md opacity-80 transition-opacity hover:opacity-100">
-              <img src={attachIcon} alt="Attach" className="h-6 w-6 rounded-md" />
+            <button
+              onClick={() => void pickFiles()}
+              title="Attach a file (path)"
+              aria-label="Attach a file (path)"
+              style={{ color: adapt(ATTACH_HEX, TEXT_CONTRAST) }}
+              className={TOOL_TILE}
+            >
+              <Icon name="paperclip" className="h-4 w-4" />
             </button>
             {/* Speech-to-text: dictate into the input. */}
             <button
@@ -834,13 +845,15 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   ? "Stop dictation"
                   : "Dictate (speech-to-text)")
               }
-              className={`rounded-md opacity-80 transition-opacity hover:opacity-100 ${
+              aria-label="Dictate (speech-to-text)"
+              style={{ color: adapt(MIC_HEX, TEXT_CONTRAST) }}
+              className={`${TOOL_TILE} ${
                 dictation.recording ? "animate-pulse opacity-100 ring-2 ring-pink-400" : ""
               } ${dictation.thinking ? "animate-pulse opacity-100 ring-2 ring-accent" : ""} ${
                 dictation.error ? "opacity-100 ring-2 ring-red-400" : ""
               }`}
             >
-              <img src={micIcon} alt="Speech to text" className="h-6 w-6 rounded-md" />
+              <Icon name="mic" className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -849,6 +862,15 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     </div>
   );
 }
+
+/** Attach and dictate keep their own colours from the old picture tiles (cyan
+ *  and pink), which people know them by and which tell them apart at a
+ *  glance; the icon, border and tint all follow that one colour, held at
+ *  text contrast so the pale tiles still read on the light themes. */
+export const ATTACH_HEX = "#22d3ee";
+export const MIC_HEX = "#e879f9";
+export const TOOL_TILE =
+  "grid h-7 w-7 place-items-center rounded-md border border-current/40 bg-current/10 transition-colors hover:bg-current/20";
 
 /** The separator between two parts of the status row. */
 const Dot = () => <span className="text-muted" aria-hidden>·</span>;
