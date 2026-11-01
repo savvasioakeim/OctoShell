@@ -995,8 +995,10 @@ export function App({ initial }: { initial: ShellController }) {
         active.controller.setMode(active.controller.getSnapshot().mode === "agent" ? "shell" : "agent");
       }
       else if (/^[1-9]$/.test(e.key)) {
+        // Count projects only: the scratch session at tabs[0] is never shown,
+        // so counting it made ⌘2 open the first project and hid the ninth.
         const i = Number(e.key) - 1;
-        if (i < tabs.length) { e.preventDefault(); setActiveId(tabs[i].id); }
+        if (i < projects.length) { e.preventDefault(); setActiveId(projects[i].id); }
       }
     };
     window.addEventListener("keydown", onKey);
