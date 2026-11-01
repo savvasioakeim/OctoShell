@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -10,6 +11,8 @@ import {
 import type { Block, ShellController } from "../shell/ShellController";
 import { TerminalBlock } from "./TerminalBlock";
 import { AgentApprovalBlockView, AgentCommandBlockView, AgentCompactBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
+import { ImageRootsContext } from "./LocalImage";
+import { addDirsFor } from "../projects/projectConfig";
 
 interface Props {
   blocks: Block[];
@@ -40,6 +43,17 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
   const prevLen = useRef(blocks.length);
   const [atBottom, setAtBottom] = useState(true);
   const [newCount, setNewCount] = useState(0);
+
+  // Where a markdown image in this tab may come from: its folder and the extra
+  // folders its agent gets. The lookup runs once, when the first image asks.
+  const cwd = controller.getCwd();
+  const imageRoots = useMemo(() => {
+    let p: Promise<string[]> | null = null;
+    return {
+      cwd,
+      roots: () => (p ??= addDirsFor(cwd).then((d) => [cwd, ...d], () => [cwd])),
+    };
+  }, [cwd]);
 
   const isNearBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -113,6 +127,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
         onScroll={onScroll}
         className="octo-feed h-full overflow-y-auto px-2.5 py-2"
       >
+        <ImageRootsContext.Provider value={imageRoots}>
         <div ref={contentRef} className="space-y-3">
           {blocks.length === 0 && (
             <div className="select-none p-6 text-center text-sm text-muted">
@@ -158,6 +173,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
             );
           })}
         </div>
+        </ImageRootsContext.Provider>
       </div>
 
       {!atBottom && (

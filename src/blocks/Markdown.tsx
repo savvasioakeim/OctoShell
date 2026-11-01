@@ -1,9 +1,11 @@
-import { memo, type MouseEvent, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { memo, useContext, type MouseEvent, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { invoke } from "@tauri-apps/api/core";
-import { CodeBlock } from "./CodeBlock";
-import { CopyButton } from "./CopyButton";
+import { FencedCode } from "./FencedCode";
+import { ImageRootsContext, LocalImage } from "./LocalImage";
+import { mimeForPath, resolveImageSrc } from "./localImageSrc";
+import { MermaidDiagram } from "./Mermaid";
 
 const WEB_LINK = /^(https?:|mailto:)/i;
 
@@ -22,6 +24,18 @@ function Link({ href, children }: { href?: string; children: ReactNode }) {
       {children}
     </a>
   );
+}
+
+/** An image in a reply. A local image file in the tab's folders shows inline,
+ *  read through the checked read_image command. Anything else, or anything it
+ *  refuses, stays today's link: the window's CSP blocks remote images, and the
+ *  orchestrator and Strategy (no context) keep links. */
+function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const ctx = useContext(ImageRootsContext);
+  const link = <Link href={src}>{alt || src}</Link>;
+  const path = ctx && src ? resolveImageSrc(src, ctx.cwd) : null;
+  if (!ctx || !path || !mimeForPath(path)) return link;
+  return <LocalImage path={path} roots={ctx.roots} alt={alt || path.split(/[\\/]/).pop() || "Image"} fallback={link} />;
 }
 
 /** Every heading level looks the same: a reply is a message, not a document. */
@@ -55,11 +69,7 @@ const COMPONENTS: Components = {
   li: ({ children }) => <li className="my-0.5 [&>ol]:my-0.5 [&>ul]:my-0.5">{children}</li>,
   input: ({ type, checked }) => <input type={type} checked={checked} disabled className="mr-1.5 align-middle accent-accent" />,
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
-  // The window's CSP blocks remote images, so an image shows as a link to it.
-  img: ({ src, alt }) => {
-    const url = typeof src === "string" ? src : undefined;
-    return <Link href={url}>{alt || url}</Link>;
-  },
+  img: ({ src, alt }) => <MarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />,
   hr: () => <hr className="my-3 border-edge" />,
   table: ({ children }) => (
     <div className="my-2 overflow-x-auto">
@@ -78,7 +88,8 @@ const COMPONENTS: Components = {
   ),
   code: ({ children }) => <code className="rounded-sm bg-well px-1 text-[0.9em] text-accentfill">{children}</code>,
   // A fenced block arrives as <pre><code class="language-x">. Take its text and
-  // language and hand them to CodeBlock, which highlights with the theme.
+  // language and hand them to CodeBlock, which highlights with the theme. A
+  // mermaid fence is drawn as a diagram instead.
   pre: ({ node }) => {
     const el = node?.children[0];
     if (!el || el.type !== "element") return null;
@@ -88,20 +99,18 @@ const COMPONENTS: Components = {
       .map((c) => (c.type === "text" ? c.value : ""))
       .join("")
       .replace(/\n$/, "");
-    return (
-      <div className="relative my-1">
-        <CodeBlock
-          code={code}
-          lang={lang}
-          className="overflow-x-auto rounded-sm bg-well py-1.5 pl-2 pr-8 text-[14px] text-gray-200"
-        />
-        <CopyButton text={code} label="Copy code" className="absolute right-1 top-1" />
-      </div>
-    );
+    if (lang.toLowerCase() === "mermaid") return <MermaidDiagram code={code} />;
+    return <FencedCode code={code} lang={lang} />;
   },
 };
 
 const PLUGINS = [remarkGfm];
+
+// The default transform empties `file://` URLs. An image's src is only ever
+// resolved to a path for read_image or shown as text, so it passes as written;
+// every other URL keeps the default.
+const URL_TRANSFORM: UrlTransform = (url, key, node) =>
+  key === "src" && node.tagName === "img" ? url : defaultUrlTransform(url);
 
 /**
  * Markdown renderer shared by the agent feed, the orchestrator and the
@@ -112,7 +121,7 @@ const PLUGINS = [remarkGfm];
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   return (
     <div className={`break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0 ${className ?? "text-sm text-gray-100"}`}>
-      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS} urlTransform={URL_TRANSFORM}>
         {text}
       </ReactMarkdown>
     </div>

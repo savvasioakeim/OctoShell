@@ -11,6 +11,7 @@ import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifica
 import type { NotifyEventId } from "../notifications/events";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
+import type { ToolImage } from "../agents/toolImages";
 import { SteerChain } from "./steerChain";
 import { accountKindFor, profilesFor, settingsStore, type AccountKind, type ProgressSteps } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
@@ -288,6 +289,8 @@ export interface AgentToolBlock extends BaseBlock {
   /** The files this call writes, as the agent named them (absolute, or relative
    *  to the tab's folder). Only edit tools have it. */
   files?: string[];
+  /** Images on the result, as Rust left them in place of base64. */
+  images?: ToolImage[];
 }
 
 /** One question the agent put to the user (Claude's AskUserQuestion shape). */
@@ -2568,6 +2571,7 @@ export class ShellController {
         if (block && block.kind === "agentTool") {
           block.result = e.result.content;
           block.isError = e.result.isError;
+          if (e.result.images) block.images = e.result.images;
           block.status = e.result.isError ? "error" : "success";
           if (e.result.files) block.files = [...new Set([...(block.files ?? []), ...e.result.files])];
           if (block.files && !e.result.isError) this.recordEdits(block.files, now);

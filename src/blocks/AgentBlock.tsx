@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentApprovalBlock, AgentCommandBlock, AgentCompactBlock, AgentTextBlock, AgentToolBlock } from "../shell/ShellController";
 import { CodeBlock } from "./CodeBlock";
 import { Markdown } from "./Markdown";
+import { LocalImage } from "./LocalImage";
 import { fmtTokens } from "./InputBar";
 import { PROVIDERS } from "../agents/providers";
 
@@ -333,7 +334,7 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
   // A tool can fail with nothing to show (ACP's Terminal reports the failure out
   // of band). An empty red block told the user only that *something* broke, so
   // say that explicitly instead of rendering nothing.
-  const silentFailure = !result && (block.isError || block.status === "error");
+  const silentFailure = !result && !block.images?.length && (block.isError || block.status === "error");
   const dot =
     block.status === "running"
       ? "bg-yellow-400 animate-pulse"
@@ -390,6 +391,28 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
               </button>
             )}
           </div>
+        )}
+        {/* Rust produced these paths from the agent's own read or stored them
+            in the tab's image dir, so each one is its own allowed root. */}
+        {block.images?.map((img, i) =>
+          img.path ? (
+            <div key={`${img.path}:${i}`} className="mt-1.5">
+              <LocalImage
+                path={img.path}
+                roots={[img.path]}
+                alt={img.path.split(/[\\/]/).pop() || "Image"}
+                w={img.w}
+                h={img.h}
+                owned={img.owned}
+              />
+            </div>
+          ) : (
+            <div key={`err:${i}`} className="mt-1.5 text-[12px] text-muted">
+              {img.mb !== undefined
+                ? `Image too large to show (${img.mb} MB)`
+                : `Image not kept: ${img.error || "unknown reason"}`}
+            </div>
+          ),
         )}
       </div>
     </div>

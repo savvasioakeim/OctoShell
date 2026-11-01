@@ -16,6 +16,7 @@
 // compile error, and a new provider is one object.
 
 import { hostCommand } from "../platform/platform";
+import { toolImages, type ToolImage } from "./toolImages";
 
 /** One entry in a provider's model picker. `value: null` = let the CLI decide. */
 export interface ModelOption {
@@ -448,8 +449,9 @@ export interface NormEvent {
    *  agents (the equivalent of the native path's TaskCreate/TaskUpdate). */
   steps?: AgentStep[];
   /** A tool's result, keyed back to the tool's id. `files` adds paths an ACP
-   *  update's diffs name that the call didn't report when it started. */
-  result?: { id: string; content: string; isError: boolean; files?: string[] };
+   *  update's diffs name that the call didn't report when it started. `images`
+   *  are the image parts Rust left in place of base64 (set only when any). */
+  result?: { id: string; content: string; isError: boolean; files?: string[]; images?: ToolImage[] };
   /** Token usage for the turn (from the provider's final result event). */
   usage?: { input: number; output: number; costUsd?: number };
   /** Current context-window occupancy. Both halves arrive from DIFFERENT events
@@ -554,12 +556,14 @@ function parseAcp(ev: any): NormEvent[] {
     if (status === "completed" || status === "failed") {
       // A diff in the update is a file the call changed, whatever its kind.
       const files = acpFiles([], ev.fields?.content ?? ev.content);
+      const images = toolImages(ev.fields?.content ?? ev.content);
       out.push({
         result: {
           id: String(ev.toolCallId ?? ""),
           content: acpToolContent(ev.fields?.content ?? ev.content),
           isError: status === "failed",
           ...(files.length ? { files } : {}),
+          ...(images.length ? { images } : {}),
         },
       });
     }
@@ -735,8 +739,14 @@ function parseClaude(ev: any): NormEvent[] {
   } else if (ev?.type === "user") {
     for (const c of ev.message?.content ?? []) {
       if (c.type === "tool_result") {
+        const images = toolImages(c.content);
         out.push({
-          result: { id: c.tool_use_id, content: normalizeToolContent(c.content), isError: !!c.is_error },
+          result: {
+            id: c.tool_use_id,
+            content: normalizeToolContent(c.content),
+            isError: !!c.is_error,
+            ...(images.length ? { images } : {}),
+          },
         });
       }
     }
@@ -811,11 +821,13 @@ function parseGemini(ev: any): NormEvent[] {
       },
     });
   } else if (ev?.type === "tool_result") {
+    const images = toolImages(ev.output ?? ev.content);
     out.push({
       result: {
         id: String(ev.tool_id ?? ev.id ?? ""),
         content: normalizeToolContent(ev.output ?? ev.content),
         isError: ev.status === "error" || !!ev.is_error,
+        ...(images.length ? { images } : {}),
       },
     });
   } else if (ev?.type === "result") {

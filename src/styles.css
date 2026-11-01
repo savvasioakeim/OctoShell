@@ -326,3 +326,10 @@ html {
   100% { background-color: transparent; }
 }
 .octo-flash { animation: octoflash 1.4s ease-out 1; }
+
+/* A fade in, for content that swaps in (a drawn diagram). With a delay and
+   `both`, it also keeps a brief busy note hidden until it's worth showing. */
+@keyframes octofade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
