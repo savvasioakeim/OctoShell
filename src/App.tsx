@@ -1654,8 +1654,16 @@ export function App({ initial }: { initial: ShellController }) {
       if (gone) return;
       // The chat in front unless a call names another: its tabs, its Closed list.
       const inFront = (sid?: string) => !sid || sid === frontId();
+      /** Chat `sid`'s tabs App holds, in its row's order (any it doesn't list go last). */
+      const heldInRowOrder = (sid: string) => {
+        const order = sessionRegistry.projectsOf(sid)?.projects.open.map((t) => t.id) ?? [];
+        const at = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+        return liveOf(sid).sort((x, y) => at(x.id) - at(y.id));
+      };
       stop = m.startTestBridge({
-        tabs: (sid) => (inFront(sid) ? visibleRef.current : tabsOf(sid!)),
+        // Another chat's tabs from liveRef, current at once: `load` adds them with
+        // setTabs, and the call that awaited it runs before React renders them.
+        tabs: (sid) => (inFront(sid) ? visibleRef.current : heldInRowOrder(sid!)),
         activeId: (sid) => (inFront(sid) ? activeIdRef.current : (sessionRegistry.projectsOf(sid!)?.activeTabId ?? "")),
         front: () => visibleOfRef.current,
         load: (sid) => projectOpsRef.current.loadSession(sid),

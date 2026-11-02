@@ -4,6 +4,9 @@
 //
 //   node scripts/inapp/sessions.mjs [--only S1,S3,…]
 //
+// S8 checks the `session` arg of close_project and remove_project on a chat that hasn't
+// been in front since launch.
+//
 // S1 and S2 run on a today-format store (3 chats × 4 tabs × 20 blocks, written with
 // scripts/perf/writeStore.mjs while the app is quit). S3 and S5 start from that store
 // too. S4 and S5 use the scripted orchestrator (../test-bridge/claude-stub.mjs). Idle and
@@ -57,6 +60,16 @@ const lasting = (r) => ({
 });
 
 const rowOf = (r, id) => r.sessions.find((x) => x.id === id);
+
+/** Tab ids that show up in more than one chat's row, open or closed. */
+function sharedTabIds(r) {
+  const seen = new Map();
+  for (const row of r.sessions) for (const id of new Set([...row.tabIds, ...row.closed.map((c) => c.id)])) seen.set(id, (seen.get(id) ?? 0) + 1);
+  return [...seen].filter(([, n]) => n > 1).map(([id]) => id);
+}
+
+/** The move marks a launch sets once today's tabs are in the chats (synth.mjs MOVE_MARKS). */
+const MARKS = ["octoshell.sessions.reconciled", "octoshell.sessions.v1"];
 
 // ───────────────────────────── the database ─────────────────────────────
 
@@ -130,7 +143,11 @@ async function s1s2() {
   const again = await b("sessions", {});
   check("S2 a relaunch gives the same sessions answer (foreground, ids, titles, tabs, the tab in front, closed, message counts)",
     same(lasting(again), lasting(first)), JSON.stringify({ first: lasting(first), again: lasting(again) }));
-  evidence("S1-S2", { generated: g.map(({ messages, ...c }) => ({ ...c, messages: messages.length })), first, again, blockCounts: counts, blockRows: kept, state: slim(s) });
+  const marks = (await b("storage_keys", { match: "octoshell.sessions." })).keys;
+  const shared = sharedTabIds(again);
+  check("S2 the move is marked done (both marks stored) and no tab id is in two chats' rows",
+    MARKS.every((k) => marks.includes(k)) && shared.length === 0, JSON.stringify({ marks, shared }));
+  evidence("S1-S2", { marks, shared, generated: g.map(({ messages, ...c }) => ({ ...c, messages: messages.length })), first, again, blockCounts: counts, blockRows: kept, state: slim(s) });
 }
 
 async function s3s4() {
@@ -243,10 +260,40 @@ async function s7() {
   evidence("S7", { made, x, keysBefore, keysAfter, sessions: after.sessions });
 }
 
+/** The `session` arg on a chat that hasn't been in front since launch: its tabs exist only
+ *  in its row until the op loads them (fix round 1: the op used to look them up before
+ *  React rendered them, and said "no tab"). */
+async function s8() {
+  await start();
+  await shellTab("s8-a1");
+  await shellTab("s8-a2");
+  const a = (await state()).foreground;
+  await b("new_session", {});
+  await shellTab("s8-b");
+  await quit();
+  await start({ fresh: false });
+  const s0 = (await until("both chats after the relaunch", (x) => x.sessions?.length === 2 && x.tabs.length >= 1, 60000)).s;
+  const behind = s0.sessions.find((r) => r.id !== s0.foreground);
+  const ids = behind?.tabIds ?? [];
+  check("S8 after a relaunch the chat behind has its two tabs in its row and none on screen",
+    !!behind && ids.length === 2 && !s0.tabs.some((t) => ids.includes(t.id)),
+    JSON.stringify({ a, foreground: s0.foreground, behind: behind?.id, ids, onScreen: s0.tabs.map((t) => t.name) }));
+  if (!behind || ids.length !== 2) throw new Error("no chat behind with two tabs to act on");
+  const closed = await b("close_project", { session: behind.id, tab: "s8-a1" });
+  const removed = await b("remove_project", { session: behind.id, tab: "s8-a2" });
+  const r = await b("sessions", {});
+  const row = rowOf(r, behind.id);
+  check("S8 close_project and remove_project with session work on a chat never in front: s8-a1 is in its Closed list, s8-a2 is gone, the chat in front is untouched",
+    closed.closed?.name === "s8-a1" && same(removed.removed, [ids[1]]) && same(row?.tabIds, []) && same(row?.closed.map((c) => c.id), [ids[0]]) && r.foreground === s0.foreground,
+    JSON.stringify({ closed: closed.closed, removed: removed.removed, row: { tabIds: row?.tabIds, closed: row?.closed.map((c) => c.id) }, foreground: r.foreground }));
+  evidence("S8", { before: s0.sessions, closed, removed, after: r.sessions });
+}
+
 await main("sessions", [
   ["S1-S2", s1s2, ["S1", "S2"]],
   ["S3-S4", s3s4, ["S3", "S4"]],
   ["S5", s5],
   ["S6", s6],
   ["S7", s7],
+  ["S8", s8],
 ]);
