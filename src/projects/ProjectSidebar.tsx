@@ -668,10 +668,13 @@ export function ProjectSidebar(props: Props) {
           <input
             autoFocus
             value={wtInput}
+            // While a branch name is typed, Escape clears this field first,
+            // before an open panel's Escape (useDismiss) gets it.
+            data-own-escape={wtInput ? "" : undefined}
             onChange={(e) => setWtInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && wtInput.trim()) { onNewWorktree(wtInput); setWtInput(null); }
-              else if (e.key === "Escape") setWtInput(null);
+              else if (e.key === "Escape") { e.preventDefault(); setWtInput(null); }
             }}
             onBlur={() => setWtInput(null)}
             placeholder="branch name… (Enter)"

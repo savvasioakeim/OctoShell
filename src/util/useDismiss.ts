@@ -36,6 +36,23 @@ const stack: Layer[] = [];
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** A field that has something of its own to close (an open completion menu, a
+ *  typed name) sets this attribute while it does, and Escape there is its own:
+ *  the overlay stack leaves the key alone, so the first Escape closes the
+ *  field's thing and the next one, with the attribute gone, closes the top
+ *  overlay. */
+export const OWN_ESCAPE = "data-own-escape";
+
+function ownsEscape(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(`[${OWN_ESCAPE}]`) !== null;
+}
+
+/** True while a modal dialog (`trap`) is open, for window shortcuts that
+ *  shouldn't act on the page behind it. */
+export function modalOpen(): boolean {
+  return stack.some((l) => l.trap);
+}
+
 function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.offsetParent !== null || el === document.activeElement);
 }
@@ -48,6 +65,7 @@ function onKeyCapture(e: KeyboardEvent) {
   const top = stack[stack.length - 1];
   if (!top || e.key !== "Escape") return;
   if (e.target instanceof Node && top.ref.current?.contains(e.target)) return;
+  if (ownsEscape(e.target)) return;
   e.preventDefault();
   e.stopPropagation();
   top.close();
@@ -57,6 +75,7 @@ function onKey(e: KeyboardEvent) {
   const top = stack[stack.length - 1];
   if (!top || e.defaultPrevented) return;
   if (e.key === "Escape") {
+    if (ownsEscape(e.target)) return;
     e.preventDefault();
     top.close();
     return;

@@ -16,6 +16,7 @@ import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "..
 import { usePromptHistory } from "../util/promptHistory";
 import { loadJSON, SEND_NOW_USES } from "../util/persist";
 import { isMac } from "../platform/platform";
+import { keyText } from "../settings/shortcuts";
 import { useDictation } from "../voice/useDictation";
 import { Icon } from "../ui/icons";
 import { useAdapt } from "../util/usePalette";
@@ -702,7 +703,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
       {agent && agentBusy && controller.hasQueued() && sendNowUses < 3 && (
         <div className="mb-1.5 text-[11px] text-muted">
-          Queued: the agent reads it at its next step. Press Ctrl+Enter to have it read it now.
+          Queued: the agent reads it at its next step. Press {keyText("Mod+Enter", isMac() ? "mac" : "other")} to have it read it now.
         </div>
       )}
       {attachments.length > 0 && (
@@ -817,6 +818,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             value={value}
             onChange={(e) => { setMenu(null); controller.setInput(e.target.value); }}
             onKeyDown={onKeyDown}
+            // While the completion menu is open, Escape closes it before any
+            // panel or menu around the input (see useDismiss).
+            data-own-escape={menu ? "" : undefined}
             spellCheck={false}
             placeholder={agent ? (agentBusy ? "Queue a message for the agent…" : "Ask the agent…") : "Type a command…"}
             className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"

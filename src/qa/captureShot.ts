@@ -11,6 +11,8 @@
 // ordinary "here" in a sentence.
 
 import { invoke } from "@tauri-apps/api/core";
+import { isMac } from "../platform/platform";
+import { QA_CAPTURE_KEYS, accelerator, keyText, specFor, type KeyPlatform } from "../settings/shortcuts";
 
 /** One written PNG: the path an agent opens, plus an inline preview. */
 export interface Shot {
@@ -28,17 +30,27 @@ export interface PointerShot {
   height: number;
 }
 
-/**
- * The QA capture shortcut.
- *
- * Deliberately not Alt+Shift+something: on Windows that is the keyboard-layout
- * switch, which anyone typing in two languages presses all day.
- */
-export const CAPTURE_SHORTCUT = "CommandOrControl+Alt+Q";
+/** The QA capture keys for this platform, from the shortcut list
+ *  (`QA_CAPTURE_KEYS`): ⌘⇧2 on macOS, where ⌘⌥Q sat one slipped key from ⌘Q;
+ *  Ctrl+Alt+Q elsewhere, deliberately not Alt+Shift+something, which on
+ *  Windows is the keyboard-layout switch that anyone typing in two languages
+ *  presses all day. Read when used: the platform is known only after startup. */
+const captureSpec = (): { spec: string; p: KeyPlatform } => {
+  const p: KeyPlatform = isMac() ? "mac" : "other";
+  return { spec: specFor(QA_CAPTURE_KEYS, p)!, p };
+};
 
-/** Human-readable form of {@link CAPTURE_SHORTCUT} for the UI. */
-export const CAPTURE_HINT =
-  navigator.platform.toLowerCase().includes("mac") ? "⌘⌥Q" : "Ctrl+Alt+Q";
+/** The capture shortcut as a global-shortcut accelerator. */
+export function captureShortcut(): string {
+  const { spec, p } = captureSpec();
+  return accelerator(spec, p);
+}
+
+/** The same keys as the UI prints them. */
+export function captureHint(): string {
+  const { spec, p } = captureSpec();
+  return keyText(spec, p);
+}
 
 /** Grab the monitor under the pointer, with the pointer ringed. */
 export function capturePointer(): Promise<PointerShot> {

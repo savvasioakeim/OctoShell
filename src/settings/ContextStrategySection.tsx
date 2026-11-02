@@ -55,7 +55,7 @@ interface Account {
 export function ContextStrategySection() {
   const settings = useSettings();
   const accounts: Account[] = (["claude", "codex"] as const).flatMap((kind) => [
-    { kind, name: "Default (home)", configDir: "" },
+    { kind, name: kind === "codex" ? "Default (~/.codex)" : "Default (~/.claude)", configDir: "" },
     ...settings.profiles.filter((p) => accountKind(p) === kind).map((p) => ({ kind, name: p.name, configDir: p.configDir })),
   ]);
   // What each account's own CLI settings say, read when the section opens.

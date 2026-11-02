@@ -101,7 +101,7 @@ export function UsagePane({ height }: { height: number }) {
     <div className="space-y-2 overflow-y-auto pr-0.5" style={{ height }}>
       {ordered.length === 0 && (
         <div className="px-1.5 py-2 text-[11px] text-muted">
-          No accounts yet. Add them in Settings → Profiles &amp; AI → Accounts.
+          No accounts yet. Add them in Settings, Accounts &amp; models.
         </div>
       )}
       {ordered.map((p) => {
