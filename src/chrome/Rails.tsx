@@ -14,7 +14,8 @@ interface RailTab {
   id: string;
   name: string;
   parentId?: string;
-  controller: ShellController;
+  /** Unset while the tab isn't built yet (Task 4.3b): it reads as idle. */
+  controller?: ShellController;
 }
 
 /** Each tab's status, re-rendering only when one of them changes. Controllers
@@ -23,8 +24,10 @@ interface RailTab {
 function useStatuses(tabs: RailTab[]): Map<string, AgentStatus> {
   const [, force] = useReducer((x) => x + 1, 0);
   const sig = useRef("");
-  const read = () => new Map(tabs.map((t) => [t.id, statusOf(t.controller.getSnapshot())] as const));
-  const ids = tabs.map((t) => t.id).join(",");
+  // Only built tabs are listened to; one not built yet has no status (idle).
+  const built = tabs.filter((t): t is RailTab & { controller: ShellController } => !!t.controller);
+  const read = () => new Map(built.map((t) => [t.id, statusOf(t.controller.getSnapshot())] as const));
+  const ids = built.map((t) => t.id).join(",");
   useEffect(() => {
     const check = () => {
       const s = [...read()].map(([id, st]) => `${id}:${st}`).join(";");
@@ -34,7 +37,7 @@ function useStatuses(tabs: RailTab[]): Map<string, AgentStatus> {
       }
     };
     check();
-    const offs = tabs.map((t) => t.controller.subscribe(check));
+    const offs = built.map((t) => t.controller.subscribe(check));
     return () => offs.forEach((off) => off());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ids]);

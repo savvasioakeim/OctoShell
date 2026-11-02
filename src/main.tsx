@@ -42,12 +42,23 @@ async function bootstrap() {
         m.startTestBridge({
           tabs: () => [],
           activeId: () => "",
+          front: () => "",
+          load: () => Promise.resolve(),
           select: () => {},
+          build: () => Promise.resolve(null),
           open: () => Promise.reject(new Error("open_tab works in the main window only")),
           close: () => {},
           reopen: () => Promise.resolve(null),
           remove: () => [],
           closed: () => [],
+          chats: {
+            setForeground: () => false,
+            newSession: () => {
+              throw new Error("new_session works in the main window only");
+            },
+            messageCount: () => null,
+            storedOpen: () => 0,
+          },
         }),
       );
     }

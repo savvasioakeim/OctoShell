@@ -210,3 +210,64 @@ test("fix 1: a move that runs this launch counts as reconciled, so a closed entr
   assert.deepEqual(r2.projectsOf("a").projects.closed, []);
   assert.equal(r2.readFromDb(), true);
 });
+
+// ------------------------------------------- lazy tabs (Task 4.3b, ruling B4)
+
+import { openToSave, tabsFromRow, tabToBuild } from "../../src/sessions/sessionTabs.ts";
+
+test("4.3b: a chat coming to the front builds only the tab it shows: the remembered one, else its first, else none", () => {
+  const none = new Set();
+  const built = (s) => (id) => s.has(id);
+  assert.equal(tabToBuild({ tabIds: ["x", "y", "z"], activeTabId: "y" }, built(none)), "y");
+  // The remembered tab is gone (closed since): the first one.
+  assert.equal(tabToBuild({ tabIds: ["x", "y"], activeTabId: "gone" }, built(none)), "x");
+  assert.equal(tabToBuild({ tabIds: ["x", "y"], activeTabId: null }, built(none)), "x");
+  // An empty chat builds nothing.
+  assert.equal(tabToBuild({ tabIds: [], activeTabId: null }, built(none)), null);
+  assert.equal(tabToBuild({ tabIds: [], activeTabId: "gone" }, built(none)), null);
+  // The tab it shows is built already (switching back): nothing more.
+  assert.equal(tabToBuild({ tabIds: ["x", "y"], activeTabId: "y" }, built(new Set(["y"]))), null);
+});
+
+test("4.3b: a chat's tabs come back from its row with no controller, each folder once, skipping ids already held", () => {
+  const open = [p("a", "/r/a"), p("w", "/r/a/.octoshell/worktrees/x", "a"), p("dup", "/r/a"), p("b", "/r/b"), p("held", "/r/c")];
+  const got = tabsFromRow(open, "S", (id) => id === "held");
+  assert.deepEqual(got.map((t) => t.id), ["a", "w", "b"]);
+  assert.ok(got.every((t) => t.session === "S" && !("controller" in t)));
+  assert.deepEqual(got[1].worktree, { repoRoot: "/r/fe", parentId: "a" });
+  assert.equal("worktree" in got[0], false);
+});
+
+test("4.3b: saving a chat whose tabs are partly unbuilt stores all of them in their original order", () => {
+  const ctl = { getSnapshot: () => ({}) };
+  const tabs = [
+    { id: "home", name: "home", cwd: "", session: "", controller: ctl },
+    { ...p("a", "/r/a"), session: "S" },
+    { ...p("b", "/r/b"), session: "S", controller: ctl },
+    { ...p("o", "/r/o"), session: "T", controller: ctl },
+    { ...p("w", "/r/a/.octoshell/worktrees/x", "a"), session: "S" },
+    { ...p("c", "/r/c"), session: "S" },
+  ];
+  const saved = openToSave(tabs, "S", "home");
+  assert.deepEqual(saved.map((t) => t.id), ["a", "b", "w", "c"]);
+  // Exactly the stored fields: no controller, built or not.
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), [p("a", "/r/a"), p("b", "/r/b"), p("w", "/r/a/.octoshell/worktrees/x", "a"), p("c", "/r/c")]);
+  // A row loaded and saved unchanged is the same list, so nothing is written.
+  const row = [p("a", "/r/a"), p("b", "/r/b"), p("c", "/r/c")];
+  assert.equal(JSON.stringify(openToSave(tabsFromRow(row, "S", () => false), "S", "home")), JSON.stringify(row));
+});
+
+import { forgetAfterLateBuild } from "../../src/sessions/sessionTabs.ts";
+
+test("4.3b fix 1: a late build forgets a tab only when Remove or a chat delete forgot it, never one a reopen is bringing back", () => {
+  const forgotten = new Set(["removed"]);
+  // Closed, then reopened before the first build finished: in no list for the
+  // length of the revive. Its history and keys must stay for the reopen.
+  assert.equal(forgetAfterLateBuild("reopening", false, forgotten), false);
+  // Closed and still in the Closed list: kept.
+  assert.equal(forgetAfterLateBuild("closed", false, forgotten), false);
+  // Removed (or its chat deleted) while it started: forgotten again.
+  assert.equal(forgetAfterLateBuild("removed", false, forgotten), true);
+  // Held again (built by the reopen): never.
+  assert.equal(forgetAfterLateBuild("removed", true, forgotten), false);
+});

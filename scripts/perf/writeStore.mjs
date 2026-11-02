@@ -1,5 +1,5 @@
 // Writes the synthetic store into the OctoShell Test profile (com.octoshell.test), never the real app's.
-// node scripts/perf/writeStore.mjs [--chats 10] [--tabs 30] [--blocks 200] [--messages 40] [--format today] [--git|--no-git]
+// node scripts/perf/writeStore.mjs [--chats 10] [--tabs 30] [--blocks 200] [--messages 40] [--format today|sessions] [--git|--no-git]
 // Refuses while "OctoShell Test" runs, and when the profile folders are missing or not exactly the test ones.
 import fs from "node:fs";
 import os from "node:os";
@@ -50,7 +50,7 @@ export function parseArgs(argv) {
   return o;
 }
 
-export const HELP = `usage: node scripts/perf/writeStore.mjs [--chats ${DEFAULTS.chats}] [--tabs ${DEFAULTS.tabs}] [--blocks ${DEFAULTS.blocks}] [--messages ${DEFAULTS.messages}] [--format ${DEFAULTS.format}] [--seed ${DEFAULTS.seed}] [--git | --no-git]
+export const HELP = `usage: node scripts/perf/writeStore.mjs [--chats ${DEFAULTS.chats}] [--tabs ${DEFAULTS.tabs}] [--blocks ${DEFAULTS.blocks}] [--messages ${DEFAULTS.messages}] [--format ${DEFAULTS.format}|sessions] [--seed ${DEFAULTS.seed}] [--git | --no-git]
 Writes a synthetic store into the ${TEST_ID} profile. Refuses while OctoShell Test runs.`;
 
 export function writeStore(opts, { dbDir = DB_DIR, webkitDir = WEBKIT_DIR, root = SANDBOX_ROOT } = {}) {
@@ -79,6 +79,9 @@ export function writeStore(opts, { dbDir = DB_DIR, webkitDir = WEBKIT_DIR, root 
   try {
     const put = ls.prepare("INSERT OR REPLACE INTO ItemTable(key, value) VALUES (?, ?)");
     for (const [k, v] of Object.entries(store.localStorage)) put.run(k, encodeLocalStorageValue(v));
+    // A fresh launch marks the move into the chats done; a today store has no marks.
+    const drop = ls.prepare("DELETE FROM ItemTable WHERE key = ?");
+    for (const k of store.removeKeys) drop.run(k);
     ls.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   } finally { ls.close(); }
 

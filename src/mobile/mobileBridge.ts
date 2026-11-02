@@ -12,7 +12,7 @@
 
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import type { Block, ShellController } from "../shell/ShellController";
+import { storedAgent, type Block, type ShellController } from "../shell/ShellController";
 import { settingsStore } from "../settings/settingsStore";
 import { orchestratorControl, sendPlanToOrchestrator } from "../strategy/orchestratorBridge";
 
@@ -23,11 +23,14 @@ interface AskEvent {
   params: Record<string, unknown>;
 }
 
-/** The projects the bridge can see, supplied by App. */
+/** The projects the bridge can see, supplied by App. A tab not built yet
+ *  (Task 4.3b) has no controller: it lists from its data, and opening it or
+ *  sending it a task builds it first. */
 export interface BridgeProject {
   id: string;
   name: string;
-  controller: ShellController;
+  cwd: string;
+  controller?: ShellController;
 }
 
 /** Longest single text we'll send. A phone shows a few lines; the rest is noise
@@ -92,7 +95,10 @@ export function pageBlocks(
 }
 
 /** Start answering the server's questions. Returns an unsubscribe. */
-export function startMobileBridge(getProjects: () => BridgeProject[]): () => void {
+export function startMobileBridge(
+  getProjects: () => BridgeProject[],
+  build: (id: string) => Promise<{ controller: ShellController } | null>,
+): () => void {
   let unlisten: UnlistenFn | undefined;
   let stopped = false;
 
@@ -117,6 +123,10 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
             // without opening it.
             orchestratorThinking: orchestratorControl()?.view().thinking ?? false,
             projects: projects.map((p) => {
+              if (!p.controller) {
+                // Not started yet: nothing runs there, and its feed loads when opened.
+                return { id: p.id, name: p.name, cwd: p.cwd, agentBusy: false, shellBusy: false, blocks: 0, idle: true, lastAt: null, provider: storedAgent(p.id).provider };
+              }
               const s = p.controller.getSnapshot();
               const last = s.blocks[s.blocks.length - 1];
               return {
@@ -144,21 +154,26 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
           answer(e.id, { error: `no open project with id ${id}` });
           return;
         }
-        const blocks = project.controller.getSnapshot().blocks;
-        const before = e.params.before === undefined || e.params.before === null
-          ? null
-          : Number(e.params.before);
-        const { start, end, nextBefore } = pageBlocks(blocks.length, before, Number(e.params.limit ?? 20));
-        answer(e.id, {
-          id,
-          name: project.name,
-          total: blocks.length,
-          from: start,
-          to: end,
-          // null when there is nothing older, so the phone can hide "load more".
-          nextBefore,
-          blocks: blocks.slice(start, end).map((b, i) => wireBlock(b, start + i)),
-        });
+        const page = (c: ShellController) => {
+          const blocks = c.getSnapshot().blocks;
+          const before = e.params.before === undefined || e.params.before === null
+            ? null
+            : Number(e.params.before);
+          const { start, end, nextBefore } = pageBlocks(blocks.length, before, Number(e.params.limit ?? 20));
+          answer(e.id, {
+            id,
+            name: project.name,
+            total: blocks.length,
+            from: start,
+            to: end,
+            // null when there is nothing older, so the phone can hide "load more".
+            nextBefore,
+            blocks: blocks.slice(start, end).map((b, i) => wireBlock(b, start + i)),
+          });
+        };
+        if (project.controller) page(project.controller);
+        // Opened from the phone: its history is read as the tab starts.
+        else void build(id).then((t) => (t ? page(t.controller) : answer(e.id, { error: `couldn't start ${project.name}` })));
         return;
       }
 
@@ -168,7 +183,7 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
         // stops dead until someone is back at the desk.
         const items: Record<string, unknown>[] = [];
         for (const p of projects) {
-          for (const b of p.controller.getSnapshot().blocks) {
+          for (const b of p.controller?.getSnapshot().blocks ?? []) {
             if (b.kind === "agentApproval" && b.status === "pending") {
               items.push({
                 requestId: b.requestId,
@@ -210,10 +225,10 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
         // than a conflict between the phone and the desk.
         const owner = projects.find((p) =>
           p.controller
-            .getSnapshot()
+            ?.getSnapshot()
             .blocks.some((b) => b.kind === "agentApproval" && b.requestId === requestId),
         );
-        if (!owner) {
+        if (!owner?.controller) {
           answer(e.id, { error: "that request is no longer waiting" });
           return;
         }
@@ -239,16 +254,21 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
           answer(e.id, { error: "that project is no longer open" });
           return;
         }
-        // Refuse rather than interrupt. On the desktop a typed message cancels a
-        // running turn and queues itself, which is fine when you can see what you
-        // just cut short; from a phone it would silently kill work you can't see.
-        if (target.controller.getSnapshot().agentBusy) {
-          answer(e.id, { error: "that agent is busy — wait for it to finish" });
-          return;
-        }
-        target.controller.setMode("agent");
-        const ok = target.controller.runAgent(prompt, { via: "phone" });
-        answer(e.id, ok ? { ok: true, project: target.name } : { error: "the agent refused the task" });
+        const run = (c: ShellController) => {
+          // Refuse rather than interrupt. On the desktop a typed message cancels a
+          // running turn and queues itself, which is fine when you can see what you
+          // just cut short; from a phone it would silently kill work you can't see.
+          if (c.getSnapshot().agentBusy) {
+            answer(e.id, { error: "that agent is busy — wait for it to finish" });
+            return;
+          }
+          c.setMode("agent");
+          const ok = c.runAgent(prompt, { via: "phone" });
+          answer(e.id, ok ? { ok: true, project: target.name } : { error: "the agent refused the task" });
+        };
+        if (target.controller) run(target.controller);
+        // Not started yet: it starts, then gets the task.
+        else void build(projectId).then((t) => (t ? run(t.controller) : answer(e.id, { error: `couldn't start ${target.name}` })));
         return;
       }
 

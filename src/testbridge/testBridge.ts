@@ -20,32 +20,64 @@ import { awayState, cameBack, goneAway } from "../recaps/recaps";
 import { manualTests } from "../qa/manualTesting";
 import { orchestratorView } from "../strategy/orchestratorBridge";
 import type { ClosedRow } from "../projects/closedProjects";
+import { KEY, loadJSON, loadMode } from "../util/persist";
+import { sessionStore } from "../sessions/sessionStore";
+import type { SessionRow } from "../sessions/sessionTypes";
 
-/** A tab as App hands it over. */
+/** A tab as App hands it over. A tab not built yet (Task 4.3b) has no
+ *  controller: `state` reports it from its stored keys, and `select_tab`
+ *  builds it. */
 export interface BridgeTab {
   id: string;
   name: string;
   cwd: string;
-  controller: ShellController;
+  controller?: ShellController;
 }
 
-/** What App lets the bridge see and do. */
+/** A tab whose controller is built. */
+type BuiltBridgeTab = BridgeTab & { controller: ShellController };
+
+/** What App lets the bridge see and do. `session` names a chat; without it,
+ *  each call is about the chat in front. */
 export interface BridgeHost {
-  tabs: () => BridgeTab[];
-  activeId: () => string;
+  /** A chat's tabs, built or not, in the sidebar's order. Another chat's are
+   *  there once it was loaded (`load`). */
+  tabs: (session?: string) => BridgeTab[];
+  /** The tab a chat shows (the chat in front's on screen). */
+  activeId: (session?: string) => string;
+  /** The chat whose tabs App rendered last. Read in an animation frame, that
+   *  render has committed. */
+  front: () => string;
+  /** Load chat `session`'s tabs from its row, as its first time in front
+   *  does. Nothing starts. */
+  load: (session: string) => Promise<void>;
   select: (id: string) => void;
+  /** Build tab `id` if it isn't yet; null when it isn't open or won't start. */
+  build: (id: string) => Promise<BuiltBridgeTab | null>;
   /** Open `cwd` as a project tab (or return the one already open there). */
-  open: (cwd: string, name?: string) => Promise<BridgeTab>;
+  open: (cwd: string, name?: string) => Promise<BuiltBridgeTab>;
   /** Close a tab as the sidebar's × does: it goes to the Closed list. */
   close: (id: string) => void;
   /** Reopen a Closed row by its id, or a closed tab by its folder. Null when
    *  nothing came back (not closed, the folder is gone, or it won't start). */
-  reopen: (ref: { id?: string; cwd?: string }) => Promise<BridgeTab | null>;
+  reopen: (ref: { id?: string; cwd?: string }, session?: string) => Promise<BuiltBridgeTab | null>;
   /** Remove an open tab, or a Closed row by its id, as Remove from OctoShell
    *  does once confirmed. Answers the tab ids it forgot, none when it couldn't. */
-  remove: (id: string, deleteFromDisk: boolean) => string[];
+  remove: (id: string, deleteFromDisk: boolean, session?: string) => string[];
   /** The Closed list, as the sidebar shows it. */
-  closed: () => ClosedRow[];
+  closed: (session?: string) => ClosedRow[];
+  /** The chats, through the session registry (App holds it; the QA window
+   *  has none). */
+  chats: {
+    /** Bring chat `id` to the front, as a click in the Chats list does. False when it's gone. */
+    setForeground: (id: string) => boolean;
+    /** Start a fresh chat in front, as New chat does. Answers its id. */
+    newSession: () => string;
+    /** How many messages chat `id` holds; null for an unknown chat. */
+    messageCount: (id: string) => number | null;
+    /** How many open projects chat `id`'s row holds, loaded into App or not. */
+    storedOpen: (id: string) => number;
+  };
 }
 
 type Args = Record<string, unknown>;
@@ -66,13 +98,14 @@ async function settle(done: () => boolean, what: string, ms = 5000): Promise<voi
 
 // ─────────────────────────────── tabs ───────────────────────────────
 
-/** A tab by id or name; the active tab when `ref` is empty. */
-function findTab(host: BridgeHost, ref: unknown): BridgeTab {
-  const tabs = host.tabs();
+/** A tab of chat `session` (the chat in front's when unnamed) by id or name;
+ *  the tab it shows when `ref` is empty. */
+function findTab(host: BridgeHost, ref: unknown, session?: string): BridgeTab {
+  const tabs = host.tabs(session);
   const want = str(ref);
   const tab = want
     ? tabs.find((t) => t.id === want) ?? tabs.find((t) => t.name === want)
-    : tabs.find((t) => t.id === host.activeId());
+    : tabs.find((t) => t.id === host.activeId(session));
   if (!tab) throw new BridgeError(want ? `no tab "${want}" (tabs: ${tabs.map((t) => t.name).join(", ") || "none"})` : "no tab is open");
   return tab;
 }
@@ -105,12 +138,14 @@ function wireBlock(b: Block): Reply {
 }
 
 function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
+  if (!t.controller) return unbuiltState(t, active);
   const s = t.controller.getSnapshot();
   return {
     id: t.id,
     name: t.name,
     cwd: s.cwd || t.cwd,
     active,
+    built: true,
     mode: s.mode,
     busy: s.busy,
     input: s.input,
@@ -153,6 +188,23 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     review: reviewState(t.controller),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
+  };
+}
+
+/** A tab not built yet: its row's data, and the mode and agent session it
+ *  will come back with, read from the keys `init` reads. Nothing runs there. */
+function unbuiltState(t: BridgeTab, active: boolean): Reply {
+  return {
+    id: t.id,
+    name: t.name,
+    cwd: t.cwd,
+    active,
+    built: false,
+    mode: loadMode(t.id),
+    busy: false,
+    agent: { status: "idle", busy: false, sessionId: loadJSON<string | null>(KEY.agent(t.id), null) },
+    blockCount: null,
+    blocks: [],
   };
 }
 
@@ -243,6 +295,89 @@ async function openTab(host: BridgeHost, a: Args): Promise<Reply> {
   await tick();
   return { ok: true, tab: tabState(tab, true, 0) };
 }
+
+// ─────────────────────────────── chats ───────────────────────────────
+
+const frontId = (): string | null => sessionStore.getSnapshot().foregroundId;
+/** Every chat as the Chats list has it, newest first, with how many messages it holds. */
+const sessionsWire = (host: BridgeHost): Reply[] =>
+  sessionStore.getSnapshot().rows.map((r) => ({ ...r, messageCount: host.chats.messageCount(r.id) }));
+
+/** A chat by id, or by title when only one chat has it. */
+function findSession(ref: unknown): SessionRow {
+  const want = str(ref);
+  if (!want) throw new BridgeError("say which chat: session, an id or a title (see sessions)");
+  const rows = sessionStore.getSnapshot().rows;
+  const byId = rows.find((r) => r.id === want);
+  if (byId) return byId;
+  const named = rows.filter((r) => r.title === want);
+  if (named.length === 1) return named[0];
+  throw new BridgeError(
+    named.length
+      ? `${named.length} chats are titled "${want}"; name it by id (see sessions)`
+      : `no chat "${want}" (chats: ${rows.map((r) => r.title).join(", ") || "none"})`,
+  );
+}
+
+/** The chat a project op names, its tabs loaded; undefined (the chat in
+ *  front) when the op names none. */
+async function opSession(host: BridgeHost, a: Args): Promise<string | undefined> {
+  if (a.session === undefined) return undefined;
+  const id = findSession(a.session).id;
+  await host.load(id);
+  return id;
+}
+
+/** The next animation frame, or 100 ms when none comes (a hidden page, where
+ *  WebKit stops frames). Answers whether a frame ran. */
+function nextFrame(): Promise<boolean> {
+  return new Promise((done) => {
+    const t = setTimeout(() => {
+      cancelAnimationFrame(f);
+      done(false);
+    }, 100);
+    const f = requestAnimationFrame(() => {
+      clearTimeout(t);
+      done(true);
+    });
+  });
+}
+
+/** A built tab's prompt box is on screen and takes input. */
+function composerReady(tab: BridgeTab): boolean {
+  if (!tab.controller) return false;
+  const el = Array.from(document.querySelectorAll("textarea")).find((t) => controllerOf(t) === tab.controller);
+  return !!el && visible(el) && !el.disabled;
+}
+
+/** Wait, a frame at a time, until chat `sid` is usable: App rendered its
+ *  tabs, and the tab it shows is built with its prompt box on screen (a chat
+ *  with no projects: its empty workspace is up). The time runs from `t0`
+ *  (performance.now()) to that frame. `frames` is false when the page showed
+ *  no animation frame on the way, so the number is a timer's, not a frame's. */
+async function untilInteractive(host: BridgeHost, sid: string, t0: number, ms = 15_000): Promise<{ ms: number; frames: boolean; activeTab: string | null }> {
+  let frames = true;
+  for (;;) {
+    frames = (await nextFrame()) && frames;
+    const now = performance.now();
+    if (host.front() === sid) {
+      const tabs = host.tabs();
+      // A chat's tabs load from its row after the switch renders: none shown
+      // yet is only "no projects" when its row has none.
+      if (!tabs.length && !host.chats.storedOpen(sid)) return { ms: now - t0, frames, activeTab: null };
+      const shown = tabs.find((t) => t.id === host.activeId());
+      if (shown && composerReady(shown)) return { ms: now - t0, frames, activeTab: shown.id };
+    }
+    if (now - t0 > ms) {
+      const shown = host.tabs().find((t) => t.id === host.activeId());
+      throw new BridgeError(
+        `switch_session: the chat wasn't usable after ${ms} ms (rendered chat ${host.front() || "none"}, ${host.tabs().length} tabs, shown tab ${shown ? `"${shown.name}" ${shown.controller ? "built" : "not built"}` : "none"})`,
+      );
+    }
+  }
+}
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
 
 // ─────────────────────────────── DOM ───────────────────────────────
 
@@ -542,6 +677,7 @@ function feedOf(name: string): HTMLElement {
 
 /** A tab's prompt box: the textarea React rendered for that tab's controller. */
 function promptOf(tab: BridgeTab): HTMLTextAreaElement {
+  if (!tab.controller) throw new BridgeError(`tab "${tab.name}" isn't built yet; select_tab it first`);
   const el = Array.from(document.querySelectorAll("textarea")).find((t) => controllerOf(t) === tab.controller);
   if (!el) throw new BridgeError(`tab "${tab.name}" has no prompt box on screen`);
   return el;
@@ -661,6 +797,9 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         vacuum: lastAutoVacuum,
         // Closed projects, newest first: {id, name, cwd, closedAt, worktrees, missing?}.
         closed: host.closed(),
+        // The chat in front, and every chat as the Chats list has it, newest first.
+        foreground: frontId(),
+        sessions: sessionsWire(host),
         // Every manual-testing pass: its testing worktree and each PR's ticks.
         manualTesting: manualTests.all(),
         orchestrator: orchestratorState(blocks),
@@ -746,10 +885,11 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "open_tab":
       return openTab(host, a);
     case "close_project": {
-      const tab = findTab(host, a.tab);
+      const sid = await opSession(host, a);
+      const tab = findTab(host, a.tab, sid);
       host.close(tab.id);
-      await settle(() => !host.tabs().some((t) => t.id === tab.id), `close_project: "${tab.name}" is still open`);
-      const row = host.closed().find((r) => r.id === tab.id);
+      await settle(() => !host.tabs(sid).some((t) => t.id === tab.id), `close_project: "${tab.name}" is still open`);
+      const row = host.closed(sid).find((r) => r.id === tab.id);
       if (!row) throw new BridgeError(`close_project: "${tab.name}" closed but has no Closed row`);
       return { ok: true, closed: row };
     }
@@ -757,33 +897,53 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       const id = str(a.id);
       const cwd = str(a.cwd);
       if (!id && !cwd) throw new BridgeError("reopen_project needs id (a Closed row's) or cwd");
-      const tab = await host.reopen({ id, cwd });
+      const sid = await opSession(host, a);
+      const tab = await host.reopen({ id, cwd }, sid);
       if (!tab) {
-        const row = host.closed().find((r) => (id ? r.id === id : r.cwd === cwd));
+        const row = host.closed(sid).find((r) => (id ? r.id === id : r.cwd === cwd));
         throw new BridgeError(`reopen_project: nothing came back for ${id ?? cwd}${row ? (row.missing ? " (its folder is gone)" : " (it is still in closed)") : " (not in closed)"}`);
       }
-      await settle(() => host.tabs().some((t) => t.id === tab.id), `reopen_project: "${tab.name}" never showed as a tab`);
-      host.select(tab.id);
+      await settle(() => host.tabs(sid).some((t) => t.id === tab.id), `reopen_project: "${tab.name}" never showed as a tab`);
+      // Only the chat in front shows it; another chat keeps it as the tab it shows next.
+      const front = !sid || sid === frontId();
+      if (front) host.select(tab.id);
       await tick();
-      return { ok: true, tab: tabState(tab, true, 0) };
+      return { ok: true, tab: tabState(tab, front || host.activeId(sid) === tab.id, 0) };
     }
     case "remove_project": {
-      const id = str(a.tab) ? findTab(host, a.tab).id : str(a.id);
+      const sid = await opSession(host, a);
+      const id = str(a.tab) ? findTab(host, a.tab, sid).id : str(a.id);
       if (!id) throw new BridgeError("remove_project needs tab (an open one) or id (an open tab's or a Closed row's)");
       if (a.delete_from_disk === true) {
         // The bridge never deletes a folder outside the test sandbox: `git worktree
         // remove --force` and rm -rf run with no dialog here.
         const sandbox = `${(await homeDir()).replace(/\/+$/, "")}/Library/Caches/octoshell-run/sandbox/`;
-        const cwd = host.tabs().find((t) => t.id === id)?.cwd ?? "";
+        const cwd = host.tabs(sid).find((t) => t.id === id)?.cwd ?? "";
         if (!cwd.startsWith(sandbox) || cwd.split("/").includes("..")) {
           throw new BridgeError(`remove_project: delete_from_disk only works on an open tab under ${sandbox} (this one is ${cwd || "not open"})`);
         }
       }
-      const removed = host.remove(id, a.delete_from_disk === true);
-      if (!removed.length) throw new BridgeError(`remove_project: nothing removed for ${id} (not open in the chat in front, and not in its closed list)`);
+      const removed = host.remove(id, a.delete_from_disk === true, sid);
+      if (!removed.length) throw new BridgeError(`remove_project: nothing removed for ${id} (not open in ${sid ? "that chat" : "the chat in front"}, and not in its closed list)`);
       const gone = new Set(removed);
-      await settle(() => !host.tabs().some((t) => gone.has(t.id)) && !host.closed().some((r) => gone.has(r.id)), `remove_project: ${id} is still listed`);
+      await settle(() => !host.tabs(sid).some((t) => gone.has(t.id)) && !host.closed(sid).some((r) => gone.has(r.id)), `remove_project: ${id} is still listed`);
       return { ok: true, removed };
+    }
+    case "sessions":
+      return { ok: true, foreground: frontId(), sessions: sessionsWire(host) };
+    case "switch_session": {
+      // As a click on a row of the Chats list does, timed in the page.
+      const target = findSession(a.session);
+      const t0 = performance.now();
+      if (!host.chats.setForeground(target.id)) throw new BridgeError(`switch_session: "${target.title}" is gone`);
+      const r = await untilInteractive(host, target.id, t0);
+      return { ok: true, foreground: frontId(), activeTab: r.activeTab, interactiveMs: round1(r.ms), frames: r.frames };
+    }
+    case "new_session": {
+      // As the Chats list's New chat does.
+      const id = host.chats.newSession();
+      await settle(() => host.front() === id, "new_session: the new chat never came to the front");
+      return { ok: true, session: id };
     }
     case "storage_keys": {
       const match = str(a.match);
@@ -796,7 +956,10 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       return { ok: true, keys: keys.sort() };
     }
     case "select_tab": {
-      const tab = findTab(host, a.tab);
+      // Selecting a tab builds it, as a click does; the answer waits for that.
+      const found = findTab(host, a.tab);
+      const tab = await host.build(found.id);
+      if (!tab) throw new BridgeError(`select_tab: "${found.name}" couldn't start (see closed)`);
       host.select(tab.id);
       await tick();
       return { ok: true, tab: tabState(tab, true, 0) };

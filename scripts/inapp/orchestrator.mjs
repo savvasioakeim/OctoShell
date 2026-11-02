@@ -5,13 +5,14 @@
 //   node scripts/inapp/orchestrator.mjs [--expect today|fixed[,closeKeeps]] [--only O1,O9,…]
 //
 // --expect fixed flips O12 (H3) from recording where the reply lands to asserting it lands
-// in the chat that asked. Idle and pressure gates: see lib.mjs.
+// in the chat that asked, and adds O8's and O2's per-chat checks (Task 4.3: a chat owns its
+// projects and its autonomy). Idle and pressure gates: see lib.mjs.
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { DB_DIR } from "../perf/writeStore.mjs";
 import {
   agentTab, b, check, evidence, folder, installStub, main, pause, removeStub, shellTab,
-  slim, start, state, stubPrompts, tabNamed, until, untilShown,
+  shown, slim, start, state, stubPrompts, tabNamed, until, untilShown,
 } from "./lib.mjs";
 
 const BOX = "Message the orchestrator";
@@ -185,20 +186,49 @@ async function openChats() {
 }
 const chatRows = async () => (await b("find", { role: "button" })).matches.map((m) => m.name);
 
-async function o8() {
+const pill = async (name) => (await b("find", { role: "button", name, exact: true })).matches.length > 0;
+
+async function o8({ expect }) {
   await start();
+  // --expect fixed (Task 4.3): every chat owns its projects and its autonomy.
+  const fixed = expect.has("fixed");
+  let first = null;
+  if (fixed) {
+    const a = await shellTab("o8-a");
+    await shellTab("o8-b");
+    await b("select_tab", { tab: a.id });
+    first = { ids: (await state()).tabs.map((t) => t.id), active: a.id };
+    await setAuto();
+  }
   installStub([{ match: "O8-FIRST", reply: "O8-REPLY one" }]);
   await ask("O8-FIRST");
   await openChats();
   await b("click", { role: "button", name: "✚ New chat", exact: true });
   const fresh = await until("an empty chat", (s) => s.orchestrator.messageCount === 0, 5000);
   check("O8 New chat gives messageCount 0", true, `${fresh.ms} ms`);
+  if (fixed) {
+    const empty = await until("the new chat's empty sidebar", (s) => s.tabs.length === 0, 5000).then((r) => r.s, () => null);
+    const panel = await shown("No projects yet");
+    check("O8 (fixed) New chat empties the sidebar and the work panel", !!empty && panel, JSON.stringify({ tabs: (empty ?? (await state())).tabs.map((t) => t.name), emptyWorkspace: panel }));
+    check("O2 (fixed) a new chat starts from the last autonomy set (Auto)", await pill("🔓 Auto"));
+    // This chat goes back to Confirm, so the first chat's own Auto is what switching back must show.
+    await b("click", { role: "button", name: "🔓 Auto", exact: true });
+    await until("the new chat's pill to read Confirm", async () => pill("🔒 Confirm"), 5000);
+  }
   await openChats();
   const listed = (await b("find", { role: "button", name: "O8-FIRST", exact: true })).matches.length > 0;
   check("O8 the Chats popover lists the previous chat's title", listed, JSON.stringify(await chatRows()));
   await b("click", { role: "button", name: "O8-FIRST", exact: true });
   const back = await until("the first chat's messages", (s) => s.orchestrator.messageCount === 2 && msgs(s).some((m) => m.text === "O8-REPLY one"), 5000);
   check("O8 switching back restores its messages", true, JSON.stringify(msgs(back.s)));
+  if (fixed) {
+    const tabs = await until("the first chat's tabs", (s) => s.tabs.length === first.ids.length && s.activeTab === first.active, 10000).then((r) => r.s, () => null);
+    const s = tabs ?? (await state());
+    check("O8 (fixed) switching back restores the tabs and the previous active tab",
+      !!tabs && JSON.stringify(s.tabs.map((t) => t.id)) === JSON.stringify(first.ids),
+      JSON.stringify({ want: first, got: { ids: s.tabs.map((t) => t.id), active: s.activeTab } }));
+    check("O2 (fixed) autonomy is per chat: the first chat still reads Auto after the new one was set to Confirm", await pill("🔓 Auto"));
+  }
   await openChats();
   await b("click", { role: "button", name: 'Delete "O8-FIRST"', exact: true });
   const armed = (await b("find", { role: "button", name: 'Click again to delete "O8-FIRST"', exact: true })).matches.length > 0;

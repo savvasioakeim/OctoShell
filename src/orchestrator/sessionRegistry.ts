@@ -3,7 +3,7 @@ import { parseActions } from "../ai/actions.ts";
 import { chatTitle, mergeStoredChats, parseChatRows, readFlags } from "./chatState.ts";
 import type { ActionState, ChatSession } from "./chatState.ts";
 import { OrchestratorSession } from "./OrchestratorSession.ts";
-import type { EngineController, EngineDeps, EngineTab, OrchestratorHost } from "./OrchestratorSession.ts";
+import type { EngineController, EngineDeps, EngineTab, OrchestratorHost, UnbuiltTab } from "./OrchestratorSession.ts";
 import { sentKey } from "./actionPlan.ts";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge.ts";
 import { deriveStatus, type AgentInput } from "../sessions/sessionStatus.ts";
@@ -33,6 +33,11 @@ import { migrateToSessions, readClosed, readTabs } from "../sessions/migrate.ts"
 // built tab with its chat, and `hostFor(id)` is that chat's view. Only the
 // chat in front selects, or asks to remove, and a worktree a chat makes is its
 // own.
+//
+// A tab is built when it is first shown (Task 4.3b). A chat's view lists its
+// other open projects from its row as unbuilt tabs, and builds one through the
+// app when an action needs it. The listeners, the status counts, live watch
+// and the spend brake cover built tabs only.
 //
 // Each chat's row for the Chats list (title, time, status, counts, projects)
 // goes to the session store (4.1, C10), the one copy the UI reads. A row is
@@ -65,6 +70,9 @@ export interface RegistrySnapshot {
  *  them. The registry hands each chat a view of its own (`hostFor`). */
 export interface AppHost {
   tabs(): EngineTab[];
+  /** Build tab `id` (an open project of some chat) and hand it back built, or
+   *  null when it isn't open or couldn't start (Task 4.3b). */
+  build(id: string): Promise<EngineTab | null>;
   /** The tab on screen (the chat in front's, or home). */
   activeId(): string;
   select(id: string): void;
@@ -116,6 +124,7 @@ const noProjects = (): SessionProjects => ({ open: [], closed: [] });
 
 const NO_HOST: AppHost = {
   tabs: () => [],
+  build: async () => null,
   activeId: () => "",
   select: () => {},
   createWorktree: async () => null,
@@ -123,6 +132,8 @@ const NO_HOST: AppHost = {
 };
 
 const NO_TABS: EngineTab[] = [];
+const NO_UNBUILT: UnbuiltTab[] = [];
+const NO_IDS: readonly string[] = [];
 
 export class SessionRegistry {
   private readonly deps: RegistryDeps;
@@ -275,9 +286,20 @@ export class SessionRegistry {
     let h = this.hosts.get(sid);
     if (h) return h;
     const live = () => this.hosts.get(sid) === h;
-    const owns = (id: string) => live() && (this.ownerOf.get(id) ?? this.madeFor.get(id)) === sid;
+    /** The chat's open projects as its row stores them, built or not. */
+    const open = () => this.projectsOf(sid)?.projects.open ?? [];
+    const owns = (id: string) =>
+      live() && ((this.ownerOf.get(id) ?? this.madeFor.get(id)) === sid || (!this.ownerOf.has(id) && open().some((t) => t.id === id)));
     h = {
       tabs: () => (live() ? (this.bySession.get(sid) ?? NO_TABS) : NO_TABS),
+      // The rest of its open projects, as data (4.3b).
+      unbuilt: () => (live() ? open().filter((t) => !this.ownerOf.has(t.id)) : NO_UNBUILT),
+      order: () => (live() ? open().map((t) => t.id) : NO_IDS),
+      build: async (id) => {
+        if (!owns(id)) return null;
+        const t = await this.host.build(id);
+        return t && live() && (!t.session || t.session === sid) ? t : null;
+      },
       // In front, the tab on screen; behind, the one it showed last.
       activeId: () => (sid === this.fgId ? this.host.activeId() : (this.projectsOf(sid)?.activeTabId ?? "")),
       // Selection stays with the chat in front, and its own tabs.

@@ -85,6 +85,25 @@ export function forgetSession(id: string): void {
   // The images its tool results kept (its review's too) go with the history.
   void invoke<number>("delete_tab_images", { tabId: id }).catch((e) => console.warn("delete_tab_images failed", e));
 }
+/** A tab's agent provider and account as `init` reads them, for a tab whose
+ *  controller isn't built yet (Task 4.3b). */
+export function storedAgent(id: string): { provider: AgentProvider; configDir: string | null } {
+  const d = settingsStore.getSnapshot().agent;
+  return {
+    provider: normalizeProvider(loadJSON(KEY.provider(id), d.provider)),
+    configDir: loadJSON<string | null>(KEY.agentCfgDir(id), settingsStore.configDirFor(d.profileId)),
+  };
+}
+
+/** What `setAgentConfigDir` stores, for a tab whose controller isn't built
+ *  yet: the new account, and a fresh agent session on its next turn. */
+export function storeAgentConfigDir(id: string, configDir: string | null): void {
+  if (storedAgent(id).configDir === configDir) return;
+  saveJSON(KEY.agentCfgDir(id), configDir);
+  saveJSON(KEY.agent(id), null);
+  saveJSON(KEY.rulesOwed(id), false);
+}
+
 /** How many files the agent-edits record keeps (the newest ones). */
 const MAX_EDITS = 500;
 

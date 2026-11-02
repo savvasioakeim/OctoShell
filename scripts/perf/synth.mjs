@@ -1,5 +1,12 @@
 // Synthetic OctoShell store: chats, per-tab block rows and the localStorage keys
-// that open chat 0's tabs. Deterministic for a seed. Pure: no I/O.
+// that open the tabs. Deterministic for a seed. Pure: no I/O.
+//
+// Two formats, the same chats, tabs and blocks for a seed:
+// - "today": a store from before chats owned their tabs. `octoshell.projects`
+//   holds chat 0's tabs, no row has projects, and the move marks are removed
+//   (`removeKeys`), so a launch moves those tabs into the newest chat (chat 0).
+// - "sessions": every chat's row owns its own tabs (`projects.open`, the first
+//   one in front) and the move marks are set, so a launch moves nothing.
 
 function mulberry32(a) {
   return () => {
@@ -40,10 +47,18 @@ function makeBlock(rng, kind, i, start, cwd) {
   return { id, startedAt, kind: "agentTool", toolName: "Bash", toolInput: `ls ${cwd}`, status: "success", result: text(rng, 1500) };
 }
 
+/** The marks a launch sets once today's tabs have moved into the chats
+ *  (KEY.sessionsMigrated and KEY.sessionsReconciled in src/util/persist.ts). */
+export const MOVE_MARKS = ["octoshell.sessions.v1", "octoshell.sessions.reconciled"];
+
+const FORMATS = ["today", "sessions"];
+
+/** `removeKeys` are localStorage keys the writer deletes: a fresh launch sets
+ *  the move marks, and a today store must not have them. */
 export function makeStore({ chats, tabs, blocks, messages, seed, root, format }) {
-  if (format !== "today") throw new Error(`unknown store format: ${format}`);
+  if (!FORMATS.includes(format)) throw new Error(`unknown store format: ${format} (one of ${FORMATS.join(", ")})`);
   const rng = mulberry32(seed);
-  const out = { chats: [], blockRows: new Map(), localStorage: {}, folders: [] };
+  const out = { chats: [], blockRows: new Map(), localStorage: {}, folders: [], removeKeys: [] };
   let openTabs = [];
   for (let i = 0; i < chats; i++) {
     const updatedAt = BASE_TIME - i * 3_600_000;
@@ -55,7 +70,7 @@ export function makeStore({ chats, tabs, blocks, messages, seed, root, format })
     }
     const id = uuid(rng);
     const session = { id, title: `Synthetic chat ${pad(i)}`, updatedAt, messages: msgs, actionState: {} };
-    out.chats.push({ id, data: JSON.stringify(session), updated_at: updatedAt });
+    const own = [];
     for (let j = 0; j < tabs; j++) {
       const tabId = uuid(rng), cwd = `${root}/c${pad(i)}-t${pad(j)}`;
       const start = updatedAt - blocks * 1000;
@@ -63,11 +78,17 @@ export function makeStore({ chats, tabs, blocks, messages, seed, root, format })
       for (let b = 0; b < blocks; b++) rows.push(makeBlock(rng, RUN[b % RUN.length], b, start, cwd));
       out.blockRows.set(tabId, JSON.stringify(rows));
       out.folders.push(cwd);
-      if (i === 0) openTabs.push({ id: tabId, name: `c${pad(i)}-t${pad(j)}`, cwd });
+      own.push({ id: tabId, name: `c${pad(i)}-t${pad(j)}`, cwd });
     }
+    if (i === 0) openTabs = own;
+    if (format === "sessions") Object.assign(session, { projects: { open: own, closed: [] }, activeTabId: own[0]?.id ?? null });
+    out.chats.push({ id, data: JSON.stringify(session), updated_at: updatedAt });
   }
+  // The chat in front's tabs: what today's launch moves, and the rollback copy a sessions store keeps.
   out.localStorage["octoshell.projects"] = openTabs;
   out.localStorage["octoshell.onboardingDone"] = true;
+  if (format === "sessions") for (const k of MOVE_MARKS) out.localStorage[k] = true;
+  else out.removeKeys.push(...MOVE_MARKS);
   return out;
 }
 
