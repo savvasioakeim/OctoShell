@@ -9,6 +9,8 @@ import type { ShellController } from "../shell/ShellController";
 import type { ReviewSnapshot } from "./ReviewAgentController";
 import { Feed } from "../blocks/Feed";
 import { Icon } from "../ui/icons";
+import { DRAFT } from "../util/drafts";
+import { useDraft } from "../util/useDraft";
 
 export type CenterView = "coding" | "review";
 
@@ -88,12 +90,13 @@ function PinnedContext({ text }: { text: string }) {
 /** The review-agent input: an accent-bordered box that routes to the REVIEW agent
  *  (Enter to send, Shift+Enter for a newline). */
 function ReviewInput({ controller, busy }: { controller: ShellController; busy: boolean }) {
-  const [value, setValue] = useState("");
+  // Kept as a draft: it survives the Coding/Review switch and a restart.
+  const [value, setValue, clear] = useDraft(DRAFT.review(controller.sessionId));
   const send = () => {
     const t = value.trim();
     if (!t || busy) return;
     controller.review.reply(t);
-    setValue("");
+    clear();
   };
   return (
     <div className="shrink-0 border-t border-edge p-2">

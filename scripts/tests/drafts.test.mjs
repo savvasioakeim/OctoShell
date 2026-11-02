@@ -78,3 +78,27 @@ test("sentFromBox: the box's text, alone or with attachments", () => {
   assert.equal(d.sentFromBox("fix it", "/compact"), false);
   assert.equal(d.sentFromBox("", "anything"), false);
 });
+test("the sidebar menu's task is per project or per group", () => {
+  assert.equal(d.menuTaskKey("project", "p1"), d.DRAFT.dispatch("p1"));
+  assert.equal(d.menuTaskKey("group", "g1"), d.DRAFT.group("g1"));
+  assert.equal(d.menuTaskKey("blank", undefined).startsWith("octoshell.draft."), false);
+});
+test("a question's Other text and the moderator note never reach disk, and clear by prefix", async () => {
+  d.keepDraft(d.DRAFT.question("r1", 0), "use sqlite", "session");
+  d.keepDraft(d.DRAFT.question("r2", 0), "other question", "session");
+  d.keepDraft(d.DRAFT.note(2), "focus on cost", "session");
+  assert.equal(await d.flushAll(), 0); assert.equal(b.writes.length, 0);
+  d.dropDrafts(d.DRAFT.questionPrefix("r1")); d.dropDrafts(d.DRAFT.notePrefix);
+  assert.equal(d.readDraft(d.DRAFT.question("r1", 0)), "");
+  assert.equal(d.readDraft(d.DRAFT.question("r2", 0)), "other question");
+  assert.equal(d.readDraft(d.DRAFT.note(2)), "");
+});
+test("session keys sit outside the stored prefix, so a load never picks them up", () => {
+  for (const k of [d.DRAFT.question("r", 0), d.DRAFT.note(1)]) assert.equal(k.startsWith("octoshell.draft."), false);
+});
+test("removing a tab drops its stored review reply and sidebar task", () => {
+  const R = d.DRAFT.review("t9"), D = d.DRAFT.dispatch("t9");
+  const fb = new FakeBackend({ [R]: '"looks off"', [D]: '"add tests"' }); d.initDrafts(fb);
+  d.tabDraftKeys("t9").forEach((k) => d.dropDraft(k));
+  assert.deepEqual(fb.writes, [[R, null], [D, null]]); assert.equal(d.readDraft(R), "");
+});

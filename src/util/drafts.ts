@@ -32,6 +32,11 @@ export const DRAFT = {
   group: (id: string) => `${PREFIX}group.${id}`,
   chat: (id: string) => `${PREFIX}chat.${id}`,
   strategy: `${PREFIX}strategy`,
+  /** Memory-only ("session") keys, outside PREFIX so no backend ever loads them. */
+  question: (requestId: string, qi: number) => `question.${requestId}.${qi}`,
+  questionPrefix: (requestId: string) => `question.${requestId}.`,
+  note: (round: number) => `strategy.note.${round}`,
+  notePrefix: "strategy.note.",
   place: "octoshell.place",
   wasRunning: "octoshell.devServers.wasRunning",
 };
@@ -39,6 +44,14 @@ export const DRAFT = {
 /** The drafts a tab owns: its agent box, review reply and sidebar task. */
 export function tabDraftKeys(id: string): string[] {
   return [DRAFT.agent(id), DRAFT.review(id), DRAFT.dispatch(id)];
+}
+
+/** The sidebar menu's task field: per project or per group. The blank-area
+ *  menu has no task field, so its key never gets text. */
+export function menuTaskKey(kind: string, id: string | undefined): string {
+  if (id && kind === "project") return DRAFT.dispatch(id);
+  if (id && kind === "group") return DRAFT.group(id);
+  return "sidebar.task.none";
 }
 
 /** localStorage, read once for this module's keys. */

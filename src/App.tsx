@@ -31,6 +31,7 @@ import {
   type ColumnId,
 } from "./settings/settingsStore";
 import { KEY, loadJSON, saveJSON } from "./util/persist";
+import { DRAFT, dropDraft } from "./util/drafts";
 import { primeNotifications, routeNotificationClicks, setVisibleTab } from "./notifications/notify";
 import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
@@ -456,12 +457,14 @@ export function App({ initial }: { initial: ShellController }) {
       ...s,
       groups: s.groups.map((g) => (g.id === groupId ? { ...g, name: name.trim() || g.name } : g)),
     }));
-  const deleteGroup = (groupId: string) =>
+  const deleteGroup = (groupId: string) => {
+    dropDraft(DRAFT.group(groupId));
     setGroupsState((s) => {
       const assign = { ...s.assign };
       for (const k of Object.keys(assign)) if (assign[k] === groupId) delete assign[k];
       return { groups: s.groups.filter((g) => g.id !== groupId), assign };
     });
+  };
   const reorderGroup = (dragId: string, targetId: string, pos: "before" | "after") => {
     if (dragId === targetId) return;
     setGroupsState((s) => {

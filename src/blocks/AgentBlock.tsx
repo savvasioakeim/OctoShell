@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AgentApprovalBlock, AgentCommandBlock, AgentCompactBlock, AgentTextBlock, AgentToolBlock } from "../shell/ShellController";
 import { CodeBlock } from "./CodeBlock";
 import { Markdown } from "./Markdown";
 import { fmtTokens } from "./InputBar";
 import { PROVIDERS } from "../agents/providers";
 import { Icon } from "../ui/icons";
+import { DRAFT, dropDrafts, keepDraft, readDraft } from "../util/drafts";
 
 /** Tool result collapses past this height with an inner scrollbar. */
 const RESULT_MAX_PX = 280;
@@ -191,8 +192,32 @@ function AgentQuestionBlockView({
   const questions = block.questions ?? [];
   const pending = block.status === "pending";
   // Per question: the chosen option labels (OTHER = free text) and the free text.
-  const [picked, setPicked] = useState<Record<number, string[]>>({});
-  const [other, setOther] = useState<Record<number, string>>({});
+  // The Other text is a memory-only draft: it survives the Coding/Review switch
+  // (which unmounts the feed) but never a restart, as the question doesn't.
+  // Text kept from before the feed last unmounted comes back with Other picked.
+  const [other, setOtherState] = useState<Record<number, string>>(() => {
+    const kept: Record<number, string> = {};
+    questions.forEach((_, qi) => {
+      const t = readDraft(DRAFT.question(block.requestId, qi));
+      if (t) kept[qi] = t;
+    });
+    return kept;
+  });
+  const [picked, setPicked] = useState<Record<number, string[]>>(() =>
+    Object.fromEntries(Object.keys(other).map((qi) => [qi, [OTHER]])),
+  );
+  const setOther = (qi: number, v: string) => {
+    keepDraft(DRAFT.question(block.requestId, qi), v, "session");
+    setOtherState((p) => ({ ...p, [qi]: v }));
+  };
+  const respond = (allow: boolean, answers?: Record<string, string>) => {
+    dropDrafts(DRAFT.questionPrefix(block.requestId));
+    onRespond(block.requestId, allow, answers);
+  };
+  // Answered some other way (the phone, a timeout): the text has nothing left to answer.
+  useEffect(() => {
+    if (!pending) dropDrafts(DRAFT.questionPrefix(block.requestId));
+  }, [pending, block.requestId]);
 
   const toggle = (qi: number, label: string, multi: boolean) =>
     setPicked((p) => {
@@ -217,7 +242,7 @@ function AgentQuestionBlockView({
     questions.forEach((q, qi) => {
       answers[q.question] = answerFor(qi);
     });
-    onRespond(block.requestId, true, answers);
+    respond(true, answers);
   };
 
   const border =
@@ -295,7 +320,7 @@ function AgentQuestionBlockView({
                     </button>
                     <input
                       value={other[qi] ?? ""}
-                      onChange={(e) => setOther((p) => ({ ...p, [qi]: e.target.value }))}
+                      onChange={(e) => setOther(qi, e.target.value)}
                       onFocus={() => {
                         if (!chosen.includes(OTHER)) toggle(qi, OTHER, q.multiSelect);
                       }}
@@ -321,7 +346,7 @@ function AgentQuestionBlockView({
               <Icon name="corner-down-left" className="h-3.5 w-3.5" /> Send answer{questions.length > 1 ? "s" : ""}
             </button>
             <button
-              onClick={() => onRespond(block.requestId, false)}
+              onClick={() => respond(false)}
               className="rounded-sm border border-edge px-3 py-1 text-xs font-medium text-gray-300 hover:bg-edge/60"
               title="The agent will decide on its own and say what it assumed"
             >

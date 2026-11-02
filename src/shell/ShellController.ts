@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, loadMode, removeKey, saveJSON, SEND_NOW_USES } from "../util/persist";
+import { dropDraft, tabDraftKeys } from "../util/drafts";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
@@ -1720,6 +1721,7 @@ export class ShellController {
     removeKey(KEY.agentCfgDir(this.sessionId));
     removeKey(KEY.approval(this.sessionId));
     removeKey(KEY.edits(this.sessionId));
+    tabDraftKeys(this.sessionId).forEach(dropDraft);
   }
 
   /** Start the agent's next turn from an EMPTY context window.

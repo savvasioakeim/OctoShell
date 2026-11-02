@@ -19,6 +19,8 @@ import { FoldButton, type FoldControl } from "../chrome/Rails";
 import { Icon } from "../ui/icons";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
+import { menuTaskKey } from "../util/drafts";
+import { useDraft } from "../util/useDraft";
 import { ServicesView } from "../services/ServicesView";
 import { useServices, serviceStore } from "../services/serviceStore";
 import { PortsView } from "../ports/PortsView";
@@ -840,7 +842,9 @@ function ContextMenu({
   rename: string;
   setRename: (s: string) => void;
 }) {
-  const [task, setTask] = useState("");
+  // The task typed for a project or a group is a draft, saved when the menu
+  // closes: it comes back on the next right-click and after a restart.
+  const [task, setTask, clearTask] = useDraft(menuTaskKey(ctx.kind, ctx.id));
   const newGroup = (assignTo?: string) => {
     const id = onCreateGroup(`Group ${groups.length + 1}`);
     if (assignTo) onAssign(assignTo, id);
@@ -879,6 +883,7 @@ function ContextMenu({
     const p = task.trim();
     if (!p || !controllers.length) return;
     controllers.forEach((c) => { c.setMode("agent"); c.runAgent(p); });
+    clearTask();
     if (focus) onSelect(focus);
     close();
   };
