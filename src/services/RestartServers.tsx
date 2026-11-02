@@ -21,7 +21,10 @@ export interface ServerTab {
 }
 
 /** Start each one again. A shell command goes back to its tab (by id, else by
- *  folder) only when that tab is built and its shell is free. */
+ *  folder) when that tab is built and its shell is free. A tab not built yet
+ *  (lazy tabs build on first view) gets it as a managed service instead, so
+ *  nothing is built just to run it . A busy shell or a
+ *  tab that's gone skips it. */
 function restart(list: WasRunning[], tabs: ServerTab[]): void {
   for (const w of list) {
     if (w.kind === "service") {
@@ -29,8 +32,9 @@ function restart(list: WasRunning[], tabs: ServerTab[]): void {
       continue;
     }
     const tab = tabs.find((t) => t.id === w.tabId) ?? tabs.find((t) => t.cwd === w.cwd);
-    if (tab?.controller && !tab.controller.runningCommand()) tab.controller.submit(w.command);
-    else console.info(`[octoshell] not restarted, its tab is gone, not built or busy: ${w.command} in ${w.cwd}`);
+    if (tab && !tab.controller) void serviceStore.start({ name: w.name, cwd: w.cwd, command: w.command });
+    else if (tab?.controller && !tab.controller.runningCommand()) tab.controller.submit(w.command);
+    else console.info(`[octoshell] not restarted, its tab is gone or its shell is busy: ${w.command} in ${w.cwd}`);
   }
 }
 
