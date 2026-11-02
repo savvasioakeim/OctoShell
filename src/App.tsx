@@ -1,13 +1,15 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { ShellController } from "./shell/ShellController";
+import { forgetSession, ShellController } from "./shell/ShellController";
 import { sandboxLoginCommandFor } from "./agents/providers";
 import { useShell } from "./shell/useShell";
 import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
 import { ReviewPanel, ReviewSwitch, useReview, type CenterView } from "./review/ReviewView";
 import { InputBar } from "./blocks/InputBar";
 import { AiSidebar } from "./ai/AiSidebar";
+import { sessionRegistry, turnRecorderDeps } from "./orchestrator/engineDeps";
+import { startTurnRecorder, type TurnRecorder } from "./memory/turnRecorder";
 import { TraceProgress } from "./blocks/TraceProgress";
 import { FrameHint } from "./blocks/FrameHint";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
@@ -23,6 +25,21 @@ import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
+import { dedupeSaved, findByCwd, findByPath, insertWorktreeTab, parseUnopened, samePath, toSaved } from "./projects/tabList";
+import type { SavedProject, WorktreeRef } from "./projects/tabList";
+import {
+  addClosed,
+  allTabIds,
+  closedRows,
+  closeGroup,
+  dropFromClosed,
+  findClosedByPath,
+  takeClosed,
+} from "./projects/closedProjects";
+import type { ClosedProject, ClosedRow } from "./projects/closedProjects";
+import { sessionStore } from "./sessions/sessionStore";
+import { activeAfterClose, activeAfterSwitch, cwdsInOpenSessions, worktreeInUseElsewhere, type Owned } from "./sessions/sessionTabs";
+import type { SessionProjects } from "./sessions/sessionTypes";
 import {
   accountKind,
   accountKindFor,
@@ -64,24 +81,18 @@ interface Tab {
   /** Set when this project is an isolated git worktree: which repo to clean up
    *  on close, and which project it was branched from (for nested display). */
   worktree?: { repoRoot: string; parentId: string };
+  /** The chat that owns this tab (Task 4.3). The home scratch tab belongs to
+   *  none: "" here, and it never shows as a project. */
+  session: string;
 }
 
-/** A worktree that exists in the repo but isn't open as a tab. */
-export interface WorktreeRef {
-  path: string;
-  name: string;
-  /** Branch it has checked out — the reason the base repo can't check it out. */
-  branch: string;
-  repoRoot: string;
-  parentId: string;
-}
+/** A tab as a chat's projects store it. */
+const savedOf = (t: Tab): SavedProject => ({ id: t.id, name: t.name, cwd: t.cwd, worktree: t.worktree });
 
-interface SavedProject {
-  id: string;
-  name: string;
-  cwd: string;
-  worktree?: { repoRoot: string; parentId: string };
-}
+/** The chat in front, read now (a switch from the registry lands before React renders it). */
+const frontId = (): string => sessionStore.getSnapshot().foregroundId ?? "";
+
+export type { WorktreeRef };
 
 function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path;
@@ -257,10 +268,31 @@ function ResizeHandle({ onDrag, onReset }: { onDrag: (dx: number) => void; onRes
 }
 
 export function App({ initial }: { initial: ShellController }) {
+  // Every tab whose controller is built, in every chat, plus the home scratch
+  // tab first. A chat's tabs are built the first time it comes to the front and
+  // stay alive after that; only the chat in front renders them (Task 4.3).
   const [tabs, setTabs] = useState<Tab[]>([
-    { id: initial.sessionId, name: "home", cwd: "", controller: initial },
+    { id: initial.sessionId, name: "home", cwd: "", controller: initial, session: "" },
   ]);
-  const [activeId, setActiveId] = useState(initial.sessionId);
+  const [activeId, setActiveIdState] = useState(initial.sessionId);
+  /** The chat in front. App re-renders when it changes, not when another
+   *  chat's row does (a background chat's status re-renders nothing here). */
+  const fgId = useSyncExternalStore(sessionStore.subscribe, frontId);
+  /** The built tabs by id, current at once (state lags a render): who owns a
+   *  tab, and what is open in a chat, for code that runs between renders. */
+  const liveRef = useRef(new Map<string, Tab>());
+  /** Chats whose tabs are built or being built, and the ones that are done.
+   *  Only a done chat's projects are saved, so a half-restored chat can never
+   *  overwrite its row with fewer tabs. */
+  const builtRef = useRef(new Map<string, Promise<void>>());
+  const readyRef = useRef(new Set<string>());
+  const [readyVer, setReadyVer] = useState(0);
+  /** Chats deleted while their tabs were being built. */
+  const deletedRef = useRef(new Set<string>());
+  /** The stored chats are read (no project edit lands before that). */
+  const [regReady, setRegReady] = useState(false);
+  /** The registry's start, for code that must not run before it is done. */
+  const startedRef = useRef<Promise<void> | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // When opening Settings from a deep link (e.g. right-click → Project scripts),
@@ -396,37 +428,70 @@ export function App({ initial }: { initial: ShellController }) {
     return () => cancelAnimationFrame(raf);
   }, [hydrated, preloading]);
 
-  const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
+  // The chat in front's tabs: what the sidebar, the work panel, the
+  // orchestrator column and the bridges see. The scratch session that exists
+  // before any project is opened belongs to no chat, so it is never here: it
+  // points at the home folder and leads nowhere.
+  const visible = useMemo(() => (fgId ? tabs.filter((t) => t.session === fgId) : []), [tabs, fgId]);
+  const projects = visible;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  // The tab on screen: the one picked in this chat, else the one it had when
+  // it was last in front, else its first, else the scratch session. Derived,
+  // so a switch never shows a frame of the chat it left.
+  const remembered = fgId ? (sessionRegistry.projectsOf(fgId)?.activeTabId ?? null) : null;
+  const wantId = visible.some((t) => t.id === activeId)
+    ? activeId
+    : activeAfterSwitch({ tabIds: visible.map((t) => t.id), activeTabId: remembered });
+  const active = (wantId ? visible.find((t) => t.id === wantId) : undefined) ?? tabs[0];
+  // ...and the state and the chat's row follow it.
+  useEffect(() => {
+    if (active.id === activeId) return;
+    setActiveIdState(active.id);
+    if (fgId && active.id !== initial.sessionId) sessionRegistry.setActiveTab(fgId, active.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active.id, activeId]);
+
+  /** Pick tab `id` in its chat. The chat in front shows it at once; another
+   *  chat remembers it for when it comes back. The scratch session is shown
+   *  only when the chat in front has nothing. */
+  const setActiveId = useCallback((id: string) => {
+    const sid = liveRef.current.get(id)?.session;
+    if (!sid) {
+      setActiveIdState(id);
+      return;
+    }
+    sessionRegistry.setActiveTab(sid, id);
+    if (sid === frontId()) setActiveIdState(id);
+  }, []);
+  /** Show tab `id`, bringing its chat to the front first (a banner click, the
+   *  away card). Nothing for a tab that has closed since. */
+  const showTab = useCallback((id: string) => {
+    const sid = liveRef.current.get(id)?.session;
+    if (!sid) return;
+    sessionRegistry.setActiveTab(sid, id);
+    if (sid === frontId()) setActiveIdState(id);
+    else sessionRegistry.setForeground(sid);
+  }, []);
+
   // Notifications ask which tab is showing (a background tab is out of view
   // even in a focused window), and a clicked banner opens the tab it is about,
-  // unless that tab has been closed since.
+  // in its own chat, unless that tab has been closed since.
   useEffect(() => { setVisibleTab(active.id); }, [active.id]);
-  useEffect(
-    () => routeNotificationClicks((id) => { if (tabsRef.current.some((t) => t.id === id)) setActiveId(id); }),
-    [],
-  );
-  // Everything except the scratch session that exists before any project is
-  // opened. It points at the home folder and leads nowhere, so it is not a
-  // project and is never shown as one.
-  const projects = tabs.filter((t) => t.id !== initial.sessionId);
-  // Land on a real project as soon as there is one, so the scratch session is
-  // never what the user is looking at.
-  useEffect(() => {
-    if (projects.length && activeId === initial.sessionId) setActiveId(projects[0].id);
-  }, [projects, activeId, initial.sessionId]);
+  useEffect(() => routeNotificationClicks(showTab), [showTab]);
 
   // Keep each controller's display name in sync (used in agent notifications).
   useEffect(() => {
     tabs.forEach((t) => { t.controller.displayName = t.name; });
   }, [tabs]);
 
-  const gitStats = useGitStats(tabs, activeId);
+  const gitStats = useGitStats(visible, active.id);
 
   // ...and its branch, from the same poll the sidebar badges use, so a banner
-  // can say WHICH worktree wants something.
+  // can say WHICH worktree wants something. The poll covers the chat in front.
   useEffect(() => {
-    tabs.forEach((t) => t.controller.setBranch(gitStats.get(t.id)?.branch ?? ""));
-  }, [tabs, gitStats]);
+    visible.forEach((t) => t.controller.setBranch(gitStats.get(t.id)?.branch ?? ""));
+  }, [visible, gitStats]);
 
   // Project groups (workspace-global), persisted.
   const [groupsState, setGroupsState] = useState<GroupsState>(() =>
@@ -497,64 +562,367 @@ export function App({ initial }: { initial: ShellController }) {
     });
   };
 
-  // Restore previously-open projects ONCE. The ref guard is essential: React
-  // Fast Refresh (HMR) re-runs effects while preserving state, so without it
-  // every code edit would re-append the saved projects → duplicate tabs (each
-  // spawning its own PTY + WebGL context). Dedup by folder too, and never add a
-  // cwd that's already open — belt and suspenders against duplicates.
-  const didRestore = useRef(false);
-  useEffect(() => {
-    if (didRestore.current) return;
-    didRestore.current = true;
-    const saved = loadJSON<SavedProject[]>(KEY.projects, []);
-    const seen = new Set<string>();
-    const unique = saved.filter((p) => p.cwd && !seen.has(p.cwd) && (seen.add(p.cwd), true));
-    let cancelled = false;
-    (async () => {
-      const restored: Tab[] = [];
-      for (const p of unique) {
-        const controller = new ShellController(p.id);
-        await controller.init(p.cwd);
-        restored.push({ id: p.id, name: p.name, cwd: p.cwd, controller, worktree: p.worktree });
-      }
-      if (!cancelled && restored.length) {
-        setTabs((t) => {
-          const have = new Set(t.map((x) => x.cwd));
-          return [...t, ...restored.filter((r) => !have.has(r.cwd))];
-        });
-      }
-      if (!cancelled) setHydrated(true);
-    })();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  /** A chat's built tabs, in the order the sidebar shows them. */
+  const tabsOf = (sid: string, list: Tab[] = tabsRef.current): Tab[] => list.filter((t) => t.session === sid);
+  /** A chat's built tabs, current at once (unordered), for code that awaited. */
+  const liveOf = (sid: string): Tab[] => [...liveRef.current.values()].filter((t) => t.session === sid);
+  /** A tab is built: it belongs to `sid` from now on. */
+  const own = (tab: Tab): Tab => {
+    liveRef.current.set(tab.id, tab);
+    return tab;
+  };
 
-  // Persist the project list (everything except the always-present home tab),
-  // deduped by folder so the stored list can never grow unbounded.
+  // Projects that were closed, not removed, per chat: their tabs keep their
+  // ids, so a reopen brings back the history and the agent session stored
+  // under them. Each chat's list lives in its row; App holds the ones of the
+  // chats whose tabs it built. The ref moves at once, the counter re-renders.
+  const closedRef = useRef(new Map<string, ClosedProject[]>());
+  const [closedVer, setClosedVer] = useState(0);
+  const closedOf = (sid: string): ClosedProject[] => closedRef.current.get(sid) ?? [];
+
+  /** Every chat with its projects: App's own for the chats whose tabs it
+   *  built, the stored rows for the rest (sessionTabs.ts reads these). */
+  const ownedNow = (): Owned[] =>
+    sessionRegistry.owned().map((o) =>
+      readyRef.current.has(o.id) ? { id: o.id, projects: { open: liveOf(o.id).map(savedOf), closed: closedOf(o.id) } } : o,
+    );
+
+  /** Build chat `sid`'s tabs from its row, once. Each tab comes back under its
+   *  id, so `init` reads its history and agent session. A tab that won't start
+   *  goes to the chat's Closed list, where a reopen can try again, instead of
+   *  stopping the rest (H17: only chats that come to the front are built). */
+  const ensureSession = (sid: string): Promise<void> => {
+    const have = builtRef.current.get(sid);
+    if (have) return have;
+    const run = (async () => {
+      // A chat's projects are only known once the stored chats are read.
+      await startedRef.current;
+      const row = sessionRegistry.projectsOf(sid);
+      if (!row) return;
+      const { open, closed } = row.projects;
+      const restored: Tab[] = [];
+      const failed: ClosedProject[] = [];
+      for (const p of dedupeSaved(open)) {
+        if (deletedRef.current.has(sid)) break;
+        // A tab id lives in one chat; never a second controller for it.
+        if (liveRef.current.has(p.id)) continue;
+        const controller = new ShellController(p.id);
+        try {
+          await controller.init(p.cwd);
+        } catch (e) {
+          console.warn(`restore of ${p.cwd} failed`, e);
+          controller.dispose({ save: false });
+          failed.push({ root: p, worktrees: [], closedAt: Date.now() });
+          continue;
+        }
+        restored.push({ id: p.id, name: p.name, cwd: p.cwd, controller, worktree: p.worktree, session: sid });
+      }
+      if (deletedRef.current.has(sid)) {
+        for (const t of restored) t.controller.dispose({ save: false });
+        return;
+      }
+      for (const t of restored) own(t);
+      closedRef.current.set(sid, [...failed, ...closed]);
+      // What the row holds now, so the first save is only a real change.
+      lastSavedRef.current.set(sid, JSON.stringify({ open: toSaved(open, initial.sessionId), closed }));
+      // The tabs first, then the mark: any render that sees the chat as done
+      // already has its tabs, so the save below never stores fewer.
+      if (restored.length) setTabs((t) => [...t, ...restored]);
+      readyRef.current.add(sid);
+      setReadyVer((v) => v + 1);
+      setClosedVer((v) => v + 1);
+    })();
+    builtRef.current.set(sid, run);
+    return run;
+  };
+
+  // The chat in front gets its tabs once the stored chats are read; the first
+  // one done is the app hydrated (the test bridge waits for that).
+  useEffect(() => {
+    if (!regReady || !fgId) return;
+    let gone = false;
+    void ensureSession(fgId).then(() => {
+      if (!gone) setHydrated(true);
+    });
+    return () => { gone = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [regReady, fgId]);
+
+  // Each built chat's projects go to its row when they change (the registry
+  // saves it), and the chat in front's open tabs to `octoshell.projects` for a
+  // rollback to an older build (risk 11). Deduped by folder, as always.
+  const lastSavedRef = useRef(new Map<string, string>());
   useEffect(() => {
     if (!hydrated) return;
-    const seen = new Set<string>();
-    const saved: SavedProject[] = tabs
-      .filter((t) => t.id !== initial.sessionId && t.cwd && !seen.has(t.cwd) && (seen.add(t.cwd), true))
-      .map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, worktree: t.worktree }));
-    saveJSON(KEY.projects, saved);
-  }, [tabs, hydrated, initial.sessionId]);
+    for (const sid of readyRef.current) {
+      const projects: SessionProjects = { open: toSaved(tabsOf(sid, tabs), initial.sessionId), closed: closedOf(sid) };
+      const key = JSON.stringify(projects);
+      if (lastSavedRef.current.get(sid) === key) continue;
+      lastSavedRef.current.set(sid, key);
+      void sessionRegistry.updateProjects(sid, projects);
+    }
+    // Not before the move into the chats is marked done: until then this list
+    // is what the next launch moves, and the chat in front may not hold it all.
+    // Nor when the chats couldn't be read from the database: the chat in front
+    // is then a stand-in, and this list is the rollback copy of the real one.
+    if (fgId && readyRef.current.has(fgId) && sessionRegistry.readFromDb() && loadJSON<boolean>(KEY.sessionsMigrated, false)) {
+      saveJSON(KEY.projects, toSaved(tabsOf(fgId, tabs), initial.sessionId));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, closedVer, readyVer, hydrated, fgId, initial.sessionId]);
+
+  /** A line for the user when the chat in front has no tab to put it in (H24
+   *  makes an empty chat normal): the empty workspace shows it. Cleared when
+   *  the chat in front or its tabs change. */
+  const [emptyNote, setEmptyNote] = useState<string | null>(null);
+  useEffect(() => setEmptyNote(null), [fgId, visible.length]);
+  /** Tell the user `line` (a "# ..." note): in the tab on screen, or on the
+   *  empty workspace when the chat in front has no tab. */
+  const tell = (line: string) => {
+    const now = visibleRef.current.find((t) => t.id === activeIdRef.current) ?? visibleRef.current[0];
+    if (now) now.controller.setInput(line);
+    else setEmptyNote(line.replace(/^#\s*/, ""));
+  };
+
+  /** Tab ids whose folder was gone at the last reopen (S21). Not stored: the
+   *  folder may come back. */
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  /** The same set, current at once, for code that awaited a reopen. */
+  const missingRef = useRef<ReadonlySet<string>>(missing);
+  const markMissing = (ids: string[], gone: Set<string>) => {
+    const next = new Set(missingRef.current);
+    for (const id of ids) {
+      if (gone.has(id)) next.add(id);
+      else next.delete(id);
+    }
+    missingRef.current = next;
+    setMissing(next);
+  };
+
+  /** Set chat `sid`'s closed list, and forget the tabs that left it for good
+   *  (C18). The ref moves at once, so a second call in the same tick sees it. */
+  const commitClosed = (sid: string, list: ClosedProject[], dropped: string[] = []) => {
+    closedRef.current.set(sid, list);
+    setClosedVer((v) => v + 1);
+    for (const id of dropped) if (!liveRef.current.has(id)) forgetSession(id);
+  };
+
+  /** A closed tab back under its old id, in chat `sid`; `init` reads its
+   *  history and agent session by that id. A tab that fails to start is torn
+   *  down again. */
+  const reviveTab = async (saved: SavedProject, sid: string): Promise<Tab> => {
+    const controller = new ShellController(saved.id);
+    try {
+      await controller.init(saved.cwd);
+      await controller.historyLoaded();
+    } catch (e) {
+      controller.dispose({ save: false });
+      throw e;
+    }
+    return { id: saved.id, name: saved.name, cwd: saved.cwd, controller, worktree: saved.worktree, session: sid };
+  };
+  const addRevived = (revived: Tab[]) => {
+    for (const t of revived) own(t);
+    setTabs((prev) =>
+      revived.reduce(
+        (acc, tab) => (acc.some((t) => t.id === tab.id) ? acc : tab.worktree ? insertWorktreeTab(acc, tab) : [...acc, tab]),
+        prev,
+      ),
+    );
+  };
+
+  /** Start `saved` (an entry's root first) in chat `sid`, add the tabs that
+   *  came up, and put the ones that didn't back on its Closed list, so their
+   *  history stays reachable. A failed root goes back with the failed worktrees
+   *  under it; a failed worktree of a root that came up goes back on its own.
+   *  Never rejects. */
+  const reviveAll = async (saved: SavedProject[], closedAt: number, sid: string): Promise<Tab[]> => {
+    const results = await Promise.allSettled(saved.map((s) => reviveTab(s, sid)));
+    const up: Tab[] = [];
+    const failed: SavedProject[] = [];
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") up.push(r.value);
+      else {
+        console.warn(`reopen of ${saved[i].cwd} failed`, r.reason);
+        failed.push(saved[i]);
+      }
+    });
+    // The chat was deleted meanwhile: nothing comes back, and nothing of
+    // these tabs stays behind (they had left its Closed list already).
+    if (deletedRef.current.has(sid)) {
+      for (const t of up) t.controller.dispose({ save: false });
+      for (const t of saved) forgetSession(t.id);
+      return [];
+    }
+    if (failed.length) {
+      const back: ClosedProject[] =
+        failed[0] === saved[0]
+          ? [{ root: saved[0], worktrees: failed.slice(1), closedAt }]
+          : failed.map((w) => ({ root: w, worktrees: [], closedAt }));
+      commitClosed(sid, [...closedOf(sid), ...back].sort((a, b) => b.closedAt - a.closedAt));
+    }
+    addRevived(up);
+    return up;
+  };
+
+  /** Reopens in flight, by tab id, so a second open of the same folder in the
+   *  same chat waits for the first instead of making another tab. */
+  const reopeningRef = useRef<Map<string, { cwd: string; sid: string; run: Promise<Tab | null> }>>(new Map());
+  const trackReopen = (id: string, cwd: string, sid: string, run: Promise<Tab | null>) => {
+    reopeningRef.current.set(id, { cwd, sid, run });
+    void run.finally(() => {
+      if (reopeningRef.current.get(id)?.run === run) reopeningRef.current.delete(id);
+    });
+  };
+  const trackRevive = (saved: SavedProject[], sid: string, run: Promise<Tab[]>) => {
+    for (const s of saved) trackReopen(s.id, s.cwd, sid, run.then((up) => up.find((t) => t.id === s.id) ?? null));
+  };
+  const reopeningAt = (cwd: string, sid: string) =>
+    [...reopeningRef.current.values()].find((r) => r.sid === sid && samePath(r.cwd, cwd))?.run;
+
+  /** Reopen an entry of chat `sid`'s Closed list (the chat in front unless
+   *  named): the repo and its worktrees, each under its old id. A folder
+   *  that's gone stays listed and is marked missing; a missing repo reopens
+   *  nothing. `vouched` is a tab whose folder the caller just had in hand
+   *  (picked or listed by git), so it skips the check. */
+  const reopenClosed = (rootId: string, vouched?: string, sid: string = frontId()): Promise<Tab | null> => {
+    const inFlight = reopeningRef.current.get(rootId);
+    if (inFlight) return inFlight.run;
+    const found = closedOf(sid).find((e) => e.root.id === rootId);
+    if (!found) return Promise.resolve(null);
+    const run = reopenClosedOnce(found, sid, vouched);
+    trackReopen(rootId, found.root.cwd, sid, run);
+    return run;
+  };
+  const reopenClosedOnce = async (found: ClosedProject, sid: string, vouched?: string): Promise<Tab | null> => {
+    const rootId = found.root.id;
+    const all = [found.root, ...found.worktrees];
+    const there = await Promise.all(
+      all.map((t) => t.id === vouched || invoke<boolean>("dir_exists", { path: t.cwd }).catch(() => false)),
+    );
+    const gone = new Set(all.filter((_, i) => !there[i]).map((t) => t.id));
+    markMissing(all.map((t) => t.id), gone);
+    if (gone.has(rootId)) return null;
+    // Read the list again: it may have changed while the folders were checked.
+    const { entry, rest } = takeClosed(closedOf(sid), rootId);
+    if (!entry) return null;
+    // A worktree whose folder is gone stays behind as its own entry, the shape
+    // a worktree closed on its own has.
+    const left = entry.worktrees
+      .filter((w) => gone.has(w.id))
+      .map((w): ClosedProject => ({ root: w, worktrees: [], closedAt: entry.closedAt }));
+    commitClosed(sid, [...rest, ...left].sort((a, b) => b.closedAt - a.closedAt));
+    const back = [entry.root, ...entry.worktrees.filter((w) => !gone.has(w.id))];
+    const run = reviveAll(back, entry.closedAt, sid);
+    trackRevive(back, sid, run);
+    const root = (await run).find((t) => t.id === rootId) ?? null;
+    if (root) setActiveId(rootId);
+    return root;
+  };
+
+  /** Reopen one closed tab of chat `sid` found by its folder, which the caller
+   *  vouches for. A repo closed with worktrees comes back whole; anything else
+   *  comes back alone, a worktree under `worktree` when the caller knows
+   *  today's parent. Null when it couldn't start (it is back in the Closed
+   *  list then). */
+  const reopenFound = (
+    hit: { entry: ClosedProject; tab: SavedProject },
+    sid: string,
+    worktree?: Tab["worktree"],
+  ): Promise<Tab | null> => {
+    if (hit.tab.id === hit.entry.root.id && hit.entry.worktrees.length) return reopenClosed(hit.entry.root.id, hit.tab.id, sid);
+    const inFlight = reopeningRef.current.get(hit.tab.id);
+    if (inFlight) return inFlight.run;
+    const { list, dropped } = dropFromClosed(closedOf(sid), hit.tab.id);
+    commitClosed(sid, list, dropped);
+    markMissing([hit.tab.id], new Set());
+    const saved = { ...hit.tab, worktree: worktree ?? hit.tab.worktree };
+    const run = reviveAll([saved], hit.entry.closedAt, sid);
+    trackRevive([saved], sid, run);
+    return run.then((up) => up[0] ?? null);
+  };
+
+  /** A reopen for `cwd` in chat `sid`: one already running, or a new one when
+   *  the folder is in that chat's Closed list (H14). Undefined when it is
+   *  neither. Another chat's Closed list is never looked at. */
+  const reopenAt = (cwd: string, worktree?: Tab["worktree"], sid: string = frontId()): Promise<Tab | null> | undefined => {
+    const pending = reopeningAt(cwd, sid);
+    if (pending) return pending;
+    const hit = findClosedByPath(closedOf(sid), cwd);
+    return hit ? reopenFound(hit, sid, worktree) : undefined;
+  };
+
+  /** Forget an entry of chat `sid`'s Closed list: every tab in it. Worktree
+   *  folders stay on disk and show again as unopened rows, where today's
+   *  dialog can delete them. */
+  const removeClosed = (rootId: string, sid: string = frontId()) => {
+    const { entry, rest } = takeClosed(closedOf(sid), rootId);
+    if (!entry) return;
+    commitClosed(sid, rest, allTabIds(entry));
+    markMissing(allTabIds(entry), new Set());
+  };
+  /** Reopen from the Closed list. A folder that's gone shows on its row; a tab
+   *  that won't start goes back in the list, and this says so. */
+  const reopenFromList = async (rootId: string) => {
+    const sid = frontId();
+    const name = closedOf(sid).find((e) => e.root.id === rootId)?.root.name ?? "the project";
+    if (await reopenClosed(rootId, undefined, sid)) return;
+    const back = closedOf(sid).some((e) => e.root.id === rootId);
+    if (back && !missingRef.current.has(rootId)) tell(`# Reopen: couldn't start ${name}. It's still in the Closed list.`);
+  };
+  const requestRemoveClosed = (rootId: string) => {
+    const sid = frontId();
+    const entry = closedOf(sid).find((e) => e.root.id === rootId);
+    if (entry) setPendingRemove({ kind: "closed", id: rootId, name: entry.root.name, worktrees: entry.worktrees.length, sid });
+  };
+
+  /** What the Closed list shows: the chat in front's, with the
+   *  missing-folder flag (S21). */
+  const closedList: ClosedRow[] = useMemo(
+    () => closedRows(fgId ? closedOf(fgId) : []).map((r) => (missing.has(r.id) ? { ...r, missing: true } : r)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [closedVer, fgId, missing],
+  );
 
   const newProject = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
     if (typeof folder !== "string") return;
-    await openProject(folder);
+    try {
+      await openProject(folder);
+    } catch (e) {
+      tell(`# Open folder: ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
-  /** Open `folder` as a project tab and focus it. Shared by the folder picker
-   *  and the test bridge. */
+  /** Open `folder` as a project tab of the chat in front and focus it.
+   *  Shared by the folder picker and the test bridge. The same folder open in
+   *  another chat is that chat's own tab: this one gets its own. */
   const openProject = async (folder: string, name = basename(folder)): Promise<Tab> => {
-    // Already open? Just focus it instead of spawning a duplicate.
-    const existing = tabsRef.current.find((t) => t.cwd === folder);
+    const sid = frontId();
+    // No edit before the chat's own tabs are back.
+    await ensureSession(sid);
+    if (deletedRef.current.has(sid)) throw new Error("That chat was deleted.");
+    // Already open here? Just focus it instead of spawning a duplicate.
+    const existing = findByCwd(liveOf(sid), folder);
     if (existing) { setActiveId(existing.id); return existing; }
+    // Closed earlier in this chat? Bring it back under its old id, with its
+    // history (H14). Never a fresh tab instead: closing that one later would
+    // forget the old.
+    const reopening = reopenAt(folder, undefined, sid);
+    if (reopening) {
+      const back = await reopening;
+      if (!back) throw new Error(`Couldn't reopen ${folder}. It's still in the Closed list.`);
+      setActiveId(back.id);
+      return back;
+    }
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(folder);
-    const tab: Tab = { id: controller.sessionId, name, cwd: folder, controller };
+    if (deletedRef.current.has(sid)) {
+      controller.dispose({ save: false });
+      forgetSession(controller.sessionId);
+      throw new Error("That chat was deleted.");
+    }
+    const tab = own({ id: controller.sessionId, name, cwd: folder, controller, session: sid });
     setTabs((t) => [...t, tab]);
     setActiveId(tab.id);
     return tab;
@@ -584,7 +952,7 @@ export function App({ initial }: { initial: ShellController }) {
   };
 
   const createWorktreeOnce = async (srcId: string, branch: string, base?: string): Promise<Tab | { error: string }> => {
-    const src = tabs.find((t) => t.id === srcId);
+    const src = liveRef.current.get(srcId);
     if (!src?.cwd) return { error: "not a git project (home is not a repo)" };
     const branchName = branch.trim().replace(/[^A-Za-z0-9._/-]/g, "-").replace(/^-+|-+$/g, "");
     if (!branchName) return { error: "invalid branch name" };
@@ -672,47 +1040,57 @@ export function App({ initial }: { initial: ShellController }) {
         console.warn("post-worktree command failed", e);
       }
     }
-    return adoptWorktree(wtPath, dirName, repoRoot, src.id);
+    try {
+      return await adoptWorktree(wtPath, dirName, repoRoot, src.id);
+    } catch (e) {
+      return { error: String(e) };
+    }
   };
 
-  /** Open an existing worktree directory as its own nested project tab. Shared by
-   *  worktree creation and by re-opening a worktree that already exists in the
-   *  repo but has no tab (see `unopenedWorktrees`). */
+  /** Open an existing worktree directory as its own nested project tab, in
+   *  its parent's chat. Shared by worktree creation and by re-opening a
+   *  worktree that already exists in the repo but has no tab (see
+   *  `unopenedWorktrees`). */
   const adoptWorktree = async (
     wtPath: string,
     name: string,
     repoRoot: string,
     parentId: string,
   ): Promise<Tab> => {
-    // One tab per directory, always. `createWorktreeScript` deliberately REUSES a
-    // worktree that is already registered, so a repeated create succeeds and hands
-    // back the same path — which used to become a second tab with its own agent on
-    // the same files. Two agents editing one checkout corrupt each other's edits
-    // ("File has been modified since read"), so the duplicate is refused here, at
-    // the one place every caller goes through.
-    const existing = tabsRef.current.find(
-      (t) => t.cwd.replace(/\\/g, "/").toLowerCase() === wtPath.replace(/\\/g, "/").toLowerCase(),
-    );
+    const sid = liveRef.current.get(parentId)?.session ?? frontId();
+    // One tab per directory in a chat, always. `createWorktreeScript` deliberately
+    // REUSES a worktree that is already registered, so a repeated create succeeds
+    // and hands back the same path — which used to become a second tab with its
+    // own agent on the same files. Two agents editing one checkout corrupt each
+    // other's edits ("File has been modified since read"), so the duplicate is
+    // refused here, at the one place every caller goes through. Another chat on
+    // the same folder is lane 8's to guard (risk 4).
+    const existing = findByPath(liveOf(sid), wtPath);
     if (existing) return existing;
+    // A closed worktree comes back with its id and history, under today's parent (H14).
+    const reopening = reopenAt(wtPath, { repoRoot, parentId }, sid);
+    if (reopening) {
+      const back = await reopening;
+      if (!back) throw new Error(`Couldn't reopen the worktree ${wtPath}. It's still in the Closed list.`);
+      return back;
+    }
     const controller = new ShellController(crypto.randomUUID());
     await controller.init(wtPath);
-    const tab: Tab = {
+    if (deletedRef.current.has(sid)) {
+      controller.dispose({ save: false });
+      forgetSession(controller.sessionId);
+      throw new Error("That chat was deleted.");
+    }
+    const tab = own({
       id: controller.sessionId,
       name,
       cwd: wtPath,
       controller,
       worktree: { repoRoot, parentId },
-    };
-    // Insert right after the parent (and its existing worktrees) so it nests.
-    setTabs((t) => {
-      const arr = [...t];
-      let idx = arr.findIndex((x) => x.id === parentId);
-      if (idx < 0) { arr.push(tab); return arr; }
-      idx += 1;
-      while (idx < arr.length && arr[idx].worktree?.parentId === parentId) idx += 1;
-      arr.splice(idx, 0, tab);
-      return arr;
+      session: sid,
     });
+    // Insert right after the parent (and its existing worktrees) so it nests.
+    setTabs((t) => insertWorktreeTab(t, tab));
     return tab;
   };
 
@@ -721,11 +1099,15 @@ export function App({ initial }: { initial: ShellController }) {
   // were completely invisible here while still holding their branch checked out,
   // so `git checkout <branch>` in the base repo failed with "already used by
   // worktree at …" pointing at something the user couldn't see anywhere.
+  // Only the chat in front is scanned (as only it is shown).
   const [unopened, setUnopened] = useState<Record<string, WorktreeRef[]>>({});
   useEffect(() => {
     let cancelled = false;
     const scan = async () => {
-      const roots = tabs.filter((t) => !t.worktree && t.cwd);
+      const roots = visible.filter((t) => !t.worktree && t.cwd);
+      // A worktree this chat closed is in its Closed list, not unopened:
+      // opening it there brings its history back (H15).
+      const known = [...visible, ...(fgId ? closedOf(fgId) : []).flatMap((e) => [e.root, ...e.worktrees])];
       const found: Record<string, WorktreeRef[]> = {};
       for (const root of roots) {
         let out = "";
@@ -734,25 +1116,7 @@ export function App({ initial }: { initial: ShellController }) {
         } catch {
           continue; // not a repo (or git unavailable) — nothing to surface
         }
-        const list: WorktreeRef[] = [];
-        // Porcelain: blank-line separated records, "worktree <path>" + "branch <ref>".
-        // The first record is always the main checkout; every other one is a
-        // worktree, wherever it lives. Matching on "/.octoshell/worktrees/" missed
-        // sibling roots (`<repo>--wt/…`) and the ones agents make with plain git.
-        const records = out.split(/\r?\n\r?\n/);
-        for (const rec of records.slice(1)) {
-          const path = rec.match(/^worktree (.+)$/m)?.[1]?.trim().replace(/\\/g, "/");
-          if (!path) continue;
-          const open = tabs.some((t) => t.cwd.replace(/\\/g, "/").toLowerCase() === path.toLowerCase());
-          if (open) continue;
-          list.push({
-            path,
-            name: path.split("/").pop() || path,
-            branch: rec.match(/^branch (.+)$/m)?.[1]?.replace("refs/heads/", "").trim() ?? "",
-            repoRoot: root.cwd.replace(/\\/g, "/"),
-            parentId: root.id,
-          });
-        }
+        const list = parseUnopened(out, root, known);
         if (list.length) found[root.id] = list;
       }
       if (!cancelled) setUnopened(found);
@@ -765,12 +1129,13 @@ export function App({ initial }: { initial: ShellController }) {
       cancelled = true;
       clearInterval(t);
     };
-  }, [tabs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, closedVer, fgId]);
 
   /** Sidebar "New worktree" button: branch off the active project, focus the new
    *  tab, and on failure echo the git error into the source project's input. */
   const newWorktree = async (branch: string) => {
-    const src = tabs.find((t) => t.id === activeId) ?? tabs[0];
+    const src = active;
     const result = await createWorktree(src?.id ?? "", branch);
     if ("error" in result) {
       src?.controller.setInput(`# Worktree error: ${result.error}`);
@@ -786,9 +1151,9 @@ export function App({ initial }: { initial: ShellController }) {
    *  as worktree errors do. */
   const manualBusyRef = useRef(false);
   const startManualTesting = async (id: string) => {
-    const src = tabs.find((t) => t.id === id);
+    const src = liveRef.current.get(id);
     if (!src?.cwd || manualBusyRef.current) return;
-    const root = (src.worktree && tabs.find((t) => t.id === src.worktree!.parentId)) || src;
+    const root = (src.worktree && liveRef.current.get(src.worktree.parentId)) || src;
     const fail = (why: string) => src.controller.setInput(`# Manual testing: ${why}`);
     manualBusyRef.current = true;
     try {
@@ -832,87 +1197,180 @@ export function App({ initial }: { initial: ShellController }) {
   const createWorktreeForAgent = async (
     srcId: string,
     branch: string,
-  ): Promise<{ id: string; name: string; controller: ShellController } | { error: string }> => {
+    sessionId?: string,
+  ): Promise<{ id: string; name: string; controller: ShellController; session: string; worktree?: Tab["worktree"] } | { error: string }> => {
+    // The new tab belongs to the chat that asked, so its source must be that
+    // chat's too (Task 4.4): it nests under its parent.
+    if (sessionId !== undefined && liveRef.current.get(srcId)?.session !== sessionId) {
+      return { error: "that project isn't open in this chat" };
+    }
     const result = await createWorktree(srcId, branch);
     if ("error" in result) return result;
     setActiveId(result.id);
-    return { id: result.id, name: result.name, controller: result.controller };
+    return { id: result.id, name: result.name, controller: result.controller, session: result.session, worktree: result.worktree };
   };
 
   /** What the removal dialog is currently asking about (null = closed). */
   const [pendingRemove, setPendingRemove] = useState<
     | { kind: "tab"; id: string; name: string }
+    | { kind: "remove"; id: string; name: string }
+    | { kind: "closed"; id: string; name: string; worktrees: number; sid: string }
     | { kind: "unopened"; path: string; name: string; repoRoot: string; parentId: string }
     | null
   >(null);
 
-  /** Close a project tab. A worktree tab asks first, because saying yes deletes
-   *  the checkout: `git worktree remove --force` plus a recursive delete take
-   *  uncommitted work with them. Everything else closes straight away. */
-  const closeProject = (id: string) => {
-    if (tabs.length <= 1) return;
-    const tab = tabs.find((t) => t.id === id);
-    if (tab?.worktree) {
-      setPendingRemove({ kind: "tab", id, name: tab.name });
-      return;
-    }
-    closeProjectNow(id, false);
-  };
+  /** The folders of the open tabs in chats whose tabs App hasn't built (their
+   *  rows say what they hold). */
+  const openCwdsUnbuilt = (): string[] =>
+    cwdsInOpenSessions(sessionRegistry.owned().filter((o) => !readyRef.current.has(o.id)), "");
 
-  const closeProjectNow = (id: string, deleteFromDisk: boolean) => {
-    if (tabs.length <= 1) return; // never close the last project
-    const tab = tabs.find((t) => t.id === id);
-    // Tear the shell down FIRST: on Windows a running pty holds the worktree dir
-    // as its cwd, so `git worktree remove` would block until the process exits.
-    tab?.controller.forget();
-    tab?.controller.dispose();
-    // Isolated worktree → remove it from git AND sweep the folder (best-effort,
-    // off the UI thread) — see removeWorktreeScript for why both.
-    // Never sweep a directory another tab is still sitting in. Removal is
-    // `--force` plus `rm -rf`, so closing one of several tabs that share a
-    // worktree would delete the checkout out from under the others, taking any
-    // uncommitted work with it. Duplicate tabs can no longer be created, but ones
-    // made before that fix are restored from storage, so the check has to stay.
-    const sharedByOther =
-      !!tab && tabs.some((t) => t.id !== tab.id && t.cwd.toLowerCase() === tab.cwd.toLowerCase());
+  /** Stop what a closing tab started, as Close always did. `keep` is every
+   *  folder still open in any chat (H18): what serves from under one stays. */
+  const stopServicesFor = (tab: Tab, deleteFromDisk: boolean, keep: string[]) => {
+    if (!tab.cwd) return;
     // Its servers go with it. A worktree whose folder is about to be deleted
     // loses all of them: anything still serving from it is broken anyway and only
     // holds RAM and a port. A plain project, or a worktree whose folder is kept,
     // keeps the servers you started yourself (the Services panel still lists
     // them) and drops the ones an agent or QA started for it.
-    if (tab?.cwd && !sharedByOther) {
-      const stopped = serviceStore.stopUnder(tab.cwd, {
-        onlyStartedFor: !(tab.worktree && deleteFromDisk),
-        keepUnder: tabs.filter((t) => t.id !== tab.id).map((t) => t.cwd),
+    const stopped = serviceStore.stopUnder(tab.cwd, {
+      onlyStartedFor: !(tab.worktree && deleteFromDisk),
+      keepUnder: keep,
+    });
+    // A worktree kept on disk loses its framework caches (one `.next-e2e` ran to
+    // 862 MB): the next build makes them again, and the checkout stays. Not
+    // while a server you started still serves from it, nor once the folder is
+    // open in a tab again, in any chat (reopened while the servers were
+    // stopping). A reopen keeps the id, so the check compares controllers.
+    if (tab.worktree && !deleteFromDisk) {
+      const root = normPath(tab.cwd);
+      const under = (p: string) => normPath(p) === root || normPath(p).startsWith(`${root}/`);
+      void stopped.then(() => {
+        const serving = serviceStore.getSnapshot().some((s) => s.status !== "exited" && under(s.cwd));
+        const reopened =
+          [...liveRef.current.values()].some((t) => t.controller !== tab.controller && under(t.cwd)) ||
+          openCwdsUnbuilt().some(under);
+        if (!serving && !reopened) capture(tab.cwd, removeBuildDirsScript()).catch(() => {});
       });
-      // A worktree kept on disk loses its framework caches (one `.next-e2e` ran to
-      // 862 MB): the next build makes them again, and the checkout stays. Not
-      // while a server you started still serves from it, nor once the folder is
-      // open in a tab again (reopened while the servers were stopping).
-      if (tab.worktree && !deleteFromDisk) {
-        const root = normPath(tab.cwd);
-        const under = (p: string) => normPath(p) === root || normPath(p).startsWith(`${root}/`);
-        void stopped.then(() => {
-          const serving = serviceStore.getSnapshot().some((s) => s.status !== "exited" && under(s.cwd));
-          const reopened = tabsRef.current.some((t) => t.id !== tab.id && under(t.cwd));
-          if (!serving && !reopened) capture(tab.cwd, removeBuildDirsScript()).catch(() => {});
-        });
-      }
     }
-    if (tab?.worktree && !sharedByOther && deleteFromDisk) {
+  };
+
+  /** Take tabs off chat `sid`'s bar. Focus moves as removeTab says, within
+   *  that chat; closing its last tab leaves it with none (S17, H24). */
+  const dropTabs = (ids: string[], sid: string) => {
+    const isFront = sid === frontId();
+    let order = tabsOf(sid).map((t) => t.id);
+    let cur: string | null = isFront ? activeIdRef.current : (sessionRegistry.projectsOf(sid)?.activeTabId ?? null);
+    for (const id of ids) {
+      cur = activeAfterClose(order, id, cur);
+      order = order.filter((x) => x !== id);
+    }
+    for (const id of ids) liveRef.current.delete(id);
+    const gone = new Set(ids);
+    setTabs((prev) => prev.filter((t) => !gone.has(t.id)));
+    sessionRegistry.setActiveTab(sid, cur);
+    if (isFront) setActiveIdState(cur ?? initial.sessionId);
+  };
+
+  /** Close a project: stop its processes and keep everything else (history,
+   *  agent session, mode, worktree, journal) in its chat's Closed list. A repo
+   *  takes its open worktrees with it, as one entry. Never asks (H13). A
+   *  chat's last project closes too (H24); only the scratch session can't. */
+  const closeProject = (id: string) => {
+    const tab = liveRef.current.get(id);
+    if (!tab || id === initial.sessionId) return;
+    const sid = tab.session;
+    const group = closeGroup(tabsOf(sid).map(savedOf), id, Date.now());
+    if (!group) return;
+    const closing = new Set(group.closedIds);
+    // What stays open, in every chat.
+    const keep = cwdsInOpenSessions(
+      ownedNow().map((o) => (o.projects ? { ...o, projects: { ...o.projects, open: o.projects.open.filter((t) => !closing.has(t.id)) } } : o)),
+      "",
+    );
+    for (const cid of group.closedIds) {
+      const t = liveRef.current.get(cid);
+      if (!t) continue;
+      // Never stop what another open tab on the same folder still uses (H18).
+      if (!keep.some((c) => samePath(c, t.cwd))) stopServicesFor(t, false, keep);
+      // Writes a save still pending, so the newest blocks are kept (H11).
+      t.controller.dispose();
+    }
+    const { list, dropped } = addClosed(closedOf(sid), group.entry);
+    commitClosed(sid, list, dropped);
+    dropTabs(group.closedIds, sid);
+  };
+
+  /** Remove from OctoShell, after a confirm. A worktree gets today's dialog,
+   *  with the option to delete it from disk. */
+  const requestRemove = (id: string) => {
+    const tab = liveRef.current.get(id);
+    if (!tab || id === initial.sessionId) return;
+    setPendingRemove({ kind: tab.worktree ? "tab" : "remove", id, name: tab.name });
+  };
+
+  /** What Close did before lane 2: stop the tab and forget it. */
+  const removeProject = (id: string, deleteFromDisk: boolean) => {
+    const tab = liveRef.current.get(id);
+    if (!tab || id === initial.sessionId) return;
+    // Read before the tab goes: what every chat holds, this tab included.
+    const owned = ownedNow();
+    // Never sweep a directory any other tab sits in, open or closed, in any
+    // chat (H18, Review Focus 4). Removal is `--force` plus `rm -rf`, so
+    // removing one of several tabs that share a worktree would delete the
+    // checkout out from under the others, taking any uncommitted work with it.
+    const held = worktreeInUseElsewhere(owned, id, tab.cwd);
+    // Services stay up for folders open in any chat.
+    const keep = cwdsInOpenSessions(owned, id);
+    const openElsewhere = keep.some((c) => samePath(c, tab.cwd));
+    const sweep = !!tab.worktree && deleteFromDisk && !held;
+    // Tear the shell down FIRST: on Windows a running pty holds the worktree dir
+    // as its cwd, so `git worktree remove` would block until the process exits.
+    // No save on the way out, then forget: a save written first would bring the
+    // keys and the history row back (S13).
+    tab.controller.dispose({ save: false });
+    forgetSession(id);
+    if (!openElsewhere) stopServicesFor(tab, sweep, keep);
+    // Isolated worktree → remove it from git AND sweep the folder (best-effort,
+    // off the UI thread) — see removeWorktreeScript for why both.
+    if (sweep && tab.worktree) {
       capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});
       // The folder is gone, so is the journal of what was done in it.
       taskJournal.clear(tab.cwd);
     }
-    setTabs((prev) => {
-      if (prev.length <= 1) return prev;
-      const remaining = prev.filter((t) => t.id !== id);
-      if (id === activeId && !remaining.some((t) => t.id === activeId)) {
-        setActiveId(remaining[remaining.length - 1].id);
-      }
-      return remaining;
-    });
+    dropTabs([id], tab.session);
   };
+
+  /** A chat was deleted (the Chats list): its live tabs are disposed, every
+   *  tab it owned, open or closed, is forgotten, and the services of folders
+   *  no other chat has open stop. Worktree folders stay on disk. */
+  const chatDeleted = (sid: string, projects: SessionProjects) => {
+    deletedRef.current.add(sid);
+    const live = liveOf(sid);
+    const ids = new Set<string>([
+      ...projects.open.map((t) => t.id),
+      ...projects.closed.flatMap(allTabIds),
+      ...live.map((t) => t.id),
+      ...closedOf(sid).flatMap(allTabIds),
+    ]);
+    // The registry has dropped the chat already, so this is everyone else.
+    const keep = [...cwdsInOpenSessions(ownedNow().filter((o) => o.id !== sid), "")];
+    for (const t of live) {
+      if (!keep.some((c) => samePath(c, t.cwd))) stopServicesFor(t, false, keep);
+      t.controller.dispose({ save: false });
+      liveRef.current.delete(t.id);
+    }
+    for (const id of ids) forgetSession(id);
+    closedRef.current.delete(sid);
+    readyRef.current.delete(sid);
+    builtRef.current.delete(sid);
+    lastSavedRef.current.delete(sid);
+    setClosedVer((v) => v + 1);
+    setTabs((prev) => prev.filter((t) => t.session !== sid));
+  };
+  const chatDeletedRef = useRef(chatDeleted);
+  chatDeletedRef.current = chatDeleted;
+  useEffect(() => sessionRegistry.onDelete((sid, projects) => chatDeletedRef.current(sid, projects)), []);
 
   // Auto-clean (Settings → Workspace = "onMerge"): periodically ask GitHub whether
   // each worktree's PR has merged/closed and, if so, remove the worktree. Reads via
@@ -922,8 +1380,8 @@ export function App({ initial }: { initial: ShellController }) {
   // The auto-clean poll calls the immediate form: those worktrees are already
   // merged and the user opted into having them swept, so a dialog per repository
   // every five minutes would be the opposite of what they asked for.
-  const closeProjectRef = useRef(closeProjectNow);
-  closeProjectRef.current = closeProjectNow;
+  const removeProjectRef = useRef(removeProject);
+  removeProjectRef.current = removeProject;
   useEffect(() => {
     const tick = async () => {
       if (settingsStore.getSnapshot().workspace.autoClean !== "onMerge") return;
@@ -969,7 +1427,7 @@ export function App({ initial }: { initial: ShellController }) {
         const finished = new Set(parseMergedWorktrees(out));
         if (!finished.size) continue;
         for (const t of group) {
-          if (finished.has(normPath(t.cwd))) closeProjectRef.current(t.id, true);
+          if (finished.has(normPath(t.cwd))) removeProjectRef.current(t.id, true);
         }
       }
     };
@@ -990,7 +1448,7 @@ export function App({ initial }: { initial: ShellController }) {
     const onKey = (e: KeyboardEvent) => {
       if (!hasModKey(e)) return;
       if (e.key === "t") { e.preventDefault(); void newProject(); }
-      else if (e.key === "w") { e.preventDefault(); closeProject(activeId); }
+      else if (e.key === "w") { e.preventDefault(); closeProject(active.id); }
       else if (e.shiftKey && (e.key === "K" || e.key === "k")) { e.preventDefault(); active.controller.clear(); }
       else if (e.key === "j" && !e.shiftKey) {
         // Shell ⇄ Agent for the active tab, from anywhere in the window.
@@ -998,16 +1456,15 @@ export function App({ initial }: { initial: ShellController }) {
         active.controller.setMode(active.controller.getSnapshot().mode === "agent" ? "shell" : "agent");
       }
       else if (/^[1-9]$/.test(e.key)) {
-        // Count projects only: the scratch session at tabs[0] is never shown,
-        // so counting it made ⌘2 open the first project and hid the ninth.
+        // The chat in front's projects, in sidebar order.
         const i = Number(e.key) - 1;
-        if (i < projects.length) { e.preventDefault(); setActiveId(projects[i].id); }
+        if (i < visible.length) { e.preventDefault(); setActiveId(visible[i].id); }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, activeId]);
+  }, [visible, active.id]);
 
   // Attach the managed-services event stream once, so the bottom ServiceBar shows
   // any server OctoShell starts (from the shell offer or, later, QA mode).
@@ -1018,13 +1475,14 @@ export function App({ initial }: { initial: ShellController }) {
     autoVacuumSoon(60_000);
   }, []);
 
-  // Answer the mobile server's questions about live state. Registered once and
-  // reading tabs through the ref, so it never re-subscribes as projects change.
-  useEffect(() => startMobileBridge(() => tabsRef.current), []);
+  // Answer the mobile server's questions about live state: the chat in front's
+  // tabs. Registered once and reading them through the ref, so it never
+  // re-subscribes as projects change.
+  useEffect(() => startMobileBridge(() => visibleRef.current), []);
 
-  // "While you were away": watches the window's focus and sums up the project
-  // tabs on the way back.
-  useEffect(() => startAwayWatch(() => tabsRef.current.filter((t) => t.id !== initial.sessionId)), [initial.sessionId]);
+  // "While you were away": watches the window's focus and sums up the chat in
+  // front's tabs on the way back.
+  useEffect(() => startAwayWatch(() => visibleRef.current), []);
 
   // The unattended run's test driver (src/testbridge). Only a debug build has
   // `__TEST_BRIDGE__` set (vite.config.ts), so a release bundle drops this block
@@ -1032,19 +1490,83 @@ export function App({ initial }: { initial: ShellController }) {
   // the driver never opens a folder that restore is about to bring back.
   const activeIdRef = useRef(active.id);
   activeIdRef.current = active.id;
+
+  // The orchestrator's chats: the registry reads the stored chats once and
+  // takes the phone's chat list. Its host reads the tabs through refs, so it is
+  // handed over once. It sees every built tab, in every chat, each naming its
+  // chat (the app-wide checks and the tab hooks need them all); the registry
+  // gives each chat a view of its own tabs only (Task 4.4).
+  // A chat's projects come back once the stored chats are read.
+  const orchestratorOpsRef = useRef({ createWorktreeForAgent, requestRemove });
+  orchestratorOpsRef.current = { createWorktreeForAgent, requestRemove };
+  useEffect(() => {
+    startedRef.current = sessionRegistry.start({
+      tabs: () =>
+        tabsRef.current
+          .filter((t) => t.id !== initial.sessionId)
+          .map((t) => ({ id: t.id, name: t.name, controller: t.controller, session: t.session, worktree: t.worktree })),
+      activeId: () => activeIdRef.current,
+      // Only a tab of the chat in front: an orchestrator never switches chats.
+      select: (id) => {
+        if (liveRef.current.get(id)?.session === frontId()) setActiveId(id);
+      },
+      createWorktree: (src, branch, sid) => orchestratorOpsRef.current.createWorktreeForAgent(src, branch, sid),
+      requestRemove: (id) => orchestratorOpsRef.current.requestRemove(id),
+    });
+    void startedRef.current.then(() => setRegReady(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial.sessionId]);
+  // Workspace memory records each finished agent turn and review verdict once
+  // for the whole app, however many chats are open (H6).
+  const recorderRef = useRef<TurnRecorder | null>(null);
+  useEffect(() => {
+    const rec = startTurnRecorder(() => tabsRef.current.filter((t) => t.id !== initial.sessionId), turnRecorderDeps);
+    recorderRef.current = rec;
+    rec.tabsChanged();
+    return () => {
+      rec.stop();
+      recorderRef.current = null;
+    };
+  }, [initial.sessionId]);
+  // The orchestrator's chats and the recorder listen to the open tabs: tell
+  // them when the list changes.
+  useEffect(() => {
+    sessionRegistry.tabsChanged();
+    recorderRef.current?.tabsChanged();
+  }, [tabs]);
   const openProjectRef = useRef(openProject);
   openProjectRef.current = openProject;
+  const projectOpsRef = useRef({ closeProject, removeProject, reopenClosed, reopenAt, removeClosed });
+  projectOpsRef.current = { closeProject, removeProject, reopenClosed, reopenAt, removeClosed };
   useEffect(() => {
     if (!__TEST_BRIDGE__ || !hydrated) return;
     let stop: (() => void) | undefined;
     let gone = false;
     void import("./testbridge/testBridge").then((m) => {
       if (gone) return;
+      // The chat in front: its tabs, its Closed list.
       stop = m.startTestBridge({
-        tabs: () => tabsRef.current.filter((t) => t.id !== initial.sessionId),
+        tabs: () => visibleRef.current,
         activeId: () => activeIdRef.current,
         select: setActiveId,
         open: (cwd, name) => openProjectRef.current(cwd, name),
+        close: (id) => projectOpsRef.current.closeProject(id),
+        reopen: ({ id, cwd }) =>
+          (id ? projectOpsRef.current.reopenClosed(id) : cwd && projectOpsRef.current.reopenAt(cwd)) || Promise.resolve(null),
+        // What Remove from OctoShell does once confirmed; the bridge skips the dialog.
+        remove: (id, deleteFromDisk) => {
+          const ops = projectOpsRef.current;
+          if (id !== initial.sessionId && liveRef.current.get(id)?.session === frontId()) {
+            ops.removeProject(id, deleteFromDisk);
+            return [id];
+          }
+          const entry = closedRef.current.get(frontId())?.find((e) => e.root.id === id);
+          if (!entry) return [];
+          ops.removeClosed(id);
+          return allTabIds(entry);
+        },
+        closed: () =>
+          closedRows(closedRef.current.get(frontId()) ?? []).map((r) => (missingRef.current.has(r.id) ? { ...r, missing: true } : r)),
       });
     });
     return () => { gone = true; stop?.(); };
@@ -1072,6 +1594,10 @@ export function App({ initial }: { initial: ShellController }) {
         activeId={active.id}
         onSelect={setActiveId}
         onClose={closeProject}
+        onRemove={requestRemove}
+        closed={closedList}
+        onReopen={(rootId) => void reopenFromList(rootId)}
+        onRemoveClosed={requestRemoveClosed}
         onNew={newProject}
         onNewWorktree={newWorktree}
         onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
@@ -1079,18 +1605,29 @@ export function App({ initial }: { initial: ShellController }) {
         onManualTesting={(id) => void startManualTesting(id)}
         unopened={unopened}
         onOpenWorktree={async (w) => {
-          const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
-          setActiveId(tab.id);
+          try {
+            const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
+            setActiveId(tab.id);
+          } catch (e) {
+            // A closed worktree that won't start again stays in the Closed list; say so.
+            tell(`# Open worktree: ${e instanceof Error ? e.message : String(e)}`);
+          }
         }}
-        onRemoveWorktree={(w) =>
+        onRemoveWorktree={(w) => {
+          // Listed as unopened in this chat, but another chat may hold it, open
+          // or closed: then it is never deleted (H18), and nothing asks.
+          if (worktreeInUseElsewhere(ownedNow(), "", w.path)) {
+            tell(`# Delete worktree: another chat still has ${w.name}. Remove it there first.`);
+            return;
+          }
           setPendingRemove({
             kind: "unopened",
             path: w.path,
             name: w.name,
             repoRoot: w.repoRoot,
             parentId: w.parentId,
-          })
-        }
+          });
+        }}
         stats={gitStats}
         groups={groupsState.groups}
         assign={groupsState.assign}
@@ -1106,15 +1643,16 @@ export function App({ initial }: { initial: ShellController }) {
         fold={foldControl("projects")}
       />
     ),
-    // Every project's center panel stays mounted (so switching back doesn't
-    // rebuild it), but inactive ones use display:none so they're excluded from
-    // layout — otherwise the browser reflows every project's blocks on any DOM
-    // change, which froze the UI. Each panel virtualizes its own feed, so the
-    // live laid-out DOM stays ≈ one viewport.
+    // Every project's center panel in the chat in front stays mounted (so
+    // switching back doesn't rebuild it), but inactive ones use display:none so
+    // they're excluded from layout — otherwise the browser reflows every
+    // project's blocks on any DOM change, which froze the UI. Each panel
+    // virtualizes its own feed, so the live laid-out DOM stays ≈ one viewport.
+    // A chat that isn't in front renders nothing: its tabs keep running.
     work: (
       <div className="relative flex-1 overflow-hidden rounded-xl border border-edge bg-panel">
         {projects.length === 0 ? (
-          <EmptyWorkspace onNew={newProject} />
+          <EmptyWorkspace onNew={newProject} note={emptyNote} />
         ) : (
           projects.map((t) => (
             <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
@@ -1128,7 +1666,7 @@ export function App({ initial }: { initial: ShellController }) {
         activeId={active.id}
         onSelect={setActiveId}
         onCreateWorktree={createWorktreeForAgent}
-        onCloseProject={closeProject}
+        onCloseProject={requestRemove}
         onOpenStrategy={() => setStrategyOpen(true)}
         width={eff.orchestrator}
         fold={foldControl("orchestrator")}
@@ -1220,7 +1758,7 @@ export function App({ initial }: { initial: ShellController }) {
       {!onboarding && preloading && <StartupOverlay progress={preloadProgress} count={tabs.length} />}
       <Titlebar />
       <div className="relative flex flex-1 flex-col overflow-hidden bg-well">
-        <AwayCard onOpen={(id) => { if (tabsRef.current.some((t) => t.id === id)) setActiveId(id); }} />
+        <AwayCard onOpen={showTab} />
         <div className="relative flex flex-1 overflow-hidden p-2">
           {columns.map((id, i) => (
             <Fragment key={id}>
@@ -1234,9 +1772,7 @@ export function App({ initial }: { initial: ShellController }) {
           ))}
         {strategyOpen && (
           <StrategyPanel
-            projects={tabs
-              .filter((t) => t.id !== initial.sessionId)
-              .map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+            projects={visible.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
             inset={strategyInset}
             onClose={() => setStrategyOpen(false)}
           />
@@ -1247,7 +1783,7 @@ export function App({ initial }: { initial: ShellController }) {
             <SettingsPage
               initialTab={settingsInit?.tab}
               focusProjectCwd={settingsInit?.focusCwd}
-              projects={tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId }))}
+              projects={visible.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId }))}
             onApplyProfileToAll={(profileId) => {
               // Only onto the projects whose agent logs in with that kind of
               // account: a Claude profile goes to Claude tabs, a Codex account
@@ -1292,7 +1828,7 @@ export function App({ initial }: { initial: ShellController }) {
         {pendingRemove?.kind === "tab" && (
           <ConfirmRemove
             title={`Remove the worktree "${pendingRemove.name}"?`}
-            message="The project closes either way. What happens to the checkout is up to you."
+            message="OctoShell forgets its history and agent session either way. What happens to the checkout is up to you."
             diskOption={{
               label: "Delete the worktree from disk too",
               hint: "Runs git worktree remove --force and deletes the folder. Anything in there that is not committed is gone. Unticked, the worktree stays on disk and you can open it again later.",
@@ -1302,19 +1838,56 @@ export function App({ initial }: { initial: ShellController }) {
             onConfirm={(fromDisk) => {
               const { id } = pendingRemove;
               setPendingRemove(null);
-              closeProjectNow(id, fromDisk);
+              removeProject(id, fromDisk);
+            }}
+          />
+        )}
+        {pendingRemove?.kind === "remove" && (
+          <ConfirmRemove
+            title={`Remove "${pendingRemove.name}" from OctoShell?`}
+            message="Its history, agent conversation and settings are deleted. The folder stays on disk."
+            confirmLabel="Remove"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={() => {
+              const { id } = pendingRemove;
+              setPendingRemove(null);
+              removeProject(id, false);
+            }}
+          />
+        )}
+        {pendingRemove?.kind === "closed" && (
+          <ConfirmRemove
+            title={`Remove "${pendingRemove.name}" from OctoShell?`}
+            message={`Its history, agent conversation and settings are deleted. The folder stays on disk.${
+              pendingRemove.worktrees
+                ? ` Its ${pendingRemove.worktrees} closed worktree${pendingRemove.worktrees === 1 ? "" : "s"} ${
+                    pendingRemove.worktrees === 1 ? "goes" : "go"
+                  } too. Their folders stay on disk.`
+                : ""
+            }`}
+            confirmLabel="Remove"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={() => {
+              const { id, sid } = pendingRemove;
+              setPendingRemove(null);
+              removeClosed(id, sid);
             }}
           />
         )}
         {pendingRemove?.kind === "unopened" && (
           <ConfirmRemove
             title={`Delete the worktree "${pendingRemove.name}"?`}
-            message="This worktree is not open anywhere, so removing it means deleting it: git worktree remove --force, then the folder itself. Anything in there that is not committed is gone."
+            message="This worktree is not open in any chat, so removing it means deleting it: git worktree remove --force, then the folder itself. Anything in there that is not committed is gone."
             confirmLabel="Delete"
             onCancel={() => setPendingRemove(null)}
             onConfirm={() => {
               const w = pendingRemove;
               setPendingRemove(null);
+              // Checked again: another chat may have opened it while the dialog was up.
+              if (worktreeInUseElsewhere(ownedNow(), "", w.path)) {
+                tell(`# Delete worktree: another chat still has ${w.name}. Remove it there first.`);
+                return;
+              }
               void capture(w.repoRoot, removeWorktreeScript(w.path)).catch(() => {});
               setUnopened((u) => ({
                 ...u,
@@ -1391,7 +1964,7 @@ function ThemeApplier() {
 
 /** What the workspace looks like before the first project: an invitation, not a
  *  terminal sitting in the home folder that leads nowhere. */
-function EmptyWorkspace({ onNew }: { onNew: () => void }) {
+function EmptyWorkspace({ onNew, note }: { onNew: () => void; note?: string | null }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 p-8 text-center">
       <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-edge bg-card text-muted">
@@ -1412,6 +1985,11 @@ function EmptyWorkspace({ onNew }: { onNew: () => void }) {
         Add your first project
       </button>
       <p className="text-xs text-muted">Any folder works. A git repository gets worktrees too.</p>
+      {note && (
+        <p role="status" className="max-w-md text-xs text-red-300">
+          {note}
+        </p>
+      )}
     </div>
   );
 }

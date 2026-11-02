@@ -10,6 +10,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { GitStat, Group, WorktreeRef } from "../App";
+import type { ClosedRow } from "./closedProjects";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
 import { useNow } from "../blocks/Vitals";
@@ -45,6 +46,13 @@ interface Props {
   activeId: string;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  /** Remove from OctoShell, after a confirm: forget the project's history and settings. */
+  onRemove: (id: string) => void;
+  /** Projects closed but kept, newest first. */
+  closed: ClosedRow[];
+  onReopen: (rootId: string) => void;
+  /** Remove a Closed entry from OctoShell, after a confirm. */
+  onRemoveClosed: (rootId: string) => void;
   onNew: () => void;
   onNewWorktree: (branch: string) => void;
   onOpenSettings: () => void;
@@ -150,6 +158,19 @@ function Chevron({ open }: { open: boolean }) {
   return <Icon name="chevron-right" className={`h-3 w-3 transition-transform duration-[120ms] ${open ? "rotate-90" : ""}`} />;
 }
 
+/** When a project was closed, in at most six characters so the name keeps the
+ *  room in a narrow panel: the time today (24-hour, as the feed shows it), the
+ *  weekday within a week, else the date. Empty for an entry stored without a time. */
+function closedWhen(ts: number, now = Date.now()): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(new Date(now)) - day(d)) / 86_400_000);
+  if (days <= 0) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
 /**
  * Left rail: a "circuit board" of projects organised into named, color-coded,
  * reorderable groups. A vertical spine runs down the left; group markers sit on
@@ -162,7 +183,7 @@ export function ProjectSidebar(props: Props) {
   const {
     tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, fold, stats,
     groups: rawGroups, assign, onAssign, onReorder, onReorderGroup, unopened, onOpenWorktree,
-    onRemoveWorktree,
+    onRemoveWorktree, closed, onReopen, onRemoveClosed,
   } = props;
 
   // A group is told apart by its colour, and those eight colours were picked
@@ -358,15 +379,14 @@ export function ProjectSidebar(props: Props) {
             </button>
           )}
           <span className="flex-1" />
-          {tabs.length > 1 && (
-            <button
-              onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
-              className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
-              title="Close project"
-            >
-              ×
-            </button>
-          )}
+          {/* A chat's last project closes too: a chat with none is valid (H24). */}
+          <button
+            onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
+            className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
+            title="Close project"
+          >
+            ×
+          </button>
         </div>
         {stat && (
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
@@ -519,10 +539,12 @@ export function ProjectSidebar(props: Props) {
 
       <div
         ref={scrollRef}
-        className={`flex-1 overflow-y-auto p-2 ${leftTab === "projects" ? "" : "hidden"}`}
+        className={`flex-1 overflow-y-auto p-2 ${leftTab === "projects" ? "flex flex-col" : "hidden"}`}
         onContextMenu={(e) => openCtx(e, "blank")}
       >
-        <div ref={contentRef} className="relative min-h-full">
+        {/* The board fills what the Closed list leaves, so its spine still runs to
+            the bottom and stops above the list. */}
+        <div ref={contentRef} className="relative flex-1">
           <Board
             tabs={tabs}
             activeId={activeId}
@@ -583,6 +605,63 @@ export function ProjectSidebar(props: Props) {
             })}
           </div>
         </div>
+        {/* Closed projects keep their history and agent session. A row shows when
+            it closed; hover or focus turns that into Reopen. */}
+        {closed.length > 0 && (
+          <section
+            aria-label="Closed projects"
+            className="mt-3 shrink-0 border-t border-edge pt-2"
+            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+          >
+            {/* Flush left, not under the board's names: the panel can be 160px wide,
+                and the board's 40px indent would leave a closed name no room. */}
+            <h3 className="px-2 pb-1 text-[11px] font-normal text-muted">Closed</h3>
+            {closed.map((c) => (
+              <div
+                key={c.id}
+                onClick={() => onReopen(c.id)}
+                className="group/closed flex cursor-pointer items-center gap-1 rounded-sm py-1 pr-1 pl-2 text-[12px] text-muted transition-colors focus-within:text-gray-200 hover:bg-edge/60 hover:text-gray-200"
+              >
+                <span className="min-w-0 flex-1 truncate" title={c.name}>{c.name}</span>
+                {/* Both labels share one cell, so the slot keeps its width when it
+                    swaps and the name never moves. A missing folder keeps saying
+                    so; a click still tries again, in case it came back. */}
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onReopen(c.id); }}
+                  aria-label={`Reopen ${c.name}`}
+                  title={c.missing ? "Folder not found" : undefined}
+                  className="grid shrink-0 rounded-sm px-1 text-right tabular-nums"
+                >
+                  {c.missing ? (
+                    <span>Not found</span>
+                  ) : (
+                    <>
+                      <span className="[grid-area:1/1] group-focus-within/closed:invisible group-hover/closed:invisible">
+                        {closedWhen(c.closedAt)}
+                      </span>
+                      {/* Not the accent: violet on the hover tint is 3.1:1. */}
+                      <span className="invisible [grid-area:1/1] group-focus-within/closed:visible group-hover/closed:visible">
+                        Reopen
+                      </span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onRemoveClosed(c.id); }}
+                  aria-label={`Remove ${c.name} from OctoShell`}
+                  title="Remove from OctoShell"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm opacity-0 transition-opacity group-focus-within/closed:opacity-100 group-hover/closed:opacity-100 hover:text-red-300"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3" aria-hidden>
+                    <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+                  </svg>
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
       </div>
 
       <div className="m-2 space-y-1.5">
@@ -835,7 +914,7 @@ function Board({
 /** Right-click menu — content depends on what was clicked. */
 function ContextMenu({
   ctx, close, groups, assign, onAssign, onCreateGroup, onSetGroupColor, onRenameGroup,
-  onDeleteGroup, onClose, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts, onManualTesting,
+  onDeleteGroup, onClose, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts, onManualTesting,
 }: Props & {
   ctx: Ctx;
   close: () => void;
@@ -1109,14 +1188,13 @@ function ContextMenu({
                 No group
               </button>
             )}
-            {tabs.length > 1 && (
-              <>
-                <div className="my-1 border-t border-edge" />
-                <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onClose(ctx.id!); close(); }}>
-                  Close project
-                </button>
-              </>
-            )}
+            <div className="my-1 border-t border-edge" />
+            <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onClose(ctx.id!); close(); }}>
+              Close project
+            </button>
+            <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onRemove(ctx.id!); close(); }}>
+              Remove from OctoShell
+            </button>
           </>
         )}
 
