@@ -17,3 +17,6 @@ test("sessionKeys leaves peers, declseen, effort and pr alone", () => {
   const keys = sessionKeys("X").join(" ");
   for (const k of ["peers", "declseen", "effort", "pr"]) assert.ok(!keys.includes(`octoshell.${k}.`));
 });
+
+test("sessionKeys leaves drafts to the drafts module", () =>
+  assert.equal(sessionKeys("t9").some((k) => k.startsWith("octoshell.draft.")), false));

@@ -323,7 +323,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const runManaged = (v: string) => {
     history.push(v);
     setServerOffer(null);
-    controller.setInput("");
+    controller.clearInput();
     const name = controller.displayName || cwd.split(/[\\/]/).filter(Boolean).pop() || "service";
     void serviceStore.start({ name, cwd, command: v });
   };
@@ -344,7 +344,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     }
     if (busy) {
       controller.sendRaw(value + "\r"); // answer a running command's prompt
-      controller.setInput("");
+      controller.clearInput();
       return;
     }
     const v = compose(value.trim()).trim();

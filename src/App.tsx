@@ -48,7 +48,7 @@ import {
   type ColumnId,
 } from "./settings/settingsStore";
 import { KEY, loadJSON, saveJSON } from "./util/persist";
-import { DRAFT, dropDraft } from "./util/drafts";
+import { DRAFT, dropDraft, saveDraft } from "./util/drafts";
 import { primeNotifications, routeNotificationClicks, setVisibleTab } from "./notifications/notify";
 import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
@@ -478,6 +478,8 @@ export function App({ initial }: { initial: ShellController }) {
   // even in a focused window), and a clicked banner opens the tab it is about,
   // in its own chat, unless that tab has been closed since.
   useEffect(() => { setVisibleTab(active.id); }, [active.id]);
+  // The box of the tab being left is written now, if it changed.
+  useEffect(() => { const id = active.id; return () => void saveDraft(DRAFT.agent(id)); }, [active.id]);
   useEffect(() => routeNotificationClicks(showTab), [showTab]);
 
   // Keep each controller's display name in sync (used in agent notifications).
