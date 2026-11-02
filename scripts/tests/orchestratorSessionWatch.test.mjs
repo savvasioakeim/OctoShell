@@ -149,36 +149,39 @@ test("launch removes the watch set an older build stored, once", async () => {
 test("only the chat in front selects a tab; a background chat's dispatch runs without taking focus", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
   const be = fakeTab("2", "be", "/r/be");
-  const r = await started(["a", "b"], { tabs: [fe, be], autonomy: "auto" });
+  // Each chat works on its own project (Task 4.4).
+  const r = await started(["a", "b"], { tabsBySession: { a: [fe], b: [be] }, autonomy: "auto" });
   const b = r.get("b");
   await b.runAction("0:0", dispatch("be", "bg"));
   assert.deepEqual(be.runs.map((x) => x.prompt), ["bg"]);
-  await b.runAction("0:1", dispatch("fe", "bg wt", { branch: "feat/x" }));
+  be.set({ agentBusy: false });
+  await b.runAction("0:1", dispatch("be", "bg wt", { branch: "feat/x" }));
   assert.equal(r.host.createdTabs[0].runs.length, 1);
   // Auto-run in a background chat: a reply landing there runs its card, quietly.
-  b.update((m) => [...m, asst(actionsBlock([{ action: "review", project: "fe" }]))]);
+  b.update((m) => [...m, asst(actionsBlock([{ action: "review", project: "be" }]))]);
   await flush();
   await flush();
-  assert.equal(fe.reviews, 1);
+  assert.equal(be.reviews, 1);
   assert.deepEqual(r.host.selected, []);
   await r.foreground().runAction("0:0", dispatch("fe", "front"));
   assert.deepEqual(r.host.selected, ["1"]);
 });
 
-test("Ask AI on a tab asks the chat in front; Stop on a tab drops it from every chat's watch", async () => {
+test("Ask AI on a tab asks that tab's chat; Stop on a tab drops it from its chat's watch", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
-  const r = await started(["a", "b"], { tabs: [fe] });
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabsBySession: { a: [fe], b: [be] } });
   const a = r.foreground();
   const b = r.get("b");
   // Live watch is per chat (Task 4.3): both chats turn it on.
   a.setLiveWatch(true);
   b.setLiveWatch(true);
   await a.runAction("0:0", dispatch("fe", "go"));
-  fe.set({ agentBusy: false }); // no report: nothing to ping
-  await flush();
-  await b.runAction("0:0", dispatch("fe", "go again"));
+  await b.runAction("0:0", dispatch("be", "go too"));
   assert.equal(a.isWatching("1"), true);
-  assert.equal(b.isWatching("1"), true);
+  assert.equal(b.isWatching("2"), true);
+  // A chat never follows another chat's agent (Task 4.4).
+  assert.equal(b.isWatching("1"), false);
   await flush();
   assert.equal(a.getSnapshot().watchingNow, 1);
   assert.equal(b.getSnapshot().watchingNow, 1);
@@ -186,9 +189,8 @@ test("Ask AI on a tab asks the chat in front; Stop on a tab drops it from every 
   fe.controller.cancelAgent();
   await flush();
   assert.equal(a.isWatching("1"), false);
-  assert.equal(b.isWatching("1"), false);
   assert.equal(a.getSnapshot().watchingNow, 0);
-  assert.equal(b.getSnapshot().watchingNow, 0);
+  assert.equal(b.isWatching("2"), true);
   assert.equal(r.clientOf("a").calls.length + r.clientOf("b").calls.length, 0);
 
   r.host.selected.length = 0;
@@ -196,9 +198,10 @@ test("Ask AI on a tab asks the chat in front; Stop on a tab drops it from every 
   assert.match(lastSent(r.clientOf("a")), /^In project "fe" this command failed \(exit 2\)\. What went wrong and how do I fix it\?\n\n\$ npm test\nboom$/);
   assert.deepEqual(r.host.selected, ["1"]);
   r.setForeground("b");
-  fe.controller.onAskAi({ status: "done", exitCode: 0, command: "ls", outputText: "a b" });
-  assert.match(lastSent(r.clientOf("b")), /^In project "fe", explain this output:\n\n\$ ls\na b$/);
+  be.controller.onAskAi({ status: "done", exitCode: 0, command: "ls", outputText: "a b" });
+  assert.match(lastSent(r.clientOf("b")), /^In project "be", explain this output:\n\n\$ ls\na b$/);
   assert.equal(r.clientOf("a").calls.length, 1);
+  assert.deepEqual(r.host.selected, ["1", "2"]);
 });
 
 test("the memory recorder stores each finished turn once, however many chats are open", async () => {
@@ -236,7 +239,7 @@ test("the memory recorder stores each finished turn once, however many chats are
   assert.equal(r.deps.remembered.length, 2);
 });
 
-test("all reviews passing pings the chat in front once to offer QA", async () => {
+test("all reviews passing pings the chat that owns the tabs once to offer QA", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
   const r = await started(["a", "b"], { tabs: [fe], settings: { reviewAgent: { enabled: true } }, aggregateReviews });
   r.get("b");
@@ -434,7 +437,7 @@ test("Stop everything stops each chat's turn and watch, and each busy agent once
   assert.equal(r.deps.storage.store.has("octoshell.watch"), false);
 });
 
-test("a plan resets the steps of the chat it goes to, and a new chat clears the watch of the one it replaces", async () => {
+test("a plan resets the steps of the chat it goes to, and a new chat leaves the watch of the one it replaces running", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
   const r = await started(["a"], { tabs: [fe] });
   const a = r.foreground();
@@ -448,24 +451,29 @@ test("a plan resets the steps of the chat it goes to, and a new chat clears the 
   assert.equal(a.getSnapshot().watchStep, 0);
   assert.equal(a.isWatching("1"), true);
   sendPlanToOrchestrator({ text: "p2", newChat: true });
-  assert.equal(a.isWatching("1"), false);
+  // The chat behind keeps running (Task 4.4 ruling): its agent still pings it.
+  assert.equal(a.isWatching("1"), true);
   assert.notEqual(r.foreground().id, "a");
 });
 
-test("only chats with an engine listen to the tabs, and a deleted chat stops listening", async () => {
+test("only chats with an engine listen, each to its own tabs only, and a deleted chat stops listening", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
-  const r = await started(["a", "b", "c"], { tabs: [fe] });
-  // The registry's app-wide checks (controller + review), plus chat a's engine.
-  const base = fe.subCount();
-  assert.equal(base, 3);
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b", "c"], { tabsBySession: { a: [fe], b: [be] } });
+  // The registry's app-wide checks (controller + review), plus chat a's engine on its own tab.
+  assert.equal(fe.subCount(), 3);
+  assert.equal(be.subCount(), 2);
   r.get("b");
-  assert.equal(fe.subCount(), base + 1);
+  // Chat b listens to its own tab, never to chat a's (Task 4.4).
+  assert.equal(be.subCount(), 3);
+  assert.equal(fe.subCount(), 3);
   r.deleteSession("b");
-  assert.equal(fe.subCount(), base);
+  assert.equal(be.subCount(), 2);
   // A closed tab is let go of.
   r.host.list = [];
   r.tabsChanged();
   assert.equal(fe.subCount(), 0);
+  assert.equal(be.subCount(), 0);
 });
 
 test("a session on its own keeps today's single-panel behaviour", async () => {
@@ -477,4 +485,71 @@ test("a session on its own keeps today's single-panel behaviour", async () => {
   assert.equal(s.isWatching("1"), true);
   s.dispose();
   assert.equal(fe.subCount(), 0);
+});
+
+// ---- Task 4.4 fix round 1: the QA offer goes to the chat that owns the tabs ----
+
+test("a background chat's clean reviews offer QA to it, not to the chat in front; a block in one chat holds only its own offer", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabsBySession: { a: [fe], b: [be] }, settings: { reviewAgent: { enabled: true } }, aggregateReviews });
+  assert.equal(r.foreground().id, "a");
+  r.get("b");
+  // Chat a's review blocks; chat b's runs, then passes.
+  fe.setReview({ active: true, busy: false, verdict: { blocking: true, summary: "fe: SQL injection" } });
+  be.setReview({ active: true, busy: true, verdict: null });
+  await flush();
+  be.setReview({ busy: false, verdict: { blocking: false, summary: "fine" } });
+  await flush();
+  assert.equal(r.clientOf("a").calls.length, 0);
+  assert.equal(r.clientOf("b").calls.length, 1);
+  assert.match(lastSent(r.clientOf("b")), /^👁 \(review agents\) All automated code reviews finished with NO blocking issues\./);
+  // Once per chat: another change asks nothing new.
+  be.setReview({});
+  await flush();
+  assert.equal(r.clientOf("b").calls.length, 1);
+  // The blocking notice is app-wide, once.
+  assert.deepEqual(r.deps.notified.filter((n) => n.id === "reviewBlocking").map((n) => n.body), ["fe: SQL injection"]);
+  // Chat a's offer comes once its own review is fixed.
+  fe.setReview({ verdict: { blocking: false, summary: "fixed" } });
+  await flush();
+  assert.equal(r.clientOf("a").calls.length, 1);
+  assert.equal(r.clientOf("b").calls.length, 1);
+});
+
+test("a chat's offer waits for its own turn to stop; another chat's emits run no checks for it", async () => {
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabsBySession: { b: [be] }, settings: { reviewAgent: { enabled: true } }, aggregateReviews });
+  const b = r.get("b");
+  b.send("busy", false);
+  await flush();
+  be.setReview({ active: true, busy: false, verdict: { blocking: false, summary: "fine" } });
+  await flush();
+  assert.equal(r.clientOf("b").calls.length, 1);
+  r.clientOf("b").reply(0, { reply: "ok" });
+  await flush();
+  await flush();
+  assert.equal(r.clientOf("b").calls.length, 2);
+  assert.match(lastSent(r.clientOf("b")), /^👁 \(review agents\)/);
+  assert.equal(r.clientOf("a").calls.length, 0);
+});
+
+test("the memory recorder names a worktree's branch under the root Settings sets (fix 2)", async () => {
+  const wt = fakeTab("1", "feat-x", "/r/fe--wt/feat-x");
+  wt.worktree = { repoRoot: "/r/fe", parentId: "0" };
+  // A worktree opened as a plain folder counts too; a plain repo doesn't.
+  const plain = fakeTab("2", "feat-y", "/r/fe--wt/feat-y");
+  const docs = fakeTab("3", "docs", "/r/docs");
+  const remembered = [];
+  const { startTurnRecorder } = await import("../../src/memory/turnRecorder.ts");
+  const rec = startTurnRecorder(() => [wt, plain, docs], { on: () => true, remember: (m) => remembered.push(m), worktreeRoot: () => "../{repo}--wt" });
+  rec.tabsChanged();
+  wt.set({ agentBusy: true });
+  plain.setReview({ active: true, busy: false, verdict: { blocking: false, summary: "ok" } });
+  docs.setReview({ active: true, busy: false, verdict: { blocking: false, summary: "ok" } });
+  await flush();
+  finish(wt, "done");
+  await flush();
+  assert.deepEqual(remembered.map((m) => [m.kind, m.project, m.branch]), [["review", "feat-y", "feat-y"], ["review", "docs", null], ["report", "feat-x", "feat-x"]]);
+  rec.stop();
 });

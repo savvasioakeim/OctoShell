@@ -1,7 +1,7 @@
 import type { OrchestratorAction } from "../ai/actions.ts";
 import type { AgentHalt } from "../shell/ShellController.ts";
 import { fmtAge } from "./digest.ts";
-import { findAllTabs, findWorktreeTab, norm, resolveProject, type ResolvableTab } from "./resolve.ts";
+import { findAllTabs, findWorktreeTab, norm, resolveProject, type ResolvableTab, type WorktreeCtx } from "./resolve.ts";
 
 /** An open tab as the planner sees it: what the resolvers need, plus the
  *  agent's pause and its last report (for the duplicate check). */
@@ -16,9 +16,14 @@ export interface PlanCtx {
   overSpend: boolean;
   /** This window can branch a worktree (the host passed onCreateWorktree). */
   canCreateWorktree: boolean;
-  sentBriefs: ReadonlyMap<string, { at: number; tabId: string }>;
+  /** This chat's briefs already sent, by `briefKey` (a chat's own view of
+   *  the app's map, see `sentKey`). */
+  sentBriefs: Pick<ReadonlyMap<string, { at: number; tabId: string }>, "get">;
   now: number;
   fmtResume: (until: number) => string;
+  /** Where this chat's worktrees can be (Settings' root, H19). Without it only
+   *  the old default `.octoshell/worktrees` counts. */
+  worktree?: WorktreeCtx;
 }
 
 /** What to do about one orchestrator action. The caller carries it out. */
@@ -36,6 +41,13 @@ export const DUPLICATE_DISPATCH_MS = 30 * 60_000;
 /** Identity of a dispatched brief, for the duplicate check. Empty for other kinds. */
 export function briefKey(a: OrchestratorAction): string {
   return a.kind === "dispatch" ? `${norm(a.project)}|${norm(a.branch ?? "")}|${a.prompt.trim()}` : "";
+}
+
+/** Where chat `sessionId`'s brief `key` sits in the app's map of sent briefs.
+ *  Per chat, so two chats with a project of the same name and the same brief
+ *  can't overwrite each other's entry and let a duplicate through. */
+export function sentKey(sessionId: string, key: string): string {
+  return `${sessionId}\n${key}`;
 }
 
 const fail = (reason: string): ActionPlan => ({ kind: "fail", reason });
@@ -78,7 +90,7 @@ export function planAction(a: OrchestratorAction, ctx: PlanCtx): ActionPlan {
   if (a.kind === "dispatch" && a.branch) {
     // RE-DISPATCH FIRST: if a worktree for this repo+branch is already open, run
     // the task THERE. `git worktree add` fails once the worktree exists.
-    const open = findWorktreeTab(ctx.tabs, a.project, a.branch);
+    const open = findWorktreeTab(ctx.tabs, a.project, a.branch, ctx.worktree);
     if (open) {
       const why = haltReason(open, ctx.fmtResume);
       if (why) return fail(why);
@@ -91,7 +103,7 @@ export function planAction(a: OrchestratorAction, ctx: PlanCtx): ActionPlan {
   }
   // cancel/review may carry a branch to pin down WHICH worktree they mean.
   // With a branch the match is exact; without one, fall back to name resolution.
-  const byBranch = a.kind !== "dispatch" && a.branch ? findWorktreeTab(ctx.tabs, a.project, a.branch) : undefined;
+  const byBranch = a.kind !== "dispatch" && a.branch ? findWorktreeTab(ctx.tabs, a.project, a.branch, ctx.worktree) : undefined;
   if (a.kind !== "dispatch" && a.branch && !byBranch) {
     return fail(`no open worktree for "${a.project}" on branch "${a.branch}" — open it, then retry.`);
   }
@@ -105,6 +117,6 @@ export function planAction(a: OrchestratorAction, ctx: PlanCtx): ActionPlan {
   if (a.kind === "review") return { kind: "review", tabId: p.id };
   // Stop every agent the action names. Cancelling is idempotent, and a partial
   // stop is the worse failure: it reads as "cancelled" while the work keeps running.
-  const targets = findAllTabs(ctx.tabs, a.project, a.branch);
+  const targets = findAllTabs(ctx.tabs, a.project, a.branch, ctx.worktree);
   return { kind: "cancel", tabIds: (targets.length ? targets : [p]).map((t) => t.id), selectId: p.id };
 }

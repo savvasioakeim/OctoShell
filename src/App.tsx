@@ -1153,11 +1153,17 @@ export function App({ initial }: { initial: ShellController }) {
   const createWorktreeForAgent = async (
     srcId: string,
     branch: string,
-  ): Promise<{ id: string; name: string; controller: ShellController } | { error: string }> => {
+    sessionId?: string,
+  ): Promise<{ id: string; name: string; controller: ShellController; session: string; worktree?: Tab["worktree"] } | { error: string }> => {
+    // The new tab belongs to the chat that asked, so its source must be that
+    // chat's too (Task 4.4): it nests under its parent.
+    if (sessionId !== undefined && liveRef.current.get(srcId)?.session !== sessionId) {
+      return { error: "that project isn't open in this chat" };
+    }
     const result = await createWorktree(srcId, branch);
     if ("error" in result) return result;
     setActiveId(result.id);
-    return { id: result.id, name: result.name, controller: result.controller };
+    return { id: result.id, name: result.name, controller: result.controller, session: result.session, worktree: result.worktree };
   };
 
   /** What the removal dialog is currently asking about (null = closed). */
@@ -1438,8 +1444,9 @@ export function App({ initial }: { initial: ShellController }) {
 
   // The orchestrator's chats: the registry reads the stored chats once and
   // takes the phone's chat list. Its host reads the tabs through refs, so it is
-  // handed over once. It sees every built tab, in every chat (the app-wide
-  // checks and the tab hooks need them all; 4.4 scopes each chat's prompt).
+  // handed over once. It sees every built tab, in every chat, each naming its
+  // chat (the app-wide checks and the tab hooks need them all); the registry
+  // gives each chat a view of its own tabs only (Task 4.4).
   // A chat's projects come back once the stored chats are read.
   const orchestratorOpsRef = useRef({ createWorktreeForAgent, requestRemove });
   orchestratorOpsRef.current = { createWorktreeForAgent, requestRemove };
@@ -1448,13 +1455,13 @@ export function App({ initial }: { initial: ShellController }) {
       tabs: () =>
         tabsRef.current
           .filter((t) => t.id !== initial.sessionId)
-          .map((t) => ({ id: t.id, name: t.name, controller: t.controller })),
+          .map((t) => ({ id: t.id, name: t.name, controller: t.controller, session: t.session, worktree: t.worktree })),
       activeId: () => activeIdRef.current,
       // Only a tab of the chat in front: an orchestrator never switches chats.
       select: (id) => {
         if (liveRef.current.get(id)?.session === frontId()) setActiveId(id);
       },
-      createWorktree: (src, branch) => orchestratorOpsRef.current.createWorktreeForAgent(src, branch),
+      createWorktree: (src, branch, sid) => orchestratorOpsRef.current.createWorktreeForAgent(src, branch, sid),
       requestRemove: (id) => orchestratorOpsRef.current.requestRemove(id),
     });
     void startedRef.current.then(() => setRegReady(true));

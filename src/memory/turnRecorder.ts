@@ -1,7 +1,7 @@
 import type { MemoryInput } from "./memoryDb.ts";
 import type { EngineTab } from "../orchestrator/OrchestratorSession.ts";
 import { lastAgentReport } from "../orchestrator/digest.ts";
-import { isWorktreeCwd } from "../orchestrator/resolve.ts";
+import { isWorktreeCwd, worktreeCtxOf, type WorktreeCtx } from "../orchestrator/resolve.ts";
 
 // Workspace memory's recorders: every finished agent turn and every review
 // verdict, stored once for the whole app. They used to run in the chat panel;
@@ -13,6 +13,8 @@ export interface TurnRecorderDeps {
   /** Whether workspace memory is on (Settings). */
   on(): boolean;
   remember(m: MemoryInput): void;
+  /** Settings' worktree root (H19). Empty, or absent, is the default. */
+  worktreeRoot?(): string;
 }
 
 export interface TurnRecorder {
@@ -30,11 +32,23 @@ export function startTurnRecorder(tabs: () => EngineTab[], deps: TurnRecorderDep
   // watch on purpose: that only tracks agents the orchestrator dispatched, while
   // memory should capture ALL work — including tasks the user ran by hand, which
   // are exactly the ones nothing else in the app remembers.
+  /** Whether `cwd` is a worktree, read against Settings' root and the tabs
+   *  now. The ctx is built at most once per pass, and only when a turn or a
+   *  verdict is about to be stored. */
+  const worktreeTest = (list: EngineTab[]) => {
+    let ctx: WorktreeCtx | null = null;
+    return (cwd: string): boolean => {
+      ctx ??= worktreeCtxOf(deps.worktreeRoot?.() ?? "", list.map((t) => ({ cwd: t.controller.getCwd(), worktree: t.worktree })));
+      return isWorktreeCwd(cwd, ctx);
+    };
+  };
   const memBusyRef = { current: new Map<string, boolean>() };
   const memSeenRef = { current: new Set<string>() };
   const recordReports = () => {
     if (!deps.on()) return;
-    for (const p of tabs()) {
+    const list = tabs();
+    const isWorktree = worktreeTest(list);
+    for (const p of list) {
       const snap = p.controller.getSnapshot();
       const busy = !!snap?.agentBusy;
       const prev = memBusyRef.current.get(p.id) ?? false;
@@ -51,7 +65,7 @@ export function startTurnRecorder(tabs: () => EngineTab[], deps: TurnRecorderDep
       deps.remember({
         kind: "report",
         project: p.name,
-        branch: isWorktreeCwd(cwd) ? p.name : null,
+        branch: isWorktree(cwd) ? p.name : null,
         cwd,
         text: report.text,
         createdAt: report.at,
@@ -65,7 +79,9 @@ export function startTurnRecorder(tabs: () => EngineTab[], deps: TurnRecorderDep
   const memVerdictRef = { current: new Set<string>() };
   const recordVerdicts = () => {
     if (!deps.on()) return;
-    for (const p of tabs()) {
+    const list = tabs();
+    const isWorktree = worktreeTest(list);
+    for (const p of list) {
       const rev = p.controller.review.getSnapshot();
       if (!rev.active || rev.busy || !rev.verdict) continue;
       const summary = rev.verdict.summary?.trim();
@@ -77,7 +93,7 @@ export function startTurnRecorder(tabs: () => EngineTab[], deps: TurnRecorderDep
       deps.remember({
         kind: "review",
         project: p.name,
-        branch: isWorktreeCwd(cwd) ? p.name : null,
+        branch: isWorktree(cwd) ? p.name : null,
         cwd,
         text: `Review ${rev.verdict.blocking ? "BLOCKED" : "PASSED"}: ${summary}`,
         meta: { blocking: rev.verdict.blocking },

@@ -4,6 +4,7 @@ import { chatTitle, mergeStoredChats, parseChatRows, readFlags } from "./chatSta
 import type { ActionState, ChatSession } from "./chatState.ts";
 import { OrchestratorSession } from "./OrchestratorSession.ts";
 import type { EngineController, EngineDeps, EngineTab, OrchestratorHost } from "./OrchestratorSession.ts";
+import { sentKey } from "./actionPlan.ts";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge.ts";
 import { deriveStatus, type AgentInput } from "../sessions/sessionStatus.ts";
 import type { SessionStore } from "../sessions/sessionStore.ts";
@@ -25,7 +26,13 @@ import { migrateToSessions, readClosed, readTabs } from "../sessions/migrate.ts"
 // It also owns what is one per app, not one per chat: the tabs' Ask AI and
 // Stop hooks (H7: set once per controller, routed from here), Stop everything,
 // the spend brake (S18: the sum over every tab, one message to the chat in
-// front) and the review handoff (one QA offer to the chat in front).
+// front) and the review gate's blocking notice. The review handoff runs here
+// too, per chat: the QA offer goes to the chat that owns the reviewed tabs.
+//
+// Each chat sees only its own tabs (Task 4.4): the app's host lists every
+// built tab with its chat, and `hostFor(id)` is that chat's view. Only the
+// chat in front selects, or asks to remove, and a worktree a chat makes is its
+// own.
 //
 // Each chat's row for the Chats list (title, time, status, counts, projects)
 // goes to the session store (4.1, C10), the one copy the UI reads. A row is
@@ -53,7 +60,21 @@ export interface RegistrySnapshot {
   chats: ChatListRow[];
 }
 
-export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront" | "flags" | "setFlags"> {
+/** What the app gives the registry: every built tab in every chat (each
+ *  names its chat in `session`), and the few things an orchestrator may do to
+ *  them. The registry hands each chat a view of its own (`hostFor`). */
+export interface AppHost {
+  tabs(): EngineTab[];
+  /** The tab on screen (the chat in front's, or home). */
+  activeId(): string;
+  select(id: string): void;
+  /** Branch a worktree off tab `sourceId`; the new tab belongs to chat `sessionId`. */
+  createWorktree(sourceId: string, branch: string, sessionId: string): Promise<EngineTab | { error: string } | null>;
+  /** Open the Remove dialog for tab `id`, over the chat in front. */
+  requestRemove(id: string): void;
+}
+
+export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront" | "flags" | "setFlags" | "overSpend"> {
   /** A fresh client for chat `id`'s session (H1). */
   makeClient(id: string): EngineDeps["client"];
   /** The stored chat rows, or null when the database can't be read. */
@@ -93,13 +114,15 @@ const sameAgents = (a: Map<string, AgentInput>, b: Map<string, AgentInput>): boo
 /** A fresh empty list each time, so no caller can change a shared one. */
 const noProjects = (): SessionProjects => ({ open: [], closed: [] });
 
-const NO_HOST: OrchestratorHost = {
+const NO_HOST: AppHost = {
   tabs: () => [],
   activeId: () => "",
   select: () => {},
   createWorktree: async () => null,
   requestRemove: () => {},
 };
+
+const NO_TABS: EngineTab[] = [];
 
 export class SessionRegistry {
   private readonly deps: RegistryDeps;
@@ -116,7 +139,15 @@ export class SessionRegistry {
   /** The stored chats came from the database (false while it's unreadable). */
   private dbRead = false;
   private starting: Promise<void> | null = null;
-  private host: OrchestratorHost = NO_HOST;
+  private host: AppHost = NO_HOST;
+  /** Each chat's built tabs, and each tab's chat, as of the last
+   *  `tabsChanged`: a chat's view reads these instead of scanning every tab. */
+  private bySession = new Map<string, EngineTab[]>();
+  private ownerOf = new Map<string, string>();
+  /** Worktrees a chat made that the app's list doesn't show yet. */
+  private readonly madeFor = new Map<string, string>();
+  /** Each chat's view of the host, built once (`hostFor`). */
+  private readonly hosts = new Map<string, OrchestratorHost>();
   /** Controllers whose Ask AI and Stop hooks point here (set once each, H7). */
   private readonly hooked = new WeakSet<EngineController>();
   /** The app-wide checks' listeners, per tab: its controller and its review store. */
@@ -124,8 +155,11 @@ export class SessionRegistry {
   private appQueued = false;
   /** The spend brake fired; it re-arms once the total is back under the limit. */
   private spendTripped = false;
-  /** The review handoff asked already; it re-arms once reviews run, go or block. */
-  private reviewReady = false;
+  /** Chats the review handoff asked already; each re-arms once its own reviews
+   *  run, go or block. */
+  private readonly reviewAsked = new Set<string>();
+  /** Chats whose reviews are ready while their turn runs: asked when it stops. */
+  private readonly reviewWaiting = new Set<string>();
   private readonly blockingSeen = new Set<string>();
   /** Stops counted by sessions that were deleted since, so the total only grows. */
   private retiredStops = 0;
@@ -145,14 +179,6 @@ export class SessionRegistry {
   /** Whether any chat's turn runs, as last told to `subscribeThinking`. */
   private thinkingNow = false;
   private readonly thinkingSubs = new Set<() => void>();
-  /** Hands the sessions the host passed to `start`, whenever they read it. */
-  private readonly hostProxy: OrchestratorHost = {
-    tabs: () => this.host.tabs(),
-    activeId: () => this.host.activeId(),
-    select: (id) => this.host.select(id),
-    createWorktree: (src, branch): Promise<EngineTab | { error: string } | null> => this.host.createWorktree(src, branch),
-    requestRemove: (id) => this.host.requestRemove(id),
-  };
 
   constructor(deps: RegistryDeps) {
     this.deps = deps;
@@ -169,6 +195,7 @@ export class SessionRegistry {
         deps.storage.save(fk.of(id), f);
         deps.storage.save(fk.global, f);
       },
+      overSpend: () => this.spendTotal().over,
     };
     // Until the database answers, show what localStorage still has.
     const initial = this.loadLocal();
@@ -184,7 +211,7 @@ export class SessionRegistry {
   /** Read the stored chats once, move the localStorage copy over, take the
    *  phone's control, plan handoff and QA requests, and listen for the
    *  backend's mid-turn events. Safe to call again: it starts once. */
-  start(host: OrchestratorHost): Promise<void> {
+  start(host: AppHost): Promise<void> {
     this.host = host;
     if (!this.starting) {
       // Older builds stored the live-watch set on every change. Nothing resumes
@@ -240,6 +267,43 @@ export class SessionRegistry {
     return (sessionId && this.get(sessionId)) || this.foreground();
   }
 
+  /** Chat `sid`'s view of the app (Task 4.4, H10, H22): only its own tabs, so
+   *  its prompt, digests, MCP folders and actions never reach another chat's.
+   *  One object per chat, reading lists `tabsChanged` keeps, so a call costs
+   *  a Map lookup. A deleted chat's view sees nothing. */
+  hostFor(sid: string): OrchestratorHost {
+    let h = this.hosts.get(sid);
+    if (h) return h;
+    const live = () => this.hosts.get(sid) === h;
+    const owns = (id: string) => live() && (this.ownerOf.get(id) ?? this.madeFor.get(id)) === sid;
+    h = {
+      tabs: () => (live() ? (this.bySession.get(sid) ?? NO_TABS) : NO_TABS),
+      // In front, the tab on screen; behind, the one it showed last.
+      activeId: () => (sid === this.fgId ? this.host.activeId() : (this.projectsOf(sid)?.activeTabId ?? "")),
+      // Selection stays with the chat in front, and its own tabs.
+      select: (id) => {
+        if (sid === this.fgId && owns(id)) this.host.select(id);
+      },
+      // Only off its own tab, and the new tab is this chat's.
+      createWorktree: async (src, branch) => {
+        if (!owns(src)) return { error: "that project isn't open in this chat" };
+        const wt = await this.host.createWorktree(src, branch, sid);
+        if (wt && !("error" in wt) && live() && !this.ownerOf.has(wt.id)) this.madeFor.set(wt.id, sid);
+        return wt;
+      },
+      // The dialog opens over the chat in front, so only that chat may ask
+      // (refused, not queued: the caller says so in its own chat).
+      requestRemove: (id) => {
+        if (!owns(id)) return "notThisChat";
+        if (sid !== this.fgId) return "notInFront";
+        this.host.requestRemove(id);
+        return "asked";
+      },
+    };
+    this.hosts.set(sid, h);
+    return h;
+  }
+
   /** A chat's row as it would be stored now. */
   row(id: string): ChatSession | undefined {
     return this.engines.get(id)?.s.toRow() ?? this.rows.get(id);
@@ -266,9 +330,8 @@ export class SessionRegistry {
   newSession(): OrchestratorSession {
     const row: ChatSession = { id: this.deps.uuid(), title: "New chat", updatedAt: this.deps.now(), messages: [], actionState: {} };
     void this.deps.saveChat(row);
-    // Reset orchestration runtime state so a fresh chat starts clean: the chat
-    // it replaces in front stops following its agents, as the one panel did.
-    this.engines.get(this.fgId)?.s.clearWatch();
+    // The chat it replaces in front keeps running behind it, its live watch
+    // included (Task 4.4): a new chat starts clean on its own.
     this.saveIfDirty(this.fgId);
     this.order.unshift(row.id);
     this.rows.set(row.id, row);
@@ -372,12 +435,29 @@ export class SessionRegistry {
    *  and every live chat re-subscribes. */
   tabsChanged(): void {
     const tabs = this.host.tabs();
+    // Each chat's own list, rebuilt once here rather than on every read.
+    const bySession = new Map<string, EngineTab[]>();
+    const ownerOf = new Map<string, string>();
+    for (const t of tabs) {
+      if (!t.session) continue;
+      ownerOf.set(t.id, t.session);
+      const list = bySession.get(t.session);
+      if (list) list.push(t);
+      else bySession.set(t.session, [t]);
+      this.madeFor.delete(t.id);
+    }
+    this.bySession = bySession;
+    this.ownerOf = ownerOf;
     for (const t of tabs) {
       const c = t.controller;
       if (this.hooked.has(c)) continue;
       this.hooked.add(c);
       const id = t.id;
-      c.onAskAi = (block) => this.foreground().askAboutBlock(id, block);
+      // To the tab's own chat (the one on screen when it's clicked).
+      c.onAskAi = (block) => {
+        const sid = this.ownerOf.get(id);
+        ((sid && this.get(sid)) || this.foreground()).askAboutBlock(id, block);
+      };
       c.onUserStopped = () => {
         for (const { s } of [...this.engines.values()]) s.userStopped(id);
       };
@@ -579,15 +659,15 @@ export class SessionRegistry {
     if (have) return have.s;
     const r = this.rows.get(id);
     if (!r) return undefined;
-    const s = new OrchestratorSession(r, this.hostProxy, { ...this.engineDeps, client: this.deps.makeClient(id) });
+    const s = new OrchestratorSession(r, this.hostFor(id), { ...this.engineDeps, client: this.deps.makeClient(id) });
     this.rows.delete(id);
     // Its row is rebuilt on every emit; the store keeps it when nothing the
-    // list shows changed. The review handoff waits for the chat in front to
-    // stop thinking.
+    // list shows changed. A QA offer waiting on this chat's turn goes once the
+    // turn stops; no other chat's emit runs the checks.
     const off = s.subscribe(() => {
       this.publish(id);
       this.thinkingChanged();
-      if (id === this.fgId) this.queueApp();
+      if (this.reviewWaiting.has(id) && !s.getSnapshot().thinking) this.queueApp();
     });
     this.engines.set(id, { s, off });
     s.tabsChanged();
@@ -606,6 +686,13 @@ export class SessionRegistry {
     this.rows.delete(id);
     this.pending.delete(id);
     this.store.remove(id);
+    this.hosts.delete(id);
+    for (const [tab, sid] of this.madeFor) if (sid === id) this.madeFor.delete(tab);
+    this.reviewAsked.delete(id);
+    this.reviewWaiting.delete(id);
+    // Its briefs go with it (a key starts with the chat's id, see sentKey).
+    const mine = sentKey(id, "");
+    for (const k of [...this.deps.sentBriefs.keys()]) if (k.startsWith(mine)) this.deps.sentBriefs.delete(k);
   }
 
   /** Chat `id`'s row as the list shows it. */
@@ -769,29 +856,43 @@ export class SessionRegistry {
     });
   }
 
-  /** QA handoff (event-driven): when the review agent is enabled and EVERY
-   *  active review has finished with no blocking findings, ping the chat in
-   *  front ONCE to offer QA. A blocking finding (or a review still running)
-   *  holds the gate: the user resolves it in the project's Review view first. */
+  /** QA handoff (event-driven), per chat: when the review agent is enabled
+   *  and EVERY active review among a chat's own tabs has finished with no
+   *  blocking findings, ping that chat ONCE to offer QA, in front or not. A
+   *  blocking finding (or a review still running) holds only that chat's gate:
+   *  the user resolves it in the project's Review view first. */
   private reviewGate(): void {
     const { deps } = this;
     if (!deps.settings().reviewAgent.enabled) return;
-    const agg = deps.aggregateReviews(this.host.tabs().map((t) => t.controller.review.getSnapshot()));
-    const fg = this.foreground();
-    if (agg.readyForQa && !this.reviewReady && !fg.getSnapshot().thinking) {
-      this.reviewReady = true;
-      void fg.ask(
-        "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
-      );
-    } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
-      this.reviewReady = false; // re-arm once reviews are running/gone/blocking
-    }
-    // A blocking verdict stops the lane until someone reads it, so say so once
-    // per project rather than on every change of the same verdict.
-    for (const summary of agg.blocking) {
-      if (this.blockingSeen.has(summary)) continue;
-      this.blockingSeen.add(summary);
-      deps.notify("reviewBlocking", "🔎", "A review found a blocking issue", summary);
+    // A chat with no built tabs left has nothing to review: it re-arms.
+    for (const sid of [...this.reviewAsked]) if (!this.bySession.has(sid)) this.reviewAsked.delete(sid);
+    for (const sid of [...this.reviewWaiting]) if (!this.bySession.has(sid)) this.reviewWaiting.delete(sid);
+    for (const [sid, tabs] of this.bySession) {
+      const agg = deps.aggregateReviews(tabs.map((t) => t.controller.review.getSnapshot()));
+      // A chat without an engine has never been in front, so has no tabs yet.
+      const s = this.engines.get(sid)?.s;
+      if (agg.readyForQa && !this.reviewAsked.has(sid) && s) {
+        if (s.getSnapshot().thinking) {
+          this.reviewWaiting.add(sid);
+        } else {
+          this.reviewWaiting.delete(sid);
+          this.reviewAsked.add(sid);
+          void s.ask(
+            "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
+          );
+        }
+      } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
+        // Re-arm once this chat's reviews are running, gone or blocking.
+        this.reviewAsked.delete(sid);
+        this.reviewWaiting.delete(sid);
+      }
+      // A blocking verdict stops the lane until someone reads it, so say so
+      // once per project (app-wide) rather than on every change of the same verdict.
+      for (const summary of agg.blocking) {
+        if (this.blockingSeen.has(summary)) continue;
+        this.blockingSeen.add(summary);
+        deps.notify("reviewBlocking", "🔎", "A review found a blocking issue", summary);
+      }
     }
   }
 
@@ -800,13 +901,12 @@ export class SessionRegistry {
    *  inert there (documented in Settings). One for the app (S18): it sums every
    *  tab, stops everything once, and says so in the chat in front. */
   private spendBrake(): void {
-    const limit = this.deps.settings().spendLimitUsd;
+    const { limit, total, over } = this.spendTotal();
     if (limit == null) {
       this.spendTripped = false;
       return;
     }
-    const total = this.host.tabs().reduce((sum, t) => sum + (t.controller.getSnapshot().agentTokens?.costUsd ?? 0), 0);
-    if (total < limit) {
+    if (!over) {
       this.spendTripped = false; // re-arm when back under (e.g. limit raised)
       return;
     }
@@ -820,5 +920,14 @@ export class SessionRegistry {
         content: `🛑 You hit the session cost limit ($${limit.toFixed(2)} / session, current $${total.toFixed(2)}). Stopped the orchestrator + agents. Raise or remove the limit in Settings to continue.`,
       },
     ]);
+  }
+
+  /** The limit, and what every tab in every chat has cost (S18: the brake and
+   *  each chat's dispatch check read the same sum). */
+  private spendTotal(): { limit: number | null; total: number; over: boolean } {
+    const limit = this.deps.settings().spendLimitUsd;
+    if (limit == null) return { limit: null, total: 0, over: false };
+    const total = this.host.tabs().reduce((sum, t) => sum + (t.controller.getSnapshot().agentTokens?.costUsd ?? 0), 0);
+    return { limit, total, over: total >= limit };
   }
 }

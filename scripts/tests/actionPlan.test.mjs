@@ -34,3 +34,13 @@ test("cancel by a branch that has no worktree fails; cancel by name stops every 
   assert.deepEqual(planAction({ kind: "cancel", project: "fe" }, ctx({ tabs: [pt("1", "fe", "/a", { busy: true }), pt("2", "fe", "/b")] })).tabIds, ["1", "2"]);
 });
 test("review targets the idle match", () => assert.deepEqual(planAction({ kind: "review", project: "fe" }, ctx()), { kind: "review", tabId: "1" }));
+
+test("with a sibling worktree root a branch dispatch and cancel find the open worktree (S10)", () => {
+  const b = { ...d, branch: "feat/x" };
+  const worktree = { template: "../{repo}--wt", repoRoots: ["/r/fe"], known: [] };
+  const tabs = [pt("1", "fe", "/r/fe"), pt("2", "feat-x", "/r/fe--wt/feat-x", { busy: true })];
+  // Without the root the open worktree is missed, and git would be asked for a second one.
+  assert.equal(planAction(b, ctx({ tabs })).kind, "createWorktree");
+  assert.deepEqual(planAction(b, ctx({ tabs, worktree })), { kind: "dispatch", tabId: "2", worktree: true });
+  assert.deepEqual(planAction({ kind: "cancel", project: "fe", branch: "feat/x" }, ctx({ tabs, worktree })), { kind: "cancel", tabIds: ["2"], selectId: "2" });
+});

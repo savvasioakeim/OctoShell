@@ -14,7 +14,7 @@ import type { QaItem, QaResult } from "../qa/qaTypes.ts";
 import type { CommandBlock, PeerLink, ShellSnapshot } from "../shell/ShellController.ts";
 import { parseActions, type OrchestratorAction } from "../ai/actions.ts";
 import { parseQa, stepsOf } from "../qa/parseQa.ts";
-import { briefKey, planAction } from "./actionPlan.ts";
+import { briefKey, planAction, sentKey } from "./actionPlan.ts";
 import { chatTitle, landing, settledActionState, unqueued, withStoredProjects } from "./chatState.ts";
 import type { ActionState, Autonomy, ChatSession, CliState } from "./chatState.ts";
 import {
@@ -37,6 +37,7 @@ import {
   resolveByBranch as pickByBranch,
   resolveProject as pickProject,
   type ResolvableTab,
+  type WorktreeCtx,
 } from "./resolve.ts";
 import {
   appendReply,
@@ -73,6 +74,10 @@ import {
 // stored pair, else the last pair set anywhere. The watch set lives in memory
 // only. Only the chat in front selects tabs. The app-wide checks (Stop everything, the spend brake, the review
 // handoff) are the registry's, and the memory recorder is the app's.
+//
+// 4.4: a chat's host is the registry's view of its own tabs (`hostFor`), so its
+// prompt, digests, MCP folders, actions, QA and watch never see another chat's
+// projects. Worktrees are recognised under the root Settings sets (H19).
 
 /** The slice of a tab's controller the engine drives. */
 export type EngineController = Pick<
@@ -102,16 +107,29 @@ export interface EngineTab {
   id: string;
   name: string;
   controller: EngineController;
+  /** The chat that owns the tab (the app's Tab.session; "" for home). */
+  session?: string;
+  /** Set on a worktree tab: the checkout it hangs off, and that tab's id. */
+  worktree?: { repoRoot: string; parentId: string };
 }
 
-/** What the app gives the orchestrator: its tabs and the few things it may do to them. */
+/** What a chat's orchestrator gets: its own chat's tabs and the few things it
+ *  may do to them (the registry's `hostFor`, Task 4.4). */
 export interface OrchestratorHost {
   tabs(): EngineTab[];
+  /** The tab this chat shows: the one on screen when it is in front, else the
+   *  one it showed last. */
   activeId(): string;
   select(id: string): void;
   createWorktree(sourceId: string, branch: string): Promise<EngineTab | { error: string } | null>;
-  requestRemove(id: string): void;
+  /** Ask to remove tab `id` (Remove asks first). "asked" when the dialog
+   *  opened; else why not: the tab isn't this chat's, or this chat isn't in
+   *  front, where the dialog shows. */
+  requestRemove(id: string): RemoveAsk;
 }
+
+/** What became of a chat's request to remove a tab. */
+export type RemoveAsk = "asked" | "notInFront" | "notThisChat";
 
 /** A turn stopped by a usage limit or a lost login, waiting to go out again. */
 export interface Parked {
@@ -191,8 +209,8 @@ export interface EngineDeps {
    *  effort the orchestrator proposed (see dispatchChoice.ts). */
   applyChoice(a: Extract<OrchestratorAction, { kind: "dispatch" }>, c: EngineController): Promise<void>;
   remember(m: MemoryInput): void;
-  /** Briefs already sent, by target and text: when, and to which tab. One map
-   *  for the whole app, as the panel's was, so a brief counts whichever chat sent it. */
+  /** Briefs already sent, by chat, target and text (`sentKey`): when, and to
+   *  which tab. One map for the app; each chat reads and writes its own keys. */
   sentBriefs: Map<string, { at: number; tabId: string }>;
   normCwd(cwd: string): string;
   aggregateReviews(snaps: ReviewSnapshot[]): ReviewAggregate;
@@ -211,11 +229,17 @@ export interface EngineDeps {
   };
   /** The dev command pinned in a project's scripts, if any. */
   projectDev(cwd: string): string | undefined;
+  /** Where worktrees can be among `tabs` (Settings' root, the tabs' repos,
+   *  the known worktree tabs; H19). */
+  worktreeCtx(tabs: EngineTab[]): WorktreeCtx;
+  /** The session cost limit is hit, summed over every tab in every chat: one
+   *  brake for the app (S18), so a chat's own tabs being under it don't count. */
+  overSpend(): boolean;
 }
 
 /** A tab as the resolvers see it, with the tab it came from. */
 type RefTab = ResolvableTab & { ref: EngineTab };
-const refTab = (t: EngineTab, busy = false): RefTab => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), busy, ref: t });
+const refTab = (t: EngineTab, busy = false): RefTab => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), busy, repoRoot: t.worktree?.repoRoot, ref: t });
 /** Whether a tab's agent is working, read from its controller now. */
 const busyNow = (t: EngineTab): boolean => !!t.controller.getSnapshot().agentBusy;
 
@@ -842,14 +866,9 @@ export class OrchestratorSession {
     return [...tabs, ...this.created];
   }
 
-  /** The session cost limit is hit: refuse new agent work. Costs accumulate per
-   *  agent only when billed per-token (API key); on a subscription costUsd stays
-   *  0, so the brake is effectively inert there. */
-  private overSpend(): boolean {
-    const limit = this.deps.settings().spendLimitUsd;
-    if (limit == null) return false;
-    const total = this.host.tabs().reduce((sum, t) => sum + (t.controller.getSnapshot().agentTokens?.costUsd ?? 0), 0);
-    return total >= limit;
+  /** Where this chat's worktrees can be, read from its tabs now (H19). */
+  private worktreeCtx(tabs: EngineTab[] = this.openTabs()): WorktreeCtx {
+    return this.deps.worktreeCtx(tabs);
   }
 
   /** Execute a confirmed action against the resolved project's controller. Never
@@ -866,10 +885,12 @@ export class OrchestratorSession {
      *  paths it can actually read. A peer that isn't open stays listed by name. */
     const resolvePeers = (): PeerLink[] => {
       if (a.kind !== "dispatch" || !a.peers?.length) return [];
+      const open = this.openTabs();
+      const wt = this.worktreeCtx(open);
       return a.peers.map((p) => {
         // A peer is looked up by name only; whether its agent is busy is irrelevant here.
         const tab = p.branch
-          ? this.openTabs().find((t) => isWorktreeOf(refTab(t), p.project, p.branch!))
+          ? open.find((t) => isWorktreeOf(refTab(t), p.project, p.branch!, wt))
           : pickProject(host.tabs().map((t) => refTab(t, busyNow(t))), p.project, "idle")?.ref;
         return {
           name: tab?.name ?? (p.branch ? `${p.project} (${p.branch})` : p.project),
@@ -891,12 +912,14 @@ export class OrchestratorSession {
       const cwd = target.controller.getCwd();
       if (!cwd) return;
       const self: PeerLink = { name: target.name, cwd, branch: a.branch, project: a.project };
+      const open = this.openTabs();
+      const wt = this.worktreeCtx(open);
       const isTarget = (l: PeerLink) =>
         !!l.project &&
         (l.branch && a.branch
-          ? isWorktreeOf(refTab(target), l.project, l.branch)
+          ? isWorktreeOf(refTab(target), l.project, l.branch, wt)
           : !l.branch && !a.branch && l.project.toLowerCase().trim() === target.name.toLowerCase().trim());
-      for (const t of this.openTabs()) {
+      for (const t of open) {
         if (t.id === target.id) continue;
         const theirs = t.controller.getCwd();
         if (!theirs) continue;
@@ -923,7 +946,7 @@ export class OrchestratorSession {
       });
     };
     const noteSent = (t: EngineTab) => {
-      if (a.kind === "dispatch") deps.sentBriefs.set(briefKey(a), { at: deps.now(), tabId: t.id });
+      if (a.kind === "dispatch") deps.sentBriefs.set(sentKey(this.id, briefKey(a)), { at: deps.now(), tabId: t.id });
     };
     // The decision (which tab, create a worktree, or why not) is planAction's;
     // what follows carries it out. Busy is read from each controller now, not
@@ -934,11 +957,12 @@ export class OrchestratorSession {
         const snap = t.controller.getSnapshot();
         return { ...refTab(t, !!snap.agentBusy), halt: snap.agentHalt, report: lastAgentReport(snap.blocks, 200) };
       }),
-      overSpend: this.overSpend(),
+      overSpend: deps.overSpend(),
       canCreateWorktree: true,
-      sentBriefs: deps.sentBriefs,
+      sentBriefs: { get: (k) => deps.sentBriefs.get(sentKey(this.id, k)) },
       now: deps.now(),
       fmtResume: deps.fmtResume,
+      worktree: this.worktreeCtx(tabs),
     });
     if (plan.kind === "fail") {
       fail(plan.reason);
@@ -1080,7 +1104,7 @@ export class OrchestratorSession {
     this.refreshWatch();
   }
 
-  /** Forget the watched agents (a new chat replaced this one in front). */
+  /** Forget the watched agents (part of Stop everything). */
   clearWatch(): void {
     this.watch.clear();
     this.refreshWatch();
@@ -1192,14 +1216,16 @@ export class OrchestratorSession {
   /** Resolve the open worktree/project a QA item refers to (by branch, then
    *  project name). Worktree tabs are named after the sanitized branch. */
   private resolveByBranch(item: QaItem): EngineTab | undefined {
-    return pickByBranch(this.host.tabs().map((t) => refTab(t)), item)?.ref;
+    const tabs = this.host.tabs();
+    return pickByBranch(tabs.map((t) => refTab(t)), item, this.worktreeCtx(tabs))?.ref;
   }
 
   /** Resolve which open project a feature's BACKEND should run from: prefer a
    *  worktree on the SAME branch that belongs to the backend repo (matched via its
    *  working dir), else fall back to the backend repo's base project. */
   private resolveBackend(item: QaItem): EngineTab | undefined {
-    return pickBackend(this.host.tabs().map((t) => refTab(t)), item)?.ref;
+    const tabs = this.host.tabs();
+    return pickBackend(tabs.map((t) => refTab(t)), item, this.worktreeCtx(tabs))?.ref;
   }
 
   /** Open the floating QA window for these items, wiring server-start (both the
@@ -1235,7 +1261,7 @@ export class OrchestratorSession {
           if (refused) throw new Error(refused);
           // LOUD fallback: a branch was expected but we resolved to a base checkout.
           const warning =
-            wantBranch && !isWorktreeCwd(cwd)
+            wantBranch && !isWorktreeCwd(cwd, this.worktreeCtx())
               ? `⚠️ Backend started from the BASE checkout (${tab.name}), not a worktree for "${wantBranch}". If that branch isn't merged into base yet, its new API is MISSING and the QA will test stale code. Open the backend worktree (or set backend.branch), then restart this server.`
               : undefined;
           return { url, warning };
@@ -1259,7 +1285,7 @@ export class OrchestratorSession {
         if (!reused) qaServers.add(svc);
         if (refused) throw new Error(refused);
         const warning =
-          item.branch && !isWorktreeCwd(cwd)
+          item.branch && !isWorktreeCwd(cwd, this.worktreeCtx())
             ? `⚠️ Started from the BASE checkout (${tab.name}), not a worktree for "${item.branch}". You may be testing stale code — open the feature's worktree, then restart this server.`
             : undefined;
         return { url, warning };
@@ -1278,6 +1304,10 @@ export class OrchestratorSession {
   private finishQa(results: QaResult[], items: QaItem[]): void {
     const byId = new Map(items.map((i) => [i.id, i]));
     const cleaned: string[] = [];
+    /** Clean approvals whose worktree stays, by why: the Remove dialog only
+     *  opens over the chat in front, and only for this chat's own tab (Task 4.4). */
+    const notInFront: string[] = [];
+    const notThisChat: string[] = [];
     const failed: string[] = [];
     const autoClean = this.deps.settings().workspace.autoClean;
     // Several QA items usually live on the SAME worktree (one branch, many
@@ -1320,8 +1350,8 @@ export class OrchestratorSession {
       if (r.verdict === "approve" && autoClean === "onApprove") {
         const tab = this.resolveByBranch(item);
         if (tab && item.branch) {
-          this.host.requestRemove(tab.id);
-          cleaned.push(item.title);
+          const asked = this.host.requestRemove(tab.id);
+          (asked === "asked" ? cleaned : asked === "notInFront" ? notInFront : notThisChat).push(item.title);
         }
       }
     }
@@ -1357,7 +1387,9 @@ export class OrchestratorSession {
       `🔍 _(automated system note — not an orchestrator reply)_ QA finished:\n${lines || "- (no results)"}` +
       (dispatched.length ? `\n\n🚀 Dispatched fixes: ${dispatched.join(", ")}.` : "") +
       (failed.length ? `\n\n⚠️ NOT dispatched: ${failed.join(", ")}.` : "") +
-      (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "");
+      (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "") +
+      (notInFront.length ? `\n\n🧹 Not cleaned up (this chat wasn't in front): ${notInFront.join(", ")}. Remove them from the sidebar.` : "") +
+      (notThisChat.length ? `\n\n🧹 Not cleaned up (another chat has the worktree open): ${notThisChat.join(", ")}. Remove it from that chat.` : "");
     this.update((m) => [...m, { role: "assistant", content: summary }]);
   }
 

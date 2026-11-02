@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { requestWorktreeQa, orchestratorControl, sendPlanToOrchestrator } from "../../src/strategy/orchestratorBridge.ts";
-import { flush, session, started, LEGACY } from "./fixtures/engineFakes.mjs";
+import { asst, fakeHost, fakeTab, flush, session, started, LEGACY } from "./fixtures/engineFakes.mjs";
 
 const texts = (s) => s.getSnapshot().messages.map((m) => m.content);
 
@@ -361,4 +361,196 @@ test("AiSidebar is a view: it starts no turn and holds no client", () => {
   const src = readFileSync(new URL("../../src/ai/AiSidebar.tsx", import.meta.url), "utf8");
   const hits = src.match(/chatSession\(|client\.(steer|sendNow|cancel)|registerOrchestrator|new AiClient/g);
   assert.equal(hits, null, `turn logic left in AiSidebar: ${hits}`);
+});
+
+// ---- Task 4.4 (H10, H19, H22): each chat sees only its own projects --------
+
+const qaBlock = (items) => `QA time.\n\`\`\`octo-qa\n${JSON.stringify(items)}\n\`\`\``;
+/** Chat a owns fe, chat b owns be; a is in front. */
+const twoChats = (over = {}) => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  return { fe, be, run: () => started(["a", "b"], { tabsBySession: { a: [fe], b: [be] }, ...over }) };
+};
+
+test("a session's prompt lists only its own tabs", async () => {
+  const { run } = twoChats();
+  const r = await run();
+  r.get("b").send("hi", false);
+  await flush();
+  assert.match(r.deps.systemInputs.at(-1).names, /^be$/);
+  // H22: the MCP servers resolve from its own projects' folders only.
+  assert.deepEqual(r.clientOf("b").calls.at(-1).opts.cwds, ["/r/be"]);
+  r.foreground().send("hi", false);
+  await flush();
+  assert.match(r.deps.systemInputs.at(-1).names, /^fe$/);
+  assert.deepEqual(r.clientOf("a").calls.at(-1).opts.cwds, ["/r/fe"]);
+});
+
+test("an action naming another chat's project fails as not open", async () => {
+  const { run, fe } = twoChats();
+  const r = await run();
+  const b = r.get("b");
+  await b.runAction("0:0", { kind: "dispatch", project: "fe", prompt: "go" });
+  assert.match(b.getSnapshot().actionErr["0:0"], /^no open project matches "fe"/);
+  assert.equal(fe.runs.length, 0);
+  await b.runAction("0:1", { kind: "cancel", project: "fe" });
+  assert.match(b.getSnapshot().actionErr["0:1"], /^no open project matches "fe"/);
+  assert.equal(fe.cancels, 0);
+});
+
+test("a background chat's digest marks and recalls its own remembered tab, not the front chat's", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  const be2 = fakeTab("3", "be-api", "/r/be-api");
+  const projects = [];
+  const r = await started(["a", "b"], {
+    tabsBySession: { a: [fe], b: [be, be2] },
+    settings: { memory: { enabled: true, topK: 6 } },
+    recall: async (_q, project) => (projects.push(project), []),
+  });
+  // The front chat shows fe; chat b last showed be-api.
+  r.host.activeId = () => "1";
+  r.setActiveTab("b", "3");
+  r.get("b").send("hi", false);
+  await flush();
+  await flush();
+  assert.deepEqual(projects, ["be-api"]);
+  assert.match(r.deps.systemInputs.at(-1).digests, /## be-api .*\(active\)/);
+  assert.doesNotMatch(r.deps.systemInputs.at(-1).digests, /## fe /);
+  // The chat in front still reads the tab on screen.
+  r.foreground().send("hi", false);
+  await flush();
+  await flush();
+  assert.deepEqual(projects, ["be-api", "fe"]);
+});
+
+test("a background chat's auto-clean opens no Remove dialog over another chat; it says so in its own chat", async () => {
+  const wtA = fakeTab("1", "feat-x", "/r/fe/.octoshell/worktrees/feat-x");
+  const wtB = fakeTab("2", "feat-y", "/r/fe/.octoshell/worktrees/feat-y");
+  const settings = { workspace: { orchestratorWorktrees: true, autoClean: "onApprove" } };
+  const r = await started(["a", "b"], { tabsBySession: { a: [wtA], b: [wtB] }, settings });
+  const b = r.get("b");
+  b.startQa([{ id: "i1", title: "Login", project: "fe", branch: "feat/y", whatToCheck: "x" }]);
+  await flush();
+  r.deps.qa.opened.at(-1).handlers.onClosed([{ id: "i1", verdict: "approve" }]);
+  assert.deepEqual(r.host.removed, []);
+  const last = b.getSnapshot().messages.at(-1).content;
+  assert.doesNotMatch(last, /Cleaned up worktrees/);
+  assert.match(last, /🧹 Not cleaned up \(this chat wasn't in front\): Login\. Remove them from the sidebar\./);
+  // Another chat's tab is never this chat's to remove, in front or not.
+  assert.equal(r.hostFor("a").requestRemove("2"), "notThisChat");
+  assert.equal(r.hostFor("b").requestRemove("2"), "notInFront");
+  assert.deepEqual(r.host.removed, []);
+  // The chat in front removes its own, as before.
+  const a = r.foreground();
+  a.startQa([{ id: "i2", title: "Signup", project: "fe", branch: "feat/x", whatToCheck: "x" }]);
+  await flush();
+  r.deps.qa.opened.at(-1).handlers.onClosed([{ id: "i2", verdict: "approve" }]);
+  assert.deepEqual(r.host.removed, ["1"]);
+  assert.match(a.getSnapshot().messages.at(-1).content, /🧹 Cleaned up worktrees: Signup\./);
+});
+
+test("a worktree a background chat dispatches belongs to that chat, and only its own tab can be the source", async () => {
+  const { run } = twoChats({ liveWatch: true });
+  const r = await run();
+  const b = r.get("b");
+  await b.runAction("0:0", { kind: "dispatch", project: "be", branch: "feat/x", prompt: "go" });
+  assert.deepEqual(r.host.created, [["2", "feat/x"]]);
+  assert.deepEqual(r.host.createdIn, ["b"]);
+  assert.equal(r.host.createdTabs[0].runs.length, 1);
+  // Behind the front chat, it doesn't select.
+  assert.deepEqual(r.host.selected, []);
+  // Asked for a worktree off another chat's tab, the host refuses.
+  assert.deepEqual(await r.hostFor("b").createWorktree("1", "feat/z"), { error: "that project isn't open in this chat" });
+  assert.equal(r.host.created.length, 1);
+});
+
+test("hostFor is one object per chat, and a deleted chat's goes", async () => {
+  const { run } = twoChats();
+  const r = await run();
+  assert.equal(r.hostFor("a"), r.hostFor("a"));
+  assert.notEqual(r.hostFor("a"), r.hostFor("b"));
+  const before = r.hostFor("b");
+  r.deleteSession("b");
+  assert.deepEqual(before.tabs(), []);
+});
+
+test("selecting stays with the chat in front, and only its own tabs", async () => {
+  const { run } = twoChats();
+  const r = await run();
+  r.hostFor("a").select("2");
+  r.hostFor("b").select("2");
+  assert.deepEqual(r.host.selected, []);
+  r.hostFor("a").select("1");
+  assert.deepEqual(r.host.selected, ["1"]);
+});
+
+test("the spend brake stays one for the app: a chat whose own tabs are under it still can't dispatch (S18)", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe", { agentTokens: { costUsd: 3 } });
+  const be = fakeTab("2", "be", "/r/be");
+  const r = await started(["a", "b"], { tabsBySession: { a: [fe], b: [be] }, settings: { spendLimitUsd: 2 } });
+  const b = r.get("b");
+  await b.runAction("0:0", { kind: "dispatch", project: "be", prompt: "go" });
+  assert.equal(b.getSnapshot().actionErr["0:0"], "session cost limit reached — raise it in Settings, then retry.");
+  assert.equal(be.runs.length, 0);
+});
+
+test("a branch dispatch finds its worktree under a sibling root set in Settings (H19)", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const wt = fakeTab("2", "feat-x", "/r/fe--wt/feat-x");
+  wt.worktree = { repoRoot: "/r/fe", parentId: "1" };
+  const r = await started(["a"], { tabs: [fe, wt], settings: { workspace: { orchestratorWorktrees: true, autoClean: "off", worktreeRoot: "../{repo}--wt" } } });
+  await r.foreground().runAction("0:0", { kind: "dispatch", project: "fe", branch: "feat/x", prompt: "go" });
+  assert.deepEqual(r.host.created, []);
+  assert.equal(wt.runs.length, 1);
+});
+
+test("QA warns about a base checkout, not about a worktree under the configured root (H19)", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const wt = fakeTab("2", "feat-x", "/r/fe--wt/feat-x");
+  const settings = { workspace: { orchestratorWorktrees: true, autoClean: "off", worktreeRoot: "../{repo}--wt" } };
+  const r = await started(["a"], { tabs: [fe, wt], settings });
+  const a = r.foreground();
+  const item = { id: "i1", title: "Login", project: "fe", branch: "feat/x", startCommand: "npm run dev", whatToCheck: "x" };
+  a.startQa([item]);
+  await flush();
+  const out = await r.deps.qa.opened.at(-1).handlers.onStartServer(item, "frontend");
+  assert.equal(r.deps.services.started.at(-1).cwd, "/r/fe--wt/feat-x");
+  assert.equal(out.warning, undefined);
+});
+
+// ---- Task 4.4 fix round 1 ---------------------------------------------------
+
+test("a refused clean-up says why: another chat's tab is named as such, not as a chat behind (fix 6)", async () => {
+  const wt = fakeTab("1", "feat-x", "/r/fe/.octoshell/worktrees/feat-x");
+  const tabs = [wt];
+  const { s, deps } = session({ tabs, host: fakeHost({ list: tabs, requestRemove: () => "notThisChat" }), settings: { workspace: { orchestratorWorktrees: true, autoClean: "onApprove" } } });
+  s.startQa([{ id: "i1", title: "Login", project: "fe", branch: "feat/x", whatToCheck: "x" }]);
+  await flush();
+  deps.qa.opened[0].handlers.onClosed([{ id: "i1", verdict: "approve" }]);
+  const last = s.getSnapshot().messages.at(-1).content;
+  assert.match(last, /🧹 Not cleaned up \(another chat has the worktree open\): Login\. Remove it from that chat\./);
+  assert.doesNotMatch(last, /wasn't in front|Cleaned up worktrees/);
+  assert.doesNotMatch(last.split("\n").find((l) => l.includes("Not cleaned up")), /[—–]/);
+});
+
+test("the duplicate guard is per chat: another chat sending the same brief doesn't let this chat's repeat through (fix 5)", async () => {
+  const feA = fakeTab("1", "fe", "/r/a/fe");
+  const feB = fakeTab("2", "fe", "/r/b/fe");
+  const r = await started(["a", "b"], { tabsBySession: { a: [feA], b: [feB] } });
+  const a = r.foreground();
+  const b = r.get("b");
+  const brief = { kind: "dispatch", project: "fe", prompt: "same brief" };
+  await a.runAction("0:0", brief);
+  feA.set({ agentBusy: false });
+  await b.runAction("0:0", brief);
+  assert.equal(feB.runs.length, 1);
+  await a.runAction("0:1", brief);
+  assert.equal(feA.runs.length, 1);
+  assert.match(a.getSnapshot().actionErr["0:1"], /^this exact task went to "fe" .* and has reported/);
+  // A deleted chat's briefs go with it.
+  r.deleteSession("b");
+  assert.equal([...r.deps.sentBriefs.keys()].filter((k) => k.startsWith("b\n")).length, 0);
+  assert.equal([...r.deps.sentBriefs.keys()].filter((k) => k.startsWith("a\n")).length, 1);
 });

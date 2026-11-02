@@ -27,6 +27,7 @@ import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import type { EngineController } from "./OrchestratorSession";
 import { buildSystem, memorySection } from "./prompt";
+import { worktreeCtxOf } from "./resolve";
 import { SessionRegistry, type RegistryDeps } from "./sessionRegistry";
 import type { TurnRecorderDeps } from "../memory/turnRecorder";
 
@@ -104,6 +105,12 @@ const realDeps: RegistryDeps = {
   },
   services: { start: (o) => serviceStore.start(o), stop: (id) => serviceStore.stop(id) },
   projectDev: (cwd) => projectConfigStore.get(cwd).dev,
+  // Settings' root, the chat's repos, and its known worktree tabs (H19).
+  worktreeCtx: (tabs) =>
+    worktreeCtxOf(
+      settingsStore.getSnapshot().workspace.worktreeRoot,
+      tabs.map((t) => ({ cwd: t.controller.getCwd(), worktree: t.worktree })),
+    ),
 };
 
 export const sessionRegistry = new SessionRegistry(realDeps);
@@ -112,4 +119,5 @@ export const sessionRegistry = new SessionRegistry(realDeps);
 export const turnRecorderDeps: TurnRecorderDeps = {
   on: () => settingsStore.getSnapshot().memory.enabled,
   remember: (m) => memoryStore.remember(m),
+  worktreeRoot: () => settingsStore.getSnapshot().workspace.worktreeRoot,
 };

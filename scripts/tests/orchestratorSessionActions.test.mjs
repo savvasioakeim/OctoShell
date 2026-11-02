@@ -155,13 +155,15 @@ test("a reply that landed mid-turn above a queued message auto-runs too", async 
 test("each chat auto-runs its own 0:0 card once, and a chat opened later doesn't re-run its history", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
   const be = fakeTab("2", "be", "/r/be");
+  const ce = fakeTab("3", "ce", "/r/ce");
   const stored = [
     row("a", 1, 1000),
     row("b", 1, 990),
     // A reply from an earlier run, never confirmed.
     row("c", 0, 980, { messages: [user("c0"), asst(dispatchBlock("fe", "old"))] }),
   ];
-  const r = await started(["a", "b", "c"], { rows: stored, tabs: [fe, be], autonomy: "auto" });
+  // Each chat dispatches to its own project (Task 4.4).
+  const r = await started(["a", "b", "c"], { rows: stored, tabsBySession: { a: [fe], b: [be], c: [ce] }, autonomy: "auto" });
   const a = r.get("a");
   const b = r.get("b");
   a.update((m) => [...m, asst(dispatchBlock("fe", "for a"))]);
@@ -188,10 +190,11 @@ test("each chat auto-runs its own 0:0 card once, and a chat opened later doesn't
   assert.deepEqual(fe.runs.map((x) => x.prompt), ["for a"]);
   assert.equal(r.get("c").getSnapshot().actionState["1:0"], undefined);
   // A reply that lands in it from now on does run.
-  r.get("c").update((m) => [...m, asst(dispatchBlock("be", "for c"))]);
+  r.get("c").update((m) => [...m, asst(dispatchBlock("ce", "for c"))]);
   await flush();
   await flush();
-  assert.deepEqual(be.runs.map((x) => x.prompt), ["for b", "for c"]);
+  assert.deepEqual(ce.runs.map((x) => x.prompt), ["for c"]);
+  assert.deepEqual(be.runs.map((x) => x.prompt), ["for b"]);
 });
 
 test("the chat in front adopting a longer stored copy at launch runs none of its cards", async () => {

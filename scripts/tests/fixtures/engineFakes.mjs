@@ -2,6 +2,7 @@
 import { SessionRegistry } from "../../../src/orchestrator/sessionRegistry.ts";
 import { OrchestratorSession } from "../../../src/orchestrator/OrchestratorSession.ts";
 import { createSessionStore } from "../../../src/sessions/sessionStore.ts";
+import { worktreeCtxOf } from "../../../src/orchestrator/resolve.ts";
 
 /** Let pending promises and queued microtasks run. */
 export const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -160,7 +161,15 @@ export function fakeDeps(over = {}) {
     },
     /** A session on its own is the chat on screen; the registry overrides this. */
     isFront: () => true,
-    buildSystem: (i) => `SYSTEM names=${i.names} recalled=${i.recalled.length}`,
+    /** Every prompt input built, in order. */
+    systemInputs: [],
+    buildSystem(i) {
+      deps.systemInputs.push(i);
+      return `SYSTEM names=${i.names} recalled=${i.recalled.length}`;
+    },
+    /** The worktree root and what the tabs say, as engineDeps.ts builds it. */
+    worktreeCtx: (tabs) =>
+      worktreeCtxOf(settings.workspace?.worktreeRoot ?? "", tabs.map((t) => ({ cwd: t.controller.getCwd(), worktree: t.worktree }))),
     memorySection: (items) => (items.length ? `MEMORY ${items.length}` : ""),
     accountsForPrompt: () => "ACCOUNTS",
     guideStamp: () => "guide",
@@ -242,20 +251,28 @@ export function session(o = {}) {
     ...over,
   });
   deps.timers = over.timers ?? deps.timers;
+  // On its own, the spend brake sums the host's tabs (in a registry it sums
+  // every chat's, S18).
+  deps.overSpend ??= () => {
+    const limit = deps.settings().spendLimitUsd;
+    return limit != null && host.tabs().reduce((n, t) => n + (t.controller.getSnapshot().agentTokens?.costUsd ?? 0), 0) >= limit;
+  };
   const client = deps.makeClient("s");
   const s = new OrchestratorSession(r ?? { id: "s", title: "New chat", updatedAt: 1, messages: [], actionState: {} }, host, { ...deps, client });
   return { s, client, deps, host, tabs };
 }
 
 /** A host over the tabs in `list` (none by default). It records every tab it
- *  selects, every worktree it is asked for (and the tab it made), and every
- *  Remove. A new worktree is not in `list` yet, as in the app until React
- *  renders it. */
+ *  selects, every worktree it is asked for (the tab it made, and the chat it
+ *  was made for when a registry asks), and every Remove. A new worktree is not
+ *  in `list` yet, as in the app until React renders it. A tab's `session`
+ *  names the chat that owns it (the app's Tab.session). */
 export function fakeHost(over = {}) {
   const h = {
     list: [],
     selected: [],
     created: [],
+    createdIn: [],
     createdTabs: [],
     removed: [],
     tabs: () => h.list,
@@ -263,16 +280,19 @@ export function fakeHost(over = {}) {
     select(id) {
       h.selected.push(id);
     },
-    async createWorktree(src, branch) {
+    async createWorktree(src, branch, sessionId) {
       h.created.push([src, branch]);
+      h.createdIn.push(sessionId);
       const from = h.list.find((t) => t.id === src);
       const name = branch.replace(/\//g, "-");
       const t = fakeTab(`wt${h.created.length}`, name, `${from?.controller.getCwd() ?? ""}/.octoshell/worktrees/${name}`);
+      t.session = sessionId ?? from?.session;
       h.createdTabs.push(t);
       return t;
     },
     requestRemove(id) {
       h.removed.push(id);
+      return "asked";
     },
     ...over,
   };
@@ -397,9 +417,18 @@ export function fakeServices() {
 export const lastSaved = (deps, id) => deps.saved.filter((c) => c.id === id).at(-1);
 
 /** A started registry over chats `ids`, each with one message, the first newest
- *  (or the stored `rows` given), with a host over `tabs`. */
+ *  (or the stored `rows` given), with a host over `tabs`. A tab belongs to the
+ *  chat its `session` names, else to the first chat; `tabsBySession` gives
+ *  each chat its own (Task 4.4). */
 export async function started(ids, over = {}) {
-  const { tabs = [], rows, ...rest } = over;
+  const { tabs: plain = [], tabsBySession = {}, rows, ...rest } = over;
+  const first = ids[0] ?? rows?.[0]?.id;
+  for (const t of plain) t.session ??= first;
+  const tabs = [...plain];
+  for (const [sid, list] of Object.entries(tabsBySession)) {
+    for (const t of list) t.session = sid;
+    tabs.push(...list);
+  }
   const deps = fakeDeps({ rows: rows ?? ids.map((id, i) => row(id, 1, 1000 - i)), ...rest });
   const r = new SessionRegistry(deps);
   r.host = fakeHost({ list: tabs });
