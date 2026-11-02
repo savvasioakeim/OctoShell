@@ -470,6 +470,10 @@ export interface NormEvent {
    *  rate_limit_event). The headless stream exposes the reset time but not a
    *  used-percentage. */
   rateReset?: number;
+  /** Which window `rateReset` belongs to (`rate_limit_info.rateLimitType`):
+   *  "five_hour", "seven_day", "seven_day_opus"…; absent on older CLIs. A plan
+   *  without a 5-hour window reports its weekly one here. */
+  rateWindow?: string;
   /** Set with `rateReset` when that window turned this request away
    *  (`rate_limit_info.status == "rejected"`): then `rateReset` is when the
    *  paused turn can go again. */
@@ -665,7 +669,8 @@ function parseClaude(ev: any): NormEvent[] {
   } else if (ev?.type === "rate_limit_event") {
     const r = ev.rate_limit_info?.resetsAt;
     const status = ev.rate_limit_info?.status;
-    if (typeof r === "number") out.push({ rateReset: r, rateRejected: status === "rejected" });
+    const kind = ev.rate_limit_info?.rateLimitType;
+    if (typeof r === "number") out.push({ rateReset: r, rateWindow: typeof kind === "string" ? kind : undefined, rateRejected: status === "rejected" });
     if (typeof status === "string") out.push({ rateStatus: status });
   } else if (ev?.type === "stream_event") {
     const se = ev.event;

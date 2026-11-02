@@ -37,7 +37,7 @@ pub struct UsageWindow {
 #[derive(Serialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
-    /// The rolling 5-hour window.
+    /// The rolling 5-hour window. None when the plan has none.
     pub session: Option<UsageWindow>,
     /// The weekly window.
     pub week: Option<UsageWindow>,
@@ -113,6 +113,28 @@ pub(crate) fn claude_window(v: Option<&serde_json::Value>) -> Option<UsageWindow
     Some(UsageWindow { used_percent: used, resets_at })
 }
 
+/// `{ "kind": "session", "percent": 12, "resets_at": "…" }` from `limits[]` → a window.
+fn claude_limit_window(l: &serde_json::Value) -> Option<UsageWindow> {
+    Some(UsageWindow {
+        used_percent: l.get("percent")?.as_f64()?,
+        resets_at: l.get("resets_at").and_then(|r| r.as_str()).and_then(chrono_free_parse_rfc3339),
+    })
+}
+
+/// The 5-hour and weekly windows of a usage response. `limits[]` lists the
+/// windows the account actually has: since 2026-10 the $200 plan has no 5-hour
+/// window, and then `limits[]` carries no `session` entry and `five_hour` is null.
+/// A response without `limits[]` (the older shape) falls back to the buckets alone.
+fn claude_windows(v: &serde_json::Value) -> (Option<UsageWindow>, Option<UsageWindow>) {
+    let Some(limits) = v.get("limits").and_then(|l| l.as_array()) else {
+        return (claude_window(v.get("five_hour")), claude_window(v.get("seven_day")));
+    };
+    let find = |kind: &str| limits.iter().find(|l| l.get("kind").and_then(|k| k.as_str()) == Some(kind));
+    let session = find("session").and_then(|l| claude_window(v.get("five_hour")).or_else(|| claude_limit_window(l)));
+    let week = claude_window(v.get("seven_day")).or_else(|| find("weekly_all").and_then(claude_limit_window));
+    (session, week)
+}
+
 /// Seconds since the epoch for an RFC 3339 timestamp (`2026-09-23T15:00:00.123+00:00`
 /// or `…Z`). Hand-rolled to avoid a date crate for one field.
 fn chrono_free_parse_rfc3339(s: &str) -> Option<i64> {
@@ -176,9 +198,10 @@ pub async fn claude_usage(config_dir: Option<String>) -> Usage {
         Ok(v) => v,
         Err(e) => return fail(format!("unreadable usage response: {e}")),
     };
+    let (session, week) = claude_windows(&v);
     Usage {
-        session: claude_window(v.get("five_hour")),
-        week: claude_window(v.get("seven_day")),
+        session,
+        week,
         observed_at: Some(now_ms()),
         error: None,
         plan: None,
@@ -391,6 +414,37 @@ mod tests {
     fn claude_window_reads_utilization() {
         let v: serde_json::Value = serde_json::json!({ "utilization": 42.5, "resets_at": "2026-09-23T15:00:00Z" });
         assert_eq!(claude_window(Some(&v)), Some(UsageWindow { used_percent: 42.5, resets_at: Some(1_790_175_600) }));
+    }
+
+    #[test]
+    fn claude_windows_follow_the_accounts_limits() {
+        // A weekly-only account, as the endpoint answered on 2026-10-31 (trimmed).
+        let weekly_only = serde_json::json!({
+            "five_hour": null,
+            "seven_day": { "utilization": 8.0, "resets_at": "2026-11-06T14:00:00.599449+00:00" },
+            "limits": [
+                { "kind": "weekly_all", "percent": 8, "resets_at": "2026-11-06T14:00:00.599449+00:00" },
+                { "kind": "weekly_scoped", "percent": 0, "resets_at": "2026-11-06T14:00:00+00:00", "scope": { "model": { "display_name": "Fable" } } }
+            ]
+        });
+        let (s, w) = claude_windows(&weekly_only);
+        assert!(s.is_none());
+        assert_eq!(w.unwrap().used_percent, 8.0);
+
+        // An account with a 5-hour window that has no bucket yet still has the window.
+        let idle = serde_json::json!({
+            "five_hour": null,
+            "seven_day": { "utilization": 30.0, "resets_at": "2026-09-23T15:00:00Z" },
+            "limits": [{ "kind": "session", "percent": 0, "resets_at": null }, { "kind": "weekly_all", "percent": 30 }]
+        });
+        let (s, _) = claude_windows(&idle);
+        assert_eq!(s, Some(UsageWindow { used_percent: 0.0, resets_at: None }));
+
+        // The older shape, no limits[]: the buckets decide.
+        let old = serde_json::json!({ "five_hour": { "utilization": 42.0, "resets_at": "2026-09-23T15:00:00Z" }, "seven_day": null });
+        let (s, w) = claude_windows(&old);
+        assert_eq!(s.unwrap().used_percent, 42.0);
+        assert!(w.is_none());
     }
 }
 

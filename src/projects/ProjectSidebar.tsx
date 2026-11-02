@@ -14,7 +14,11 @@ import type { ClosedRow } from "./closedProjects";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
 import { useNow } from "../blocks/Vitals";
+import { useDismiss } from "../util/useDismiss";
 import { useAdapt, usePalette } from "../util/usePalette";
+import { FoldButton, type FoldControl } from "../chrome/Rails";
+import { Icon } from "../ui/icons";
+import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { ServicesView } from "../services/ServicesView";
 import { useServices, serviceStore } from "../services/serviceStore";
@@ -66,6 +70,8 @@ interface Props {
   onOpenWorktree?: (w: WorktreeRef) => void | Promise<void>;
   onRemoveWorktree?: (w: WorktreeRef) => void;
   width: number;
+  /** The header's fold button; absent when the column can't fold or unfold. */
+  fold?: FoldControl;
   stats: Map<string, GitStat>;
   groups: Group[];
   assign: Record<string, string>;
@@ -154,23 +160,7 @@ type Geo = { rows: Record<string, number>; groups: Record<string, number>; heigh
 /** An outline (no-fill) chevron: points right when collapsed, rotates down when
  *  open. Inherits color via currentColor. */
 function Chevron({ open }: { open: boolean }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 12 12"
-      fill="none"
-      style={{ transform: open ? "rotate(90deg)" : "none", transition: "transform 120ms ease" }}
-    >
-      <path
-        d="M4 2.5 L8 6 L4 9.5"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <Icon name="chevron-right" className={`h-3 w-3 transition-transform duration-[120ms] ${open ? "rotate-90" : ""}`} />;
 }
 
 /** When a project was closed, in at most six characters so the name keeps the
@@ -196,7 +186,7 @@ function closedWhen(ts: number, now = Date.now()): string {
  */
 export function ProjectSidebar(props: Props) {
   const {
-    tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, stats,
+    tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, fold, stats,
     groups: rawGroups, assign, onAssign, onReorder, onReorderGroup, unopened, onOpenWorktree,
     onRemoveWorktree, closed, onReopen, onRemoveClosed,
   } = props;
@@ -207,10 +197,10 @@ export function ProjectSidebar(props: Props) {
   // draws one (label, chevron, tint, spine trace, node fill, menu dot). On a
   // dark theme `adapt` returns them unchanged.
   const adapt = useAdapt();
-  const adaptText = (hex: string) => adapt(hex, 4);
+  const adaptText = (hex: string) => adapt(hex, TEXT_CONTRAST);
   const lightWindow = usePalette().mode === "light";
   const groups = useMemo(
-    () => rawGroups.map((g) => ({ ...g, color: adapt(g.color, 2.2) })),
+    () => rawGroups.map((g) => ({ ...g, color: adapt(g.color, MARK_CONTRAST) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- adapt is new on every palette change, which is the point
     [rawGroups, adapt],
   );
@@ -314,6 +304,17 @@ export function ProjectSidebar(props: Props) {
     setCtx({ x: e.clientX, y: e.clientY, kind, id });
     if (kind === "group") setRename(groups.find((g) => g.id === id)?.name ?? "");
   };
+  /** The same menu from the keyboard: the menu key or Shift+F10 on a focused
+   *  row opens it under the row. True when the key was used. */
+  const ctxKey = (e: React.KeyboardEvent<HTMLElement>, kind: Ctx["kind"], id?: string) => {
+    if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setCtx({ x: r.left + 12, y: r.bottom, kind, id });
+    if (kind === "group") setRename(groups.find((g) => g.id === id)?.name ?? "");
+    return true;
+  };
 
   const renderRow = (
     t: ProjectTab,
@@ -322,7 +323,7 @@ export function ProjectSidebar(props: Props) {
   ) => {
     const active = t.id === activeId;
     const stat = stats.get(t.id);
-    const isWt = !!t.parentId; // a worktree row (not draggable, gets the 🌿)
+    const isWt = !!t.parentId; // a worktree row (not draggable, gets the worktree mark)
     const style: React.CSSProperties = { paddingLeft: PAD_X[depth] ?? PAD_X[PAD_X.length - 1] };
     if (over?.id === t.id) {
       style.boxShadow = over.pos === "before" ? "inset 0 2px 0 #7E57C2" : "inset 0 -2px 0 #7E57C2";
@@ -331,7 +332,14 @@ export function ProjectSidebar(props: Props) {
       <div
         key={t.id}
         draggable={!isWt}
+        tabIndex={0}
+        role="button"
+        aria-current={active ? "true" : undefined}
         onClick={() => onSelect(t.id)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || ctxKey(e, "project", t.id)) return;
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(t.id); }
+        }}
         onContextMenu={(e) => openCtx(e, "project", t.id)}
         onDragStart={(e) => { setDragId(t.id); e.dataTransfer.effectAllowed = "move"; }}
         onDragEnd={endDrag}
@@ -350,7 +358,7 @@ export function ProjectSidebar(props: Props) {
           endDrag();
         }}
         style={style}
-        className={`group cursor-pointer rounded-sm py-1 pr-2 transition-colors ${
+        className={`group cursor-pointer rounded-sm py-1 pr-2 transition-colors focus-visible:-outline-offset-2 ${
           dragId === t.id ? "opacity-50" : ""
         } ${active ? "bg-accent/25 text-gray-100" : "text-muted hover:bg-edge/60"} ${
           // The open context menu says which row it belongs to -- otherwise, with
@@ -364,34 +372,8 @@ export function ProjectSidebar(props: Props) {
           ref={(el) => { if (el) rowRefs.current.set(t.id, el); else rowRefs.current.delete(t.id); }}
           className="flex items-center gap-1.5 text-[13px]"
         >
-          {isWt && (
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="url(#wt-grad)"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-3 w-3 shrink-0"
-              aria-label="git worktree"
-            >
-              {/* userSpaceOnUse (not the default objectBoundingBox) so the
-                  gradient spans the whole viewBox and still applies to the
-                  zero-width vertical line — otherwise that stroke vanishes.
-                  Inline defs so the url() ref resolves in WebView2. */}
-              <defs>
-                <linearGradient id="wt-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
-                </linearGradient>
-              </defs>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
-          )}
-          <span className="min-w-0 truncate">{t.name}</span>
+          {isWt && <Icon name="worktree" brand title="git worktree" className="h-3 w-3" />}
+          <span className="min-w-0 truncate" title={t.controller?.getCwd() ?? t.cwd}>{t.name}</span>
           {toggle && (
             <button
               onClick={(e) => { e.stopPropagation(); toggle.onToggle(); }}
@@ -413,7 +395,7 @@ export function ProjectSidebar(props: Props) {
         </div>
         {stat && (
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
-            <span className="truncate">⎇ {stat.branch}</span>
+            <span className="inline-flex min-w-0 items-center gap-1"><Icon name="git-branch" className="h-3 w-3" /><span className="truncate">{stat.branch}</span></span>
             {(stat.added > 0 || stat.removed > 0) && (
               <span className="ml-auto flex shrink-0 gap-1 font-medium">
                 {stat.added > 0 && <span className="text-green-400">+{stat.added}</span>}
@@ -430,6 +412,8 @@ export function ProjectSidebar(props: Props) {
     <div
       ref={(el) => { if (el) groupRefs.current.set(g.id, el); else groupRefs.current.delete(g.id); }}
       draggable
+      tabIndex={0}
+      onKeyDown={(e) => { if (e.target === e.currentTarget) ctxKey(e, "group", g.id); }}
       onContextMenu={(e) => openCtx(e, "group", g.id)}
       onDragStart={(e) => { setDragGroup(g.id); e.dataTransfer.effectAllowed = "move"; }}
       onDragEnd={endDrag}
@@ -454,7 +438,7 @@ export function ProjectSidebar(props: Props) {
           ? { boxShadow: overGroup.pos === "before" ? "inset 0 2px 0 #7E57C2" : "inset 0 -2px 0 #7E57C2" }
           : {}),
       }}
-      className={`flex cursor-grab items-center gap-1 rounded-sm py-1 pr-1 ${dragGroup === g.id ? "opacity-50" : ""}`}
+      className={`flex cursor-grab items-center gap-1 rounded-sm py-1 pr-1 focus-visible:-outline-offset-2 ${dragGroup === g.id ? "opacity-50" : ""}`}
       title="Drag to reorder · right-click for options"
     >
       <span
@@ -496,39 +480,25 @@ export function ProjectSidebar(props: Props) {
             <div
               key={w.path}
               style={{ paddingLeft: (depth + 1) * 14 + 8 }}
-              className="group flex items-center gap-1.5 rounded-sm py-0.5 pr-1 text-[12px] text-muted/70 hover:bg-edge/40"
+              className="group flex items-center gap-1.5 rounded-sm py-0.5 pr-1 text-[12px] text-muted hover:bg-edge/40"
               title={`${w.path}\nNot open — click to open it as a project`}
             >
               <button
                 onClick={() => void onOpenWorktree?.(w)}
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
               >
-                {/* Same worktree glyph as an open worktree row, but a flat grey
-                    instead of the accent gradient — same thing, not active. */}
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="h-3 w-3 shrink-0 text-muted/60"
-                  aria-label="git worktree (not open)"
-                >
-                  <line x1="6" y1="3" x2="6" y2="15" />
-                  <circle cx="18" cy="6" r="3" />
-                  <circle cx="6" cy="18" r="3" />
-                  <path d="M18 9a9 9 0 0 1-9 9" />
-                </svg>
+                {/* Same worktree mark as an open worktree row, but grey instead of
+                    the gradient: the same thing, not active. */}
+                <Icon name="worktree" title="git worktree (not open)" className="h-3 w-3 text-muted" />
                 <span className="truncate italic">{w.name}</span>
-                {w.branch && <span className="shrink-0 text-[10px] text-muted/50">{w.branch}</span>}
+                {w.branch && <span className="shrink-0 text-[10px] text-muted">{w.branch}</span>}
               </button>
               <button
                 onClick={() => onRemoveWorktree?.(w)}
                 title="Remove this worktree (frees its branch)"
-                className="shrink-0 rounded-sm px-1 text-muted/50 opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
+                className="shrink-0 rounded-sm px-1 text-muted opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
               >
-                ✕
+                <Icon name="trash-2" className="h-3 w-3" />
               </button>
             </div>
           ))}
@@ -541,9 +511,12 @@ export function ProjectSidebar(props: Props) {
       className="relative flex shrink-0 flex-col overflow-hidden rounded-xl border border-edge bg-panel"
       style={{ width }}
     >
-      {/* Left-packed tabs; they truncate rather than overflow when the panel is
-          at its narrowest (160px), and a badge never truncates. */}
-      <div className="flex items-center gap-1 border-b border-edge px-2 py-1.5">
+      {/* Left-packed underline tabs. Plain words with no pill or letter spacing,
+          which is what lets all three fit the default 216px in a monospace font;
+          they truncate rather than overflow at the narrowest (160px), with the
+          name in the tooltip, and a badge never truncates. The current one is
+          marked twice, by colour and by the line under it. */}
+      <div className="flex h-[2.1rem] items-stretch gap-3 border-b border-edge px-3">
         {([
           { id: "projects", label: "Projects" },
           { id: "services", label: "Services", badge: services.length || undefined },
@@ -553,8 +526,9 @@ export function ProjectSidebar(props: Props) {
             key={t.id}
             onClick={() => setLeftTab(t.id)}
             title={t.label}
-            className={`flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
-              leftTab === t.id ? "bg-edge text-grad" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+            aria-current={leftTab === t.id ? "page" : undefined}
+            className={`-mb-px flex min-w-0 items-center gap-1 border-b-2 text-[11px] font-semibold transition-colors focus-visible:-outline-offset-2 ${
+              leftTab === t.id ? "border-accent text-accent" : "border-transparent text-muted hover:text-gray-200"
             }`}
           >
             <span className="truncate">{t.label}</span>
@@ -604,7 +578,7 @@ export function ProjectSidebar(props: Props) {
             {tabs.length === 0 && (
               // Without this the panel is a bare trace line hanging in the dark,
               // which reads as broken rather than empty.
-              <p className="px-3 py-2 text-[11px] leading-relaxed text-muted/80">
+              <p className="px-3 py-2 text-[11px] leading-relaxed text-muted">
                 No projects yet. Add a folder below and it appears here, with its branches and
                 worktrees underneath it.
               </p>
@@ -708,7 +682,7 @@ export function ProjectSidebar(props: Props) {
             }}
             onBlur={() => setWtInput(null)}
             placeholder="branch name… (Enter)"
-            className="w-full rounded-md border border-edge bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden focus:border-accent placeholder:text-muted/60"
+            className="w-full rounded-md border border-edge bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden focus:border-accent placeholder:text-muted"
           />
         ) : (
           <button
@@ -716,27 +690,7 @@ export function ProjectSidebar(props: Props) {
             title="Create an isolated git worktree (new branch) off the active project"
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
           >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="url(#wt-grad-btn)"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-4 w-4 shrink-0"
-              aria-hidden
-            >
-              <defs>
-                <linearGradient id="wt-grad-btn" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
-                </linearGradient>
-              </defs>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
+            <Icon name="worktree" brand className="h-4 w-4" />
             New worktree
           </button>
         )}
@@ -744,36 +698,23 @@ export function ProjectSidebar(props: Props) {
           onClick={onNew}
           className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-accent/60 bg-accent/25 px-3 py-1.5 text-xs font-semibold text-gray-100 transition-colors hover:bg-accent/30"
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="url(#nav-grad)" strokeWidth="2.5" strokeLinecap="round" className="h-4 w-4 shrink-0" aria-hidden>
-            <defs>
-              <linearGradient id="nav-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                <stop offset="0%" stopColor="#e879f9" />
-                <stop offset="100%" stopColor="#7c5cff" />
-              </linearGradient>
-            </defs>
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
+          <Icon name="plus" className="h-4 w-4" />
           New project
         </button>
         </>)}
+        {/* The fold button sits beside Settings: the tab row above has no room
+            left at the default 216px. */}
+        <div className="flex gap-1.5">
         <button
           onClick={onOpenSettings}
           title="Settings (agent & orchestrator defaults)"
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
+          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="url(#nav-grad2)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
-            <defs>
-              <linearGradient id="nav-grad2" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                <stop offset="0%" stopColor="#e879f9" />
-                <stop offset="100%" stopColor="#7c5cff" />
-              </linearGradient>
-            </defs>
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
+          <Icon name="settings" className="h-4 w-4" />
           Settings
         </button>
+        <FoldButton fold={fold} framed />
+        </div>
       </div>
 
       {ctx && (
@@ -866,7 +807,7 @@ function Board({
     const st = statusOf(snaps.get(t.id), now);
     const isActive = t.id === activeId;
     const orch = orchestrated(t.id);
-    const fill = adapt(COLOR[st], 2.2);
+    const fill = adapt(COLOR[st], MARK_CONTRAST);
     const g = groupOf(t.id);
     // Orchestrated nodes get an accent ring + strong glow (the tentacle's grip);
     // otherwise active = accent highlight, idle = group/neutral ring.
@@ -1054,6 +995,10 @@ function ContextMenu({
   // off the screen. Measure once the real contents are laid out (the PR item
   // arrives asynchronously, so this re-runs) and lift or flip it back on.
   const box = useRef<HTMLDivElement>(null);
+  // Escape closes it from anywhere in it, and focus goes back to the row (or
+  // wherever it was). The backdrop takes outside clicks. Opened from the
+  // keyboard, focus moves into it and Tab stays there, like a native menu.
+  useDismiss(true, box, close, { outside: false, trap: true });
   const [pos, setPos] = useState({ top: ctx.y, left: ctx.x, maxHeight: undefined as number | undefined });
   // Smart PR and Smart Commit check git before they show, and print what they
   // did under their rows, so the menu also grows on its own.
@@ -1084,11 +1029,11 @@ function ContextMenu({
       <div
         ref={box}
         className="fixed z-50 overflow-y-auto overflow-x-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl"
-        style={{ top: pos.top, left: pos.left, width: 200, maxHeight: pos.maxHeight }}
+        style={{ top: pos.top, left: pos.left, width: 224, maxHeight: pos.maxHeight }}
       >
         {ctx.kind === "blank" && (
-          <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup()}>
-            ＋ New group
+          <button className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup()}>
+            <Icon name="folder-plus" className="h-3.5 w-3.5 text-muted" />New group
           </button>
         )}
 
@@ -1101,44 +1046,53 @@ function ContextMenu({
                 onChange={(e) => setTask(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && projTab) dispatch([projTab], ctx.id);
-                  else if (e.key === "Escape") close();
                 }}
-                placeholder="⚡ Give the agent a task…"
-                className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/60"
+                placeholder="Give the agent a task…"
+                className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                 autoFocus
               />
             </div>
             {unsent && <div role="status" className="px-3 pb-1 text-[11px] text-red-300">{unsent}</div>}
             {projRunning && (
               <button
-                className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge"
+                className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge"
                 onClick={() => { projCtl?.cancelAgent(); close(); }}
               >
-                ✕ Cancel agent
+                <Icon name="square" className="h-3.5 w-3.5" />Cancel agent
               </button>
             )}
             {projTab && projCtl?.canOpenInTerminal() && (
               <button
-                className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
                 title="Continue this Claude session in the tab's terminal, for /mcp logins and anything else that needs the real CLI. Quit it there and the tab picks the session back up."
                 onClick={() => { void projCtl.openInTerminal(); onSelect(projTab.id); close(); }}
               >
-                ⌨ Open in terminal
+                <Icon name="shell" brand className="h-3.5 w-3.5" />Open in terminal
               </button>
             )}
             <div className="my-1 border-t border-edge" />
             <button
-              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              onClick={() => {
+                const cwd = projCwd;
+                if (cwd) void navigator.clipboard.writeText(cwd);
+                close();
+              }}
+            >
+              <Icon name="copy" className="h-3.5 w-3.5 text-muted" />Copy path
+            </button>
+            <button
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {
                 const cwd = projCwd;
                 if (cwd) void invoke("open_in_file_manager", { path: cwd });
                 close();
               }}
             >
-              📂 Open in file manager
+              <Icon name="folder-open" className="h-3.5 w-3.5 text-muted" />Open in file manager
             </button>
             <button
-              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               title="Open this folder in VS Code (needs `code` on PATH)"
               onClick={() => {
                 const cwd = projCwd;
@@ -1146,7 +1100,7 @@ function ContextMenu({
                 close();
               }}
             >
-              🧩 Open in VS Code
+              <Icon name="code-xml" className="h-3.5 w-3.5 text-muted" />Open in VS Code
             </button>
             {projTab && projCtl && (
               <>
@@ -1155,17 +1109,17 @@ function ContextMenu({
               </>
             )}
             <button
-              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {
                 const cwd = projCwd;
                 if (cwd) onOpenProjectScripts(cwd);
                 close();
               }}
             >
-              ⚙ Project scripts…
+              <Icon name="scroll-text" className="h-3.5 w-3.5 text-muted" />Project scripts…
             </button>
             <button
-              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {
                 const cwd = projCwd;
                 if (cwd) {
@@ -1178,13 +1132,13 @@ function ContextMenu({
                 close();
               }}
             >
-              ▶ Open dev server
+              <Icon name="globe" className="h-3.5 w-3.5 text-muted" />Open dev server
             </button>
             {pr === "looking" ? (
-              <div className="px-3 py-1.5 text-muted">⟳ Looking for a PR…</div>
+              <div className="flex items-center gap-2 px-3 py-1.5 text-muted"><Icon name="loader-circle" className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />Looking for a PR…</div>
             ) : pr ? (
               <button
-                className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
                 onClick={() => {
                   const cwd = projCwd;
                   // `gh` opens the browser itself, so this needs no opener plugin.
@@ -1192,14 +1146,14 @@ function ContextMenu({
                   close();
                 }}
               >
-                ↗ Open PR #{pr.number}
+                <Icon name="git-pull-request" className="h-3.5 w-3.5 text-muted" />Open PR #{pr.number}
                 {pr.state && pr.state !== "OPEN" && (
                   <span className="text-muted"> ({pr.state.toLowerCase()})</span>
                 )}
               </button>
             ) : null}
             <button
-              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge disabled:cursor-default disabled:opacity-40"
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge disabled:cursor-default disabled:opacity-40"
               disabled={!orchestratorReady()}
               title={
                 orchestratorReady()
@@ -1219,28 +1173,28 @@ function ContextMenu({
                 close();
               }}
             >
-              🔍 QA this {projTab?.parentId ? "worktree" : "project"}
+              <Icon name="qa" brand className="h-3.5 w-3.5" />QA this {projTab?.parentId ? "worktree" : "project"}
             </button>
             <button
-              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               title="Merge every open PR that isn't a draft into a <branch>-testing branch in its own worktree, run the project's seed script there, and open a QA tab per PR. Nothing is pushed."
               onClick={() => { onManualTesting(ctx.id!); close(); }}
             >
-              🧪 Merge ready PRs for testing
+              <Icon name="git-merge" className="h-3.5 w-3.5 text-muted" />Merge ready PRs for testing
             </button>
             {manualRun && manualRun.prs.length > 0 && (
               <button
-                className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
                 title="Reopen this testing branch's QA tabs as you left them, without merging again"
                 onClick={() => { void openManualTesting(manualRun); close(); }}
               >
-                🧪 Open QA tabs ({manualRun.prs.filter((p) => p.testedAt !== null).length}/{manualRun.prs.length} tested)
+                <Icon name="qa-tabs" brand className="h-3.5 w-3.5" />Open QA tabs ({manualRun.prs.filter((p) => p.testedAt !== null).length}/{manualRun.prs.length} tested)
               </button>
             )}
             <div className="my-1 border-t border-edge" />
             <div className="px-3 py-0.5 text-[10px] uppercase tracking-wider text-muted">Group</div>
-            <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup(ctx.id)}>
-              ＋ New group (with this)
+            <button className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup(ctx.id)}>
+              <Icon name="folder-plus" className="h-3.5 w-3.5 text-muted" />New group (with this)
             </button>
             {groups.map((g) => (
               <button
@@ -1250,7 +1204,7 @@ function ContextMenu({
               >
                 <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: g.color }} />
                 <span className="flex-1 truncate text-gray-200">{g.name}</span>
-                {assign[ctx.id!] === g.id && <span className="text-accent">✓</span>}
+                {assign[ctx.id!] === g.id && <Icon name="check" className="h-3.5 w-3.5 text-accent" />}
               </button>
             ))}
             {assign[ctx.id!] && (
@@ -1281,10 +1235,9 @@ function ContextMenu({
                     onChange={(e) => setTask(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") dispatch(groupMembers);
-                      else if (e.key === "Escape") close();
                     }}
-                    placeholder="⚡ Task for every project…"
-                    className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/60"
+                    placeholder="Task for every project…"
+                    className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                     autoFocus
                   />
                 </div>
@@ -1299,7 +1252,6 @@ function ContextMenu({
                 onChange={(e) => setRename(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") { onRenameGroup(ctx.id!, rename); close(); }
-                  else if (e.key === "Escape") close();
                 }}
                 placeholder="Group name"
                 className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden"

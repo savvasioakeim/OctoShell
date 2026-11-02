@@ -54,6 +54,7 @@ export const KEY = {
   // Read by nothing: the registry removes it once at launch (older builds stored the live-watch set).
   watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",
+  folded: "octoshell.layout.folded",
   aiModel: "octoshell.ai.model",
   aiProfiles: "octoshell.ai.profiles",
   aiProfile: "octoshell.ai.profile",
@@ -69,6 +70,7 @@ export const KEY = {
   systemSettings: "octoshell.settings.system",
   sttEngine: "octoshell.settings.sttEngine",
   whisperModel: "octoshell.settings.whisperModel",
+  dictationLanguage: "octoshell.settings.dictationLanguage",
   reviewAgent: "octoshell.settings.reviewAgent",
   ollamaSettings: "octoshell.settings.ollama",
   orchestratorMcp: "octoshell.settings.orchestratorMcp",
