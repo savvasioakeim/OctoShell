@@ -137,6 +137,10 @@ On a `combobox` (a `<select>`), `text` picks the option with that label or value
 
 Presses a key on the tab's prompt box, or on a named element. Joins modifiers with `+`: `Enter`, `Ctrl+Enter`, `Cmd+Enter`, `Shift+Enter`, `ArrowUp`, `ArrowDown`, `Escape`, `Tab`. Answers with `handled` (the app called `preventDefault`) and the field's value afterwards.
 
+### focus `{id? / role? / name? / text?, force?}`
+
+Gives an element real keyboard focus, which a synthetic click doesn't. Focusing another element afterwards blurs the first, so its `onBlur` runs (the tunnel token saves on blur). Guards that read the focused element, like ⌘J's "not from the orchestrator column", see it too. Answers with `active: true` when the element took focus.
+
 ### screenshot `{name}`
 
 Captures the test build's main window, even when other windows cover it, with `screencapture -l <window number> -x -o`. The window number comes from CoreGraphics' window list: the largest normal window that the endpoint's pid owns. Saves to `$OCTOTEST_EVIDENCE/<name>.png` and answers `{path, bytes, window, frontmost}`. `frontmost` names the app that was in front at the time.
@@ -319,7 +323,7 @@ Shortens what a person would wait for, so a test doesn't take an hour. The value
 - `idleCompactMinTokens`: the least context worth compacting. It replaces `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` (200k by default, never under 100k), and may go below the floor.
 - `recapAwayMs`: how long the window must be out of focus before the "While you were away" card shows. The real value is 900000 (15 min).
 - `recapTurnMs`: how long a turn must run before it gets a recap under its footer. The real value is 300000 (5 min).
-- `autoCleanMs`: how often auto-clean (Settings, Workspace, "After PR merge/close") asks `gh` which worktrees' PRs have finished. The real value is 300000 (5 min), and the poll runs only while the window has focus. With this set it runs whether or not the window has focus, checked every 5 s against the new period.
+- `autoCleanMs`: how often auto-clean (Settings, Workspace, "After PR merge/close") asks `gh` which worktrees' PRs have finished. The real value is 300000 (5 min), and the poll runs only while the window has focus. With this set it runs whether or not the window has focus. The poll is a chain of single timeouts that only exists while a worktree tab is open with this mode on, so a new value applies from the next check, the next focus, or the next worktree opening or closing.
 
 Answers every override now in force: `{value: {idleCompactFraction: 0.03}}`.
 

@@ -127,8 +127,14 @@ export type NotifyScope = "all" | "agents" | "orchestrator" | "off";
  *  phone's home screen still works tomorrow. */
 export interface MobileSettings {
   mode: "quick" | "named";
-  /** Tunnel token from the Cloudflare dashboard. Only for "named". */
+  /** A tunnel token typed in Settings and not yet saved. Only for "named".
+   *
+   *  Never stored here: `saveTunnelToken` moves it to the OS keychain and
+   *  clears it, and the backend reads it from there when the tunnel starts.
+   *  So it stays out of localStorage and out of a workspace export. */
   token: string;
+  /** A token is saved in the keychain. Only this flag is stored. */
+  tokenSaved: boolean;
   /** The public hostname routed to that tunnel, e.g. mobile.example.com. */
   hostname: string;
   /** Port the companion binds to in "named" mode — must match the dashboard's
@@ -373,6 +379,7 @@ const DEFAULT_MOBILE: MobileSettings = {
   // with the session is a security property, not a shortcoming.
   mode: "quick",
   token: "",
+  tokenSaved: false,
   hostname: "",
   port: MAIN_PHONE_PORT,
   lan: false,
@@ -508,6 +515,10 @@ function clampFontSize(px: number | undefined): number {
 class SettingsStore {
   private state: SettingsState;
   private listeners = new Set<() => void>();
+  /** A token from localStorage that the keychain doesn't have yet. */
+  private legacyToken: string | null = null;
+  /** `mobile.token` was typed and hasn't been saved. */
+  private tokenDirty = false;
 
   constructor() {
     this.state = {
@@ -576,7 +587,13 @@ class SettingsStore {
       orchestratorReadonly: loadJSON<boolean>(KEY.orchestratorReadonly, true),
       dispatchTiers: { ...DEFAULT_DISPATCH_TIERS, ...loadJSON<Partial<DispatchTiersSettings>>(KEY.dispatchTiers, {}) },
       memory: { ...DEFAULT_MEMORY, ...loadJSON<Partial<MemorySettings>>(KEY.memorySettings, {}) },
-      mobile: { ...DEFAULT_MOBILE, ...loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {}) },
+      mobile: (() => {
+        const saved = loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {});
+        // Builds before the keychain kept the token here in plain text. Hold it
+        // until the keychain has it (`migrateTunnelToken`), then drop it.
+        if (typeof saved.token === "string" && saved.token.trim()) this.legacyToken = saved.token.trim();
+        return { ...DEFAULT_MOBILE, ...saved, token: "" };
+      })(),
       envVars: loadJSON<string[]>(KEY.envVars, []),
       contextStrategy: loadJSON<ContextStrategy>(KEY.contextStrategy, "default"),
       contextOverrides: loadJSON<Record<string, ContextOverride>>(KEY.contextOverrides, {}),
@@ -586,6 +603,62 @@ class SettingsStore {
     // terminal routing matches the UI from the first turn (fire-and-forget).
     this.pushSandbox();
     this.pushEnvVars();
+    this.migrateTunnelToken();
+  }
+
+  /** Move a token saved by an older build into the keychain, once. Until that
+   *  works it stays where it was, so a failed keychain never loses it. */
+  private migrateTunnelToken(): void {
+    const token = this.legacyToken;
+    if (!token) return;
+    invoke("tunnel_token_set", { token })
+      .then(() => {
+        this.legacyToken = null;
+        this.setMobile({ tokenSaved: true });
+      })
+      .catch((e) => console.warn("tunnel token stays in localStorage until the keychain works", e));
+  }
+
+  /** Save a typed tunnel token to the keychain and clear it here. Call on the
+   *  field's blur; starting the tunnel calls it too. An empty field changes
+   *  nothing (use `forgetTunnelToken` to remove a saved one). */
+  async saveTunnelToken(): Promise<void> {
+    if (!this.tokenDirty) return;
+    const token = this.state.mobile.token.trim();
+    if (!token) {
+      this.tokenDirty = false;
+      return;
+    }
+    await invoke("tunnel_token_set", { token });
+    this.legacyToken = null;
+    // Clear the field unless it changed again while the keychain was busy.
+    if (this.state.mobile.token.trim() === token) {
+      this.tokenDirty = false;
+      this.setMobile({ token: "", tokenSaved: true });
+    } else {
+      this.setMobile({ tokenSaved: true });
+    }
+  }
+
+  /** Remove the saved tunnel token from the keychain. */
+  async forgetTunnelToken(): Promise<void> {
+    await invoke("tunnel_token_set", { token: "" });
+    this.tokenDirty = false;
+    this.legacyToken = null;
+    this.setMobile({ token: "", tokenSaved: false });
+  }
+
+  /** The token `tunnel_start` should be handed, after saving a typed one.
+   *  Normally null: the backend reads the keychain itself. Only when the
+   *  keychain can't be written does the token travel with the call. */
+  async tunnelTokenForStart(): Promise<string | null> {
+    try {
+      await this.saveTunnelToken();
+    } catch (e) {
+      console.warn("could not save the tunnel token to the keychain", e);
+      return this.state.mobile.token.trim() || this.legacyToken;
+    }
+    return this.legacyToken;
   }
 
   /** Mirror the global sandbox flag to the Rust `SandboxConfig` so acp.rs routes
@@ -632,7 +705,9 @@ class SettingsStore {
     saveJSON(KEY.orchestratorReadonly, next.orchestratorReadonly);
     saveJSON(KEY.dispatchTiers, next.dispatchTiers);
     saveJSON(KEY.memorySettings, next.memory);
-    saveJSON(KEY.mobileSettings, next.mobile);
+    // The token itself is never stored, except one an older build left here
+    // that the keychain hasn't taken yet.
+    saveJSON(KEY.mobileSettings, { ...next.mobile, token: this.legacyToken ?? undefined });
     saveJSON(KEY.contextStrategy, next.contextStrategy);
     saveJSON(KEY.contextOverrides, next.contextOverrides);
     saveJSON(KEY.progressSteps, next.progressSteps);
@@ -671,6 +746,7 @@ class SettingsStore {
   }
 
   setMobile(patch: Partial<MobileSettings>): void {
+    if (patch.token) this.tokenDirty = true;
     this.commit({ ...this.state, mobile: { ...this.state.mobile, ...patch } });
     if (patch.port !== undefined) this.pushPhonePort();
   }
