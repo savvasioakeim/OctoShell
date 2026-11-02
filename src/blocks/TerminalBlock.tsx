@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BlockStatus, CommandBlock } from "../shell/ShellController";
+import { Icon } from "../ui/icons";
 
 interface Props {
   block: CommandBlock;
@@ -74,8 +75,8 @@ export function TerminalBlock({
         <StatusDot status={block.status} />
         <code className="flex-1 truncate text-gray-100">{block.command}</code>
         {liveKeyboard && (
-          <span className="rounded-sm bg-accent/25 px-1.5 py-0.5 text-accent">
-            ⌨ {interactive ? "interactive" : "typing"} · keys go to app
+          <span className="inline-flex items-center gap-1.5 rounded-sm bg-accent/25 px-1.5 py-0.5 text-accent">
+            <Icon name="shell" brand className="h-3.5 w-3.5" /> {interactive ? "interactive" : "typing"} · keys go to app
           </span>
         )}
         {block.exitCode !== undefined && block.exitCode !== 0 && (
@@ -86,9 +87,9 @@ export function TerminalBlock({
 
       {/* Hover actions */}
       <div className="absolute right-2 top-9 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-        <ActionBtn label="Copy output" onClick={() => copy(block.outputText)}>⧉ out</ActionBtn>
-        <ActionBtn label="Copy command" onClick={() => copy(block.command)}>⧉ cmd</ActionBtn>
-        <ActionBtn label="Ask the orchestrator about this output (it answers in the right panel)" onClick={() => onAskAi(block)}>✨ Orchestrator</ActionBtn>
+        <ActionBtn label="Copy output" onClick={() => copy(block.outputText)}><Icon name="copy" className="h-3 w-3" /> out</ActionBtn>
+        <ActionBtn label="Copy command" onClick={() => copy(block.command)}><Icon name="copy" className="h-3 w-3" /> cmd</ActionBtn>
+        <ActionBtn label="Ask the orchestrator about this output (it answers in the right panel)" onClick={() => onAskAi(block)}><Icon name="orchestrator" brand className="h-3 w-3" /> Orchestrator</ActionBtn>
       </div>
 
       {/* Content */}
@@ -99,7 +100,7 @@ export function TerminalBlock({
           <div onMouseDown={onFocusLive} className={interactive ? "cursor-text" : "min-h-[18px] cursor-text"}>
             <div ref={liveRef} />
             {!liveKeyboard && (
-              <div className="pointer-events-none mt-1 select-none text-[11px] text-muted/70">
+              <div className="pointer-events-none mt-1 select-none text-[11px] text-muted">
                 click to type directly into this command
               </div>
             )}
@@ -162,9 +163,17 @@ function FrozenOutput({ html }: { html: string }) {
           {overflowing && (
             <button
               onClick={() => setExpanded((e) => !e)}
-              className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
+              className="mt-1 inline-flex items-center gap-1.5 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
             >
-              {expanded ? "▲ Collapse" : "▼ Show all"}
+              {expanded ? (
+                <>
+                  <Icon name="chevron-up" className="h-3 w-3" /> Collapse
+                </>
+              ) : (
+                <>
+                  <Icon name="chevron-down" className="h-3 w-3" /> Show all
+                </>
+              )}
             </button>
           )}
         </>
@@ -180,7 +189,7 @@ function ActionBtn({ label, onClick, children }: { label: string; onClick: () =>
     <button
       title={label}
       onClick={onClick}
-      className="rounded-sm bg-edge/90 px-1.5 py-0.5 text-[11px] text-gray-200 hover:bg-accent/40"
+      className="inline-flex items-center gap-1.5 rounded-sm bg-edge/90 px-1.5 py-0.5 text-[11px] text-gray-200 hover:bg-accent/40"
     >
       {children}
     </button>

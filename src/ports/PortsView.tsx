@@ -8,6 +8,7 @@ import { usePorts, portsStore, type PortInfo } from "./portsStore";
 import { startedByOctoShell } from "./portOwner";
 import { useSettings } from "../settings/settingsStore";
 import { useServices } from "../services/serviceStore";
+import { Icon } from "../ui/icons";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
 
 interface Row {
@@ -70,7 +71,7 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
           onClick={onOpenSettings}
           className="mt-1 w-full rounded-md border border-dashed border-edge px-2 py-1.5 text-[11px] text-muted transition-colors hover:border-accent/50 hover:text-gray-200"
         >
-          ＋ Edit tracked ports in Settings
+          <span className="inline-flex items-center gap-1.5"><Icon name="plus" className="h-3 w-3" /> Edit tracked ports in Settings</span>
         </button>
       </Group>
 
@@ -108,7 +109,7 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
 function Group({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="mb-3">
-      <div className="px-1 pb-1 text-[10px] uppercase tracking-wider text-muted/80">{label}</div>
+      <div className="px-1 pb-1 text-[10px] uppercase tracking-wider text-muted">{label}</div>
       <div className="space-y-1">{children}</div>
     </div>
   );

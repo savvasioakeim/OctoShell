@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Icon, type IconName } from "../ui/icons";
 
 /** A hover popover for a pill whose states need more than a `title` can carry:
  *  the native tooltip shows one line after a delay and truncates on WebKit. This
@@ -59,10 +60,10 @@ export function HoverHint({ hint, children }: { hint: ReactNode; children: React
 }
 
 /** One line of a HoverHint that lists a pill's states. */
-export function HintRow({ icon, label, active, children }: { icon: string; label: string; active?: boolean; children: ReactNode }) {
+export function HintRow({ icon, label, active, children }: { icon: IconName; label: string; active?: boolean; children: ReactNode }) {
   return (
     <span className={`block ${active ? "text-gray-100" : "text-muted"}`}>
-      <span className="mr-1">{icon}</span>
+      <Icon name={icon} className="mr-1 inline-block h-3 w-3 align-[-0.15em]" />
       <b className={active ? "text-accent" : ""}>{label}</b>
       {active && <span className="ml-1 text-[10px] text-accent">(now)</span>}
       <span className="block pl-5">{children}</span>

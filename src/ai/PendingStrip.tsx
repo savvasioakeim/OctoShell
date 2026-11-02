@@ -4,14 +4,18 @@
  *  action, jumps to its card on click, and can be settled right here. */
 
 import { useState } from "react";
+import { Icon, type IconName } from "../ui/icons";
 
 /** Rows shown before the list folds. Enough to hold a fan-out, short enough
  *  that the strip never eats the conversation. */
 const VISIBLE = 8;
 
+/** The signature marks, drawn in the logo gradient wherever they appear. */
+const BRAND: ReadonlySet<IconName> = new Set(["orchestrator", "agent", "worktree", "strategy", "qa", "qa-tabs", "shell"]);
+
 export interface PendingItem {
   key: string;
-  icon: string;
+  icon: IconName;
   label: string;
   /** `error`: the action was tried and failed; jump shows why. */
   state: "pending" | "error";
@@ -57,9 +61,9 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
           <button
             onClick={() => onRunAll(runnable)}
             title={expanded ? "Run every action listed" : `Run the ${runnable.length} shown — older ones stay put`}
-            className="ml-auto rounded-sm bg-accent/20 px-1.5 py-0.5 normal-case tracking-normal text-accent hover:bg-accent/30"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-sm bg-accent/20 px-1.5 py-0.5 normal-case tracking-normal text-accent hover:bg-accent/30"
           >
-            ▶ Run all ({runnable.length})
+            <Icon name="play" className="h-3 w-3" /> Run all ({runnable.length})
           </button>
         )}
       </div>
@@ -73,18 +77,18 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
                 it.state === "error" ? "text-red-300" : "text-gray-200"
               }`}
             >
-              <span className="shrink-0">{it.icon}</span>
+              <Icon name={it.icon} brand={BRAND.has(it.icon)} className="h-3.5 w-3.5" />
               <span className="truncate">{it.label}</span>
-              <span className="ml-auto shrink-0 text-[10px] text-muted">↑</span>
+              <Icon name="arrow-up" className="ml-auto h-3 w-3 text-muted" />
             </button>
             {it.state === "pending" && it.onConfirm && (
               <button onClick={it.onConfirm} className="shrink-0 rounded-sm bg-accentfill px-2 py-1 text-[11px] font-semibold text-onaccent hover:bg-accentfill/80">
-                ✓
+                <Icon name="check" className="h-3 w-3" />
               </button>
             )}
             {it.onDismiss && (
               <button onClick={it.onDismiss} title="Dismiss" className="shrink-0 rounded-sm border border-edge px-1.5 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200">
-                ✕
+                <Icon name="x" className="h-3 w-3" />
               </button>
             )}
           </li>
