@@ -14,6 +14,7 @@ mod jobctl;
 #[cfg(target_os = "macos")]
 mod macos;
 mod memory;
+mod memory_files;
 mod mobile;
 mod mods;
 mod ollama;
@@ -381,6 +382,8 @@ pub fn run() {
             memory::memory_index_clear,
             memory::memory_stats,
             memory::memory_search,
+            memory_files::memory_files_list,
+            memory_files::memory_file_read,
             mobile::mobile_start,
             mobile::mobile_stop,
             mobile::mobile_status,
@@ -388,6 +391,7 @@ pub fn run() {
             tunnel::tunnel_start,
             tunnel::tunnel_stop,
             tunnel::tunnel_status,
+            tunnel::tunnel_token_set,
             push::push_public_key,
             push::push_subscribe,
             push::push_unsubscribe,

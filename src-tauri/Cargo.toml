@@ -50,6 +50,11 @@ getrandom = "0.4"
 web-push-native = "0.5"
 # For http::Uri, which web-push-native takes. Already in the tree via axum/hyper.
 http = "1"
+# The named tunnel's token lives in the OS keychain (tunnel.rs). 3.x, not 4: 4.x
+# split the stores into separate crates. Each feature uses what is already in
+# the tree (security-framework 3, windows-sys 0.60, dbus); without them keyring
+# silently falls back to an in-memory mock store.
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service"] }
 # Server-side AI calls; rustls avoids a system OpenSSL dependency on Windows.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots", "stream", "blocking"] }
 # 0.13 renamed the feature: `rustls-tls` became `rustls`, and the bundled

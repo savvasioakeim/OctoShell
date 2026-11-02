@@ -276,6 +276,54 @@ export async function pruneOlderThan(months: number): Promise<string[]> {
   }
 }
 
+/** One memory as the Settings list shows it: the opening of its text only. */
+export interface MemoryListRow {
+  id: string;
+  kind: MemoryKind;
+  project: string;
+  branch: string | null;
+  created_at: number;
+  preview: string;
+  length: number;
+}
+
+/** A page of memories, newest first, for Settings → Memory. `query` matches
+ *  the text, project or branch; `kind` narrows to one kind ("" = all). */
+export async function listMemories(
+  limit: number,
+  offset: number,
+  query = "",
+  kind = "",
+): Promise<MemoryListRow[]> {
+  const like = query.trim() ? `%${query.trim().replace(/[\\%_]/g, (c) => "\\" + c)}%` : "";
+  try {
+    return await (await db()).select<MemoryListRow[]>(
+      "SELECT id, kind, project, branch, created_at, substr(text, 1, 600) AS preview, length(text) AS length " +
+        "FROM memory WHERE ($3 = '' OR text LIKE $3 ESCAPE '\\' OR project LIKE $3 ESCAPE '\\' " +
+        "OR branch LIKE $3 ESCAPE '\\') AND ($4 = '' OR kind = $4) " +
+        "ORDER BY created_at DESC LIMIT $1 OFFSET $2",
+      [limit, offset, like, kind],
+    );
+  } catch (e) {
+    console.warn("listMemories failed", e);
+    return [];
+  }
+}
+
+/** Delete these memories with their chunks and keyword rows. */
+export async function deleteMemories(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const d = await db();
+  const holes = ids.map((_, i) => `$${i + 1}`).join(",");
+  // Same order as `pruneOlderThan`: FTS has no triggers, so it goes first.
+  await d.execute(
+    `DELETE FROM memory_fts WHERE chunk_id IN (SELECT id FROM memory_chunk WHERE memory_id IN (${holes}))`,
+    ids,
+  );
+  await d.execute(`DELETE FROM memory_chunk WHERE memory_id IN (${holes})`, ids);
+  await d.execute(`DELETE FROM memory WHERE id IN (${holes})`, ids);
+}
+
 export async function memoryCounts(): Promise<{ memories: number; pending: number }> {
   try {
     const d = await db();

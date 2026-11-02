@@ -13,6 +13,8 @@ import { MARK_CONTRAST } from "../util/theme";
  *  without fee is hereby granted, provided that the above copyright notice and
  *  this permission notice appear in all copies. */
 const ICONS = {
+  "brain": "<path d=\"M12 18V5\"/> <path d=\"M15 13a4.17 4.17 0 01-3-4 4.17 4.17 0 01-3 4\"/> <path d=\"M17.707 6.294A3 3 0 1012 5a3 3 0 10-5.707 1.294\"/> <path d=\"M17.996 5.125a4 4 0 012.526 5.77\"/> <path d=\"M18 18a4 4 0 002-7.465\"/> <path d=\"M19.967 17.482a4 4 0 11-7.967.517 4 4 0 11-7.967-.517\"/> <path d=\"M6 18a4 4 0 01-2-7.465\"/> <path d=\"M6.004 5.125a4 4 0 00-2.526 5.77\"/>",
+  "search": "<path d=\"m21 21-4.34-4.34\"/> <circle cx=\"11\" cy=\"11\" r=\"8\"/>",
   "x": "<path d=\"M18 6 6 18\"/> <path d=\"m6 6 12 12\"/>",
   "trash-2": "<path d=\"M10 11v6\"/> <path d=\"M14 11v6\"/> <path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/> <path d=\"M3 6h18\"/> <path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/>",
   "eraser": "<path d=\"M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21\"/> <path d=\"m5.082 11.09 8.828 8.828\"/>",

@@ -148,9 +148,12 @@ class MobileStore {
     try {
       const cfg = settingsStore.getSnapshot().mobile;
       const named = cfg.mode === "named";
+      // The backend reads a named tunnel's token from the keychain; this only
+      // saves one still sitting in the field first.
+      const token = named ? await settingsStore.tunnelTokenForStart() : null;
       const t = await invoke<WireTunnel>("tunnel_start", {
         port,
-        token: named ? cfg.token : null,
+        token,
         hostname: named ? cfg.hostname : null,
       });
       // Say so when the address changed. A saved link, a browser history entry or
