@@ -168,8 +168,7 @@ export function fakeDeps(over = {}) {
       return `SYSTEM names=${i.names} recalled=${i.recalled.length}`;
     },
     /** The worktree root and what the tabs say, as engineDeps.ts builds it. */
-    worktreeCtx: (tabs) =>
-      worktreeCtxOf(settings.workspace?.worktreeRoot ?? "", tabs.map((t) => ({ cwd: t.controller.getCwd(), worktree: t.worktree }))),
+    worktreeCtx: (tabs) => worktreeCtxOf(settings.workspace?.worktreeRoot ?? "", tabs),
     memorySection: (items) => (items.length ? `MEMORY ${items.length}` : ""),
     accountsForPrompt: () => "ACCOUNTS",
     guideStamp: () => "guide",
@@ -266,16 +265,34 @@ export function session(o = {}) {
  *  selects, every worktree it is asked for (the tab it made, and the chat it
  *  was made for when a registry asks), and every Remove. A new worktree is not
  *  in `list` yet, as in the app until React renders it. A tab's `session`
- *  names the chat that owns it (the app's Tab.session). */
+ *  names the chat that owns it (the app's Tab.session).
+ *
+ *  `lazy` holds tabs that aren't built yet (Task 4.3b): `unbuilt()` lists
+ *  them as data, and `build(id)` moves one into `list`, records it in
+ *  `built`, and hands it back (null for one it doesn't hold). */
 export function fakeHost(over = {}) {
   const h = {
     list: [],
+    lazy: [],
+    built: [],
     selected: [],
     created: [],
     createdIn: [],
     createdTabs: [],
     removed: [],
     tabs: () => h.list,
+    /** The row's order: `rowOrder` when a test sets one, else the built tabs then the lazy ones. */
+    rowOrder: null,
+    order: () => h.rowOrder ?? [...h.list, ...h.lazy].map((t) => t.id),
+    unbuilt: () => h.lazy.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), ...(t.worktree ? { worktree: t.worktree } : {}) })),
+    async build(id) {
+      h.built.push(id);
+      const t = h.lazy.find((x) => x.id === id);
+      if (!t) return h.list.find((x) => x.id === id) ?? null;
+      h.lazy = h.lazy.filter((x) => x !== t);
+      h.list = [...h.list, t];
+      return t;
+    },
     activeId: () => "",
     select(id) {
       h.selected.push(id);
@@ -283,7 +300,7 @@ export function fakeHost(over = {}) {
     async createWorktree(src, branch, sessionId) {
       h.created.push([src, branch]);
       h.createdIn.push(sessionId);
-      const from = h.list.find((t) => t.id === src);
+      const from = h.list.find((t) => t.id === src) ?? h.lazy.find((t) => t.id === src);
       const name = branch.replace(/\//g, "-");
       const t = fakeTab(`wt${h.created.length}`, name, `${from?.controller.getCwd() ?? ""}/.octoshell/worktrees/${name}`);
       t.session = sessionId ?? from?.session;
@@ -419,9 +436,10 @@ export const lastSaved = (deps, id) => deps.saved.filter((c) => c.id === id).at(
 /** A started registry over chats `ids`, each with one message, the first newest
  *  (or the stored `rows` given), with a host over `tabs`. A tab belongs to the
  *  chat its `session` names, else to the first chat; `tabsBySession` gives
- *  each chat its own (Task 4.4). */
+ *  each chat its own (Task 4.4), and `lazyBySession` the tabs the host holds
+ *  unbuilt (Task 4.3b; list them in the chat's stored `projects` too). */
 export async function started(ids, over = {}) {
-  const { tabs: plain = [], tabsBySession = {}, rows, ...rest } = over;
+  const { tabs: plain = [], tabsBySession = {}, lazyBySession = {}, rows, ...rest } = over;
   const first = ids[0] ?? rows?.[0]?.id;
   for (const t of plain) t.session ??= first;
   const tabs = [...plain];
@@ -429,9 +447,14 @@ export async function started(ids, over = {}) {
     for (const t of list) t.session = sid;
     tabs.push(...list);
   }
+  const lazy = [];
+  for (const [sid, list] of Object.entries(lazyBySession)) {
+    for (const t of list) t.session = sid;
+    lazy.push(...list);
+  }
   const deps = fakeDeps({ rows: rows ?? ids.map((id, i) => row(id, 1, 1000 - i)), ...rest });
   const r = new SessionRegistry(deps);
-  r.host = fakeHost({ list: tabs });
+  r.host = fakeHost({ list: tabs, lazy });
   await r.start(r.host);
   r.deps = deps;
   /** The fake client of chat `id`, building its session if need be. */

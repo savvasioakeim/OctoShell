@@ -154,7 +154,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   "page": { "visibility": "visible", "focused": false },
   "activeTab": "<id>",
   "tabs": [{
-    "id": "<id>", "name": "t2-shell", "cwd": "/path", "active": true,
+    "id": "<id>", "name": "t2-shell", "cwd": "/path", "active": true, "built": true,
     "mode": "shell", "busy": false, "input": "hello",
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
@@ -167,11 +167,15 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   "notifyLog": [{ "seq": 7, "id": "orchestratorDone", "tab": null, "fired": true, "dot": "done", "...": "the last 20 notify_log entries" }],
   "away": { "awaySince": null, "card": null, "timing": { "awayMs": 900000, "turnMs": 300000 } },
   "closed": [{ "id": "<id>", "name": "t3", "cwd": "/path", "closedAt": 1761900000000, "worktrees": 0 }],
+  "foreground": "<chat id>",
+  "sessions": [{ "id": "<chat id>", "title": "New chat", "messageCount": 0, "tabIds": [], "...": "as the sessions tool" }],
   "orchestrator": { "thinking": true, "queue": ["also say hi"], "messageCount": 4,
                     "messages": [{ "role": "user", "text": "count the files" }] },
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
+
+`built` is false for a tab whose shell hasn't started yet. A tab starts the first time it is shown (the chat's tab in front after a launch or a chat switch, then each one when it is first selected) or when an action needs it, so after a restart only the active tab is built. An unbuilt tab answers only `{id, name, cwd, active, built: false, mode, busy: false, agent: {status: "idle", busy: false, sessionId}, blockCount: null, blocks: []}`: its stored folder, and the mode and agent session id it comes back with, read from the keys the tab reads when it starts. `select_tab` builds it. `type` and `key` on its prompt box fail until then.
 
 `agent.inTerminal` is true while the tab's session runs as `claude --resume` in its terminal ("Open in terminal" in the tab menu). Then `mode` is `shell` and `shell.running` holds that command.
 
@@ -200,6 +204,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 `manualTesting` lists every manual-testing pass ("Merge ready PRs for testing" in a project's tab menu), one per testing worktree: `{worktree, repoRoot, project, base, branch, builtAt, notices, seed, prs}`. `branch` is `<base>-testing`. `notices` are the lines the QA window shows above its tabs (drafts left out, PRs that didn't merge cleanly, a failed seed). `seed` is the last "Seed test data" run, `{command, code, output}`, or null when the project has none. Each PR is `{number, title, url, head, sha, points, checked, verdict, notes, testedAt, merge?}`: `sha` is the head commit merged into the testing branch, `points` are its checkboxes and `checked` their state, `testedAt` is when the last box was ticked (null while it isn't manually tested), and `merge` is `{state, error?, at}` once "Allow automatic merge after manual testing" tried to merge it on GitHub (`merging`, `merged` or `failed`). `auto` is set once Auto-QA (Settings, Review agent, "Auto-QA") ran on that head: one entry per point, `{state, command?, code?, output?, why?}`. `proved` means OctoShell ran `command` in the testing worktree and it exited 0, so the point's box is ticked; `failed` means it ran and didn't; `eyes` means no check was given, with `why`, and the box shows "Needs your eyes". Auto-QA never sets `testedAt` or `verdict`. The pass's `autoQa` is `{state, note, at}` for its last run: `running`, `done`, or `stopped` (the Done gate failed, or the agent gave no checks), and `note` is the last line of the QA window's notices.
 
 `vacuum` is the last automatic VACUUM since the page loaded, or null: `{at, freeBytes, before, after}`, sizes in bytes. It runs 10 s after a closed project's history is deleted (and once, a minute after launch) when at least 256 KB of the database is free pages and that's a quarter of the file or 8 MB. It then checkpoints the WAL with TRUNCATE, so `octoshell.db` shrinks on disk and `octoshell.db-wal` goes to 0 bytes.
+
+`tabs`, `activeTab` and `closed` are the chat in front's. `foreground` is that chat's id and `sessions` every chat, as `sessions` answers them.
 
 `closed` is the sidebar's Closed list, newest first: one row per closed project, `{id, name, cwd, closedAt, worktrees, missing?}`. `id` is the closed tab's id (a repo's, when it took its worktrees with it), `worktrees` how many closed with it, and `missing` is true when the folder was gone at the last reopen.
 
@@ -258,19 +264,31 @@ Opens a folder as a project tab and focuses it inside the app. A folder that's a
 
 ### select_tab `{tab}`
 
-Brings a tab to the front inside the app. The app itself isn't activated.
+Brings a tab to the front inside the app. The app itself isn't activated. A tab that isn't built yet starts first, with its history, and the answer waits for that: `{tab}` is its built state. An error when it won't start (it moves to `closed`).
 
-### close_project `{tab}`
+### sessions `{}`
 
-Closes a tab as the sidebar's × does: it stops its processes and goes to the Closed list with its history and agent session, and a repo takes its open worktrees with it. Answers once the tab is off the bar: `{closed: {id, name, cwd, closedAt, worktrees}}`, the new Closed row. A chat's last project closes too; only the chat in front's tabs can be named.
+Every chat as the Chats list has it, newest first, and which one is in front: `{foreground, sessions}`. Each chat is `{id, title, updatedAt, status, counts: {agentsRunning, agentsWaiting, tabs}, projects: [{id, name, cwd, parentId?}], tabIds, closed, activeTabId, live, messageCount}`. `tabIds` and `projects` are its open projects in the sidebar's order, `closed` its Closed list, `activeTabId` the tab it shows (or showed last, for a chat behind), `live` whether its orchestrator has started (it came to the front, or something was sent to it) and `messageCount` how many messages it holds.
 
-### reopen_project `{id | cwd}`
+### switch_session `{session}`
 
-Reopens a closed project under its old id: `id` is a Closed row's id (a repo comes back with its worktrees), `cwd` any closed tab's folder. Answers `{tab}` once it's on the bar and in front, with `blockCount` holding the history it came back with. An error when nothing came back: it isn't closed, its folder is gone (its row then has `missing: true`), or it wouldn't start, in which case it stays in `closed`.
+Brings a chat to the front, as a click on its row in the Chats list does. `session` is its id, or its title when only one chat has that title. Answers once the chat is usable: `{foreground, activeTab, interactiveMs, frames}`. Usable means the sidebar shows the chat's tabs and the tab it shows is built with its prompt box on screen (only that tab starts; the others stay `built: false`), or, for a chat with no projects, that the empty workspace is up and `activeTab` is null. `interactiveMs` is timed in the page, from the switch to the first animation frame where that holds. `frames` is false when the page showed no animation frame on the way (a hidden window), so the number came from a 100 ms timer instead. An error after 15 s.
 
-### remove_project `{tab | id, delete_from_disk?}`
+### new_session `{}`
 
-Does what Remove from OctoShell does once confirmed, without the dialog. `tab` is an open tab (id or name), `id` an open tab's id or a Closed row's. Its history, agent session and per-tab keys are deleted, and the folder stays on disk unless `delete_from_disk` is true on an open worktree, which runs `git worktree remove --force` and deletes the folder. `delete_from_disk` is refused, with an error, for any tab outside `~/Library/Caches/octoshell-run/sandbox/`. Removing a Closed row forgets the worktrees closed with it too; their folders stay. Answers `{removed: [ids]}` once none of them is listed. The deleted history's space comes back with the next automatic VACUUM, about 10 s later (see `state.vacuum`).
+Starts a fresh chat in front, as New chat does, with no projects. Answers `{session}`, its id, once the sidebar shows it.
+
+### close_project `{tab, session?}`
+
+Closes a tab as the sidebar's × does: it stops its processes and goes to the Closed list with its history and agent session, and a repo takes its open worktrees with it. Answers once the tab is off the bar: `{closed: {id, name, cwd, closedAt, worktrees}}`, the new Closed row. A chat's last project closes too. `session` (an id or a title) closes a tab of a chat behind, loading its tabs first; without it, the tab is the chat in front's.
+
+### reopen_project `{id | cwd, session?}`
+
+Reopens a closed project under its old id: `id` is a Closed row's id (a repo comes back with its worktrees), `cwd` any closed tab's folder. Answers `{tab}` once it's on the bar and in front, with `blockCount` holding the history it came back with. With `session`, it's that chat's Closed list, and a chat behind keeps the tab as the one it shows next instead of bringing it to the front. An error when nothing came back: it isn't closed, its folder is gone (its row then has `missing: true`), or it wouldn't start, in which case it stays in `closed`.
+
+### remove_project `{tab | id, delete_from_disk?, session?}`
+
+Does what Remove from OctoShell does once confirmed, without the dialog. `session` names another chat than the one in front, as for `close_project`. `tab` is an open tab (id or name), `id` an open tab's id or a Closed row's. Its history, agent session and per-tab keys are deleted, and the folder stays on disk unless `delete_from_disk` is true on an open worktree, which runs `git worktree remove --force` and deletes the folder. `delete_from_disk` is refused, with an error, for any tab outside `~/Library/Caches/octoshell-run/sandbox/`. Removing a Closed row forgets the worktrees closed with it too; their folders stay. Answers `{removed: [ids]}` once none of them is listed. The deleted history's space comes back with the next automatic VACUUM, about 10 s later (see `state.vacuum`).
 
 ### storage_keys `{match}`
 

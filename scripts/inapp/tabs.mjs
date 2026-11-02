@@ -82,13 +82,33 @@ async function t2() {
   await b("type", { tab: a.id, text: "Reply with the single word ok.", submit: true });
   await until("t2-agent's turn to finish with a session", (s) => { const t = tabNamed(s, "t2-agent"); return t.agent.sessionId && !t.agent.busy; }, 180000, 500);
   const pick = (s) => s.tabs.map((t) => ({ id: t.id, name: t.name, mode: t.mode, sessionId: t.agent.sessionId }));
-  const before = pick(await state());
+  const s0 = await state();
+  const before = pick(s0);
+  const blocksBefore = Object.fromEntries(s0.tabs.map((t) => [t.id, t.blockCount]));
   await quit();
   await start({ fresh: false });
   const { s } = await until("the tabs to come back", (x) => x.tabs.length >= before.length, 60000);
   const after = pick(s);
   check("T2 after a restart ids, names, order, mode and agent.sessionId all match", JSON.stringify(after) === JSON.stringify(before), JSON.stringify({ before, after }));
-  evidence("T2", { before, after, state: slim(s) });
+  // Task 4.3b: a launch builds only the tab in front; the others are data until shown.
+  const built = s.tabs.filter((t) => t.built === true).map((t) => t.id);
+  const unbuilt = s.tabs.filter((t) => t.built === false).map((t) => t.id);
+  check("T2 (lazy) after a restart exactly one tab is built, the active one, and the rest are built:false",
+    built.length === 1 && built[0] === s.activeTab && unbuilt.length === s.tabs.length - 1,
+    JSON.stringify({ activeTab: s.activeTab, built, unbuilt }));
+  // Selecting another one builds it, with its history (the agent tab's, when it isn't the one in front).
+  const next = s.tabs.find((t) => t.built === false && t.name === "t2-agent") ?? s.tabs.find((t) => t.built === false);
+  let selected = null;
+  if (next) {
+    selected = (await b("select_tab", { tab: next.id })).tab;
+    const s2 = await state();
+    check("T2 (lazy) selecting an unbuilt tab builds it with its history, and nothing else starts",
+      selected.built === true && selected.blockCount === blocksBefore[next.id] && s2.tabs.filter((t) => t.built).length === 2,
+      JSON.stringify({ tab: next.name, built: selected.built, blockCount: selected.blockCount, before: blocksBefore[next.id], builtNow: s2.tabs.filter((t) => t.built).map((t) => t.name) }));
+  } else {
+    check("T2 (lazy) selecting an unbuilt tab builds it with its history, and nothing else starts", false, "no unbuilt tab to select after the restart");
+  }
+  evidence("T2", { before, after, blocksBefore, built, unbuilt, selected, state: slim(s) });
 }
 
 async function t3({ expect }) {
