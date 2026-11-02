@@ -2053,6 +2053,11 @@ export class ShellController {
     this.emit();
   }
 
+  /** The command running in this tab's shell, if one is. */
+  runningCommand(): string | null {
+    return this.busy && this.current ? this.current.command : null;
+  }
+
   /** Empty the box and forget its draft (after a send from the box). */
   clearInput(): void {
     this.inputValue = "";
