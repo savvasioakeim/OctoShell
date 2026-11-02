@@ -20,6 +20,7 @@ mod ollama;
 mod platform;
 mod push;
 mod pty;
+mod quit;
 mod service;
 mod shells;
 mod sound;
@@ -257,6 +258,12 @@ pub fn run() {
         .manage(SandboxConfig::default())
         .manage(AcpManager::default())
         .manage(memory::MemoryIndex::default())
+        .manage(quit::QuitGate::default())
+        .on_menu_event(|app, event| {
+            if event.id() == "quit" {
+                quit::quit_after_flush(app, 0);
+            }
+        })
         .setup(|app| {
             // Before anything asks for a folder: a build with its own bundle id
             // (the test build) keeps its own cache, scratch dirs and port.
@@ -274,7 +281,7 @@ pub fn run() {
             #[cfg(unix)]
             {
                 let handle = app.handle().clone();
-                platform::on_terminate(move || handle.exit(0));
+                platform::on_terminate(move || quit::quit_after_flush(&handle, 0));
             }
             // Tell every child what timezone we are in, BEFORE any of them
             // spawn. Without TZ, `gh` shells out to tzutil.exe, and tzutil
@@ -398,6 +405,7 @@ pub fn run() {
             capture::capture_pointer,
             write_text_file,
             save_dropped_file,
+            quit::quit_flushed,
         ])
         .build(tauri::generate_context!())
         .expect("error while running OctoShell")

@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { beforeRelaunch } from "../util/lifecycle";
 import { getVersion } from "@tauri-apps/api/app";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 
@@ -122,6 +123,7 @@ class UpdateStore {
           this.set({ phase: "ready", progress: 100 });
         }
       });
+      await beforeRelaunch();
       await relaunch();
     } catch (e) {
       this.set({ phase: "error", error: String(e), progress: null });

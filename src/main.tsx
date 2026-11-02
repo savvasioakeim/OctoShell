@@ -13,6 +13,7 @@ import { ShellController } from "./shell/ShellController";
 import { initPlatform } from "./platform/platform";
 import { settingsStore } from "./settings/settingsStore";
 import { applyCachedPalette } from "./util/theme";
+import { startCloseSaves } from "./util/lifecycle";
 
 async function bootstrap() {
   // The colours from the last run, before anything is drawn. The chosen theme
@@ -53,6 +54,9 @@ async function bootstrap() {
     }
     return;
   }
+
+  // Drafts reach disk on blur, close and quit (the main window holds them all).
+  startCloseSaves();
 
   const controller = new ShellController("main");
   // Listeners must be registered before the shell emits its first prompt.
