@@ -615,6 +615,18 @@ export function App({ initial }: { initial: ShellController }) {
   const tabsOf = (sid: string, list: Tab[] = tabsRef.current): Tab[] => list.filter((t) => t.session === sid);
   /** A chat's tabs, built or not, current at once (unordered), for code that awaited. */
   const liveOf = (sid: string): Tab[] => [...liveRef.current.values()].filter((t) => t.session === sid);
+  /** Chat `sid`'s tabs, built or not, in the sidebar's order, for code that
+   *  acts on them. The chat in front: the rendered list. A chat behind: the
+   *  tabs App holds, in its row's order (any the row doesn't list yet go
+   *  last). A chat behind can be loaded and acted on with no render in
+   *  between (the test bridge's `session` arg), and the rendered list doesn't
+   *  have its tabs yet then. */
+  const heldTabs = (sid: string): Tab[] => {
+    if (sid === frontId()) return tabsOf(sid);
+    const order = sessionRegistry.projectsOf(sid)?.projects.open.map((t) => t.id) ?? [];
+    const at = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+    return liveOf(sid).sort((x, y) => at(x.id) - at(y.id));
+  };
   /** App holds a tab: it belongs to `tab.session` from now on. */
   const own = <T extends Tab>(tab: T): T => {
     liveRef.current.set(tab.id, tab);
@@ -1403,7 +1415,7 @@ export function App({ initial }: { initial: ShellController }) {
    *  that chat; closing its last tab leaves it with none (S17, H24). */
   const dropTabs = (ids: string[], sid: string) => {
     const isFront = sid === frontId();
-    let order = tabsOf(sid).map((t) => t.id);
+    let order = heldTabs(sid).map((t) => t.id);
     let cur: string | null = isFront ? activeIdRef.current : (sessionRegistry.projectsOf(sid)?.activeTabId ?? null);
     for (const id of ids) {
       cur = activeAfterClose(order, id, cur);
@@ -1424,7 +1436,7 @@ export function App({ initial }: { initial: ShellController }) {
     const tab = liveRef.current.get(id);
     if (!tab || id === initial.sessionId) return;
     const sid = tab.session;
-    const group = closeGroup(tabsOf(sid).map(savedOf), id, Date.now());
+    const group = closeGroup(heldTabs(sid).map(savedOf), id, Date.now());
     if (!group) return;
     const closing = new Set(group.closedIds);
     // What stays open, in every chat.
@@ -1746,16 +1758,11 @@ export function App({ initial }: { initial: ShellController }) {
       if (gone) return;
       // The chat in front unless a call names another: its tabs, its Closed list.
       const inFront = (sid?: string) => !sid || sid === frontId();
-      /** Chat `sid`'s tabs App holds, in its row's order (any it doesn't list go last). */
-      const heldInRowOrder = (sid: string) => {
-        const order = sessionRegistry.projectsOf(sid)?.projects.open.map((t) => t.id) ?? [];
-        const at = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
-        return liveOf(sid).sort((x, y) => at(x.id) - at(y.id));
-      };
       stop = m.startTestBridge({
-        // Another chat's tabs from liveRef, current at once: `load` adds them with
-        // setTabs, and the call that awaited it runs before React renders them.
-        tabs: (sid) => (inFront(sid) ? visibleRef.current : heldInRowOrder(sid!)),
+        // Another chat's tabs as closeProject and dropTabs read them (heldTabs):
+        // `load` adds them with setTabs, and the call that awaited it runs
+        // before React renders them.
+        tabs: (sid) => (inFront(sid) ? visibleRef.current : heldTabs(sid!)),
         activeId: (sid) => (inFront(sid) ? activeIdRef.current : (sessionRegistry.projectsOf(sid!)?.activeTabId ?? "")),
         front: () => visibleOfRef.current,
         load: (sid) => projectOpsRef.current.loadSession(sid),
