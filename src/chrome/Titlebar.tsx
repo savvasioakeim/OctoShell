@@ -14,10 +14,10 @@ const appWindow = getCurrentWindow();
  *
  * macOS keeps its native traffic lights instead (`titleBarStyle: "Overlay"` in
  * tauri.macos.conf.json draws them over this bar, at the left), so the bar only
- * leaves room for them and skips the Windows-style controls. It's the height of
- * a standard macOS title bar (28px) with the lights at their default position,
- * so they sit exactly where they do in every other Mac app; in fullscreen macOS
- * hides them and the bar drops the space it kept for them.
+ * leaves room for them and skips the Windows-style controls. The bar is 28px,
+ * and `trafficLightPosition` pins the lights to its centre line: macOS 26 drew
+ * them lower than the logo and title. In fullscreen macOS hides them and the bar
+ * drops the space it kept for them.
  */
 export function Titlebar() {
   const [maximized, setMaximized] = useState(false);
@@ -38,9 +38,11 @@ export function Titlebar() {
     "flex h-full w-[46px] items-center justify-center text-muted hover:bg-edge hover:text-gray-100 transition-colors";
 
   const mac = isMac();
-  // Room for the native traffic lights (they end at x≈58 by default), except in
-  // fullscreen where macOS hides them and the title would float mid-bar.
-  const leftPad = mac && !fullscreen ? "pl-[72px] pr-3" : "px-3";
+  // Room for the native traffic lights (they end at x≈68), plus the same gap
+  // that sits between the lights, except in fullscreen where macOS hides them
+  // and the title would float mid-bar.
+  // ui-lint-ignore: measured from the native lights, not the spacing scale
+  const leftPad = mac && !fullscreen ? "pl-[78px] pr-3" : "px-3";
 
   return (
     <div
