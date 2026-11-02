@@ -641,8 +641,7 @@ impl AgentManager {
                         // parsed; the rest go through untouched, as before.
                         if crate::images::line_may_carry_image(&l) {
                             if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&l) {
-                                crate::images::note_claude_reads(&v, &mut spill);
-                                if crate::images::spill_claude(&mut v, &mut spill) {
+                                if crate::images::spill_claude_line(&l, &mut v, &mut spill) {
                                     if let Ok(s) = serde_json::to_string(&v) {
                                         l = s;
                                     }
@@ -844,8 +843,7 @@ impl AgentManager {
                 }
                 let mut v: Option<serde_json::Value> = serde_json::from_str(&l).ok();
                 if let Some(v) = v.as_mut() {
-                    crate::images::note_claude_reads(v, &mut spill);
-                    if crate::images::spill_claude(v, &mut spill) {
+                    if crate::images::spill_claude_line(&l, v, &mut spill) {
                         if let Ok(s) = serde_json::to_string(v) {
                             l = s;
                         }

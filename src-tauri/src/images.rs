@@ -7,8 +7,14 @@
 //
 // Storage rules:
 //   * An image that already exists on disk (the agent Read a project file) is
-//     referenced by its path, never copied. The exception is a file under a temp
-//     dir, which the OS will purge: that one is stored from the base64 in hand.
+//     not stored again. On macOS it's cloned into the tab folder (APFS
+//     copy-on-write: no disk until the source changes), so history shows what
+//     the agent saw. Where cloning fails it's referenced by path, with the
+//     file's mtime and length at that moment, so the feed can say when it
+//     changed since. A file under a temp dir, which the OS will purge, is stored
+//     from the base64 in hand instead.
+//   * Only a Read this module noted can point at a file. An `octo` field the
+//     agent wrote itself is taken out before anything else looks at the line.
 //   * Anything else is written once per tab under the app data dir, losslessly
 //     and as small as it gets, named by the hash of its bytes so a repeat image
 //     reuses the file.
@@ -324,6 +330,23 @@ pub async fn read_image(app: AppHandle, path: String, roots: Vec<String>) -> Res
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Has a referenced image changed since the agent saw it? `mtime` and `len`
+/// are the stamp recorded with the reference; the path goes through the same
+/// checks as `read_image`.
+#[tauri::command]
+pub async fn image_changed(app: AppHandle, path: String, roots: Vec<String>, mtime: u64, len: u64) -> Result<bool, String> {
+    let mut all: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+    all.extend(images_root(&app));
+    all.extend(temp_roots());
+    tauri::async_runtime::spawn_blocking(move || {
+        let img = check_image_path(&path, &all, u64::MAX)?;
+        let meta = img.file.metadata().map_err(|_| "not found".to_string())?;
+        Ok(changed_since(&meta, mtime, len))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Remove stored images from one tab folder. `None` removes the whole folder;
 /// otherwise only listed files that really sit inside it, anything else is
 /// skipped without a word. Returns how many files went.
@@ -398,30 +421,88 @@ fn megabytes(len: u64) -> u64 {
 }
 
 /// Does this stream line need parsing for images? Only a line that carries an
-/// image part or names a `Read` call (whose result may point at a file) does;
-/// every other line, including a Write or Edit with a large input, is passed
-/// through on a substring check alone. Matches the CLI's compact JSON.
+/// image part, names a `Read` call (whose result may point at a file) or
+/// mentions `octo` (to strip) does; every other line, including a Write or Edit
+/// with a large input, is passed through on a substring check alone. Matches
+/// the CLI's compact JSON.
 pub fn line_may_carry_image(line: &str) -> bool {
-    line.contains("\"type\":\"image\"") || line.contains("\"name\":\"Read\"")
+    line.contains("\"type\":\"image\"") || line.contains("\"name\":\"Read\"") || line.contains("\"octo\"")
 }
 
-/// The replacement for one image part, following the storage rules: reference
-/// a real host file outside the temp dirs, else store the base64, else an error.
+/// A file's modification time (ms since the epoch) and length, recorded with a
+/// reference so the feed can tell when the file changed since the agent saw it.
+pub fn stamp(meta: &std::fs::Metadata) -> (u64, u64) {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    (mtime, meta.len())
+}
+
+/// Does the file differ from the stamp taken when it was referenced?
+pub fn changed_since(meta: &std::fs::Metadata, mtime: u64, len: u64) -> bool {
+    stamp(meta) != (mtime, len)
+}
+
+/// Clone `src` (canonical) into the tab folder with clonefile(2). On APFS the
+/// clone shares the source's blocks until either side is written, so it costs
+/// no disk until the source changes. Named by path, mtime and length, so the
+/// same unchanged file read twice is one clone. `None` on another filesystem,
+/// another volume, or another OS; the caller then references the file.
+#[cfg(target_os = "macos")]
+fn clone_into(src: &Path, meta: &std::fs::Metadata, dir: &Path) -> Option<PathBuf> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let ext = src.extension()?.to_str()?.to_ascii_lowercase();
+    let (mtime, len) = stamp(meta);
+    let key = format!("{}\0{mtime}\0{len}", src.to_string_lossy());
+    let dst = dir.join(format!("{}.{ext}", hex16(key.as_bytes())));
+    if dst.is_file() {
+        return Some(dst);
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let from = CString::new(src.as_os_str().as_bytes()).ok()?;
+    let to = CString::new(dst.as_os_str().as_bytes()).ok()?;
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    let rc = unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) };
+    // Lost a race to the same clone: that one is just as good.
+    (rc == 0 || dst.is_file()).then_some(dst)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_into(_src: &Path, _meta: &std::fs::Metadata, _dir: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// The replacement for one image part, following the storage rules: clone or
+/// reference a real host file outside the temp dirs (`candidate`, always a
+/// path from a noted Read), else store the base64, else an error.
 fn place(b64: Option<&str>, candidate: Option<&Path>, ctx: &SpillCtx) -> Value {
     // A referenced file read_image would refuse, in whole MB.
     let mut too_large = None;
     if let Some(p) = candidate {
-        let temp = p.canonicalize().map(|c| inside_any(&c, &ctx.temp_roots)).unwrap_or(false);
+        let canon = p.canonicalize().ok();
+        let temp = canon.as_deref().map(|c| inside_any(c, &ctx.temp_roots)).unwrap_or(false);
         let meta = std::fs::metadata(p).ok().filter(|m| m.is_file());
-        if let Some(meta) = meta.filter(|_| !temp) {
+        if let (Some(meta), Some(canon)) = (meta.filter(|_| !temp), canon) {
             // read_image would refuse it. The tool's own copy (Claude's Read
             // sends a downsized one) is stored below instead, if there is one.
             if meta.len() > MAX_IMAGE_BYTES {
                 too_large = Some(megabytes(meta.len()));
             } else if let Some((w, h)) = dimensions(p) {
+                if let Some(c) = ctx.dir.as_deref().and_then(|d| clone_into(&canon, &meta, d)) {
+                    return json!({
+                        "type": "image",
+                        "octo": { "path": c.to_string_lossy(), "owned": true, "w": w, "h": h },
+                    });
+                }
+                let (mtime, len) = stamp(&meta);
                 return json!({
                     "type": "image",
-                    "octo": { "path": p.to_string_lossy(), "owned": false, "w": w, "h": h },
+                    "octo": { "path": p.to_string_lossy(), "owned": false, "w": w, "h": h, "mtime": mtime, "len": len },
                 });
             }
         }
@@ -486,7 +567,9 @@ pub fn spill_claude(v: &mut Value, ctx: &mut SpillCtx) -> bool {
             .and_then(|id| ctx.reads.remove(id));
         let Some(items) = part.get_mut("content").and_then(Value::as_array_mut) else { continue };
         for item in items.iter_mut() {
-            if item.get("type").and_then(Value::as_str) != Some("image") || item.get("octo").is_some() {
+            // Every image part is replaced, one carrying an `octo` of its own
+            // included: only this module writes that field.
+            if item.get("type").and_then(Value::as_str) != Some("image") {
                 continue;
             }
             let replacement = place(item.pointer("/source/data").and_then(Value::as_str), read.as_deref(), ctx);
@@ -503,6 +586,104 @@ pub fn spill_claude(v: &mut Value, ctx: &mut SpillCtx) -> bool {
         }
     }
     changed
+}
+
+/// Remove `octo` from every image part in a parsed line, wherever it sits, so
+/// one the agent wrote (a tool's output, a Gemini result) can't name a file for
+/// the feed to show. Returns whether anything was removed.
+fn strip_octo(v: &mut Value) -> bool {
+    match v {
+        Value::Object(map) => {
+            let mut removed = map.get("type").and_then(Value::as_str) == Some("image") && map.remove("octo").is_some();
+            for child in map.values_mut() {
+                removed |= strip_octo(child);
+            }
+            removed
+        }
+        Value::Array(list) => list.iter_mut().fold(false, |acc, c| strip_octo(c) | acc),
+        _ => false,
+    }
+}
+
+/// Does this Claude line carry an image in a tool result, the only kind that
+/// needs a decode and an encode? Cheap, so a line without one never leaves the
+/// reader thread.
+pub fn claude_has_image(v: &Value) -> bool {
+    if v.get("type").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    v.pointer("/message/content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("type").and_then(Value::as_str) == Some("tool_result"))
+        .filter_map(|p| p.get("content").and_then(Value::as_array))
+        .flatten()
+        .any(|i| i.get("type").and_then(Value::as_str) == Some("image"))
+}
+
+/// Replace every image in a Claude line's tool results with an error part and
+/// drop the raw copy beside it, storing nothing. The fallback when the spill
+/// itself failed.
+fn drop_claude_images(v: &mut Value) {
+    if let Some(parts) = v.pointer_mut("/message/content").and_then(Value::as_array_mut) {
+        for part in parts.iter_mut().filter(|p| p.get("type").and_then(Value::as_str) == Some("tool_result")) {
+            if let Some(items) = part.get_mut("content").and_then(Value::as_array_mut) {
+                for item in items.iter_mut().filter(|i| i.get("type").and_then(Value::as_str) == Some("image")) {
+                    *item = error_part("not kept");
+                }
+            }
+        }
+    }
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("tool_use_result");
+        obj.remove("toolUseResult");
+    }
+}
+
+/// Run `spill` (the real one is `spill_claude`) on its own thread and wait for
+/// it, so the reader keeps its order while a panic in a decode or an encode
+/// can't take the reader (and with it the whole session) down. A panicked
+/// spill leaves the line with error parts and no base64. Only for lines
+/// `claude_has_image` picked out.
+pub fn spill_claude_off_thread(
+    v: &mut Value,
+    ctx: &mut SpillCtx,
+    spill: fn(&mut Value, &mut SpillCtx) -> bool,
+) -> bool {
+    let joined = std::thread::scope(|s| {
+        match std::thread::Builder::new().name("image-spill".into()).spawn_scoped(s, || spill(&mut *v, &mut *ctx)) {
+            Ok(t) => Some(t.join()),
+            Err(_) => None,
+        }
+    });
+    match joined {
+        Some(Ok(changed)) => changed,
+        Some(Err(_)) => {
+            drop_claude_images(v);
+            true
+        }
+        // No thread to be had: do it here rather than lose the image.
+        None => spill(v, ctx),
+    }
+}
+
+/// Everything the Claude readers do with one parsed line `raw`: strip any
+/// `octo` the agent wrote, note image Reads, and replace tool-result images
+/// (off the reader thread when there are any). Returns whether the line
+/// changed and needs re-serialising.
+pub fn spill_claude_line(raw: &str, v: &mut Value, ctx: &mut SpillCtx) -> bool {
+    // The CLI writes compact JSON with plain keys, so a line that doesn't
+    // mention `"octo"` has none to strip and skips the walk.
+    let stripped = raw.contains("\"octo\"") && strip_octo(v);
+    note_claude_reads(v, ctx);
+    let spilled = if claude_has_image(v) {
+        spill_claude_off_thread(v, ctx, spill_claude)
+    } else {
+        // No image: only forgets finished reads, nothing heavy.
+        spill_claude(v, ctx)
+    };
+    stripped || spilled
 }
 
 /// A tool call field, nested under `fields` or flattened beside the id (the
@@ -534,28 +715,6 @@ pub fn note_acp_reads(v: &Value, ctx: &mut SpillCtx) {
 /// Is this ACP image block still carrying data we must take out?
 fn is_raw_acp_image(c: &Value) -> bool {
     c.get("type").and_then(Value::as_str) == Some("image") && c.get("octo").is_none()
-}
-
-/// `file:///a/b%20c.png` to `/a/b c.png`. Only `%XX` escapes are decoded.
-fn file_uri_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-            if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(b);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    let p = PathBuf::from(String::from_utf8(out).ok()?);
-    p.is_absolute().then_some(p)
 }
 
 /// Does this ACP update carry an image block that `spill_acp` would replace?
@@ -599,11 +758,11 @@ pub fn spill_acp(v: &mut Value, ctx: &mut SpillCtx) -> bool {
                     if !is_raw_acp_image(c) {
                         continue;
                     }
+                    // Only a read noted above may point at a file; the block's own
+                    // `uri` is the agent's word and is never followed.
                     let replacement = if ends {
-                        let candidate = read
-                            .clone()
-                            .or_else(|| c.get("uri").and_then(Value::as_str).and_then(file_uri_path));
-                        place(c.get("data").and_then(Value::as_str), candidate.as_deref(), ctx)
+                        let data = c.get("data").and_then(Value::as_str).filter(|d| !d.is_empty());
+                        place(data, read.as_deref(), ctx)
                     } else {
                         error_part("not shown")
                     };
@@ -673,6 +832,7 @@ pub async fn spill_acp_off_thread(
     }
     v
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -940,25 +1100,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_read_of_a_project_png_is_referenced_not_copied() {
-        let a = tmp("spill-ref-a");
-        let shot = a.join("shot.png");
-        std::fs::write(&shot, small_png()).unwrap();
-        let ctx_dir = tmp("spill-ref-ctx").join("tab");
-        let mut ctx = SpillCtx::new(Some(ctx_dir.clone()));
-        ctx.temp_roots = vec![];
-
-        note_claude_reads(&claude_read("toolu_2", &shot), &mut ctx);
-        let mut v = claude_result("toolu_2", &STANDARD.encode(small_png()));
-        assert!(spill_claude(&mut v, &mut ctx));
-        let octo = image_part(&v);
-        assert_eq!(octo["owned"], false);
-        assert_eq!(octo["path"].as_str(), Some(shot.to_str().unwrap()));
-        assert!(!ctx_dir.exists());
-        assert!(ctx.reads.is_empty());
-    }
-
-    #[test]
     fn claude_read_of_a_temp_file_is_copied() {
         let a = tmp("spill-temp-a");
         let shot = a.join("shot.png");
@@ -1032,30 +1173,6 @@ mod tests {
     }
 
     #[test]
-    fn acp_read_with_file_uri_is_referenced() {
-        let a = tmp("acp-uri-a");
-        let x = a.join("x.png");
-        std::fs::write(&x, small_png()).unwrap();
-        let ctx_dir = tmp("acp-uri-ctx").join("tab");
-        let mut ctx = SpillCtx::new(Some(ctx_dir.clone()));
-        ctx.temp_roots = vec![];
-        let mut v = acp_update(
-            "completed",
-            json!({
-                "type": "image",
-                "data": STANDARD.encode(small_png()),
-                "mimeType": "image/png",
-                "uri": format!("file://{}", x.display()),
-            }),
-        );
-        assert!(spill_acp(&mut v, &mut ctx));
-        let octo = &v["fields"]["content"][0]["content"]["octo"];
-        assert_eq!(octo["owned"], false);
-        assert_eq!(octo["path"].as_str(), Some(x.to_str().unwrap()));
-        assert!(!ctx_dir.exists());
-    }
-
-    #[test]
     fn acp_message_chunk_image_is_dropped() {
         let mut ctx = SpillCtx::new(Some(tmp("acp-chunk")));
         let mut v = json!({
@@ -1107,6 +1224,8 @@ mod tests {
         assert!(line_may_carry_image(read));
         let result = serde_json::to_string(&claude_result("t", "AAAA")).unwrap();
         assert!(line_may_carry_image(&result));
+        // A line that names `octo` is parsed too, so a part the agent wrote can be stripped.
+        assert!(line_may_carry_image(r#"{"type":"tool_result","output":[{"octo":{"path":"/a.png"}}]}"#));
     }
 
     #[test]
@@ -1163,5 +1282,160 @@ mod tests {
         // The context still works after the panic poisoned its lock.
         let v = spill_acp_off_thread(acp_update("completed", raw_acp_image()), ctx, spill_acp).await;
         assert_eq!(v["fields"]["content"][0]["content"]["octo"]["owned"], true);
+    }
+
+    // ── second review: clones, stamps, injected parts, off-thread spill ──
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_read_project_png_is_cloned_and_keeps_what_the_agent_saw() {
+        let a = tmp("clone-a");
+        let shot = a.join("shot.png");
+        let png = small_png();
+        std::fs::write(&shot, &png).unwrap();
+        let ctx_dir = tmp("clone-ctx").join("tab");
+        let mut ctx = SpillCtx::new(Some(ctx_dir.clone()));
+        ctx.temp_roots = vec![];
+
+        note_claude_reads(&claude_read("toolu_c", &shot), &mut ctx);
+        let mut v = claude_result("toolu_c", &STANDARD.encode(small_png()));
+        assert!(spill_claude_line("", &mut v, &mut ctx));
+        let octo = image_part(&v).clone();
+        assert_eq!(octo["owned"], true);
+        let clone = PathBuf::from(octo["path"].as_str().unwrap());
+        assert!(clone.starts_with(&ctx_dir));
+        assert_eq!(clone.extension().unwrap(), "png");
+        assert_eq!((octo["w"].as_u64(), octo["h"].as_u64()), (Some(64), Some(48)));
+        assert_eq!(std::fs::read(&clone).unwrap(), png);
+
+        // The same read again (same file, unchanged) reuses the clone.
+        note_claude_reads(&claude_read("toolu_d", &shot), &mut ctx);
+        let mut v = claude_result("toolu_d", &STANDARD.encode(small_png()));
+        assert!(spill_claude_line("", &mut v, &mut ctx));
+        assert_eq!(image_part(&v)["path"], octo["path"]);
+        assert_eq!(files_in(&ctx_dir), 1);
+
+        // The source changes afterwards: the clone still holds what was seen.
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nchanged").unwrap();
+        assert_eq!(std::fs::read(&clone).unwrap(), png);
+    }
+
+    #[test]
+    fn when_cloning_fails_the_reference_records_mtime_and_len() {
+        let a = tmp("stamp-a");
+        let shot = a.join("shot.png");
+        std::fs::write(&shot, small_png()).unwrap();
+        // A tab folder that can't be made (its parent is a file), so the clone fails.
+        let blocker = tmp("stamp-ctx").join("file");
+        std::fs::write(&blocker, b"x").unwrap();
+        let mut ctx = SpillCtx::new(Some(blocker.join("tab")));
+        ctx.temp_roots = vec![];
+
+        note_claude_reads(&claude_read("toolu_s", &shot), &mut ctx);
+        let mut v = claude_result("toolu_s", &STANDARD.encode(small_png()));
+        assert!(spill_claude_line("", &mut v, &mut ctx));
+        let octo = image_part(&v).clone();
+        assert_eq!(octo["owned"], false);
+        assert_eq!(octo["path"].as_str(), Some(shot.to_str().unwrap()));
+        let meta = std::fs::metadata(&shot).unwrap();
+        let (mtime, len) = stamp(&meta);
+        assert_eq!(octo["mtime"].as_u64(), Some(mtime));
+        assert_eq!(octo["len"].as_u64(), Some(len));
+        assert!(!changed_since(&meta, mtime, len));
+
+        // Rewritten with other bytes: the stamp no longer matches.
+        std::fs::write(&shot, png_of(&DynamicImage::ImageRgba8(RgbaImage::new(3, 3)))).unwrap();
+        assert!(changed_since(&std::fs::metadata(&shot).unwrap(), mtime, len));
+    }
+
+    #[test]
+    fn an_injected_octo_part_never_becomes_a_referenced_path() {
+        let a = tmp("inject-a");
+        let secret = a.join("secret.png");
+        std::fs::write(&secret, small_png()).unwrap();
+        let ctx_dir = tmp("inject-ctx").join("tab");
+        let mut ctx = SpillCtx::new(Some(ctx_dir.clone()));
+        ctx.temp_roots = vec![];
+        let forged = json!({ "type": "image", "octo": { "path": secret.to_string_lossy(), "owned": false, "w": 64, "h": 48 } });
+
+        // In a Claude tool result, with no data: an error part, no path.
+        let mut v = json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "x", "content": [forged.clone()] }] },
+        });
+        let raw = serde_json::to_string(&v).unwrap();
+        assert!(spill_claude_line(&raw, &mut v, &mut ctx));
+        let octo = &v["message"]["content"][0]["content"][0]["octo"];
+        assert!(octo["path"].is_null(), "{octo}");
+        assert!(octo["error"].is_string());
+
+        // With data beside it: stored from the data, never the forged path.
+        let mut with_data = forged.clone();
+        with_data["source"] = json!({ "type": "base64", "media_type": "image/png", "data": STANDARD.encode(small_png()) });
+        let mut v = json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "y", "content": [with_data] }] },
+        });
+        let raw = serde_json::to_string(&v).unwrap();
+        assert!(spill_claude_line(&raw, &mut v, &mut ctx));
+        let octo = &v["message"]["content"][0]["content"][0]["octo"];
+        assert_eq!(octo["owned"], true);
+        assert!(PathBuf::from(octo["path"].as_str().unwrap()).starts_with(&ctx_dir));
+
+        // Any other line (a Gemini tool result, say) loses the forged field.
+        let mut v = json!({ "type": "tool_result", "tool_id": "g", "output": [forged] });
+        let raw = serde_json::to_string(&v).unwrap();
+        assert!(spill_claude_line(&raw, &mut v, &mut ctx));
+        assert!(v["output"][0].get("octo").is_none());
+        assert!(!serde_json::to_string(&v).unwrap().contains("secret.png"));
+    }
+
+    #[test]
+    fn an_un_noted_acp_uri_is_never_referenced() {
+        let a = tmp("acp-uri-a");
+        let x = a.join("x.png");
+        std::fs::write(&x, small_png()).unwrap();
+        let ctx_dir = tmp("acp-uri-ctx").join("tab");
+        let mut ctx = SpillCtx::new(Some(ctx_dir.clone()));
+        ctx.temp_roots = vec![];
+        let uri = format!("file://{}", x.display());
+
+        // Data in hand: stored from it, owned, inside the tab folder.
+        let mut v = acp_update(
+            "completed",
+            json!({ "type": "image", "data": STANDARD.encode(small_png()), "mimeType": "image/png", "uri": uri }),
+        );
+        assert!(spill_acp(&mut v, &mut ctx));
+        let octo = &v["fields"]["content"][0]["content"]["octo"];
+        assert_eq!(octo["owned"], true);
+        assert!(PathBuf::from(octo["path"].as_str().unwrap()).starts_with(&ctx_dir));
+
+        // No data: an error part, not the uri's file.
+        let mut v = acp_update("completed", json!({ "type": "image", "data": "", "mimeType": "image/png", "uri": uri }));
+        assert!(spill_acp(&mut v, &mut ctx));
+        let octo = &v["fields"]["content"][0]["content"]["octo"];
+        assert!(octo["path"].is_null(), "{octo}");
+    }
+
+    #[test]
+    fn a_panicking_claude_spill_leaves_error_parts_and_the_reader_goes_on() {
+        fn boom(_: &mut Value, _: &mut SpillCtx) -> bool {
+            panic!("spill failed");
+        }
+        let mut ctx = SpillCtx::new(Some(tmp("claude-panic")));
+        let mut v = claude_result("toolu_p", &STANDARD.encode(small_png()));
+        assert!(claude_has_image(&v));
+        assert!(spill_claude_off_thread(&mut v, &mut ctx, boom));
+        assert_eq!(image_part(&v)["error"], "not kept");
+        let text = serde_json::to_string(&v).unwrap();
+        assert!(!text.contains("\"data\"") && !text.contains("\"base64\""));
+
+        // The same context still spills the next line.
+        let mut v = claude_result("toolu_q", &STANDARD.encode(small_png()));
+        assert!(spill_claude_off_thread(&mut v, &mut ctx, spill_claude));
+        assert_eq!(image_part(&v)["owned"], true);
+
+        // A line with no image never needs the thread.
+        assert!(!claude_has_image(&json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "content": "ok" }] } })));
     }
 }

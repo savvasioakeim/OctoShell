@@ -1,6 +1,7 @@
 import { createContext, useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { mimeForPath } from "./localImageSrc";
+import { CappedCache } from "../util/cappedCache";
 
 /** The tab's folder and the folders a markdown image may come from. `roots`
  *  is a function so the worktree lookup behind it runs only when the first
@@ -18,6 +19,11 @@ function fileName(path: string): string {
 
 type Dims = { w: number; h: number };
 type State = { kind: "waiting" } | { kind: "ready"; url: string; dims: Dims } | { kind: "failed" };
+
+/** Sizes of markdown images already shown, by path (a few numbers each, never
+ *  the bytes). A remount on scroll-back reserves the right box at once instead
+ *  of swapping the link for the image under the reader. */
+const knownDims = new CappedCache<Dims>(200);
 
 /** Decode the image once, off the layout, to learn its size. A known size
  *  skips the decode here (the img element decodes it when painted). */
@@ -38,7 +44,11 @@ async function sizeOf(url: string): Promise<Dims> {
  *
  * With a `fallback` (a markdown image) the fallback stays in place while the
  * bytes load and on any refusal; the image replaces it once, already sized.
+ * Shown once, its size is remembered, so later mounts reserve the box at once.
  * Without one (a tool image) the box is reserved from `w`/`h` up front.
+ *
+ * `seen` is the stamp of a referenced file when the agent saw it; a file that
+ * changed since gets a quiet note under the image.
  */
 export function LocalImage({
   path,
@@ -48,6 +58,7 @@ export function LocalImage({
   h,
   owned,
   fallback,
+  seen,
 }: {
   path: string;
   roots: string[] | (() => Promise<string[]>);
@@ -56,10 +67,13 @@ export function LocalImage({
   h?: number;
   owned?: boolean;
   fallback?: ReactNode;
+  seen?: { mtime: number; len: number };
 }) {
   const [state, setState] = useState<State>({ kind: "waiting" });
   const [shown, setShown] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const [known] = useState(() => (w && h ? undefined : knownDims.get(path)));
 
   useEffect(() => {
     let url: string | null = null;
@@ -70,9 +84,19 @@ export function LocalImage({
         const buf = await invoke<ArrayBuffer>("read_image", { path, roots: list });
         if (!live) return;
         url = URL.createObjectURL(new Blob([buf], { type: mimeForPath(path) ?? "" }));
-        const dims = w && h ? { w, h } : await sizeOf(url);
+        const dims = w && h ? { w, h } : (known ?? (await sizeOf(url)));
+        if (!(w && h)) knownDims.set(path, dims);
         if (live) setState({ kind: "ready", url, dims });
+        if (live && seen) {
+          invoke<boolean>("image_changed", { path, roots: list, mtime: seen.mtime, len: seen.len }).then(
+            (c) => live && setChanged(c),
+            () => {},
+          );
+        }
       } catch {
+        // A failed decode gives the blob back now, not on unmount.
+        if (url) URL.revokeObjectURL(url);
+        url = null;
         if (live) setState({ kind: "failed" });
       }
     })();
@@ -81,8 +105,8 @@ export function LocalImage({
       if (url) URL.revokeObjectURL(url);
     };
     // `roots` is left out on purpose: it's a stable memo, or a fresh one-item
-    // array for the same path, and a new array must not refetch. `w`/`h` come
-    // with the path and don't change for it.
+    // array for the same path, and a new array must not refetch. `w`/`h`,
+    // `seen` and `known` come with the path and don't change for it.
   }, [path]);
 
   if (state.kind === "failed") {
@@ -93,11 +117,12 @@ export function LocalImage({
       </div>
     );
   }
-  // A markdown image keeps its link until the image can take its place.
-  if (state.kind === "waiting" && fallback !== undefined) return <>{fallback}</>;
+  // A markdown image keeps its link until the image can take its place,
+  // unless its size is known from an earlier mount.
+  if (state.kind === "waiting" && fallback !== undefined && !known) return <>{fallback}</>;
 
   // The box is sized before the image paints, so nothing below it moves.
-  const dims = state.kind === "ready" ? state.dims : w && h ? { w, h } : UNKNOWN_BOX;
+  const dims = state.kind === "ready" ? state.dims : w && h ? { w, h } : (known ?? UNKNOWN_BOX);
   const style = expanded
     ? { aspectRatio: `${dims.w} / ${dims.h}`, width: `min(100%, ${dims.w}px)` }
     : {
@@ -105,7 +130,7 @@ export function LocalImage({
         width: `min(100%, ${dims.w}px, ${(THUMB_MAX_H * dims.w) / dims.h}px)`,
       };
 
-  return (
+  const image = (
     <button
       type="button"
       onClick={() => state.kind === "ready" && setExpanded((e) => !e)}
@@ -122,13 +147,31 @@ export function LocalImage({
           src={state.url}
           alt={alt}
           draggable={false}
-          onLoad={() => setShown(true)}
-          onError={() => setState({ kind: "failed" })}
+          onLoad={(e) => {
+            setShown(true);
+            // The file was redrawn at another size since it was remembered.
+            const { naturalWidth: nw, naturalHeight: nh } = e.currentTarget;
+            if (!(w && h) && nw && nh && (nw !== dims.w || nh !== dims.h)) {
+              knownDims.set(path, { w: nw, h: nh });
+              setState({ kind: "ready", url: state.url, dims: { w: nw, h: nh } });
+            }
+          }}
+          onError={() => {
+            URL.revokeObjectURL(state.url);
+            setState({ kind: "failed" });
+          }}
           className={`h-full w-full object-contain motion-safe:transition-opacity motion-safe:duration-150 ${
             shown ? "opacity-100" : "opacity-0"
           }`}
         />
       )}
     </button>
+  );
+  if (!changed) return image;
+  return (
+    <>
+      {image}
+      <div className="mt-0.5 text-[12px] text-muted">Changed since the agent saw it</div>
+    </>
   );
 }

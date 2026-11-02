@@ -41,13 +41,17 @@ export function mermaidGeneration(): number {
   return generation;
 }
 
+/** The library itself didn't load (a missing chunk), as opposed to a diagram
+ *  mermaid refused. Never cached, so the next mount tries again. */
+class LoadFailed extends Error {}
+
 let loading: Promise<Mermaid> | null = null;
 function load(): Promise<Mermaid> {
   loading ??= import("mermaid").then(
     (m) => m.default,
     (e) => {
       loading = null; // a chunk that failed to load can be tried again
-      throw e;
+      throw new LoadFailed(String(e));
     },
   );
   return loading;
@@ -113,7 +117,11 @@ export function renderMermaid(code: string): Promise<string> {
   const entry: Entry = { promise: draw(code) };
   entry.promise.then(
     (url) => (entry.settled = { kind: "image", url }),
-    () => (entry.settled = { kind: "error" }),
+    (e) => {
+      // Only a diagram mermaid refused is worth remembering.
+      if (!(e instanceof LoadFailed)) entry.settled = { kind: "error" };
+      else if (cache.get(key) === entry) cache.delete(key);
+    },
   );
   cache.set(key, entry);
   return entry.promise;

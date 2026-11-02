@@ -422,8 +422,9 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
             )}
           </div>
         )}
-        {/* Rust produced these paths from the agent's own read or stored them
-            in the tab's image dir, so each one is its own allowed root. */}
+        {/* Rust writes a path only for a Read it noted (any `octo` the agent
+            wrote itself is stripped) or for a file in the tab's image dir, so
+            each one is its own allowed root. */}
         {block.images?.map((img, i) =>
           img.path ? (
             <div key={`${img.path}:${i}`} className="mt-1.5">
@@ -434,6 +435,7 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
                 w={img.w}
                 h={img.h}
                 owned={img.owned}
+                seen={img.mtime !== undefined && img.len !== undefined ? { mtime: img.mtime, len: img.len } : undefined}
               />
             </div>
           ) : (

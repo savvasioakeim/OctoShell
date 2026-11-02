@@ -399,6 +399,7 @@ pub fn run() {
             mods::mods_dir_path,
             capture::capture_pointer,
             images::read_image,
+            images::image_changed,
             images::delete_tab_images,
             previews::open_html_preview,
             write_text_file,

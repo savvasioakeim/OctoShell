@@ -27,29 +27,44 @@ const SWAP_FADE = "motion-safe:animate-[octofade_150ms_ease-out]";
  * A ```html fence. It's a code block until Render, then the page itself in a
  * frame with no scripts, no network and no way out (see htmlPreview.ts). The
  * frame exists only while the page view is on and the block is on screen.
+ * While the agent is still writing the fence (`streaming`), the frame keeps
+ * the page it has and loads the finished one when the fence closes, instead
+ * of reloading on every delta.
  */
-export function HtmlFence({ code, lang }: { code: string; lang: string }) {
+export function HtmlFence({ code, lang, streaming = false }: { code: string; lang: string; streaming?: boolean }) {
   const [initial] = useState(() => shown.get(code));
   const [rendered, setRendered] = useState(initial !== undefined);
   const [error, setError] = useState<string | null>(null);
   const doc = useMemo(() => previewDoc(code), [code]);
-  const sizer = useRef<HTMLDivElement>(null);
+  // What the frame shows: held while streaming, caught up once it ends.
+  const [frameDoc, setFrameDoc] = useState(doc);
+  if (!streaming && frameDoc !== doc) setFrameDoc(doc);
+  // The page view's last box. Kept after the view goes (React clears a plain
+  // ref first), so the unmount below can still read the dragged height.
+  const sizer = useRef<HTMLDivElement | null>(null);
+  const keepSizer = (el: HTMLDivElement | null) => {
+    if (el) sizer.current = el;
+  };
   const [swapped, setSwapped] = useState(false);
-  // Read by the cleanup below: false once the user went back to the code.
-  const live = useRef(rendered);
-  live.current = rendered;
+  // Read by the unmount below: the latest source, and whether the page view
+  // is still on (false once the user went back to the code).
+  const latest = useRef({ code, rendered });
+  latest.current = { code, rendered };
 
-  // On unmount, remember the page view and the dragged height.
-  useLayoutEffect(() => {
-    const el = sizer.current;
-    if (!el) return;
-    return () => {
-      if (live.current) shown.set(code, { height: el.style.height });
-    };
-  }, [rendered, code]);
+  // Only on unmount (the block scrolled away, the feed went), remember the
+  // page view and the dragged height, keyed by the source as it is then.
+  useLayoutEffect(
+    () => () => {
+      const { code, rendered } = latest.current;
+      if (rendered && sizer.current) shown.set(code, { height: sizer.current.style.height });
+    },
+    [],
+  );
 
   const toggle = () => {
     if (rendered) shown.delete(code);
+    // Turned on mid-stream: show the page as it is now.
+    else setFrameDoc(doc);
     setRendered(!rendered);
     setSwapped(true);
   };
@@ -63,13 +78,13 @@ export function HtmlFence({ code, lang }: { code: string; lang: string }) {
             {/* The handle is CSS: no script runs in the frame, so nothing can
                 measure the page. The bottom padding keeps the grip off it. */}
             <div
-              ref={sizer}
+              ref={keepSizer}
               style={initial?.height ? { height: initial.height } : undefined}
               className="h-80 max-h-[80vh] min-h-24 resize-y overflow-hidden pb-3"
             >
               <iframe
                 sandbox=""
-                srcDoc={doc}
+                srcDoc={frameDoc}
                 title="HTML preview"
                 className="block h-full w-full rounded-sm border-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               />

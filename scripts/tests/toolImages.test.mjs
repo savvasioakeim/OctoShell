@@ -67,3 +67,12 @@ test("a file shared by two blocks survives trimming one of them", () => {
 test("clearing the feed drops every owned image", () => {
   assert.deepEqual(droppedImages(new Set(["a", "b"]), new Set()).sort(), ["a", "b"]);
 });
+
+test("a referenced image keeps the stamp it was seen with", () => {
+  assert.deepEqual(toolImages([{ type: "image", octo: { path: "/x.png", owned: false, w: 2, h: 3, mtime: 1700000000123, len: 42 } }]), [
+    { path: "/x.png", owned: false, w: 2, h: 3, mtime: 1700000000123, len: 42 },
+  ]);
+  // Half a stamp, or a bad one, is no stamp.
+  assert.deepEqual(toolImages([{ type: "image", octo: { path: "/x.png", mtime: 5 } }]), [{ path: "/x.png" }]);
+  assert.deepEqual(toolImages([{ type: "image", octo: { path: "/x.png", mtime: "5", len: 1 } }]), [{ path: "/x.png" }]);
+});

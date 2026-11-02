@@ -8,6 +8,7 @@ import { isHtmlFence } from "./htmlPreview";
 import { ImageRootsContext, LocalImage } from "./LocalImage";
 import { mimeForPath, resolveImageSrc } from "./localImageSrc";
 import { MermaidDiagram } from "./Mermaid";
+import { remarkOpenFence } from "./openFence";
 
 const WEB_LINK = /^(https?:|mailto:)/i;
 
@@ -102,12 +103,14 @@ const COMPONENTS: Components = {
       .join("")
       .replace(/\n$/, "");
     if (lang.toLowerCase() === "mermaid") return <MermaidDiagram code={code} />;
-    if (isHtmlFence(lang) && code.trim()) return <HtmlFence code={code} lang={lang} />;
+    if (isHtmlFence(lang) && code.trim()) {
+      return <HtmlFence code={code} lang={lang} streaming={el.properties.dataOpen === "true"} />;
+    }
     return <FencedCode code={code} lang={lang} />;
   },
 };
 
-const PLUGINS = [remarkGfm];
+const PLUGINS = [remarkGfm, remarkOpenFence];
 
 // The default transform empties `file://` URLs. An image's src is only ever
 // resolved to a path for read_image or shown as text, so it passes as written;
