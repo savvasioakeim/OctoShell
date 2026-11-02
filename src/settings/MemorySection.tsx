@@ -164,7 +164,7 @@ function ClaudeMemories() {
                   set({ query: "" });
                 }
               }}
-              placeholder="Search titles and descriptions"
+              placeholder="Search memories"
               aria-label="Search Claude memories"
               className={`${FIELD} min-w-48 flex-1`}
             />

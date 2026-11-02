@@ -1006,7 +1006,7 @@ export function App({ initial }: { initial: ShellController }) {
   }, [autoCleanPending]);
 
   // Workspace keyboard shortcuts: Ctrl+… on Windows/Linux, ⌘… on macOS. The
-  // list on Settings > Keyboard (settings/shortcuts.ts) names each of them.
+  // list on Settings > Shortcuts (settings/shortcuts.ts) names each of them.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!hasModKey(e)) return;
@@ -1031,7 +1031,8 @@ export function App({ initial }: { initial: ShellController }) {
         // Shell ⇄ Agent for the active tab, from anywhere in the window except
         // the orchestrator column (its root is the window's one <aside>), where
         // flipping a tab you aren't typing in was a surprise.
-        if (document.activeElement?.closest("aside")) return;
+        const from = e.target instanceof Element ? e.target : document.activeElement;
+        if (from?.closest("aside")) return;
         e.preventDefault();
         active.controller.setMode(active.controller.getSnapshot().mode === "agent" ? "shell" : "agent");
       }

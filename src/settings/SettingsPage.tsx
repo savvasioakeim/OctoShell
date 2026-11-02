@@ -72,7 +72,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "scripts", label: "Project scripts" },
   { id: "workspace", label: "Workspace & git" },
   { id: "appearance", label: "Appearance" },
-  { id: "keyboard", label: "Keyboard" },
+  { id: "keyboard", label: "Shortcuts" },
   { id: "notifications", label: "Notifications" },
   { id: "system", label: "System" },
 ];

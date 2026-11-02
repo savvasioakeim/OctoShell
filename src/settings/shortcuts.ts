@@ -1,4 +1,4 @@
-// Every keyboard shortcut in OctoShell, in one static list, for the Keyboard
+// Every keyboard shortcut in OctoShell, in one static list, for the Shortcuts
 // page in Settings and for the hints that name a key elsewhere. Nothing here
 // listens for keys; the handlers live where they work (App.tsx, InputBar,
 // AiSidebar, ProjectSidebar, useDismiss). When one of those changes, change its

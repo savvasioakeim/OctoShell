@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
-import strategyArt from "../assets/strategy-icon.png";
+// Savvas's artwork at exactly 2x its 36 px box, so no resampling blurs it.
+import strategyArt from "../assets/strategy-36.png";
 import { Icon } from "../ui/icons";
 import { PROVIDERS } from "../agents/providers";
 import { modelsFor, useSettings } from "../settings/settingsStore";

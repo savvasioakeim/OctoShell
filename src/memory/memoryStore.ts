@@ -27,7 +27,9 @@ import {
 /** How many chunks to embed per background batch. Batching matters — per-call
  *  overhead dominates for single short strings. */
 const EMBED_BATCH = 32;
-/** Pause between batches so a large backlog never monopolises the CPU. */
+/** Pause between batches so a large backlog never monopolises the CPU. The
+ *  timer only runs while there is something to embed: a batch that finds
+ *  nothing (or fails) stops it, and a new memory starts it again. */
 const EMBED_IDLE_MS = 1500;
 /** Rows per page when loading the index at startup (bounds IPC payload size). */
 const LOAD_PAGE = 500;
@@ -104,7 +106,7 @@ class MemoryStore {
 
   private async stop(): Promise<void> {
     if (this.timer !== null) {
-      window.clearInterval(this.timer);
+      window.clearTimeout(this.timer);
       this.timer = null;
     }
     try {
@@ -126,10 +128,19 @@ class MemoryStore {
     } finally {
       this.loading = false;
     }
-    void this.drain();
-    if (this.timer === null) {
-      this.timer = window.setInterval(() => void this.drain(), EMBED_IDLE_MS);
-    }
+    this.kick(0);
+  }
+
+  /** Drain the backlog one batch at a time, EMBED_IDLE_MS apart, until a batch
+   *  finds nothing. A no-op while a run is already scheduled. */
+  private kick(delay = EMBED_IDLE_MS): void {
+    if (!this.enabled || this.timer !== null) return;
+    this.timer = window.setTimeout(() => {
+      this.timer = null;
+      void this.drain().then((more) => {
+        if (more) this.kick();
+      });
+    }, delay);
   }
 
   private async loadIndex(): Promise<void> {
@@ -156,13 +167,14 @@ class MemoryStore {
     await this.refreshStats();
   }
 
-  /** Embed one batch of pending chunks. Runs on a timer; self-throttling. */
-  private async drain(): Promise<void> {
-    if (!this.enabled || this.embedding) return;
+  /** Embed one batch of pending chunks. True when it embedded something, so
+   *  there may be more; false when there was nothing, or it failed. */
+  private async drain(): Promise<boolean> {
+    if (!this.enabled || this.embedding) return false;
     this.embedding = true;
     try {
       const pending = await pendingChunks(EMBED_BATCH);
-      if (!pending.length) return;
+      if (!pending.length) return false;
       const out = await invoke<
         Array<{ chunkId: string; embedding: number[]; model: string; dim: number }>
       >("memory_embed", {
@@ -194,10 +206,13 @@ class MemoryStore {
       this.emit({ error: null });
       await this.refreshCounts();
       await this.refreshStats();
+      return true;
     } catch (e) {
       // The model is the only thing that can fail here. Surface it once and keep
       // the app working: recall degrades to keyword search rather than dying.
+      // The next memory retries, rather than a timer every 1.5 s.
       this.emit({ error: `semantic indexing unavailable: ${e}` });
+      return false;
     } finally {
       this.embedding = false;
     }
@@ -236,7 +251,9 @@ class MemoryStore {
   remember(m: MemoryInput): void {
     if (!this.enabled) return;
     void addMemory(m).then((id) => {
-      if (id) void this.refreshCounts();
+      if (!id) return;
+      void this.refreshCounts();
+      this.kick();
     });
   }
 

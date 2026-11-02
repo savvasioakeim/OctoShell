@@ -137,6 +137,10 @@ On a `combobox` (a `<select>`), `text` picks the option with that label or value
 
 Presses a key on the tab's prompt box, or on a named element. Joins modifiers with `+`: `Enter`, `Ctrl+Enter`, `Cmd+Enter`, `Shift+Enter`, `ArrowUp`, `ArrowDown`, `Escape`, `Tab`. Answers with `handled` (the app called `preventDefault`) and the field's value afterwards.
 
+### focus `{id? / role? / name? / text?, force?}`
+
+Gives an element real keyboard focus, which a synthetic click doesn't. Focusing another element afterwards blurs the first, so its `onBlur` runs (the tunnel token saves on blur). Guards that read the focused element, like ⌘J's "not from the orchestrator column", see it too. Answers with `active: true` when the element took focus.
+
 ### screenshot `{name}`
 
 Captures the test build's main window, even when other windows cover it, with `screencapture -l <window number> -x -o`. The window number comes from CoreGraphics' window list: the largest normal window that the endpoint's pid owns. Saves to `$OCTOTEST_EVIDENCE/<name>.png` and answers `{path, bytes, window, frontmost}`. `frontmost` names the app that was in front at the time.

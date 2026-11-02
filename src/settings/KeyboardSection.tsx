@@ -30,7 +30,7 @@ function Keys({ spec, p }: { spec: string; p: KeyPlatform }) {
   );
 }
 
-/** Settings > Keyboard: every shortcut, by where it works. A static list; the
+/** Settings > Shortcuts: every shortcut, by where it works. A static list; the
  *  filter runs over it in memory as you type and nothing is stored but the
  *  platform choice. */
 export function KeyboardSection() {
@@ -58,7 +58,7 @@ export function KeyboardSection() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-base font-semibold text-gray-100">Keyboard</h2>
+        <h2 className="text-base font-semibold text-gray-100">Shortcuts</h2>
         <p className="mt-1 text-xs leading-relaxed text-muted">
           Every shortcut in OctoShell, by where it works. {keyText("Mod+/", p)} opens this page from anywhere.
         </p>

@@ -20,7 +20,8 @@ import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
 // Savvas's Strategy artwork, cropped and scaled to 96px (23 KB) so its detail
 // stays sharp at the button's size; the 1254px original stays in assets.
-import strategyArt from "../assets/strategy-icon.png";
+// Savvas's artwork at exactly 2x its 32 px box, so no resampling blurs it.
+import strategyArt from "../assets/strategy-32.png";
 import { Icon, type IconName } from "../ui/icons";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
