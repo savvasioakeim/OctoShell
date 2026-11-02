@@ -864,6 +864,15 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       }
       return { ok: true, field: describe(el), value: el.value };
     }
+    case "focus": {
+      // Real focus, which a synthetic click doesn't move: focusing another
+      // element blurs this one (onBlur saves), and focus-based guards see it.
+      const el = target(a);
+      reachable(el, a, "focus");
+      (el as HTMLElement).focus();
+      await tick();
+      return { ok: true, focused: describe(el), active: document.activeElement === el };
+    }
     case "key": {
       const key = str(a.key);
       if (!key) throw new BridgeError("key needs key, like Enter or Ctrl+Enter");

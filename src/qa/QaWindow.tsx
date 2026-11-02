@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { stepsOf } from "./parseQa";
 import { dragHasFiles, filesFromDrop, isImageFile, saveDroppedFile } from "../util/drop";
-import { CAPTURE_HINT, CAPTURE_SHORTCUT, capturePointer } from "./captureShot";
+import { captureHint, captureShortcut, capturePointer } from "./captureShot";
 import { useDictation } from "../voice/useDictation";
 import { Icon, BrandGradient } from "../ui/icons";
 import { useAdapt } from "../util/usePalette";
@@ -164,7 +164,8 @@ export function QaWindow() {
   const [shortcutErr, setShortcutErr] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    void register(CAPTURE_SHORTCUT, (e) => {
+    const combo = captureShortcut();
+    void register(combo, (e) => {
       // Fires for press AND release; without this every capture happens twice.
       if (e.state !== "Pressed") return;
       void captureRef.current();
@@ -173,11 +174,11 @@ export function QaWindow() {
       .catch((err) => {
         // Another app owns the combo. Say so: a silent no-op would look like the
         // capture itself is broken.
-        if (live) setShortcutErr(`${CAPTURE_HINT} is taken by another app (${err})`);
+        if (live) setShortcutErr(`${captureHint()} is taken by another app (${err})`);
       });
     return () => {
       live = false;
-      void unregister(CAPTURE_SHORTCUT).catch(() => { /* never registered */ });
+      void unregister(combo).catch(() => { /* never registered */ });
     };
   }, []);
 
@@ -453,7 +454,7 @@ export function QaWindow() {
             }}
             onDragLeave={() => setDropping(false)}
             onDrop={(e) => void onDropImages(e)}
-            placeholder={`Notes (optional · kept even if you close) — talk instead of typing, drop screenshots here, or press ${CAPTURE_HINT} to capture what you're pointing at…`}
+            placeholder={`Notes (optional, kept even if you close). Talk instead of typing, drop screenshots here, or press ${captureHint()} to capture what you're pointing at…`}
             className={`mt-3 min-h-[72px] flex-1 resize-none rounded-lg border bg-card px-3 py-2 text-xs leading-relaxed text-gray-100 outline-hidden transition-colors placeholder:text-muted focus:border-accent/60 focus:ring-1 focus:ring-accent/30 ${
               dropping ? "border-accent bg-accent/5" : "border-edge"
             }`}

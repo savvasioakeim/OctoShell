@@ -25,6 +25,47 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+/// Where a named tunnel's token is kept: the OS keychain (macOS Keychain,
+/// Windows Credential Manager, the Secret Service on Linux), never localStorage,
+/// so it stays out of the webview's storage and out of a workspace export.
+/// The entry is named after the app's bundle id (com.octoshell.app when
+/// installed), so a test build keeps its own and never touches the real one.
+const TOKEN_ACCOUNT: &str = "cloudflare-tunnel-token";
+
+fn token_entry(service: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, TOKEN_ACCOUNT).map_err(|e| format!("keychain unavailable: {e}"))
+}
+
+/// The saved tunnel token, or None when there isn't one.
+fn saved_token(service: &str) -> Result<Option<String>, String> {
+    match token_entry(service)?.get_password() {
+        Ok(t) if !t.trim().is_empty() => Ok(Some(t)),
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("could not read the tunnel token from the keychain: {e}")),
+    }
+}
+
+/// Save the named tunnel's token in the keychain; an empty one removes it.
+/// There is deliberately no command that hands the token back: `tunnel_start`
+/// reads it here, on this side.
+#[tauri::command]
+pub async fn tunnel_token_set(app: tauri::AppHandle, token: String) -> Result<(), String> {
+    let service = app.config().identifier.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = token_entry(&service)?;
+        let token = token.trim();
+        if token.is_empty() {
+            return match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(format!("could not remove the tunnel token: {e}")),
+            };
+        }
+        entry.set_password(token).map_err(|e| format!("could not save the tunnel token: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// How long to wait for cloudflared to print its URL before giving up. It
 /// normally appears in a second or two; beyond this something is wrong and the
 /// user deserves to be told rather than watching a spinner.
@@ -162,9 +203,11 @@ impl TunnelManager {
 /// the only way an installed home-screen app keeps working tomorrow.
 ///
 /// Named mode takes its ingress from the dashboard, so it never sees `--url` and
-/// never prints a URL: the hostname the caller supplies IS the address.
+/// never prints a URL: the hostname the caller supplies IS the address. With a
+/// hostname and no token, the token comes from the keychain (`tunnel_token_set`).
 #[tauri::command]
 pub async fn tunnel_start(
+    app: tauri::AppHandle,
     manager: tauri::State<'_, TunnelManager>,
     port: u16,
     token: Option<String>,
@@ -172,6 +215,20 @@ pub async fn tunnel_start(
 ) -> Result<TunnelStatus, String> {
     let mgr = TunnelManager(manager.inner().0.clone());
     mgr.stop(); // never leave a second tunnel pointing at an old port
+
+    let has_host = hostname.as_deref().is_some_and(|h| !h.trim().is_empty());
+    let token = match token.filter(|t| !t.trim().is_empty()) {
+        Some(t) => Some(t),
+        None if has_host => match tauri::async_runtime::spawn_blocking({
+            let service = app.config().identifier.clone();
+            move || saved_token(&service)
+        })
+        .await.map_err(|e| e.to_string())?? {
+            Some(t) => Some(t),
+            None => return Err("no tunnel token saved: paste it in Settings, System, Phone companion".into()),
+        },
+        None => None,
+    };
 
     let named = match (token.as_deref(), hostname.as_deref()) {
         (Some(t), Some(h)) if !t.trim().is_empty() && !h.trim().is_empty() => {
@@ -187,7 +244,10 @@ pub async fn tunnel_start(
         let mut cmd = Command::new("cloudflared");
         match &named {
             Some((token, _)) => {
-                cmd.args(["tunnel", "--no-autoupdate", "run", "--token", token]);
+                // Through the environment, not argv: any local user can read a
+                // process's arguments with `ps`. cloudflared reads TUNNEL_TOKEN
+                // for `tunnel run`.
+                cmd.args(["tunnel", "--no-autoupdate", "run"]).env("TUNNEL_TOKEN", token);
             }
             None => {
                 cmd.args(["tunnel", "--no-autoupdate", "--url", &format!("http://127.0.0.1:{port}")]);

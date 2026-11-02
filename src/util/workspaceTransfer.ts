@@ -17,6 +17,7 @@
 // share. No files, no dialogs, no OS paths to get wrong.
 
 import Database from "@tauri-apps/plugin-sql";
+import { KEY } from "./persist";
 
 /** Only our own keys move. Anything else in localStorage belongs to a library and
  *  should stay with the origin that created it. */
@@ -44,6 +45,18 @@ async function ensureTable(d: Database): Promise<void> {
   );
 }
 
+/** The phone settings without a tunnel token. The token lives in the keychain,
+ *  which both builds share; one an older build left in localStorage (until the
+ *  keychain takes it) must not be copied into the database. */
+function withoutToken(json: string): string {
+  try {
+    const { token: _token, ...rest } = JSON.parse(json) as Record<string, unknown>;
+    return JSON.stringify(rest);
+  } catch {
+    return json;
+  }
+}
+
 /** Snapshot this origin's localStorage into the shared database. */
 export async function exportWorkspace(): Promise<Snapshot> {
   const data: Record<string, string> = {};
@@ -51,7 +64,7 @@ export async function exportWorkspace(): Promise<Snapshot> {
     const k = localStorage.key(i);
     if (!k || !k.startsWith(PREFIX)) continue;
     const v = localStorage.getItem(k);
-    if (v !== null) data[k] = v;
+    if (v !== null) data[k] = k === KEY.mobileSettings ? withoutToken(v) : v;
   }
   const snap: Snapshot = {
     at: Date.now(),
