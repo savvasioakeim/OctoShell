@@ -3,11 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
-import strategyIcon from "../assets/strategy.png";
+import { Icon } from "../ui/icons";
 import { PROVIDERS } from "../agents/providers";
 import { modelsFor, useSettings } from "../settings/settingsStore";
 import { PARTICIPANT_COLORS, strategyStore, useStrategy } from "./strategyStore";
 import { useAdapt } from "../util/usePalette";
+import { MARK_CONTRAST } from "../util/theme";
+import { useDismiss } from "../util/useDismiss";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
 import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
 
@@ -60,6 +62,10 @@ function slug(s: string): string {
   return s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "execution-plan";
 }
 
+/** The request being written and its context projects, kept when the panel
+ *  closes (Escape is one key away), until the discussion starts. */
+const draft: { request: string; ctxIds: string[] } = { request: "", ctxIds: [] };
+
 /**
  * Strategy Mode — a separate PLANNING workspace. It overlays the columns next
  * to the orchestrator, which stays visible, so several AI participants can
@@ -68,23 +74,35 @@ function slug(s: string): string {
  */
 export function StrategyPanel({ projects, inset, onClose }: Props) {
   const { roster, plans, session, auto, maxRounds } = useStrategy();
-  const [request, setRequest] = useState("");
-  const [ctxIds, setCtxIds] = useState<string[]>([]);
+  const [request, setRequestState] = useState(draft.request);
+  const [ctxIds, setCtxIdsState] = useState<string[]>(draft.ctxIds);
+  const setRequest = (v: string) => { draft.request = v; setRequestState(v); };
+  const setCtxIds = (v: string[] | ((prev: string[]) => string[])) =>
+    setCtxIdsState((prev) => { const next = typeof v === "function" ? v(prev) : v; draft.ctxIds = next; return next; });
   const [library, setLibrary] = useState(false);
+  // Escape closes the saved plans first, then the panel. Clicks elsewhere don't:
+  // the orchestrator beside it stays usable while you plan.
+  const panel = useRef<HTMLDivElement>(null);
+  const plansView = useRef<HTMLDivElement>(null);
+  useDismiss(true, panel, onClose, { outside: false });
+  useDismiss(library, plansView, () => setLibrary(false), { outside: false });
 
   const start = () => {
     const selected = projects.filter((p) => ctxIds.includes(p.id));
+    draft.request = "";
+    draft.ctxIds = [];
     void strategyStore.start(request, ctxIds, buildContextText(selected));
   };
 
   return (
     <div
+      ref={panel}
       className="absolute z-30 flex flex-col overflow-hidden rounded-xl border border-accent/40 bg-panel shadow-2xl"
       style={{ left: inset.left, top: 8, bottom: 8, right: inset.right }}
     >
       {/* Header — makes it obvious this is the planning phase, not implementation. */}
       <div className="flex shrink-0 items-center gap-3 border-b border-edge bg-linear-to-r from-accent/15 to-transparent px-4 py-2.5">
-        <img src={strategyIcon} alt="" className="h-7 w-7 rounded-md object-contain" />
+        <Icon name="strategy" brand className="h-7 w-7" />
         <div className="min-w-0 flex-1">
           <div className="text-grad text-sm font-semibold">Strategy Mode</div>
           <div className="truncate text-[11px] text-muted">
@@ -93,28 +111,28 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
         </div>
         <button
           onClick={() => setLibrary((v) => !v)}
-          className={`rounded-sm px-2 py-1 text-[11px] font-medium ${
+          className={`inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-[11px] font-medium ${
             library ? "bg-accent/25 text-accent" : "text-muted hover:bg-edge hover:text-gray-200"
           }`}
           title="Saved Execution Plans"
         >
-          📚 Plans {plans.length > 0 && <span className="text-accent">({plans.length})</span>}
+          <Icon name="library" className="h-3 w-3" /> Plans {plans.length > 0 && <span className="text-accent">({plans.length})</span>}
         </button>
         {session?.busy && (
           <button
             onClick={() => strategyStore.stop()}
-            className="rounded-sm bg-red-500/25 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/35"
+            className="inline-flex items-center gap-1.5 rounded-sm bg-red-500/25 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/35"
           >
-            ⏹ Stop
+            <Icon name="square" className="h-3 w-3" /> Stop
           </button>
         )}
         {session && (
           <button
             onClick={() => strategyStore.reset()}
-            className="rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
+            className="inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             title="Discard this discussion (roster + saved plans are kept)"
           >
-            ✚ New
+            <Icon name="plus" className="h-3 w-3" /> New
           </button>
         )}
         <button
@@ -122,11 +140,11 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
           className="rounded-sm px-2 py-1 text-sm text-muted hover:bg-edge hover:text-gray-200"
           title="Close Strategy Mode"
         >
-          ✕
+          <Icon name="x" className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={plansView} className="min-h-0 flex-1 overflow-y-auto">
         {library ? (
           <PlanLibrary
             plans={plans}
@@ -186,7 +204,7 @@ function SetupView({
           onChange={(e) => setRequest(e.target.value)}
           rows={4}
           placeholder="Describe the complex feature or task. The participants will debate the best implementation strategy…"
-          className="w-full resize-y rounded-lg border border-edge bg-card px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+          className="w-full resize-y rounded-lg border border-edge bg-card px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
         />
       </section>
 
@@ -202,13 +220,13 @@ function SetupView({
                 <button
                   key={p.id}
                   onClick={() => toggleCtx(p.id)}
-                  className={`rounded-full border px-3 py-1 text-xs ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs ${
                     on
                       ? "border-accent bg-accent/20 text-accent"
                       : "border-edge text-muted hover:bg-edge/50 hover:text-gray-200"
                   }`}
                 >
-                  {on ? "✓ " : ""}
+                  {on && <Icon name="check" className="h-3.5 w-3.5" />}
                   {p.name}
                 </button>
               );
@@ -223,13 +241,13 @@ function SetupView({
         <button
           onClick={onStart}
           disabled={!canStart}
-          className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold ${
             canStart
               ? "bg-accentfill text-onaccent hover:bg-accentfill/80"
-              : "cursor-not-allowed border border-edge text-muted/50"
+              : "cursor-not-allowed border border-edge text-muted"
           }`}
         >
-          ▶ Start discussion
+          <Icon name="play" className="h-4 w-4" /> Start discussion
         </button>
         <span className="text-xs text-muted">
           {enabled} participant{enabled === 1 ? "" : "s"} · round-by-round, you moderate
@@ -246,9 +264,9 @@ function RosterEditor({ roster }: { roster: StrategyParticipant[] }) {
         <div className="text-xs font-semibold text-gray-200">Strategy participants</div>
         <button
           onClick={() => strategyStore.addParticipant()}
-          className="rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
+          className="inline-flex items-center gap-1.5 rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
         >
-          ＋ Add participant
+          <Icon name="plus" className="h-3 w-3" /> Add participant
         </button>
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
@@ -277,7 +295,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
   return (
     <div
       className={`rounded-lg border bg-card p-2.5 ${p.enabled ? "border-edge" : "border-edge/40 opacity-60"}`}
-      style={p.enabled ? { borderLeft: `3px solid ${adapt(p.color, 2.2)}` } : undefined}
+      style={p.enabled ? { borderLeft: `3px solid ${adapt(p.color, MARK_CONTRAST)}` } : undefined}
     >
       <div className="mb-2 flex items-center gap-2">
         <input
@@ -311,7 +329,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
           title="Remove participant"
           className="rounded-sm px-1 text-muted hover:text-red-300"
         >
-          ✕
+          <Icon name="trash-2" className="h-3.5 w-3.5" />
         </button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -345,7 +363,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
               key={c}
               onClick={() => up({ color: c })}
               className={`h-4 w-4 rounded-full ${p.color === c ? "ring-2 ring-accent" : ""}`}
-              style={{ background: adapt(c, 2.2) }}
+              style={{ background: adapt(c, MARK_CONTRAST) }}
               title="Set colour"
             />
           ))}
@@ -419,10 +437,10 @@ function DiscussionView({
           <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">Planning</div>
           <button
             onClick={tidy}
-            className="ml-auto rounded-sm px-2 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-sm px-2 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200"
             title="Reset panel order and sizes"
           >
-            ⤢ Tidy panels
+            <Icon name="layout-grid" className="h-3 w-3" /> Tidy panels
           </button>
         </div>
         <div className="mt-0.5 whitespace-pre-wrap break-words text-sm text-gray-200">{session.request}</div>
@@ -461,24 +479,24 @@ function DiscussionView({
           disabled={session.busy || round === 0}
           className={`rounded-sm px-3 py-1.5 text-xs font-semibold ${
             session.busy || round === 0
-              ? "cursor-not-allowed border border-edge text-muted/50"
+              ? "cursor-not-allowed border border-edge text-muted"
               : "bg-edge text-gray-100 hover:bg-edge/70"
           }`}
           title="Continue the discussion with another round"
         >
-          🔄 Next round
+          <span className="inline-flex items-center gap-1.5"><Icon name="repeat" className="h-3.5 w-3.5" /> Next round</span>
         </button>
         <button
           onClick={() => void strategyStore.generateReport()}
           disabled={session.busy || round === 0}
           className={`rounded-sm px-3 py-1.5 text-xs font-semibold ${
             session.busy || round === 0
-              ? "cursor-not-allowed border border-edge text-muted/50"
+              ? "cursor-not-allowed border border-edge text-muted"
               : "bg-accentfill text-onaccent hover:bg-accentfill/80"
           }`}
           title="Synthesize the discussion into a Final Strategy Report"
         >
-          📋 Generate Final Report
+          <span className="inline-flex items-center gap-1.5"><Icon name="clipboard-list" className="h-3.5 w-3.5" /> Generate Final Report</span>
         </button>
         <div className="ml-auto flex items-center gap-3">
           <label className="flex items-center gap-1.5 text-[11px] text-muted">
@@ -533,12 +551,12 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
       <button
         onClick={() => setOpen(true)}
         disabled={busy}
-        className={`self-start rounded-sm border border-dashed border-edge px-3 py-1.5 text-[11px] ${
-          busy ? "cursor-not-allowed text-muted/50" : "text-muted hover:border-accent/50 hover:text-gray-200"
+        className={`inline-flex items-center gap-1.5 self-start rounded-sm border border-dashed border-edge px-3 py-1.5 text-[11px] ${
+          busy ? "cursor-not-allowed text-muted" : "text-muted hover:border-accent/50 hover:text-gray-200"
         }`}
         title="Reply to what the participants just said; it is injected before the next round"
       >
-        ✎ Reply to this round
+        <Icon name="reply" className="h-3 w-3" /> Reply to this round
       </button>
     );
   }
@@ -556,7 +574,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
         disabled={busy}
         rows={3}
         placeholder="e.g. Drop the queue idea; assume we cannot add a service. Focus round 3 on migration risk."
-        className="w-full resize-y rounded-lg border border-edge bg-panel px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent disabled:opacity-60"
+        className="w-full resize-y rounded-lg border border-edge bg-panel px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent disabled:opacity-60"
       />
       <div className="mt-1.5 flex items-center gap-2">
         <button
@@ -564,7 +582,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
           disabled={busy || !dirty}
           className={`rounded-sm px-3 py-1 text-[11px] font-semibold ${
             busy || !dirty
-              ? "cursor-not-allowed border border-edge text-muted/50"
+              ? "cursor-not-allowed border border-edge text-muted"
               : "bg-accentfill text-onaccent hover:bg-accentfill/80"
           }`}
         >
@@ -711,14 +729,14 @@ function ReportView({
   return (
     <div className="rounded-lg border border-accent/40 bg-card">
       <div className="flex items-center gap-2 border-b border-edge bg-accent/10 px-3 py-2">
-        <span className="text-sm">📋</span>
+        <Icon name="clipboard-list" className="h-4 w-4" />
         <span className="text-grad text-sm font-semibold">Final Strategy Report</span>
         <span className="text-[11px] text-muted">= your reusable Execution Plan</span>
         <button
           onClick={() => setEditing((v) => !v)}
-          className="ml-auto rounded-sm px-2 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
+          className="ml-auto inline-flex items-center gap-1.5 rounded-sm px-2 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
         >
-          {editing ? "Preview" : "✎ Edit"}
+          {editing ? "Preview" : <><Icon name="pencil" className="h-3 w-3" /> Edit</>}
         </button>
       </div>
 
@@ -750,13 +768,13 @@ function ReportView({
             onClick={execute}
             disabled={!orchestratorReady()}
             title={orchestratorReady() ? "Hand this plan to the coding orchestrator" : "Orchestrator not available"}
-            className={`rounded-sm px-3 py-1.5 text-xs font-semibold ${
+            className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-semibold ${
               orchestratorReady()
                 ? "bg-accentfill text-onaccent hover:bg-accentfill/80"
-                : "cursor-not-allowed border border-edge text-muted/50"
+                : "cursor-not-allowed border border-edge text-muted"
             }`}
           >
-            🚀 Execute Plan
+            <Icon name="play" className="h-3.5 w-3.5" /> Execute Plan
           </button>
           <label className="flex items-center gap-1.5 text-[11px] text-muted">
             <input type="checkbox" checked={newChat} onChange={(e) => setNewChat(e.target.checked)} />
@@ -764,25 +782,25 @@ function ReportView({
           </label>
           <button
             onClick={saveToLibrary}
-            className="rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50"
+            className="inline-flex items-center gap-1.5 rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50"
           >
-            💾 Save Plan
+            <Icon name="save" className="h-3.5 w-3.5" /> Save Plan
           </button>
           <button
             onClick={buildAndExport}
-            className="rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50"
+            className="inline-flex items-center gap-1.5 rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50"
           >
-            ⬇ Export .md
+            <Icon name="download" className="h-3.5 w-3.5" /> Export .md
           </button>
           <button
             onClick={() => void strategyStore.runRound()}
             disabled={session.busy}
-            className="rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50 disabled:opacity-50"
           >
-            💬 Continue discussion
+            <Icon name="messages-square" className="h-3.5 w-3.5" /> Continue discussion
           </button>
-          {saved && <span className="text-[11px] text-emerald-300">✓ saved to library</span>}
-          {sent && <span className="text-[11px] text-accent">🚀 handed to the orchestrator →</span>}
+          {saved && <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300"><Icon name="circle-check" className="h-3 w-3" /> saved to library</span>}
+          {sent && <span className="inline-flex items-center gap-1 text-[11px] text-accent"><Icon name="send" className="h-3 w-3" /> handed to the orchestrator →</span>}
         </div>
       </div>
     </div>
@@ -810,8 +828,8 @@ function PlanLibrary({
       <div className="flex items-center gap-2">
         <div className="text-sm font-semibold text-gray-200">Saved Execution Plans</div>
         <span className="text-[11px] text-muted">Reuse a plan any time — execute it without re-running the discussion.</span>
-        <button onClick={onClose} className="ml-auto rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200">
-          ← Back
+        <button onClick={onClose} className="ml-auto inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200">
+          <Icon name="arrow-left" className="h-3 w-3" /> Back
         </button>
       </div>
 
@@ -835,25 +853,25 @@ function PlanLibrary({
                   sendPlanToOrchestrator({ text: framed, newChat: true });
                 }}
                 disabled={!orchestratorReady()}
-                className={`rounded-sm px-2 py-1 text-[11px] font-semibold ${
-                  orchestratorReady() ? "bg-accentfill/80 text-onaccent hover:bg-accentfill" : "cursor-not-allowed border border-edge text-muted/50"
+                className={`inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-[11px] font-semibold ${
+                  orchestratorReady() ? "bg-accentfill/80 text-onaccent hover:bg-accentfill" : "cursor-not-allowed border border-edge text-muted"
                 }`}
                 title="Execute in a new orchestrator chat"
               >
-                🚀 Execute
+                <Icon name="play" className="h-3 w-3" /> Execute
               </button>
               <button
                 onClick={() => void exportMarkdown(p)}
-                className="rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
+                className="inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
               >
-                ⬇ .md
+                <Icon name="download" className="h-3 w-3" /> .md
               </button>
               <button
                 onClick={() => strategyStore.deletePlan(p.id)}
                 className="rounded-sm px-1.5 py-1 text-[11px] text-muted hover:text-red-300"
                 title="Delete plan"
               >
-                ✕
+                <Icon name="trash-2" className="h-3 w-3" />
               </button>
             </div>
             {open?.id === p.id && (

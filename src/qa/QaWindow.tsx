@@ -3,7 +3,9 @@ import { stepsOf } from "./parseQa";
 import { dragHasFiles, filesFromDrop, isImageFile, saveDroppedFile } from "../util/drop";
 import { CAPTURE_HINT, CAPTURE_SHORTCUT, capturePointer } from "./captureShot";
 import { useDictation } from "../voice/useDictation";
-import micIcon from "../assets/mic.png";
+import { Icon, BrandGradient } from "../ui/icons";
+import { useAdapt } from "../util/usePalette";
+import { TEXT_CONTRAST } from "../util/theme";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -35,6 +37,7 @@ export function QaWindow() {
   const [notices, setNotices] = useState<string[]>([]);
   // False until the first load arrives, so an empty pass isn't "Loading" forever.
   const [loaded, setLoaded] = useState(false);
+  const adapt = useAdapt();
   // Dropped screenshots: while dragging over the notes, any drop error, and a
   // preview per saved path. Previews are object URLs for files dropped in THIS
   // window; a QA reopened from history has paths but no previews, and shows names.
@@ -257,13 +260,14 @@ export function QaWindow() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden rounded-xl border border-accent/25 bg-panel text-gray-100 shadow-2xl">
+      <BrandGradient />
       {/* Custom chrome: drag region + per-item progress dots + stick/close. */}
       <div
         data-tauri-drag-region
         className="flex shrink-0 items-center justify-between border-b border-edge bg-linear-to-r from-accent/15 via-transparent to-transparent px-3 py-1.5"
       >
         <span data-tauri-drag-region className="flex select-none items-center gap-2 text-[12px] font-semibold text-accent">
-          <span>🔍 <span className="text-grad">QA</span></span>
+          <span className="inline-flex items-center gap-1.5"><Icon name="qa" brand className="h-3.5 w-3.5" /> <span className="text-grad">QA</span></span>
           {items.length > 0 && (
             <span data-tauri-drag-region className="flex items-center gap-1">
               {items.map((it, i) => {
@@ -282,12 +286,12 @@ export function QaWindow() {
                       key={it.id}
                       onClick={() => setIdx(i)}
                       title={it.title}
-                      className={`rounded-md border px-1.5 py-px text-[10px] font-medium transition-colors ${tone} ${
+                      className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-px text-[10px] font-medium transition-colors ${tone} ${
                         i === idx ? "bg-accent/20 ring-1 ring-accent/40" : "hover:bg-edge/60"
                       }`}
                     >
                       #{it.pr.number}
-                      {v === "approve" ? " ✓" : v === "decline" ? " ✗" : ""}
+                      {v === "approve" ? <Icon name="circle-check" className="h-3 w-3" /> : v === "decline" ? <Icon name="circle-x" className="h-3 w-3" /> : null}
                     </button>
                   );
                 }
@@ -316,14 +320,14 @@ export function QaWindow() {
               pinned ? "bg-accent/25 text-accent" : "text-muted hover:bg-edge"
             }`}
           >
-            📌
+            <Icon name="pin" className="h-3 w-3" />
           </button>
           <button
             onClick={() => void getCurrentWindow().close()}
             title="Close QA (verdicts are sent)"
             className="rounded-md px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:bg-red-500/20 hover:text-red-300"
           >
-            ✕
+            <Icon name="x" className="h-3 w-3" />
           </button>
         </div>
       </div>
@@ -347,13 +351,13 @@ export function QaWindow() {
           <div className="text-[15px] font-semibold leading-snug text-gray-50">{item.title}</div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
             {item.branch && (
-              <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-medium text-sky-300">
-                🌿 {item.branch}
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-medium text-sky-300">
+                <Icon name="git-branch" className="h-3 w-3" /> {item.branch}
               </span>
             )}
             {tested && (
-              <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-300">
-                ✓ Manually tested
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-300">
+                <Icon name="circle-check" className="h-3 w-3" /> Manually tested
               </span>
             )}
             {item.pr?.merge && (
@@ -450,7 +454,7 @@ export function QaWindow() {
             onDragLeave={() => setDropping(false)}
             onDrop={(e) => void onDropImages(e)}
             placeholder={`Notes (optional · kept even if you close) — talk instead of typing, drop screenshots here, or press ${CAPTURE_HINT} to capture what you're pointing at…`}
-            className={`mt-3 min-h-[72px] flex-1 resize-none rounded-lg border bg-card px-3 py-2 text-xs leading-relaxed text-gray-100 outline-hidden transition-colors placeholder:text-muted/60 focus:border-accent/60 focus:ring-1 focus:ring-accent/30 ${
+            className={`mt-3 min-h-[72px] flex-1 resize-none rounded-lg border bg-card px-3 py-2 text-xs leading-relaxed text-gray-100 outline-hidden transition-colors placeholder:text-muted focus:border-accent/60 focus:ring-1 focus:ring-accent/30 ${
               dropping ? "border-accent bg-accent/5" : "border-edge"
             }`}
           />
@@ -469,20 +473,20 @@ export function QaWindow() {
                   ? "Stop dictating"
                   : "Dictate the note"
               }
+              // The mic keeps its own colour (pink), as the input's does, so it
+              // is told apart from attach at a glance; the states keep theirs.
+              style={dictation.recording || dictation.thinking ? undefined : { color: adapt("#e879f9", TEXT_CONTRAST) }}
               className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:cursor-not-allowed ${
                 dictation.recording
                   ? "border-pink-400 text-pink-200 ring-1 ring-pink-400/50"
                   : dictation.thinking
                   ? "border-accent/60 text-accent"
-                  : "border-edge text-muted hover:bg-edge hover:text-gray-200 disabled:opacity-40"
+                  : "border-current/40 bg-current/10 hover:bg-current/20 disabled:opacity-40"
               }`}
             >
-              <img
-                src={micIcon}
-                alt=""
-                className={`h-4 w-4 rounded-sm ${
-                  dictation.recording || dictation.thinking ? "animate-pulse" : ""
-                }`}
+              <Icon
+                name="mic"
+                className={`h-4 w-4 ${dictation.recording || dictation.thinking ? "animate-pulse" : ""}`}
               />
               {dictation.thinking
                 ? "Transcribing…"
@@ -506,7 +510,8 @@ export function QaWindow() {
                       />
                     ) : (
                       <div className="flex h-14 max-w-[9rem] items-center rounded-md border border-edge bg-card px-2 text-[10px] text-muted">
-                        <span className="truncate">🖼 {name}</span>
+                        <Icon name="image" className="mr-1 h-3 w-3" />
+                        <span className="truncate">{name}</span>
                       </div>
                     )}
                     <button
@@ -514,7 +519,7 @@ export function QaWindow() {
                       title="Remove"
                       className="absolute -right-1 -top-1 hidden h-4 w-4 items-center justify-center rounded-full bg-red-500/80 text-[9px] text-white group-hover:flex"
                     >
-                      ✕
+                      <Icon name="x" className="h-2.5 w-2.5" />
                     </button>
                   </div>
                 );
@@ -523,15 +528,21 @@ export function QaWindow() {
           )}
           {dropErr && <p className="mt-1 text-[11px] text-red-300">{dropErr}</p>}
           {shortcutErr && <p className="mt-1 text-[11px] text-amber-300">{shortcutErr}</p>}
-          {dictation.error && <p className="mt-1 text-[11px] text-amber-300">🎤 {dictation.error}</p>}
-          {flash && <p className="mt-1 text-[11px] text-emerald-300">📸 {flash}</p>}
+          {dictation.error && <p className="mt-1 text-[11px] text-amber-300"><Icon name="mic" className="mr-1 inline-block h-3 w-3 align-[-0.125em]" />{dictation.error}</p>}
+          {flash && <p className="mt-1 text-[11px] text-emerald-300"><Icon name="camera" className="mr-1 inline-block h-3 w-3 align-[-0.125em]" />{flash}</p>}
 
           <div className="mt-3 grid grid-cols-2 gap-2">
             <VerdictBtn active={result?.verdict === "approve"} tone="approve" onClick={() => decide("approve")}>
-              {item.pr ? "✓ Accept" : "✓ Approve"}
+              <span className="inline-flex items-center gap-1.5">
+                <Icon name="check" className="h-3.5 w-3.5" />
+                {item.pr ? "Accept" : "Approve"}
+              </span>
             </VerdictBtn>
             <VerdictBtn active={result?.verdict === "decline"} tone="decline" onClick={() => decide("decline")}>
-              ✗ Decline
+              <span className="inline-flex items-center gap-1.5">
+                <Icon name="x" className="h-3.5 w-3.5" />
+                Decline
+              </span>
             </VerdictBtn>
           </div>
 
@@ -539,19 +550,19 @@ export function QaWindow() {
             <button
               onClick={() => setIdx((i) => Math.max(0, i - 1))}
               disabled={idx === 0}
-              className="rounded-md border border-transparent px-2 py-1 transition-colors enabled:hover:border-edge enabled:hover:bg-edge/60 enabled:hover:text-gray-200 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-md border border-transparent px-2 py-1 transition-colors enabled:hover:border-edge enabled:hover:bg-edge/60 enabled:hover:text-gray-200 disabled:opacity-40"
             >
-              ← prev
+              <Icon name="arrow-left" className="h-3 w-3" /> prev
             </button>
-            <span className="text-[10px] text-muted/60">
+            <span className="text-[10px] text-muted">
               {items.filter((it) => results[it.id]?.verdict).length}/{items.length} decided
             </span>
             <button
               onClick={() => setIdx((i) => Math.min(items.length - 1, i + 1))}
               disabled={idx >= items.length - 1}
-              className="rounded-md border border-transparent px-2 py-1 transition-colors enabled:hover:border-edge enabled:hover:bg-edge/60 enabled:hover:text-gray-200 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-md border border-transparent px-2 py-1 transition-colors enabled:hover:border-edge enabled:hover:bg-edge/60 enabled:hover:text-gray-200 disabled:opacity-40"
             >
-              next →
+              next <Icon name="arrow-right" className="h-3 w-3" />
             </button>
           </div>
         </div>
@@ -583,9 +594,10 @@ function ServerChip({
         <button
           onClick={() => void navigator.clipboard?.writeText(server.url!)}
           title={msg ? `${label} — ${msg}` : `${label} — copy URL`}
-          className={`rounded-sm px-1.5 py-0.5 ${degraded ? "bg-amber-500/20 text-amber-200" : "bg-edge/60 text-emerald-300/90"}`}
+          className={`inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 ${degraded ? "bg-amber-500/20 text-amber-200" : "bg-edge/60 text-emerald-300/90"}`}
         >
-          {degraded ? "⚠ " : ""}{server.url.replace(/^https?:\/\//, "")} ⧉
+          {degraded && <Icon name="triangle-alert" className="h-3 w-3" />}
+          {server.url.replace(/^https?:\/\//, "")} <Icon name="copy" className="h-3 w-3" />
         </button>
         {degraded && msg && <span className="text-[10px] leading-snug text-amber-300/90">{msg}</span>}
       </span>
@@ -598,13 +610,19 @@ function ServerChip({
         onClick={onStart}
         disabled={server?.status === "starting"}
         title={msg}
-        className="rounded-sm bg-sky-500/25 px-1.5 py-0.5 text-sky-100 hover:bg-sky-500/35 disabled:opacity-60"
+        className="inline-flex items-center gap-1 rounded-sm bg-sky-500/25 px-1.5 py-0.5 text-sky-100 hover:bg-sky-500/35 disabled:opacity-60"
       >
-        {server?.status === "starting"
-          ? `starting ${label}…`
-          : server?.status === "error"
-            ? `⚠ ${label} — retry`
-            : `▶ ${label}`}
+        {server?.status === "starting" ? (
+          `starting ${label}…`
+        ) : server?.status === "error" ? (
+          <>
+            <Icon name="triangle-alert" className="h-3 w-3" /> {`${label} — retry`}
+          </>
+        ) : (
+          <>
+            <Icon name="play" className="h-3 w-3" /> {label}
+          </>
+        )}
       </button>
       {server?.status === "error" && msg && (
         <span className="text-[10px] leading-snug text-red-300/90">{msg}</span>
@@ -649,7 +667,8 @@ function AutoQaNote({ point }: { point: AutoQaPoint }) {
   if (point.state === "eyes") {
     return (
       <p className="ml-5.5 mt-0.5 text-[11px] leading-snug text-amber-300">
-        👁 Needs your eyes{point.why ? `: ${point.why}` : ""}
+        <Icon name="hand" className="mr-1 inline-block h-3 w-3 align-[-0.125em]" />
+        Needs your eyes{point.why ? `: ${point.why}` : ""}
       </p>
     );
   }
@@ -657,7 +676,8 @@ function AutoQaNote({ point }: { point: AutoQaPoint }) {
   return (
     <details className="ml-5.5 mt-0.5 text-[11px] leading-snug">
       <summary className={`cursor-pointer ${proved ? "text-emerald-300" : "text-red-300"}`}>
-        {proved ? "✓ Proved by Auto-QA" : "✗ Auto-QA check failed"}
+        <Icon name={proved ? "circle-check" : "circle-x"} className="mr-1 inline-block h-3 w-3 align-[-0.125em]" />
+        {proved ? "Proved by Auto-QA" : "Auto-QA check failed"}
       </summary>
       <div className="mt-1 rounded-md border border-edge bg-card/60 p-1.5 font-mono text-[10.5px] text-gray-300">
         <div className="whitespace-pre-wrap break-all">$ {point.command}</div>

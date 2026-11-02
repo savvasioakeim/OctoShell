@@ -3,6 +3,7 @@ import type { ShellController } from "../shell/ShellController";
 import { currentBranchScript } from "../platform/shellScripts";
 import { captureOut } from "../util/capture";
 import { smartCommit } from "./smartCommit";
+import { Icon } from "../ui/icons";
 
 /** Smart Commit as a row of the project's tab menu, for git projects only. What
  *  it found stays under the row until the menu closes, since the command it
@@ -43,9 +44,9 @@ export function SmartCommitItem({ controller, onReady }: { controller: ShellCont
         title="Put a commit of only the files this tab's agent edited since the last commit in the input, with a message the AI writes. Nothing runs until you press Enter, and it never pushes."
         className="block w-full whitespace-nowrap px-3 py-1.5 text-left text-xs text-gray-200 hover:bg-edge disabled:opacity-70"
       >
-        <span className="inline-flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-2">
           {busy && <span className="octo-spinner" aria-hidden />}
-          ✨ Smart Commit
+          <Icon name="sparkles" className="h-3.5 w-3.5 text-muted" /> Smart Commit
         </span>
       </button>
       {msg && <div className="px-3 pb-1 text-[10px] text-muted">{msg}</div>}

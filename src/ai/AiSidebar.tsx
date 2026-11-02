@@ -5,7 +5,6 @@ import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
 import { AgentVitals, useNow } from "../blocks/Vitals";
-import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { parseQa } from "../qa/parseQa";
 import { isOpen as isQaOpen, qaHistory, qaKey, tally as qaTally, useQaHistory } from "../qa/qaHistory";
@@ -14,6 +13,7 @@ import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
 import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
+import { Icon, type IconName } from "../ui/icons";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
 import type { QaItem } from "../qa/qaTypes";
@@ -28,6 +28,7 @@ import {
   statusOf,
   STATUS_COLOR,
   STATUS_SHORT,
+  STATUS_LABEL,
   STATUS_ORDER,
   isRunning,
   needsYou,
@@ -37,6 +38,8 @@ import { useAdapt } from "../util/usePalette";
 import type { ActionState, Autonomy } from "../orchestrator/chatState";
 import { sessionRegistry } from "../orchestrator/engineDeps";
 import { useSessions } from "../sessions/sessionHooks";
+import { FoldButton, type FoldControl } from "../chrome/Rails";
+import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 
 /** What the orchestrator asked for, for the card ("codex · work · gpt-6-sol ·
  *  medium"); OctoShell may adjust it when it runs, and the tab's pills show the
@@ -71,6 +74,8 @@ interface Props {
   onOpenStrategy?: () => void;
   /** Width in px (user-resizable). */
   width: number;
+  /** The header's fold button; absent when the column can't fold or unfold. */
+  fold?: FoldControl;
 }
 
 /** Subscribe to every project's store and re-render on any change. */
@@ -93,7 +98,20 @@ function useAllSnapshots(projects: ProjectRef[]): Map<string, ShellSnapshot> {
  * about and coordinate work across all of them from one place. The "Agents"
  * overview lets the user jump to a project or cancel a running agent.
  */
-export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
+
+/** What the agent list says when the picked filter has nobody in it. */
+const EMPTY_FILTER: Record<AgentStatus | "all", string> = {
+  all: "No agents yet.",
+  active: "No agents working.",
+  quiet: "No agents working.",
+  stuck: "No agents working.",
+  waiting: "No agents waiting on you.",
+  blocked: "No agents waiting on you.",
+  error: "No agents with an error.",
+  done: "No finished agents.",
+  idle: "No idle agents.",
+};
+export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props) {
   // The status colours are drawn through inline styles, so they are adapted
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
@@ -324,7 +342,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
         const target = a.branch ? `${a.project} (${a.branch})` : a.project;
         out.push({
           key,
-          icon: st === "error" ? "❌" : a.kind === "dispatch" ? "🚀" : a.kind === "review" ? "🔍" : "🛑",
+          icon: st === "error" ? "circle-x" : a.kind === "dispatch" ? "send" : a.kind === "review" ? "list-checks" : "square",
           label: st === "error" ? `${verb} ${target} failed${actionErr[key] ? `: ${actionErr[key]}` : ""}` : `${verb} ${target}`,
           state: st === "error" ? "error" : "pending",
           batchable: true,
@@ -350,7 +368,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
       out.push({
         // The count is part of the key so a session that grows announces itself again.
         key: `qa:${sess.id}:${n}`,
-        icon: "🔍",
+        icon: "qa",
         label: `QA ${n} feature${n > 1 ? "s" : ""}${sess.results && left < n ? ` (${left} left)` : ""}: ${sess.items.map((q) => q.title).join(", ")}`,
         state: "pending",
         onJump: () => (newest !== undefined ? jumpTo(newest) : startQa(sess.items, sess.id)),
@@ -361,7 +379,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
     if (parked) {
       out.push({
         key: `parked:${parked.text.slice(0, 40)}`,
-        icon: "⏸",
+        icon: "pause",
         label:
           parked.kind === "limit"
             ? `Orchestrator paused on a usage limit: ${parked.until ? `resends at ${fmtResume(parked.until)}` : "switch its account"} (Confirm resends now)`
@@ -387,7 +405,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
     () =>
       waiting.map(({ t, w }) => ({
         key: `wait:${t.id}:${w.at}`,
-        icon: "⏳",
+        icon: "hourglass",
         label: `${t.name} is waiting${w.on ? ` (${w.on})` : ""} with nothing running to wake it`,
         state: "pending" as const,
         title: `Open ${t.name}`,
@@ -469,6 +487,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
             profile={supportsProfile(aiProvider) ? activeProfile : null}
             model={modelLabelFor(modelsFor(aiProvider), aiModel) ?? aiModel ?? "Default"}
           />
+          <FoldButton fold={fold} />
         </div>
         {/* One panel split by a single centre divider: Strategy (the primary
             planning entry) on the left, the run-controls cluster on the right,
@@ -483,7 +502,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                 title="Strategy Mode — plan complex work with a moderated multi-agent discussion before coding"
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/15"
               >
-                <img src={strategyIcon} alt="" className="h-6 w-6 object-contain" />
+                <Icon name="strategy" brand className="h-5 w-5" />
                 Strategy
               </button>
             </div>
@@ -497,10 +516,10 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
             className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-semibold ${
               canStop
                 ? "bg-red-500/25 text-red-200 hover:bg-red-500/35"
-                : "border border-edge text-muted/50"
+                : "border border-edge text-muted"
             }`}
           >
-            <span className="text-sm leading-none">⏹</span> Stop
+            <Icon name="square" className="h-4 w-4" /> Stop
           </button>
           <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
           <button
@@ -511,23 +530,15 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
             title="Chats — new chat + switch/search existing"
             className="inline-flex h-6 items-center gap-1 rounded-sm border border-[#7c5cff]/50 px-1.5 text-[10px] text-muted hover:bg-[#7c5cff]/15 hover:text-gray-200"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="url(#chat-grad)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
-              <defs>
-                <linearGradient id="chat-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
-                </linearGradient>
-              </defs>
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-            </svg>
+            <Icon name="messages-square" className="h-4 w-4" />
             {sessions.length}
           </button>
           <HoverHint
             hint={
               <>
                 <span className="mb-1 block text-muted">Click to switch. How much the orchestrator does on its own:</span>
-                <HintRow icon="🔒" label="Confirm" active={autonomy === "confirm"}>Every proposed action waits for your click.</HintRow>
-                <HintRow icon="🔓" label="Auto" active={autonomy === "auto"}>Proposed actions run without a click, and it decides by itself when to start, stop or re-dispatch agents. It stops to ask only for a product decision it can't work out.</HintRow>
+                <HintRow icon="lock" label="Confirm" active={autonomy === "confirm"}>Every proposed action waits for your click.</HintRow>
+                <HintRow icon="lock-open" label="Auto" active={autonomy === "auto"}>Proposed actions run without a click, and it decides by itself when to start, stop or re-dispatch agents. It stops to ask only for a product decision it can't work out.</HintRow>
               </>
             }
           >
@@ -537,15 +548,15 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                 autonomy === "auto" ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
-              <span className="text-sm leading-none">{autonomy === "auto" ? "🔓" : "🔒"}</span>{" "}
+              <Icon name={autonomy === "auto" ? "lock-open" : "lock"} className="h-4 w-4" />{" "}
               {autonomy === "auto" ? "Auto" : "Confirm"}
             </button>
           </HoverHint>
           <HoverHint
             hint={
               <>
-                <HintRow icon="👁" label="Watch" active={liveWatch}>Live watch: each time an agent it dispatched finishes a turn, the orchestrator is pinged to take the next step, until it says the plan is done. Shows how many agents it is following and the step count.</HintRow>
-                <HintRow icon="👁" label="Watch off" active={!liveWatch}>Agents finish into silence; you bring the results back yourself.</HintRow>
+                <HintRow icon="eye" label="Watch" active={liveWatch}>Live watch: each time an agent it dispatched finishes a turn, the orchestrator is pinged to take the next step, until it says the plan is done. Shows how many agents it is following and the step count.</HintRow>
+                <HintRow icon="eye" label="Watch off" active={!liveWatch}>Agents finish into silence; you bring the results back yourself.</HintRow>
               </>
             }
           >
@@ -556,7 +567,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
               }`}
             >
               {liveWatch && watchingNow > 0 && <WorkingNode />}
-              <span className="text-sm leading-none">👁</span>{" "}
+              <Icon name="eye" className="h-4 w-4" />{" "}
               <span className="truncate">
                 {liveWatch
                   ? watchingNow > 0
@@ -588,14 +599,14 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                 onClick={() => setSessionMenu(false)}
                 className="ml-auto rounded-sm px-2 py-0.5 text-sm text-muted hover:bg-edge hover:text-gray-200"
               >
-                ✕
+                <Icon name="x" className="h-4 w-4" />
               </button>
             </div>
             <button
               onClick={newChat}
               className="flex items-center gap-2 border-b border-edge px-3 py-2.5 text-left text-sm font-medium text-accent hover:bg-edge/50"
             >
-              <span className="text-base leading-none">✚</span> New chat
+              <Icon name="plus" className="h-4 w-4" /> New chat
             </button>
             <div className="border-b border-edge p-2">
               <input
@@ -603,7 +614,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                 onChange={(e) => setChatSearch(e.target.value)}
                 autoFocus
                 placeholder="Search chats…"
-                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
               />
             </div>
             <ul className="min-h-0 flex-1 overflow-y-auto py-1">
@@ -648,81 +659,88 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
         </div>
       )}
 
-      {/* Agents pane — status tabs (filter + live counts) + jump + cancel. */}
+      {/* Agents pane: the view switch on top, then, in Agents only, the status
+          filters (live counts) and the list. */}
       <div className="shrink-0 overflow-hidden rounded-lg border border-edge bg-card px-2 pt-2">
-        <div className="mb-1.5 flex flex-wrap items-center gap-1">
-          {agentTabs.map((t) => {
-            const active = agentFilter === t.id;
-            const empty = t.count === 0 && t.id !== "all";
-            const dot = t.id === "all" ? null : STATUS_COLOR[t.id];
-            return (
-              <button
-                key={t.id}
-                onClick={() => setAgentFilter(t.id)}
-                disabled={empty}
-                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                  active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-                } ${empty ? "opacity-40" : ""}`}
-              >
-                {dot && <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />}
-                {t.label}
-                <span className={active ? "text-accent" : "text-muted/70"}>{t.count}</span>
-              </button>
-            );
-          })}
-          <div className="ml-auto flex items-center gap-0.5">
-            {([
-              ["agents", "☰ Agents", "The agent list"],
-              ["usage", "◔ Usage", "Session and weekly usage for every account"],
-              ["system", "⌗ System", "This machine's CPU, memory and disk"],
-            ] as const).map(([id, label, title]) => (
-              <button
-                key={id}
-                onClick={() => setPane(id)}
-                title={title}
-                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                  pane === id ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div role="tablist" aria-label="Orchestrator pane" className="mb-1.5 flex gap-0.5 rounded-md border border-edge p-0.5">
+          {([
+            ["agents", "Agents", "The agent list"],
+            ["usage", "Usage", "Session and weekly usage for every account"],
+            ["system", "System", "This machine's CPU, memory and disk"],
+          ] as const).map(([id, label, title]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={pane === id}
+              onClick={() => setPane(id)}
+              title={title}
+              className={`flex-1 rounded-sm py-0.5 text-[11px] font-semibold transition-colors focus-visible:-outline-offset-2 ${
+                pane === id ? "bg-edge text-gray-100" : "text-muted hover:text-gray-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {pane === "system" ? (
           <SystemPane height={agentsPanelH} />
         ) : pane === "usage" ? (
           <UsagePane height={agentsPanelH} />
         ) : (
-        <div className="space-y-0.5 overflow-y-auto pr-0.5" style={{ height: agentsPanelH }}>
+        <div className="flex flex-col" style={{ height: agentsPanelH }}>
+        {/* Filters. A chip with nothing in it stays readable and clickable: the
+            list then says there's nothing there, rather than the chip going
+            dead and pale. */}
+        <div className="mb-1 flex shrink-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+          {agentTabs.map((t) => {
+            const active = agentFilter === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setAgentFilter(t.id)}
+                aria-pressed={active}
+                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+                }`}
+              >
+                {t.id !== "all" && (
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: adapt(STATUS_COLOR[t.id], MARK_CONTRAST) }} />
+                )}
+                {t.label}
+                <span className={`tabular-nums ${active ? "text-accent" : ""}`}>{t.count}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
           {visibleAgents.length === 0 && (
-            <div className="px-1.5 py-2 text-[11px] text-muted">No agents here.</div>
+            <div className="px-1.5 py-2 text-[11px] text-muted">{EMPTY_FILTER[agentFilter]}</div>
           )}
           {visibleAgents.map(({ p, status }) => {
             const running = isRunning(status);
             return (
               <div
                 key={p.id}
-                className={`flex items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-edge/50 ${
-                  status === "idle" ? "opacity-55" : ""
-                }`}
+                className="flex items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-edge/50"
               >
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? "animate-pulse" : ""}`}
-                  style={{ background: adapt(STATUS_COLOR[status], 2.2) }}
+                  style={{ background: adapt(STATUS_COLOR[status], MARK_CONTRAST) }}
                 />
-                <button onClick={() => onSelect(p.id)} className="flex-1 truncate text-left text-gray-200">
+                {/* An idle row is quieter by its name's colour, not by fading the whole
+                    row, which took its status word below 4.5:1. */}
+                <button onClick={() => onSelect(p.id)} className={`flex-1 truncate text-left ${status === "idle" ? "text-muted" : "text-gray-200"}`}>
                   {p.name}
                 </button>
                 {watchRef.current.watched.has(p.id) && (
                   <span title="Being watched (live watch)" className="text-[10px] text-emerald-300/80">
-                    👁
+                    <Icon name="eye" className="h-3 w-3" />
                   </span>
                 )}
                 {/* 10px text, so it asks for the ratio text needs rather than
                     the lower one that suits the dot above. */}
-                <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], 4) }}>
-                  {STATUS_SHORT[status]}
+                <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], TEXT_CONTRAST) }}>
+                  {status === "waiting" ? STATUS_LABEL.waiting : STATUS_SHORT[status]}
                 </span>
                 {running && (
                   <button
@@ -730,12 +748,13 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                     title="Cancel agent"
                     className="rounded-sm px-1 text-red-300 hover:bg-red-500/20"
                   >
-                    ✕
+                    <Icon name="square" className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
             );
           })}
+        </div>
         </div>
         )}
         {/* Drag to resize the agents panel vs. the chat below it. */}
@@ -806,13 +825,21 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
           const pending = actions.filter((_, j) => !actionState[`${i}:${j}`]);
           return (
             <div key={i} data-msg={i} className="rounded-sm px-0.5 leading-relaxed">
-              {clean && <Markdown text={clean} />}
+              {/* The context-reset note keeps its 🔁 in the stored text; it is drawn as an icon. */}
+              {clean && clean.startsWith("🔁 ") ? (
+                <div className="flex items-start gap-1.5">
+                  <Icon name="rotate-cw" className="mt-1 h-4 w-4" />
+                  <Markdown text={clean.slice("🔁 ".length)} className="min-w-0 flex-1 text-sm text-gray-100" />
+                </div>
+              ) : (
+                clean && <Markdown text={clean} />
+              )}
               {qa.items.length > 0 && (
                 <button
                   onClick={() => startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }))}
-                  className="mt-2 w-full rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
                 >
-                  🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
+                  <Icon name="qa" brand className="h-3.5 w-3.5" /> Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
                 </button>
               )}
               {actions.length > 0 && (
@@ -838,9 +865,9 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                           if (!actionState[key]) runAction(key, a);
                         })
                       }
-                      className="w-full rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
+                      className="flex w-full items-center justify-center gap-1.5 rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
                     >
-                      ▶ Run all ({pending.length})
+                      <Icon name="play" className="h-3.5 w-3.5" /> Run all ({pending.length})
                     </button>
                   )}
                 </div>
@@ -879,7 +906,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
           <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
             <span className="flex-1">{dropErr}</span>
             <button onClick={() => setDropErr(null)} title="Dismiss" className="text-red-300/70 hover:text-red-200">
-              ✕
+              <Icon name="x" className="h-3 w-3" />
             </button>
           </div>
         )}
@@ -890,14 +917,14 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                 key={`${p}-${i}`}
                 className="flex items-center gap-1 rounded-sm border border-edge bg-card px-1.5 py-0.5 text-[11px] text-gray-200"
               >
-                <span className="shrink-0">📎</span>
+                <Icon name="paperclip" className="h-3 w-3" />
                 <span className="max-w-[160px] truncate" title={p}>{p.split(/[\\/]/).pop() || p}</span>
                 <button
                   onClick={() => setDrops((d) => d.filter((_, j) => j !== i))}
                   title="Remove"
                   className="text-muted hover:text-red-300"
                 >
-                  ✕
+                  <Icon name="x" className="h-3 w-3" />
                 </button>
               </span>
             ))}
@@ -905,14 +932,14 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
         )}
         <div
           className={`flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
-            dropping ? "border-accent bg-accent/5" : "border-accent/40"
+            dropping ? "border-accent bg-accent/5" : "border-accent/90"
           }`}
         >
           {/* Same font-size + line-height as the textarea: the icon's line box
               equals the text's first line, so they align by construction
               instead of by a hand-tuned offset (which drifted between WebView2
               and WebKit). */}
-          <span className="select-none text-sm font-semibold leading-relaxed text-accent">✦</span>
+          <span className="select-none text-sm font-semibold leading-relaxed text-accent"><Icon name="orchestrator" brand className="inline-block h-4 w-4 align-middle" /></span>
           <textarea
             ref={inputRef}
             rows={1}
@@ -947,7 +974,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                   ? "Enter = the orchestrator reads it at its next step · Cmd+Enter = read it now"
                   : "Enter = stop this turn and ask again with this added"
             }
-            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
+            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
       </div>
@@ -1005,7 +1032,7 @@ function Meter({ label, pct, detail, warn = 75, bad = 90 }: {
         <span className="font-medium tabular-nums" style={{ color }}>
           {Math.round(pct)}%
         </span>
-        <span className="ml-auto truncate text-[10px] text-muted/80">{detail}</span>
+        <span className="ml-auto truncate text-[10px] text-muted">{detail}</span>
       </div>
       <div className="mt-1 h-1 overflow-hidden rounded-full bg-edge">
         <div
@@ -1099,13 +1126,13 @@ function WatchTick({ content }: { content: string }) {
     <div className="px-1">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="text-[10px] text-muted/60 hover:text-muted"
+        className="inline-flex items-center gap-1.5 text-[10px] text-muted hover:text-muted"
         title="Internal live-watch step — click for details"
       >
-        👁 live watch · continuation {open ? "▾" : "▸"}
+        <Icon name="eye" className="h-3 w-3" /> live watch · continuation <Icon name="chevron-right" className={`h-3 w-3 ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (
-        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted/70">
+        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted">
           {content}
         </div>
       )}
@@ -1137,9 +1164,13 @@ function ActionCard({
   const choice = turnLabel(action);
   const target = `${action.branch ? `${action.project} (${action.branch})` : action.project}${choice ? ` · ${choice}` : ""}`;
   const doneLabel = isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
-  const dismissLabel = isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
+  const dismissLabel = isDispatch ? (
+    <>
+      Dispatch <Icon name="send" className="inline-block h-3.5 w-3.5 align-[-0.15em]" />
+    </>
+  ) : isReview ? "Review" : "Cancel";
   const verbLabel = isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";
-  const verbIcon = isDispatch ? "🚀" : isReview ? "🔍" : "🛑";
+  const verbIcon: IconName = isDispatch ? "send" : isReview ? "list-checks" : "square";
 
   // In flight. Worktree dispatch can sit here for seconds (git + dependency copy),
   // and silence is what made people click Confirm again, so say so plainly.
@@ -1156,7 +1187,7 @@ function ActionCard({
   if (state === "done") {
     return (
       <div className="rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-xs text-emerald-300">
-        ✓ {doneLabel} <b>{target}</b>
+        <Icon name="circle-check" className="inline-block h-3.5 w-3.5 align-[-0.15em]" /> {doneLabel} <b>{target}</b>
       </div>
     );
   }
@@ -1171,7 +1202,7 @@ function ActionCard({
     return (
       <div className="rounded-sm border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-300">
         <div>
-          ⚠️ Couldn't {isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
+          <Icon name="triangle-alert" className="inline-block h-3.5 w-3.5 align-[-0.15em]" /> Couldn't {isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
         </div>
         {reason && <div className="mt-0.5 break-words text-[11px] text-red-300/80">{reason}</div>}
       </div>
@@ -1180,7 +1211,7 @@ function ActionCard({
   return (
     <div className="rounded-lg border border-accent/40 bg-card px-2.5 py-2">
       <div className="flex items-center gap-1.5 text-xs font-semibold">
-        <span>{verbIcon}</span>
+        <Icon name={verbIcon} className="h-3.5 w-3.5" />
         <span className="text-grad">
           {verbLabel} {target}
         </span>
@@ -1193,9 +1224,9 @@ function ActionCard({
       <div className="mt-2 flex gap-2">
         <button
           onClick={onConfirm}
-          className="rounded-sm bg-accentfill px-2.5 py-1 text-xs font-medium text-onaccent hover:bg-accent/80"
+          className="inline-flex items-center gap-1.5 rounded-sm bg-accentfill px-2.5 py-1 text-xs font-medium text-onaccent hover:bg-accent/80"
         >
-          ✓ Confirm
+          <Icon name="check" className="h-3.5 w-3.5" /> Confirm
         </button>
         <button
           onClick={onDismiss}
