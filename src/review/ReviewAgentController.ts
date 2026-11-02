@@ -23,6 +23,7 @@ import { addDirsFor, projectConfigStore } from "../projects/projectConfig";
 import { settingsStore } from "../settings/settingsStore";
 import { headHashScript, prDiffScript, reviewDiffScript, reviewOverviewScript } from "../platform/shellScripts";
 import type { Block } from "../shell/ShellController";
+import { ownedImagePaths } from "../agents/toolImages";
 import { captureOut } from "../util/capture";
 
 /** A tiny pointer to where the change lives: the branch and the latest commit
@@ -371,7 +372,8 @@ export class ReviewAgentController {
     this.cwd = opts.cwd;
     this.contextPrompt = opts.contextPrompt;
 
-    // Fresh pass: clear the prior conversation & verdict.
+    // Fresh pass: clear the prior conversation & verdict, and its images.
+    this.dropImages();
     this.blocks = [];
     this.agentTools.clear();
     this.streamingTextId = null;
@@ -481,8 +483,12 @@ export class ReviewAgentController {
         if (block && block.kind === "agentTool") {
           block.result = e.result.content;
           block.isError = e.result.isError;
+          if (e.result.images) block.images = e.result.images;
           block.status = e.result.isError ? "error" : "success";
         }
+        // Stored under this tab's folder; the feed isn't saved, so they live
+        // until the next pass or until the review closes.
+        for (const p of ownedImagePaths([{ kind: "agentTool", images: e.result.images }])) this.ownedImages.add(p);
       }
       // usage/context/steps are irrelevant to the review feed → ignored.
     }
@@ -541,8 +547,21 @@ export class ReviewAgentController {
     if (!isAcp(this.provider)) invoke("agent_close", { id: this.reviewId }).catch(() => {});
   }
 
+  /** Image files this review's tool results stored. */
+  private ownedImages = new Set<string>();
+
+  private dropImages(): void {
+    if (!this.ownedImages.size) return;
+    const paths = [...this.ownedImages];
+    this.ownedImages.clear();
+    void invoke<number>("delete_tab_images", { tabId: this.reviewId, paths }).catch((e) =>
+      console.warn("delete_tab_images failed", e),
+    );
+  }
+
   dispose(): void {
     this.cancel();
+    this.dropImages();
     this.unlisten.forEach((u) => u());
     this.unlisten = [];
     this.listeners.clear();

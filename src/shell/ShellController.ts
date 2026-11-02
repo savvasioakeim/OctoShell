@@ -12,7 +12,7 @@ import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifica
 import type { NotifyEventId } from "../notifications/events";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
 import { describeToolActivity } from "./agentStatus";
-import type { ToolImage } from "../agents/toolImages";
+import { droppedImages, ownedImagePaths, type ToolImage } from "../agents/toolImages";
 import { SteerChain } from "./steerChain";
 import { accountKindFor, profilesFor, settingsStore, type AccountKind, type ProgressSteps } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
@@ -82,6 +82,8 @@ export function forgetSession(id: string): void {
   // The delete joins the same chain, so a later write for a reused id lands after it.
   void chainWrite(blockWrites, id, () => deleteBlocksDb(id));
   for (const key of sessionKeys(id)) removeKey(key);
+  // The images its tool results kept (its review's too) go with the history.
+  void invoke<number>("delete_tab_images", { tabId: id }).catch((e) => console.warn("delete_tab_images failed", e));
 }
 /** How many files the agent-edits record keeps (the newest ones). */
 const MAX_EDITS = 500;
@@ -1268,6 +1270,9 @@ export class ShellController {
     const data = (await chainWrite(blockWrites, id, () => loadBlocksDb(id))) as string | null;
     if (data) {
       try { saved = JSON.parse(data) as Block[]; } catch { saved = null; }
+      // Its images are ours even if the row isn't applied below: the next save
+      // then drops them, so nothing is left without a block pointing at it.
+      if (saved) for (const p of ownedImagePaths(saved)) this.ownedImages.add(p);
     } else {
       // One-time migration: copy the old localStorage history into SQLite, and
       // only drop the localStorage copy once SQLite confirms the write — so a
@@ -1297,6 +1302,18 @@ export class ShellController {
     }, 400);
   }
 
+  /** Image files this tab's tool results stored that aren't deleted yet. */
+  private ownedImages = new Set<string>();
+
+  /** Delete stored images no block points at any more. */
+  private dropImages(paths: string[]): void {
+    if (!paths.length) return;
+    for (const p of paths) this.ownedImages.delete(p);
+    void invoke<number>("delete_tab_images", { tabId: this.sessionId, paths }).catch((e) =>
+      console.warn("delete_tab_images failed", e),
+    );
+  }
+
   /** History safe to store: nothing still in flight, capped to the newest N. */
   private settledBlocks(): Block[] {
     return this.blocks
@@ -1324,9 +1341,18 @@ export class ShellController {
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
     // Queued behind this id's earlier writes so forgetSession can wait for them.
     const id = this.sessionId;
-    const data = JSON.stringify(this.settledBlocks());
+    const settled = this.settledBlocks();
+    const data = JSON.stringify(settled);
+    const kept = ownedImagePaths(settled);
     const at = Date.now();
-    void chainWrite(blockWrites, id, () => saveBlocksDb(id, data, at));
+    void chainWrite(blockWrites, id, () => saveBlocksDb(id, data, at)).then((ok) => {
+      // Images go only once the row that no longer points at them is stored;
+      // after a failed save the old row still does. A block that arrived during
+      // the save may point at the same file (same hash), so it keeps it.
+      if (ok !== true) return;
+      const now = ownedImagePaths(this.settledBlocks());
+      this.dropImages(droppedImages(this.ownedImages, kept).filter((p) => !now.has(p)));
+    });
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
     // "Open in terminal" runs the agent's session in the shell; that terminal is
     // gone after a restart, so the tab comes back as the agent.
@@ -2594,10 +2620,16 @@ export class ShellController {
         if (block && block.kind === "agentTool") {
           block.result = e.result.content;
           block.isError = e.result.isError;
-          if (e.result.images) block.images = e.result.images;
+          if (e.result.images) {
+            block.images = e.result.images;
+            for (const p of ownedImagePaths([block])) this.ownedImages.add(p);
+          }
           block.status = e.result.isError ? "error" : "success";
           if (e.result.files) block.files = [...new Set([...(block.files ?? []), ...e.result.files])];
           if (block.files && !e.result.isError) this.recordEdits(block.files, now);
+        } else if (e.result.images) {
+          // No block shows it (a task-tracker tool, a block already gone).
+          this.dropImages([...ownedImagePaths([{ kind: "agentTool", images: e.result.images }])]);
         }
       } else if (e.steps) {
         // ACP plan update: the agent re-sends its whole plan, so replace the
