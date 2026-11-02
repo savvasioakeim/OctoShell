@@ -7,18 +7,17 @@
 
 import { useCallback, useRef, useState } from "react";
 import { loadJSON, saveJSON } from "./persist";
-import { looksSecret, withoutSecrets } from "./secretFilter";
+import { looksSecret, loadWithoutSecrets } from "./secretFilter";
 
 const MAX = 200;
 
 /** The stored list, minus anything that looks like a secret. A list saved before
  *  the filter existed is cleaned once, and written back only if it changed. */
 function loadHistory(key: string): string[] {
-  const items = loadJSON<string[]>(key, []);
-  const clean = withoutSecrets(items);
-  if (!clean) return items;
-  saveJSON(key, clean);
-  return clean;
+  return loadWithoutSecrets(
+    () => loadJSON<string[]>(key, []),
+    (clean) => saveJSON(key, clean),
+  );
 }
 
 export function usePromptHistory(key: string) {

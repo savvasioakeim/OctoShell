@@ -5,7 +5,9 @@
 // it changed since the last write. Nothing here runs on a timer.
 //
 // A draft that looks like a secret (secretFilter) stays in memory only: it is
-// never written, and a stored older copy of it is removed. "session" drafts
+// never written, and a stored older copy of it is removed. The check runs when
+// the draft is about to be written, never per keystroke. A write the backend
+// reports as failed stays pending and is tried again at the next close or flush. "session" drafts
 // (a question's Other text, the moderator note) are never written at all.
 //
 // Value imports stay with sibling pure modules, so node tests can load this.
@@ -17,8 +19,9 @@ export type DraftScope = "disk" | "session";
 export interface DraftBackend {
   /** Every stored key this module owns, to its JSON text. */
   load(): Map<string, string>;
-  /** Write a key's JSON text; null removes it. */
-  write(key: string, json: string | null): void | Promise<unknown>;
+  /** Write a key's JSON text; null removes it. Returning false, throwing or
+   *  rejecting (or resolving false) means the write failed. */
+  write(key: string, json: string | null): boolean | void | Promise<unknown>;
 }
 
 const PREFIX = "octoshell.draft.";
@@ -75,8 +78,9 @@ export const localBackend: DraftBackend = {
     try {
       if (json === null) localStorage.removeItem(key);
       else localStorage.setItem(key, json);
+      return true;
     } catch {
-      /* quota exceeded / storage unavailable: skip */
+      return false; // quota exceeded / storage unavailable: stays pending
     }
   },
 };
@@ -90,10 +94,13 @@ let desired = new Map<string, string | null>();
 let texts = new Map<string, string>();
 let sessionKeys = new Set<string>();
 let hooks: Array<() => void> = [];
+let isSecret: (text: string) => unknown = looksSecret;
 
-/** Replace all module state; the first use without it loads localStorage. */
-export function initDrafts(b: DraftBackend): void {
+/** Replace all module state; the first use without it loads localStorage.
+ *  `secret` is the check run at write time (tests pass a counting one). */
+export function initDrafts(b: DraftBackend, secret: (text: string) => unknown = looksSecret): void {
   backend = b;
+  isSecret = secret;
   written = b.load();
   desired = new Map();
   texts = new Map();
@@ -106,15 +113,38 @@ function ensure(): DraftBackend {
   return backend!;
 }
 
-function write(key: string, json: string | null): void | Promise<unknown> {
+/** Write through the backend and record the key as written only when that
+ *  worked. Stays synchronous when the backend is. */
+function write(key: string, json: string | null): boolean | Promise<boolean> {
   const b = ensure();
-  if (json === null) written.delete(key);
-  else written.set(key, json);
-  return b.write(key, json);
+  const done = (r: unknown): boolean => {
+    if (r === false) return false;
+    if (json === null) written.delete(key);
+    else written.set(key, json);
+    return true;
+  };
+  let r: unknown;
+  try {
+    r = b.write(key, json);
+  } catch {
+    return false;
+  }
+  if (r instanceof Promise) return r.then(done, () => false);
+  return done(r);
 }
 
-function pending(key: string): boolean {
-  return desired.has(key) && desired.get(key) !== (written.get(key) ?? null);
+/** What should be on disk for this key, with the secret check run now. */
+function target(key: string): string | null {
+  const text = texts.get(key);
+  if (text !== undefined && !sessionKeys.has(key) && isSecret(text)) return null;
+  return desired.get(key) ?? null;
+}
+
+/** The value to write for this key, or undefined when disk already has it. */
+function due(key: string): string | null | undefined {
+  if (!desired.has(key) || sessionKeys.has(key)) return undefined;
+  const v = target(key);
+  return v === (written.get(key) ?? null) ? undefined : v;
 }
 
 /** The draft's text: this run's value, then the stored one, then "". */
@@ -134,23 +164,28 @@ export function keepDraft(key: string, text: string, scope: DraftScope = "disk")
     sessionKeys.add(key);
     return;
   }
-  desired.set(key, text === "" || looksSecret(text) ? null : JSON.stringify(text));
+  desired.set(key, text === "" ? null : JSON.stringify(text));
 }
 
 /** Write this key if it changed since the last write. */
 export async function saveDraft(key: string): Promise<void> {
   ensure();
-  if (sessionKeys.has(key) || !pending(key)) return;
-  await write(key, desired.get(key) ?? null);
+  const v = due(key);
+  if (v !== undefined) await write(key, v);
 }
 
 /** Forget a draft now, in memory and on disk (send, tab removed, chat deleted). */
 export function dropDraft(key: string): void {
   ensure();
   texts.delete(key);
-  desired.delete(key);
   sessionKeys.delete(key);
-  if (written.has(key)) void write(key, null);
+  if (!written.has(key)) {
+    desired.delete(key);
+    return;
+  }
+  // Kept as desired-null, so a delete that fails is retried at the next flush.
+  desired.set(key, null);
+  void write(key, null);
 }
 
 export function dropDrafts(prefix: string): void {
@@ -187,7 +222,7 @@ export function onBeforeFlush(fn: () => void): () => void {
   };
 }
 
-/** Run the hooks, then write every changed key. Resolves with how many were written. */
+/** Run the hooks, then write every changed key. Resolves with how many writes worked. */
 export async function flushAll(): Promise<number> {
   ensure();
   for (const h of hooks) {
@@ -197,12 +232,12 @@ export async function flushAll(): Promise<number> {
       /* one bad hook must not stop the save */
     }
   }
-  const writes: Array<void | Promise<unknown>> = [];
+  const writes: Array<boolean | Promise<boolean>> = [];
   for (const key of desired.keys()) {
-    if (pending(key)) writes.push(write(key, desired.get(key) ?? null));
+    const v = due(key);
+    if (v !== undefined) writes.push(write(key, v));
   }
-  await Promise.all(writes);
-  return writes.length;
+  return (await Promise.all(writes)).filter(Boolean).length;
 }
 
 /** True when `sent` is what the box held, alone or followed by attachments,

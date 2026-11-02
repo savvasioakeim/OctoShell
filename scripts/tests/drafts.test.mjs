@@ -57,6 +57,45 @@ test("a stored draft that turns secret is removed from disk, and kept in memory"
   d.keepDraft(A, "hello TOKEN=xyz"); await d.saveDraft(A);
   assert.deepEqual(b.writes, [[A, null]]); assert.equal(d.readDraft(A), "hello TOKEN=xyz");
 });
+test("typing never runs the secret check; closing the field runs it once", async () => {
+  let checks = 0;
+  d.initDrafts(b, () => { checks++; return null; });
+  for (let i = 1; i <= 50; i++) d.keepDraft(B, "x".repeat(i));
+  assert.equal(checks, 0);
+  await d.saveDraft(B);
+  assert.equal(checks, 1); assert.deepEqual(b.writes, [[B, JSON.stringify("x".repeat(50))]]);
+});
+test("flushAll checks each changed draft at write time", async () => {
+  let checks = 0;
+  d.initDrafts(b, (t) => { checks++; return t.includes("TOKEN=") ? "env" : null; });
+  d.keepDraft(B, "TOKEN=x"); d.keepDraft(B, "plain");
+  assert.equal(checks, 0);
+  assert.equal(await d.flushAll(), 1); assert.deepEqual(b.writes, [[B, '"plain"']]);
+});
+test("a failed write stays pending and is retried at the next close", async () => {
+  let fail = true;
+  const w = b.write.bind(b);
+  b.write = (k, json) => (fail ? false : w(k, json));
+  d.keepDraft(B, "keep me"); await d.saveDraft(B);
+  assert.equal(b.stored.has(B), false);
+  fail = false; await d.saveDraft(B);
+  assert.equal(b.stored.get(B), '"keep me"');
+});
+test("a write that throws or rejects is not counted, and flushAll retries it", async () => {
+  b.write = () => { throw new Error("quota"); };
+  d.keepDraft(B, "one"); assert.equal(await d.flushAll(), 0);
+  b.write = () => Promise.reject(new Error("io"));
+  assert.equal(await d.flushAll(), 0);
+  b.write = FakeBackend.prototype.write.bind(b);
+  assert.equal(await d.flushAll(), 1); assert.equal(b.stored.get(B), '"one"');
+  assert.equal(await d.flushAll(), 0);
+});
+test("a failed delete on drop is retried at the next flush", async () => {
+  b.write = () => false;
+  d.dropDraft(A); assert.equal(d.readDraft(A), "");
+  b.write = FakeBackend.prototype.write.bind(b);
+  assert.equal(await d.flushAll(), 1); assert.equal(b.stored.has(A), false);
+});
 test("a before-flush hook stages; an unchanged value is not rewritten", async () => {
   const off = d.onBeforeFlush(() => d.stage(d.DRAFT.place, { activeId: "t1" }));
   assert.equal(await d.flushAll(), 1); assert.equal(await d.flushAll(), 0);
