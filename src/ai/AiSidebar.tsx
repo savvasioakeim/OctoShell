@@ -18,6 +18,9 @@ import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
 import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
+// Savvas's Strategy artwork, cropped and scaled to 96px (23 KB) so its detail
+// stays sharp at the button's size; the 1254px original stays in assets.
+import strategyArt from "../assets/strategy-icon.png";
 import { Icon, type IconName } from "../ui/icons";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
@@ -2557,10 +2560,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             <div className="flex items-center px-1 py-1">
               <button
                 onClick={onOpenStrategy}
-                title="Strategy Mode — plan complex work with a moderated multi-agent discussion before coding"
+                title="Strategy mode: plan complex work with a moderated multi-agent discussion before coding"
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/15"
               >
-                <Icon name="strategy" brand className="h-5 w-5" />
+                <img src={strategyArt} alt="" className="h-8 w-8 shrink-0 object-contain" />
                 Strategy
               </button>
             </div>
@@ -3029,7 +3032,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               !thinking
                 ? "Ask about all your projects…"
                 : aiProvider === "claude"
-                  ? "Enter = the orchestrator reads it at its next step · Cmd+Enter = read it now"
+                  ? `Enter = the orchestrator reads it at its next step · ${platform().os === "macos" ? "⌘↵" : "Ctrl+Enter"} = read it now`
                   : "Enter = stop this turn and ask again with this added"
             }
             className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"

@@ -300,7 +300,7 @@ Shortens what a person would wait for, so a test doesn't take an hour. The value
 - `idleCompactMinTokens`: the least context worth compacting. It replaces `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` (200k by default, never under 100k), and may go below the floor.
 - `recapAwayMs`: how long the window must be out of focus before the "While you were away" card shows. The real value is 900000 (15 min).
 - `recapTurnMs`: how long a turn must run before it gets a recap under its footer. The real value is 300000 (5 min).
-- `autoCleanMs`: how often auto-clean (Settings, Workspace, "After PR merge/close") asks `gh` which worktrees' PRs have finished. The real value is 300000 (5 min), and the poll runs only while the window has focus. With this set it runs whether or not the window has focus, checked every 5 s against the new period.
+- `autoCleanMs`: how often auto-clean (Settings, Workspace, "After PR merge/close") asks `gh` which worktrees' PRs have finished. The real value is 300000 (5 min), and the poll runs only while the window has focus. With this set it runs whether or not the window has focus. The poll is a chain of single timeouts that only exists while a worktree tab is open with this mode on, so a new value applies from the next check, the next focus, or the next worktree opening or closing.
 
 Answers every override now in force: `{value: {idleCompactFraction: 0.03}}`.
 

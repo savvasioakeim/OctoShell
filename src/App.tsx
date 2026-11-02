@@ -13,7 +13,7 @@ import { FrameHint } from "./blocks/FrameHint";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { OrchestratorRail, ProjectsRail } from "./chrome/Rails";
-import { useDismiss } from "./util/useDismiss";
+import { modalOpen, useDismiss } from "./util/useDismiss";
 import { serviceStore } from "./services/serviceStore";
 import { taskJournal } from "./tasks/taskJournal";
 import { SettingsPage } from "./settings/SettingsPage";
@@ -921,11 +921,15 @@ export function App({ initial }: { initial: ShellController }) {
   // every five minutes would be the opposite of what they asked for.
   const closeProjectRef = useRef(closeProjectNow);
   closeProjectRef.current = closeProjectNow;
+  // The chain below exists only while there is something it could sweep.
+  const autoCleanPending = useSettings().workspace.autoClean === "onMerge" && tabs.some((t) => t.worktree);
   useEffect(() => {
+    if (!autoCleanPending) return;
     const tick = async () => {
       if (settingsStore.getSnapshot().workspace.autoClean !== "onMerge") return;
-      // Only while OctoShell is the window you are actually looking at. The test
-      // bridge's shorter period skips this: a test build sits behind other windows.
+      // Only while OctoShell is the window you are actually looking at (the
+      // chain below waits for focus). The test bridge's shorter period skips
+      // that: a test build sits behind other windows.
       //
       // `gh` occasionally starts a second `gh` (a token refresh, seen once after
       // hours idle), whose `tzutil` child allocates its own console -- and on a
@@ -935,7 +939,6 @@ export function App({ initial }: { initial: ShellController }) {
       // full-screen game is the moment it is worst. Nothing here is time
       // critical: it decides when an already-finished worktree leaves the
       // sidebar, which nobody is waiting on while looking at something else.
-      if (!debugOverrides.autoCleanMs && (document.hidden || !document.hasFocus())) return;
       const trees = tabsRef.current.filter((t) => t.worktree);
       if (!trees.length) return;
 
@@ -971,26 +974,64 @@ export function App({ initial }: { initial: ShellController }) {
       }
     };
     // Five minutes rather than two: this only decides when a finished worktree
-    // disappears, and every tick costs two subprocesses per repository. Checked
-    // every 5 s against that, so a test's `debug_set autoCleanMs` applies at once.
+    // disappears, and every tick costs two subprocesses per repository. One
+    // timeout at a time, armed again after each check, and only while a
+    // worktree could be swept. Out of focus the chain stops at its next turn,
+    // and focus arms it again for whatever is left of the period (at once, if
+    // it's overdue). The period is read each time it's armed, so a test's
+    // `debug_set autoCleanMs` applies from the next arming (focus, a check, or
+    // a worktree opening or closing).
+    const period = () => debugOverrides.autoCleanMs ?? 300_000;
+    let alive = true;
     let last = Date.now();
-    const iv = setInterval(() => {
-      if (Date.now() - last < (debugOverrides.autoCleanMs ?? 300000)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(run, Math.max(0, last + period() - Date.now()));
+    };
+    const run = async () => {
+      timer = undefined;
+      if (!debugOverrides.autoCleanMs && (document.hidden || !document.hasFocus())) return; // focus re-arms
       last = Date.now();
-      void tick();
-    }, 5000);
-    return () => clearInterval(iv);
-  }, []);
+      try { await tick(); } finally { if (alive) arm(); }
+    };
+    const onFocus = () => { if (timer === undefined) arm(); };
+    window.addEventListener("focus", onFocus);
+    arm();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [autoCleanPending]);
 
-  // Workspace keyboard shortcuts: Ctrl+… on Windows/Linux, ⌘… on macOS.
+  // Workspace keyboard shortcuts: Ctrl+… on Windows/Linux, ⌘… on macOS. The
+  // list on Settings > Keyboard (settings/shortcuts.ts) names each of them.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!hasModKey(e)) return;
+      const slash = e.key === "/" || e.code === "Slash";
+      // Behind Settings, onboarding or a dialog these would act on a page the
+      // user can't see (⌘W closed the project behind Settings). They're still
+      // taken, so a key meant for the window never reaches the field in focus.
+      if (settingsOpen || onboarding || modalOpen()) {
+        if (slash || /^[twj1-9]$/.test(e.key) || (e.shiftKey && /^k$/i.test(e.key))) e.preventDefault();
+        return;
+      }
+      if (slash) {
+        e.preventDefault();
+        setSettingsInit({ tab: "keyboard" });
+        setSettingsOpen(true);
+        return;
+      }
       if (e.key === "t") { e.preventDefault(); void newProject(); }
       else if (e.key === "w") { e.preventDefault(); closeProject(activeId); }
       else if (e.shiftKey && (e.key === "K" || e.key === "k")) { e.preventDefault(); active.controller.clear(); }
       else if (e.key === "j" && !e.shiftKey) {
-        // Shell ⇄ Agent for the active tab, from anywhere in the window.
+        // Shell ⇄ Agent for the active tab, from anywhere in the window except
+        // the orchestrator column (its root is the window's one <aside>), where
+        // flipping a tab you aren't typing in was a surprise.
+        if (document.activeElement?.closest("aside")) return;
         e.preventDefault();
         active.controller.setMode(active.controller.getSnapshot().mode === "agent" ? "shell" : "agent");
       }
@@ -1004,7 +1045,7 @@ export function App({ initial }: { initial: ShellController }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, activeId]);
+  }, [tabs, activeId, settingsOpen, onboarding]);
 
   // Attach the managed-services event stream once, so the bottom ServiceBar shows
   // any server OctoShell starts (from the shell offer or, later, QA mode).

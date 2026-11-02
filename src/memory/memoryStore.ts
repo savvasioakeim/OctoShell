@@ -12,6 +12,7 @@ import {
   addMemory,
   chunksOf,
   clearMemory,
+  deleteMemories,
   embeddedChunks,
   keywordSearch,
   memoriesByIds,
@@ -286,6 +287,18 @@ class MemoryStore {
       out += (out ? "\n\n" : "") + p.text;
     }
     return out;
+  }
+
+  /** Forget these memories, from the database and the resident index. */
+  async forget(ids: string[]): Promise<void> {
+    await deleteMemories(ids);
+    try {
+      await invoke("memory_index_remove", { memoryIds: ids });
+    } catch {
+      /* not indexed (memory off); nothing to drop */
+    }
+    await this.refreshCounts();
+    if (this.enabled) await this.refreshStats();
   }
 
   async forgetAll(): Promise<void> {
