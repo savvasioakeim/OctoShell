@@ -21,6 +21,7 @@ import { taskJournal } from "./tasks/taskJournal";
 import { SettingsPage } from "./settings/SettingsPage";
 import { UpdatePrompt } from "./updates/UpdatePrompt";
 import { ConfirmRemove } from "./ui/ConfirmRemove";
+import { RestartServers } from "./services/RestartServers";
 import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
@@ -58,6 +59,8 @@ import {
   type ColumnId,
 } from "./settings/settingsStore";
 import { KEY, loadJSON, saveJSON } from "./util/persist";
+import { DRAFT, dropDraft, saveDraft } from "./util/drafts";
+import { launchMode, launchPlace, setPlaceTabs } from "./util/place";
 import { primeNotifications, routeNotificationClicks, setVisibleTab } from "./notifications/notify";
 import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
@@ -325,11 +328,16 @@ export function App({ initial }: { initial: ShellController }) {
   /** The registry's start, for code that must not run before it is done. */
   const startedRef = useRef<Promise<void> | null>(null);
   const [hydrated, setHydrated] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const hydratedRef = useRef(false);
+  // Settings or Strategy open as they were left (System, On launch).
+  const [settingsOpen, setSettingsOpen] = useState(() => launchPlace().overlay === "settings");
   // When opening Settings from a deep link (e.g. right-click → Project scripts),
   // which tab to land on and which project row to scroll to / highlight.
-  const [settingsInit, setSettingsInit] = useState<{ tab: string; focusCwd?: string } | null>(null);
-  const [strategyOpen, setStrategyOpen] = useState(false);
+  const [settingsInit, setSettingsInit] = useState<{ tab: string; focusCwd?: string } | null>(() => {
+    const { overlay, settingsTab } = launchPlace();
+    return overlay === "settings" && settingsTab ? { tab: settingsTab } : null;
+  });
+  const [strategyOpen, setStrategyOpen] = useState(() => launchPlace().overlay === "strategy");
   // Startup preload: once projects are restored we eagerly mount every block of
   // every project (desktop app — it's all local), behind a loading overlay, so
   // switching/scrolling afterwards has zero lag. `preloading` drives both the
@@ -529,6 +537,8 @@ export function App({ initial }: { initial: ShellController }) {
   // even in a focused window), and a clicked banner opens the tab it is about,
   // in its own chat, unless that tab has been closed since.
   useEffect(() => { setVisibleTab(shownId); }, [shownId]);
+  // The box of the tab being left is written now, if it changed.
+  useEffect(() => { const id = active.id; return () => void saveDraft(DRAFT.agent(id)); }, [active.id]);
   useEffect(() => routeNotificationClicks(showTab), [showTab]);
 
   // Keep each controller's display name in sync (used in agent notifications).
@@ -573,12 +583,14 @@ export function App({ initial }: { initial: ShellController }) {
       ...s,
       groups: s.groups.map((g) => (g.id === groupId ? { ...g, name: name.trim() || g.name } : g)),
     }));
-  const deleteGroup = (groupId: string) =>
+  const deleteGroup = (groupId: string) => {
+    dropDraft(DRAFT.group(groupId));
     setGroupsState((s) => {
       const assign = { ...s.assign };
       for (const k of Object.keys(assign)) if (assign[k] === groupId) delete assign[k];
       return { groups: s.groups.filter((g) => g.id !== groupId), assign };
     });
+  };
   const reorderGroup = (dragId: string, targetId: string, pos: "before" | "after") => {
     if (dragId === targetId) return;
     setGroupsState((s) => {
@@ -763,7 +775,14 @@ export function App({ initial }: { initial: ShellController }) {
     if (!regReady || !fgId) return;
     let gone = false;
     void showSession(fgId).then(() => {
-      if (!gone) setHydrated(true);
+      if (gone) return;
+      // A fresh start opens the chat on its first tab, not the one it had.
+      if (!hydratedRef.current && launchMode() === "fresh") {
+        const first = sessionRegistry.projectsOf(fgId)?.projects.open[0];
+        if (first) setActiveId(first.id);
+      }
+      hydratedRef.current = true;
+      setHydrated(true);
     });
     return () => { gone = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1528,6 +1547,14 @@ export function App({ initial }: { initial: ShellController }) {
   const chatDeletedRef = useRef(chatDeleted);
   chatDeletedRef.current = chatDeleted;
   useEffect(() => sessionRegistry.onDelete((sid, projects) => chatDeletedRef.current(sid, projects)), []);
+  // Feed spots are kept only for tabs some chat still has open.
+  useEffect(() => {
+    setPlaceTabs(() =>
+      sessionRegistry.readFromDb()
+        ? [initial.sessionId, ...sessionRegistry.owned().flatMap((o) => o.projects.open.map((t) => t.id))]
+        : null,
+    );
+  }, []);
 
   // Auto-clean (Settings → Workspace = "onMerge"): periodically ask GitHub whether
   // each worktree's PR has merged/closed and, if so, remove the worktree. Reads via
@@ -2057,6 +2084,7 @@ export function App({ initial }: { initial: ShellController }) {
           </div>
         )}
         <UpdatePrompt />
+        <RestartServers hydrated={hydrated} tabs={() => [...liveRef.current.values()]} />
         {pendingRemove?.kind === "tab" && (
           <ConfirmRemove
             title={`Remove the worktree "${pendingRemove.name}"?`}
@@ -2274,7 +2302,7 @@ const CenterPanel = memo(function CenterPanel({
         <ReviewPanel controller={controller} snap={reviewSnap} />
       ) : (
       <>
-      <Feed blocks={blocks} controller={controller} altScreen={altScreen} interacting={interacting} />
+      <Feed blocks={blocks} controller={controller} altScreen={altScreen} interacting={interacting} active={active} />
       <InputBar
         controller={controller}
         cwd={cwd}

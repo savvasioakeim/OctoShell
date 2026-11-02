@@ -250,6 +250,12 @@ export interface SystemSettings {
   /** Run ACP agents' shell commands inside a Docker sandbox (host isolation)
    *  instead of directly on the host. Off by default (needs a Docker daemon). */
   sandboxAgentCommands: boolean;
+  /** At launch: back where you left off, or a fresh view (projects and
+   *  history come back either way). */
+  onLaunch: "resume" | "fresh";
+  /** Dev servers that were running when OctoShell closed: ask, restart them,
+   *  or leave them stopped. Nothing starts by itself unless this is restart. */
+  devServers: "ask" | "restart" | "stop";
 }
 /** The automated review agent: a second agent that vets each coding agent's diff
  *  (with the orchestrator's task context) BEFORE QA is ever offered. Distinct from
@@ -482,7 +488,7 @@ export function normalizeColumns(saved: unknown): ColumnOrder {
   for (const id of DEFAULT_COLUMNS) if (!seen.includes(id)) seen.push(id);
   return seen as ColumnOrder;
 }
-const DEFAULT_SYSTEM: SystemSettings = { scrollback: 1000, sandboxAgentCommands: false };
+const DEFAULT_SYSTEM: SystemSettings = { scrollback: 1000, sandboxAgentCommands: false, onLaunch: "resume", devServers: "ask" };
 const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, topK: 6 };
 const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = {
   enabled: false,

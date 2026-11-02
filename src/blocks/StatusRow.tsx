@@ -8,6 +8,7 @@ import { usageStore, useUsage, type Usage, type UsageWindow } from "../ai/usageS
 import { HoverHint } from "../ai/HoverHint";
 import { useDismiss } from "../util/useDismiss";
 import { fmtTokens } from "./InputBar";
+import { contextNudge, nudgeWord } from "./contextNudge";
 import { Icon } from "../ui/icons";
 
 // The status row: one thin line under a tab's input. On the left, the tab's
@@ -312,6 +313,12 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
   const agent = s.mode === "agent";
   const ctx = s.agentContext && s.agentContext.window > 0 ? s.agentContext : null;
   const pct = ctx ? Math.min(100, Math.round((ctx.used / ctx.window) * 100)) : 0;
+  // Percent says how full the window is; the nudge says how much every request
+  // re-reads. The segment takes the stronger of the two tones.
+  const canCompact = s.agentProvider === "claude";
+  const nudge = ctx ? nudgeWord(contextNudge(ctx.used), canCompact) : null;
+  const ctxRed = pct >= 80 || nudge?.tone === "red";
+  const ctxTone = ctxRed ? "text-red-400" : pct >= 50 || nudge ? "text-amber-400" : "";
   const limits = s.agentProvider === "claude" ? s.agentLimits : codexUsage;
   const idle = !!s.agentSessionId && !s.agentBusy;
 
@@ -329,7 +336,10 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
       {readouts && agent && ctx && (
         <div className="relative shrink-0">
           <button onClick={() => toggle("ctx")} aria-haspopup="menu" aria-expanded={open === "ctx"} title="Context window" className={SEG}>
-            <span className={pct >= 80 ? "text-red-400" : pct >= 50 ? "text-amber-400" : ""}>{pct}% ctx</span>
+            <span className={ctxTone}>
+              {pct}% ctx
+              {nudge && <span className="ml-1">{nudge.word}</span>}
+            </span>
           </button>
           {open === "ctx" && (
             <div className={`${MENU} right-0`} role="menu">
@@ -337,6 +347,12 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
                 {ctx.used.toLocaleString()} of {ctx.window.toLocaleString()} tokens
                 <span className="ml-1 text-muted">({pct}%)</span>
               </div>
+              {nudge && (
+                <div className="max-w-[18rem] whitespace-normal px-2.5 pb-1 text-muted">
+                  Every request re-reads all of it.{" "}
+                  {canCompact ? "Compact or start a new session" : "Start a new session"} at the next checkpoint.
+                </div>
+              )}
               <div className="mx-2.5 mb-1.5 h-1 overflow-hidden rounded-full bg-edge">
                 <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(pct, 1)}%` }} />
               </div>
@@ -349,7 +365,7 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
               <div className="my-1 border-t border-edge" />
               {idle ? (
                 <>
-                  {s.agentProvider === "claude" && (
+                  {canCompact && (
                     <button
                       role="menuitem"
                       onClick={() => { controller.runAgent("/compact"); setOpen(null); }}

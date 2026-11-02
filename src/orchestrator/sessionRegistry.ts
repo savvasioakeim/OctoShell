@@ -103,6 +103,9 @@ export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront" | "f
   onSettings(cb: () => void): () => void;
   /** Where each chat's row goes for the UI (the app's `sessionStore`). */
   sessions: SessionStore;
+  /** Whether chat `id` has unsent text in its box, so an empty chat holding
+   *  one isn't cleared out at launch. */
+  hasDraft?(id: string): boolean;
 }
 
 const NO_ACTIONS: Record<string, ActionState> = {};
@@ -556,7 +559,7 @@ export class SessionRegistry {
       this.reconciled(fixed, ids, ok);
       return;
     }
-    const { kept, dead } = mergeStoredChats(stored, local);
+    const { kept, dead } = mergeStoredChats(stored, local, deps.hasDraft);
     const prev = this.fgId;
     for (const id of dead) void deps.deleteChat(id);
     const keptIds = new Set(kept.map((s) => s.id));
@@ -661,6 +664,15 @@ export class SessionRegistry {
     if (!changed || !changed.every((id) => ok[ids.indexOf(id)])) return;
     this.deps.storage.save(this.deps.projectKeys.reconciled, true);
     this.deps.storage.remove(this.deps.projectKeys.closed);
+  }
+
+  /** Save every chat whose front tab changed since its last save. Run when the
+   *  app quits or loses focus, so a tab picked just before that comes back. */
+  saveDirty(): Promise<boolean[]> {
+    const ids = [...this.activeDirty];
+    this.activeDirty.clear();
+    // One that didn't save stays marked, for the next flush.
+    return Promise.all(ids.map((id) => this.save(id).then((ok) => (ok || this.activeDirty.add(id), ok))));
   }
 
   /** Save chat `id` if its front tab changed since its last save. */

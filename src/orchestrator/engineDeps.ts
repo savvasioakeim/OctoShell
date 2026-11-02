@@ -24,6 +24,7 @@ import { sessionStore } from "../sessions/sessionStore";
 import { settingsStore } from "../settings/settingsStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
+import { DRAFT, dropDraft, onBeforeFlush, readDraft } from "../util/drafts";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import type { EngineController } from "./OrchestratorSession";
 import { buildSystem, memorySection } from "./prompt";
@@ -58,7 +59,12 @@ async function applyChoice(a: Extract<OrchestratorAction, { kind: "dispatch" }>,
 
 const realDeps: RegistryDeps = {
   saveChat: saveChatDb,
-  deleteChat: deleteChatDb,
+  // A deleted chat's draft goes with it.
+  deleteChat: (id: string) => {
+    dropDraft(DRAFT.chat(id));
+    return deleteChatDb(id);
+  },
+  hasDraft: (id: string) => readDraft(DRAFT.chat(id)) !== "",
   loadChats: loadChatsDb,
   storage: { load: loadJSON, save: saveJSON, remove: removeKey },
   legacy: { sessions: KEY.assistantSessions, single: KEY.assistant, actions: KEY.actions, watch: KEY.watch },
@@ -110,6 +116,9 @@ const realDeps: RegistryDeps = {
 };
 
 export const sessionRegistry = new SessionRegistry(realDeps);
+// A tab picked in a chat is written with the chat's next save; quit and blur
+// write it now, so a restart opens on it.
+onBeforeFlush(() => sessionRegistry.saveDirty());
 
 /** The memory recorder's real dependencies (App starts the one recorder). */
 export const turnRecorderDeps: TurnRecorderDeps = {

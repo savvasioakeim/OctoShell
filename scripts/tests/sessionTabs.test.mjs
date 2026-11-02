@@ -102,6 +102,18 @@ test("the tab a chat shows is kept without a write, and saved when the chat leav
   assert.equal(r.projectsOf("a").activeTabId, "t1");
 });
 
+test("saveDirty writes a chat's picked tab at quit, and only once", async () => {
+  const projects = { open: [p("t1", "/x"), p("t2", "/y")], closed: [] };
+  const r = await started(["a", "b"], { rows: [row("a", 1, 1000, { projects }), row("b", 1, 990)] });
+  await flush();
+  r.setActiveTab("a", "t2");
+  const n = r.deps.saved.length;
+  assert.deepEqual(await r.saveDirty(), [true]);
+  assert.equal(r.deps.saved.length, n + 1);
+  assert.equal(lastSaved(r.deps, "a").activeTabId, "t2");
+  assert.deepEqual(await r.saveDirty(), [], "nothing changed since");
+});
+
 test("deleting a chat hands App the projects it owned, and the chat in front follows", async () => {
   const projects = { open: [p("t1", "/x")], closed: [{ root: p("c", "/c"), worktrees: [p("cw", "/c/w", "c")], closedAt: 3 }] };
   const r = await started(["a", "b"], { rows: [row("a", 1, 1000), row("b", 1, 990, { projects })] });

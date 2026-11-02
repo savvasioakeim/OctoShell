@@ -7,6 +7,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, loadMode, removeKey, saveJSON, SEND_NOW_USES, sessionKeys } from "../util/persist";
 import { chainWrite } from "../util/writeChain";
+import { DRAFT, dropDraft, keepDraft, readDraft, sentFromBox, tabDraftKeys } from "../util/drafts";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
@@ -84,6 +85,8 @@ export function forgetSession(id: string): void {
   for (const key of sessionKeys(id)) removeKey(key);
   // The images its tool results kept (its review's too) go with the history.
   void invoke<number>("delete_tab_images", { tabId: id }).catch((e) => console.warn("delete_tab_images failed", e));
+  // Its drafts (agent box, review reply, sidebar task) go with it.
+  tabDraftKeys(id).forEach(dropDraft);
 }
 /** A tab's agent provider and account as `init` reads them, for a tab whose
  *  controller isn't built yet (Task 4.3b). */
@@ -1260,7 +1263,10 @@ export class ShellController {
     // the workspace default, which asks. Turning approvals off is deliberate.
     this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
     this.agentEdits = loadJSON<Record<string, number>>(KEY.edits(this.sessionId), {});
-    if (this.agentSessionId || this.agentModel || this.agentConfigDir || this.mode === "agent") this.emit();
+    // What was typed and not sent, unless something was typed since launch.
+    const draft = this.inputValue ? "" : readDraft(DRAFT.agent(this.sessionId));
+    if (draft) this.inputValue = draft;
+    if (draft || this.agentSessionId || this.agentModel || this.agentConfigDir || this.mode === "agent") this.emit();
     void this.refreshContextCli();
     this.blocksLoaded = this.hydrateBlocks();
   }
@@ -1918,7 +1924,7 @@ export class ShellController {
     this.blocks.push(block);
     this.current = block;
     this.busy = true;
-    this.inputValue = "";
+    this.clearIfSent(cmd);
     this.hwmRows = 1; // fresh high-water mark for this command
     this.lockedCols = 0; // re-measure width once for this command, then hold it
     this.liveTerm.clear();
@@ -2091,8 +2097,30 @@ export class ShellController {
 
   setInput(value: string): void {
     this.inputValue = value;
+    // A draft in memory only; it's written when the tab is left, on blur or on quit.
+    keepDraft(DRAFT.agent(this.sessionId), value);
     this.lastInputAt = Date.now();
     this.emit();
+  }
+
+  /** The command running in this tab's shell, if one is. */
+  runningCommand(): string | null {
+    return this.busy && this.current ? this.current.command : null;
+  }
+
+  /** Empty the box and forget its draft (after a send from the box). */
+  clearInput(): void {
+    this.inputValue = "";
+    dropDraft(DRAFT.agent(this.sessionId));
+    this.emit();
+  }
+
+  /** After a send, empty the box only if it held what was sent. A dispatch, a
+   *  phone message or the status row's /compact leave your typing alone. */
+  private clearIfSent(sent: string): void {
+    if (!sentFromBox(this.inputValue, sent)) return;
+    this.inputValue = "";
+    dropDraft(DRAFT.agent(this.sessionId));
   }
 
   setMode(mode: Mode): void {
@@ -2193,7 +2221,7 @@ export class ShellController {
         });
       }
       this.afterTerminal.push({ prompt: text, opts });
-      this.inputValue = "";
+      this.clearIfSent(text);
       this.emit();
       return true;
     }
@@ -2203,7 +2231,7 @@ export class ShellController {
     if (this.recapRun) {
       if (opts?.orchestrated && this.afterRecap.length) return false;
       this.afterRecap.push({ prompt: text, opts });
-      this.inputValue = "";
+      this.clearIfSent(text);
       this.emit();
       return true;
     }
@@ -2250,7 +2278,7 @@ export class ShellController {
     if (this.agentOrchestrated && this.cwd && settingsStore.getSnapshot().reviewAgent.enabled) void seedReviewBase(this.cwd);
     this.turnModel = opts?.model ?? null;
     this.turnEffort = opts?.effort ?? null;
-    this.inputValue = "";
+    this.clearIfSent(text);
     this.lastAgentPrompt = text;
     this.resumeRetried = false;
     // Each turn is a fresh task: clear the step counters so the trace bar tracks
@@ -2441,7 +2469,7 @@ export class ShellController {
     const uuid = crypto.randomUUID();
     const block: AgentTextBlock = { id: crypto.randomUUID(), kind: "agentText", role: "user", text, startedAt: Date.now(), via, queued: uuid };
     this.blocks.push(block);
-    this.inputValue = "";
+    this.clearIfSent(text);
     this.emit();
     const news = SLASH_COMMAND.test(text) ? "" : this.contractNews();
     const prompt = news ? `${news}\n\n${text}` : text;

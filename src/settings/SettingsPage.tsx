@@ -35,7 +35,7 @@ import {
 import { PROVIDERS, supportsProfile, type AgentProvider } from "../agents/providers";
 import { modelLabelFor } from "../agents/modelLabel";
 import { readCliContext } from "../agents/contextStrategy";
-import { accountKind, accountKindFor, defaultPhonePort, profilesFor, type AccountKind } from "./settingsStore";
+import { accountKind, accountKindFor, defaultPhonePort, profilesFor, type AccountKind, type SystemSettings } from "./settingsStore";
 import { DONE_EVENTS, NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { BUNDLED_SOUNDS, playSound, systemSounds, type SystemSound } from "../notifications/sounds";
 import { useOllamaModels, ollamaModelOptions, refreshOllamaModels } from "../agents/ollamaModels";
@@ -48,6 +48,7 @@ import { effectiveShell, hasModKey, isMac, isWindows, platform } from "../platfo
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
+import { usePlacePart } from "../util/usePlacePart";
 
 type TabId =
   | "accounts"
@@ -337,6 +338,7 @@ export function SettingsPage({
   onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
   const [tab, setTab] = useState<TabId>(() => tabFrom(initialTab));
+  usePlacePart({ overlay: "settings", settingsTab: tab });
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const search = useRef<HTMLInputElement>(null);
@@ -2294,6 +2296,35 @@ function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () =>
 
   return (
     <>
+      <Section
+        title="On launch"
+        desc="What OctoShell shows when it opens. Projects, history and drafts come back either way."
+      >
+        <div className="flex flex-wrap gap-4">
+          <Field label="Open">
+            <Select
+              value={system.onLaunch}
+              onChange={(v) => settingsStore.setSystem({ onLaunch: v as SystemSettings["onLaunch"] })}
+              options={[
+                { value: "resume", label: "Where I left off (default)" },
+                { value: "fresh", label: "Fresh start" },
+              ]}
+            />
+          </Field>
+          <Field label="Dev servers that were running">
+            <Select
+              value={system.devServers}
+              onChange={(v) => settingsStore.setSystem({ devServers: v as SystemSettings["devServers"] })}
+              options={[
+                { value: "ask", label: "Ask (default)" },
+                { value: "restart", label: "Restart" },
+                { value: "stop", label: "Leave stopped" },
+              ]}
+            />
+          </Field>
+        </div>
+      </Section>
+
       <UpdatesSection />
       <ChangelogSection />
       <EnvVarsSection />

@@ -12,8 +12,11 @@ import { PARTICIPANT_COLORS, strategyStore, useStrategy } from "./strategyStore"
 import { useAdapt } from "../util/usePalette";
 import { MARK_CONTRAST } from "../util/theme";
 import { useDismiss } from "../util/useDismiss";
+import { DRAFT, dropDraft, dropDrafts, keepDraft, readDraft } from "../util/drafts";
+import { useDraft } from "../util/useDraft";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
 import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
+import { usePlacePart } from "../util/usePlacePart";
 
 export interface StrategyProject {
   id: string;
@@ -67,9 +70,10 @@ function slug(s: string): string {
   return s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "execution-plan";
 }
 
-/** The request being written and its context projects, kept when the panel
- *  closes (Escape is one key away), until the discussion starts. */
-const draft: { request: string; ctxIds: string[] } = { request: "", ctxIds: [] };
+/** The context projects picked for the request being written, kept when the
+ *  panel closes (Escape is one key away), until the discussion starts. The
+ *  request itself is a draft (util/drafts), so it also survives a restart. */
+const draft: { ctxIds: string[] } = { ctxIds: [] };
 
 /**
  * Strategy Mode — a separate PLANNING workspace. It overlays the columns next
@@ -79,9 +83,9 @@ const draft: { request: string; ctxIds: string[] } = { request: "", ctxIds: [] }
  */
 export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
   const { roster, plans, session, auto, maxRounds } = useStrategy();
-  const [request, setRequestState] = useState(draft.request);
+  const [request, setRequest, clearRequest] = useDraft(DRAFT.strategy);
+  usePlacePart({ overlay: "strategy" });
   const [ctxIds, setCtxIdsState] = useState<string[]>(draft.ctxIds);
-  const setRequest = (v: string) => { draft.request = v; setRequestState(v); };
   const setCtxIds = (v: string[] | ((prev: string[]) => string[])) =>
     setCtxIdsState((prev) => { const next = typeof v === "function" ? v(prev) : v; draft.ctxIds = next; return next; });
   const [library, setLibrary] = useState(false);
@@ -108,8 +112,9 @@ export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
         .map(async (p) => ({ name: p.name, controller: p.controller ?? (await onBuild(p.id)) })),
     );
     const ready = selected.filter((p): p is { name: string; controller: ShellController } => !!p.controller);
-    draft.request = "";
+    clearRequest();
     draft.ctxIds = [];
+    dropDrafts(DRAFT.notePrefix);
     void strategyStore.start(request, ctxIds, buildContextText(ready));
   };
 
@@ -147,7 +152,7 @@ export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
         )}
         {session && (
           <button
-            onClick={() => strategyStore.reset()}
+            onClick={() => { dropDrafts(DRAFT.notePrefix); strategyStore.reset(); }}
             className="inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             title="Discard this discussion (roster + saved plans are kept)"
           >
@@ -556,11 +561,14 @@ function DiscussionView({
  *  the steer exactly where it happened. */
 function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
   const saved = strategyStore.moderatorNote(round - 1);
-  const [draft, setDraft] = useState(saved);
-  const [open, setOpen] = useState(false);
+  // An unsaved note survives the panel closing (memory only), else the saved one shows.
+  const [draft, setDraftState] = useState(() => readDraft(DRAFT.note(round)) || saved);
+  const [open, setOpen] = useState(() => readDraft(DRAFT.note(round)) !== "");
+  const setDraft = (v: string) => { keepDraft(DRAFT.note(round), v, "session"); setDraftState(v); };
+  const forget = () => dropDraft(DRAFT.note(round));
   // A different round is a different note; reset the draft when it changes.
   useEffect(() => {
-    setDraft(strategyStore.moderatorNote(round - 1));
+    setDraftState(readDraft(DRAFT.note(round)) || strategyStore.moderatorNote(round - 1));
   }, [round]);
 
   const dirty = draft.trim() !== saved.trim();
@@ -597,7 +605,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
       />
       <div className="mt-1.5 flex items-center gap-2">
         <button
-          onClick={() => strategyStore.setModeratorNote(draft)}
+          onClick={() => { strategyStore.setModeratorNote(draft); forget(); }}
           disabled={busy || !dirty}
           className={`rounded-sm px-3 py-1 text-[11px] font-semibold ${
             busy || !dirty
@@ -609,7 +617,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
         </button>
         {saved && (
           <button
-            onClick={() => { strategyStore.setModeratorNote(""); setDraft(""); setOpen(false); }}
+            onClick={() => { strategyStore.setModeratorNote(""); forget(); setDraftState(""); setOpen(false); }}
             disabled={busy}
             className="rounded-sm px-2 py-1 text-[11px] text-muted hover:text-red-300 disabled:opacity-50"
           >
@@ -618,7 +626,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
         )}
         {!saved && (
           <button
-            onClick={() => { setDraft(""); setOpen(false); }}
+            onClick={() => { forget(); setDraftState(""); setOpen(false); }}
             className="rounded-sm px-2 py-1 text-[11px] text-muted hover:text-gray-200"
           >
             Cancel

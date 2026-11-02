@@ -7,7 +7,7 @@
 //! close a *project*, not the whole app. So the menu is built here by hand:
 //! the standard App and Edit menus, and a Window menu without Close.
 
-use tauri::menu::{AboutMetadata, Menu, MenuBuilder, SubmenuBuilder};
+use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Runtime};
 
 pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -20,7 +20,9 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .hide_others()
         .show_all()
         .separator()
-        .quit()
+        // Our own Quit, so the window saves first (quit.rs). The stock one
+        // exits without telling the webview.
+        .item(&MenuItemBuilder::with_id("quit", "Quit OctoShell").accelerator("CmdOrCtrl+Q").build(app)?)
         .build()?;
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()

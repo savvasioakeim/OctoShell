@@ -14,6 +14,8 @@ import { AgentApprovalBlockView, AgentCommandBlockView, AgentCompactBlockView, A
 import { ImageRootsContext } from "./LocalImage";
 import { addDirsFor } from "../projects/projectConfig";
 import { Icon } from "../ui/icons";
+import { addPlacePart, launchPlace, type FeedSpot } from "../util/place";
+import { spotAt, topOf } from "./feedSpot";
 
 interface Props {
   blocks: Block[];
@@ -22,6 +24,9 @@ interface Props {
   altScreen: boolean;
   /** The live terminal currently holds keyboard focus. */
   interacting: boolean;
+  /** This tab is the one on screen. Left out (the review feed), the feed's
+   *  scroll spot isn't remembered. */
+  active?: boolean;
 }
 
 /** Treat the viewport as "at bottom" within this many px (stick-to-bottom slack). */
@@ -39,7 +44,7 @@ const NEAR_BOTTOM_PX = 60;
  *  read in one sweep. Shared with the input, so the two line up. */
 export const READING_WIDTH = "mx-auto w-full max-w-[48rem]";
 
-export function Feed({ blocks, controller, altScreen, interacting }: Props) {
+export function Feed({ blocks, controller, altScreen, interacting, active }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   // Whether we should keep the viewport pinned to the bottom. A ref (not state)
@@ -48,6 +53,25 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
   const prevLen = useRef(blocks.length);
   const [atBottom, setAtBottom] = useState(true);
   const [newCount, setNewCount] = useState(0);
+  // Where the reader is, for reopening there after a restart: the last scroll
+  // position (kept by the scroll handler, which reads it anyway), and the
+  // block reopening aligns to while the blocks around it settle.
+  const lastTop = useRef(0);
+  const anchor = useRef<FeedSpot | null>(null);
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+  // The gap between blocks and the padding above the first, measured once
+  // the feed is on screen with two blocks.
+  const metrics = useRef<{ gap: number; pad: number } | null>(null);
+  const measure = useCallback(() => {
+    const el = scrollRef.current;
+    const kids = contentRef.current?.children;
+    if (metrics.current || !el || !kids || kids.length < 2) return;
+    const a = kids[0].getBoundingClientRect();
+    const b = kids[1].getBoundingClientRect();
+    if (!a.height) return; // hidden tab
+    metrics.current = { gap: b.top - a.bottom, pad: a.top - el.getBoundingClientRect().top + el.scrollTop };
+  }, []);
 
   // Where a markdown image in this tab may come from: its folder and the extra
   // folders its agent gets. The lookup runs once, when the first image asks.
@@ -76,6 +100,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
     if (!el) return;
+    anchor.current = null;
     settlingUntil.current = Date.now() + SETTLE_MS;
     el.scrollTo({ top: el.scrollHeight, behavior });
     stickRef.current = true;
@@ -83,8 +108,30 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
     setNewCount(0);
   }, []);
 
+  /** Put the restored block back at the top of the view, as far into it as
+   *  it was. Its neighbours mounting moves it, so this runs again while the
+   *  feed settles. */
+  const align = useCallback(() => {
+    const el = scrollRef.current;
+    const a = anchor.current;
+    // A tab hidden meanwhile has no layout to align to.
+    if (!el || !a || !el.clientHeight) return;
+    const node = contentRef.current?.querySelector<HTMLElement>(`[data-bid="${CSS.escape(a.id)}"]`);
+    if (!node) return;
+    const top = el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top + a.offset;
+    if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+    lastTop.current = el.scrollTop;
+  }, []);
+
   // The user's own scrolling decides whether we keep following the bottom.
   const onScroll = useCallback(() => {
+    if (anchor.current && Date.now() < settlingUntil.current) {
+      align();
+      return;
+    }
+    anchor.current = null;
+    lastTop.current = scrollRef.current?.scrollTop ?? 0;
+    measure();
     if (Date.now() < settlingUntil.current) {
       // Still ours: keep following until the content below has settled. The
       // window is NOT extended here, so a user who scrolls up during streaming
@@ -97,7 +144,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
     stickRef.current = near;
     setAtBottom(near);
     if (near) setNewCount(0);
-  }, [isNearBottom]);
+  }, [isNearBottom, align, measure]);
 
   // New blocks: follow if pinned, otherwise bump the "new messages" badge. A
   // message or command you just sent from this tab's input always brings you
@@ -112,6 +159,44 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
     else if (added > 0) setNewCount((n) => n + added);
   }, [blocks.length, scrollToBottom, controller]);
 
+  // The first time this tab is on screen with its blocks, reopen it at the
+  // block it was left on (System, On launch). A block that is gone, or a feed
+  // left at the bottom, keeps today's stick-to-bottom.
+  useLayoutEffect(() => {
+    const id = controller.sessionId;
+    if (!active || blocks.length === 0 || restoredTabs.has(id)) return;
+    restoredTabs.add(id);
+    const spot = launchPlace().feeds?.[id];
+    if (!spot) return;
+    measure();
+    const { gap, pad } = metrics.current ?? { gap: 12, pad: 8 };
+    const top = topOf(blocks.map((b) => b.id), (id) => heightCache.get(id) ?? EST_HEIGHT, spot, gap, pad);
+    const el = scrollRef.current;
+    if (top === null || !el) return;
+    anchor.current = spot;
+    stickRef.current = false;
+    setAtBottom(false);
+    settlingUntil.current = Date.now() + SETTLE_MS;
+    el.scrollTop = top;
+    align();
+  }, [active, blocks, controller, align, measure]);
+
+  // Its spot goes into the place stored at quit: nothing while it was never
+  // shown (what launch restored stands), and no spot at the bottom.
+  useEffect(
+    () =>
+      addPlacePart(() => {
+        const id = controller.sessionId;
+        if (active === undefined || !restoredTabs.has(id)) return {};
+        if (stickRef.current) return { feeds: { [id]: undefined } };
+        const { gap, pad } = metrics.current ?? { gap: 12, pad: 8 };
+        const ids = blocksRef.current.map((b) => b.id);
+        return { feeds: { [id]: spotAt(ids, (b) => heightCache.get(b) ?? EST_HEIGHT, lastTop.current, gap, pad) ?? undefined } };
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [controller],
+  );
+
   // Live output grows a block's height without changing blocks.length — observe
   // the content box so a pinned viewport keeps following streaming output, while
   // a user who scrolled up is left undisturbed.
@@ -119,11 +204,12 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
     const content = contentRef.current;
     if (!content) return;
     const ro = new ResizeObserver(() => {
-      if (stickRef.current) scrollToBottom();
+      if (anchor.current && Date.now() < settlingUntil.current) align();
+      else if (stickRef.current) scrollToBottom();
     });
     ro.observe(content);
     return () => ro.disconnect();
-  }, [scrollToBottom]);
+  }, [scrollToBottom, align]);
 
   return (
     <div className="relative flex-1 overflow-hidden">
@@ -174,7 +260,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
             // a terminal block keeps the full width, because its output is laid
             // out in columns that wrapping would break.
             const shown = b.kind === "command" ? node : <div className={READING_WIDTH}>{node}</div>;
-            if (running) return <div key={b.id}>{shown}</div>;
+            if (running) return <div key={b.id} data-bid={b.id}>{shown}</div>;
             return (
               <VirtualBlock key={b.id} id={b.id} root={scrollRef}>
                 {shown}
@@ -202,6 +288,10 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
     </div>
   );
 }
+
+// Tabs whose feed has had its one restore this run: a feed that mounts again
+// (the review view closing) starts at the bottom, as it always did.
+const restoredTabs = new Set<string>();
 
 // Remembered rendered heights, keyed by block id, surviving unmount/remount.
 // So when a project switch remounts the whole feed, placeholders start at the
@@ -310,7 +400,7 @@ function VirtualBlock({
   }, [visible, mounted]);
 
   return (
-    <div ref={ref} style={mounted ? undefined : { height: heightRef.current }}>
+    <div ref={ref} data-bid={id} style={mounted ? undefined : { height: heightRef.current }}>
       {mounted ? children : null}
     </div>
   );

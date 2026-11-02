@@ -20,6 +20,10 @@ import { FoldButton, type FoldControl } from "../chrome/Rails";
 import { Icon } from "../ui/icons";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
+import { menuTaskKey } from "../util/drafts";
+import { launchPlace } from "../util/place";
+import { usePlacePart } from "../util/usePlacePart";
+import { useDraft } from "../util/useDraft";
 import { ServicesView } from "../services/ServicesView";
 import { useServices, serviceStore } from "../services/serviceStore";
 import { PortsView } from "../ports/PortsView";
@@ -216,7 +220,8 @@ export function ProjectSidebar(props: Props) {
   const [rename, setRename] = useState("");
   // Which body the left panel shows: the project board, the managed services, or
   // the open-ports manager.
-  const [leftTab, setLeftTab] = useState<"projects" | "services" | "ports">("projects");
+  const [leftTab, setLeftTab] = useState<"projects" | "services" | "ports">(() => launchPlace().leftTab ?? "projects");
+  usePlacePart({ leftTab });
   const services = useServices();
   const [geo, setGeo] = useState<Geo>({ rows: {}, groups: {}, height: 0 });
   // Collapsed groups (hide their projects) and projects (hide their worktrees),
@@ -929,7 +934,9 @@ function ContextMenu({
   rename: string;
   setRename: (s: string) => void;
 }) {
-  const [task, setTask] = useState("");
+  // The task typed for a project or a group is a draft, saved when the menu
+  // closes: it comes back on the next right-click and after a restart.
+  const [task, setTask, clearTask] = useDraft(menuTaskKey(ctx.kind, ctx.id));
   /** Projects a typed task couldn't reach (they wouldn't start); the menu
    *  stays open with the task kept, and says so. */
   const [unsent, setUnsent] = useState<string | null>(null);
@@ -982,6 +989,7 @@ function ContextMenu({
     for (const t of targets) if (t.controller) run(t.controller);
     if (focus) onSelect(focus);
     if (!pending.length) {
+      clearTask();
       close();
       return;
     }
@@ -989,7 +997,10 @@ function ContextMenu({
     void Promise.all(pending.map((t) => onBuild(t.id).then((c) => (c ? (run(c), null) : t.name)))).then((names) => {
       const failed = names.filter((n): n is string => !!n);
       if (failed.length) setUnsent(`Couldn't start ${failed.join(", ")}, so the task wasn't sent there.`);
-      else close();
+      else {
+        clearTask();
+        close();
+      }
     });
   };
   const groupMembers = ctx.kind === "group" ? tabs.filter((t) => !t.parentId && assign[t.id] === ctx.id) : [];

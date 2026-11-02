@@ -7,16 +7,26 @@
 
 import { useCallback, useRef, useState } from "react";
 import { loadJSON, saveJSON } from "./persist";
+import { looksSecret, loadWithoutSecrets } from "./secretFilter";
 
 const MAX = 200;
 
+/** The stored list, minus anything that looks like a secret. A list saved before
+ *  the filter existed is cleaned once, and written back only if it changed. */
+function loadHistory(key: string): string[] {
+  return loadWithoutSecrets(
+    () => loadJSON<string[]>(key, []),
+    (clean) => saveJSON(key, clean),
+  );
+}
+
 export function usePromptHistory(key: string) {
-  const [items, setItems] = useState<string[]>(() => loadJSON<string[]>(key, []));
+  const [items, setItems] = useState<string[]>(() => loadHistory(key));
   const keyRef = useRef(key);
   // A different tab reusing this input gets its own list.
   if (keyRef.current !== key) {
     keyRef.current = key;
-    setItems(loadJSON<string[]>(key, []));
+    setItems(loadHistory(key));
   }
   /** Position while browsing; -1 = not browsing (editing a new message). */
   const idx = useRef(-1);
@@ -26,7 +36,8 @@ export function usePromptHistory(key: string) {
   const push = useCallback((v: string) => {
     const text = v.trim();
     idx.current = -1;
-    if (!text) return;
+    // A command or prompt with a secret in it is never remembered, in memory or on disk.
+    if (!text || looksSecret(text)) return;
     setItems((h) => {
       const next = [...h.filter((x) => x !== text), text].slice(-MAX);
       saveJSON(keyRef.current, next);
