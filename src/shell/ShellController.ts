@@ -172,6 +172,8 @@ const WORK_RULES = [
   "- Logs and lists: cap them (`git log -n 20`, `head`, a `limit` on API/MCP calls).",
   "- Don't wait in a loop. No sleep/poll loops and no re-armed monitors for reviews, CI or other people. If you are waiting on something outside your control, end the turn and say what you are waiting for.",
   "- End every turn with one status line: `STATUS: DONE`, `STATUS: BLOCKED (why)` or `STATUS: WAITING (on what)`.",
+  "- The feed draws ```mermaid fences as diagrams and shows images linked in markdown (`![alt](/path/to/file.png)`).",
+  "- The user can render a ```html fence as a page: static HTML and CSS only, no scripts, images as data: URLs.",
   "<</WORK RULES>>",
 ].join("\n");
 

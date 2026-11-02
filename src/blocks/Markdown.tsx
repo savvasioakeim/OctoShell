@@ -3,6 +3,8 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform 
 import remarkGfm from "remark-gfm";
 import { invoke } from "@tauri-apps/api/core";
 import { FencedCode } from "./FencedCode";
+import { HtmlFence } from "./HtmlFence";
+import { isHtmlFence } from "./htmlPreview";
 import { ImageRootsContext, LocalImage } from "./LocalImage";
 import { mimeForPath, resolveImageSrc } from "./localImageSrc";
 import { MermaidDiagram } from "./Mermaid";
@@ -89,7 +91,7 @@ const COMPONENTS: Components = {
   code: ({ children }) => <code className="rounded-sm bg-well px-1 text-[0.9em] text-accentfill">{children}</code>,
   // A fenced block arrives as <pre><code class="language-x">. Take its text and
   // language and hand them to CodeBlock, which highlights with the theme. A
-  // mermaid fence is drawn as a diagram instead.
+  // mermaid fence is drawn as a diagram instead, and an html fence can render.
   pre: ({ node }) => {
     const el = node?.children[0];
     if (!el || el.type !== "element") return null;
@@ -100,6 +102,7 @@ const COMPONENTS: Components = {
       .join("")
       .replace(/\n$/, "");
     if (lang.toLowerCase() === "mermaid") return <MermaidDiagram code={code} />;
+    if (isHtmlFence(lang) && code.trim()) return <HtmlFence code={code} lang={lang} />;
     return <FencedCode code={code} lang={lang} />;
   },
 };

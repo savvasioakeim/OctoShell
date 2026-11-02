@@ -19,6 +19,7 @@ mod mobile;
 mod mods;
 mod ollama;
 mod platform;
+mod previews;
 mod push;
 mod pty;
 mod service;
@@ -399,6 +400,7 @@ pub fn run() {
             capture::capture_pointer,
             images::read_image,
             images::delete_tab_images,
+            previews::open_html_preview,
             write_text_file,
             save_dropped_file,
         ])
