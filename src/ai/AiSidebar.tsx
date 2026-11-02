@@ -41,6 +41,8 @@ import {
 import { useAdapt } from "../util/usePalette";
 import { platform } from "../platform/platform";
 import { DRAFT } from "../util/drafts";
+import { launchPlace } from "../util/place";
+import { usePlacePart } from "../util/usePlacePart";
 import { useDraft } from "../util/useDraft";
 import type { ActionState, Autonomy } from "../orchestrator/chatState";
 import { sessionRegistry } from "../orchestrator/engineDeps";
@@ -215,7 +217,8 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
   // The agents pane doubles as a machine monitor: same box, two views. Agents
   // are heavy neighbours, and the question "why is everything crawling?" is
   // answered a few pixels from the list of what is running.
-  const [pane, setPane] = useState<"agents" | "system" | "usage">("agents");
+  const [pane, setPane] = useState<"agents" | "system" | "usage">(() => launchPlace().pane ?? "agents");
+  usePlacePart({ pane });
   // Status filter for the Agents panel ("all" = no filter).
   const [agentFilter, setAgentFilter] = useState<AgentStatus | "all">("all");
   useEffect(() => { saveJSON(KEY.agentsPanelH, agentsPanelH); }, [agentsPanelH]);

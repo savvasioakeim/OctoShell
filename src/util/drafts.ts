@@ -93,7 +93,7 @@ let desired = new Map<string, string | null>();
 /** Current text of every draft touched this run, both scopes. */
 let texts = new Map<string, string>();
 let sessionKeys = new Set<string>();
-let hooks: Array<() => void> = [];
+let hooks: Array<() => unknown> = [];
 let isSecret: (text: string) => unknown = looksSecret;
 
 /** Replace all module state; the first use without it loads localStorage.
@@ -213,8 +213,9 @@ export function readStored<T>(key: string, fallback: T): T {
   }
 }
 
-/** Run before every flush, to stage values that are cheaper to read at that moment. */
-export function onBeforeFlush(fn: () => void): () => void {
+/** Run before every flush, to stage values that are cheaper to read at that
+ *  moment. A hook that returns a promise (a save of its own) is waited for. */
+export function onBeforeFlush(fn: () => unknown): () => void {
   ensure();
   hooks.push(fn);
   return () => {
@@ -225,9 +226,11 @@ export function onBeforeFlush(fn: () => void): () => void {
 /** Run the hooks, then write every changed key. Resolves with how many writes worked. */
 export async function flushAll(): Promise<number> {
   ensure();
+  const own: Promise<unknown>[] = [];
   for (const h of hooks) {
     try {
-      h();
+      const r = h();
+      if (r instanceof Promise) own.push(r.catch(() => undefined));
     } catch {
       /* one bad hook must not stop the save */
     }
@@ -237,7 +240,8 @@ export async function flushAll(): Promise<number> {
     const v = due(key);
     if (v !== undefined) writes.push(write(key, v));
   }
-  return (await Promise.all(writes)).filter(Boolean).length;
+  const [done] = await Promise.all([Promise.all(writes), Promise.all(own)]);
+  return done.filter(Boolean).length;
 }
 
 /** True when `sent` is what the box held, alone or followed by attachments,

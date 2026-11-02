@@ -16,6 +16,7 @@ import { DRAFT, dropDraft, dropDrafts, keepDraft, readDraft } from "../util/draf
 import { useDraft } from "../util/useDraft";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
 import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
+import { usePlacePart } from "../util/usePlacePart";
 
 export interface StrategyProject {
   id: string;
@@ -83,6 +84,7 @@ const draft: { ctxIds: string[] } = { ctxIds: [] };
 export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
   const { roster, plans, session, auto, maxRounds } = useStrategy();
   const [request, setRequest, clearRequest] = useDraft(DRAFT.strategy);
+  usePlacePart({ overlay: "strategy" });
   const [ctxIds, setCtxIdsState] = useState<string[]>(draft.ctxIds);
   const setCtxIds = (v: string[] | ((prev: string[]) => string[])) =>
     setCtxIdsState((prev) => { const next = typeof v === "function" ? v(prev) : v; draft.ctxIds = next; return next; });

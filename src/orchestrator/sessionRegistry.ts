@@ -666,6 +666,15 @@ export class SessionRegistry {
     this.deps.storage.remove(this.deps.projectKeys.closed);
   }
 
+  /** Save every chat whose front tab changed since its last save. Run when the
+   *  app quits or loses focus, so a tab picked just before that comes back. */
+  saveDirty(): Promise<boolean[]> {
+    const ids = [...this.activeDirty];
+    this.activeDirty.clear();
+    // One that didn't save stays marked, for the next flush.
+    return Promise.all(ids.map((id) => this.save(id).then((ok) => (ok || this.activeDirty.add(id), ok))));
+  }
+
   /** Save chat `id` if its front tab changed since its last save. */
   private saveIfDirty(id: string): void {
     if (this.activeDirty.delete(id)) void this.save(id);

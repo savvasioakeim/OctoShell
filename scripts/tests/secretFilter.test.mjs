@@ -132,6 +132,9 @@ test("a history with a secret in it is cleaned on load and written back once", (
 });
 
 // Every pattern must stay linear: a long unbroken run must not backtrack.
+// Linear takes about 12 ms at 200 KB; a backtracking pattern takes seconds
+// (/a+b/ on 200 KB of "a" is about 2e10 steps). The best of three runs under
+// 500 ms tells them apart even when the machine is loaded.
 const long = 200 * 1024;
 const adversarial = {
   "alphanumeric": "aB3".repeat(long / 3),
@@ -142,11 +145,14 @@ const adversarial = {
   "key-like lines": "password: ".repeat(long / 10),
 };
 for (const [name, text] of Object.entries(adversarial)) {
-  test(`a 200 KB ${name} string is checked in well under 50 ms`, () => {
+  test(`a 200 KB ${name} string is checked in linear time`, () => {
     looksSecret("warm up");
-    const t0 = performance.now();
-    looksSecret(text);
-    const ms = performance.now() - t0;
-    assert.ok(ms < 50, `took ${ms.toFixed(1)} ms`);
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const t0 = performance.now();
+      looksSecret(text);
+      best = Math.min(best, performance.now() - t0);
+    }
+    assert.ok(best < 500, `best of three took ${best.toFixed(1)} ms`);
   });
 }

@@ -21,6 +21,8 @@ import { Icon } from "../ui/icons";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { menuTaskKey } from "../util/drafts";
+import { launchPlace } from "../util/place";
+import { usePlacePart } from "../util/usePlacePart";
 import { useDraft } from "../util/useDraft";
 import { ServicesView } from "../services/ServicesView";
 import { useServices, serviceStore } from "../services/serviceStore";
@@ -218,7 +220,8 @@ export function ProjectSidebar(props: Props) {
   const [rename, setRename] = useState("");
   // Which body the left panel shows: the project board, the managed services, or
   // the open-ports manager.
-  const [leftTab, setLeftTab] = useState<"projects" | "services" | "ports">("projects");
+  const [leftTab, setLeftTab] = useState<"projects" | "services" | "ports">(() => launchPlace().leftTab ?? "projects");
+  usePlacePart({ leftTab });
   const services = useServices();
   const [geo, setGeo] = useState<Geo>({ rows: {}, groups: {}, height: 0 });
   // Collapsed groups (hide their projects) and projects (hide their worktrees),

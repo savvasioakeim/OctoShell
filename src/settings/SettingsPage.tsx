@@ -48,6 +48,7 @@ import { effectiveShell, hasModKey, isMac, isWindows, platform } from "../platfo
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
+import { usePlacePart } from "../util/usePlacePart";
 
 type TabId =
   | "accounts"
@@ -337,6 +338,7 @@ export function SettingsPage({
   onApplyProfileToAll?: (profileId: string | null) => ApplyProfileResult;
 }) {
   const [tab, setTab] = useState<TabId>(() => tabFrom(initialTab));
+  usePlacePart({ overlay: "settings", settingsTab: tab });
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const search = useRef<HTMLInputElement>(null);

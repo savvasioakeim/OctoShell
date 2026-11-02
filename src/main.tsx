@@ -14,6 +14,7 @@ import { initPlatform } from "./platform/platform";
 import { settingsStore } from "./settings/settingsStore";
 import { applyCachedPalette } from "./util/theme";
 import { startCloseSaves } from "./util/lifecycle";
+import { setLaunchMode } from "./util/place";
 
 async function bootstrap() {
   // The colours from the last run, before anything is drawn. The chosen theme
@@ -68,6 +69,8 @@ async function bootstrap() {
 
   // Drafts reach disk on blur, close and quit (the main window holds them all).
   startCloseSaves();
+  // Where the window opens: where it was left, or fresh (System, On launch).
+  setLaunchMode(() => settingsStore.getSnapshot().system.onLaunch);
 
   const controller = new ShellController("main");
   // Listeners must be registered before the shell emits its first prompt.
