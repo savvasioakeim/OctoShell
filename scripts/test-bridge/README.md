@@ -162,6 +162,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   }],
   "notifyLog": [{ "seq": 7, "id": "orchestratorDone", "tab": null, "fired": true, "dot": "done", "...": "the last 20 notify_log entries" }],
   "away": { "awaySince": null, "card": null, "timing": { "awayMs": 900000, "turnMs": 300000 } },
+  "closed": [{ "id": "<id>", "name": "t3", "cwd": "/path", "closedAt": 1761900000000, "worktrees": 0 }],
   "orchestrator": { "thinking": true, "queue": ["also say hi"], "messageCount": 4,
                     "messages": [{ "role": "user", "text": "count the files" }] },
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
@@ -195,6 +196,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
 `manualTesting` lists every manual-testing pass ("Merge ready PRs for testing" in a project's tab menu), one per testing worktree: `{worktree, repoRoot, project, base, branch, builtAt, notices, seed, prs}`. `branch` is `<base>-testing`. `notices` are the lines the QA window shows above its tabs (drafts left out, PRs that didn't merge cleanly, a failed seed). `seed` is the last "Seed test data" run, `{command, code, output}`, or null when the project has none. Each PR is `{number, title, url, head, sha, points, checked, verdict, notes, testedAt, merge?}`: `sha` is the head commit merged into the testing branch, `points` are its checkboxes and `checked` their state, `testedAt` is when the last box was ticked (null while it isn't manually tested), and `merge` is `{state, error?, at}` once "Allow automatic merge after manual testing" tried to merge it on GitHub (`merging`, `merged` or `failed`). `auto` is set once Auto-QA (Settings, Review agent, "Auto-QA") ran on that head: one entry per point, `{state, command?, code?, output?, why?}`. `proved` means OctoShell ran `command` in the testing worktree and it exited 0, so the point's box is ticked; `failed` means it ran and didn't; `eyes` means no check was given, with `why`, and the box shows "Needs your eyes". Auto-QA never sets `testedAt` or `verdict`. The pass's `autoQa` is `{state, note, at}` for its last run: `running`, `done`, or `stopped` (the Done gate failed, or the agent gave no checks), and `note` is the last line of the QA window's notices.
 
 `vacuum` is the last automatic VACUUM since the page loaded, or null: `{at, freeBytes, before, after}`, sizes in bytes. It runs 10 s after a closed project's history is deleted (and once, a minute after launch) when at least 256 KB of the database is free pages and that's a quarter of the file or 8 MB. It then checkpoints the WAL with TRUNCATE, so `octoshell.db` shrinks on disk and `octoshell.db-wal` goes to 0 bytes.
+
+`closed` is the sidebar's Closed list, newest first: one row per closed project, `{id, name, cwd, closedAt, worktrees, missing?}`. `id` is the closed tab's id (a repo's, when it took its worktrees with it), `worktrees` how many closed with it, and `missing` is true when the folder was gone at the last reopen.
 
 `orchestrator` is the orchestrator panel, or null when it isn't open. `thinking` is true while a turn runs. `queue` lists messages typed during that turn that it hasn't read yet, oldest first. `messages` holds the chat's last 5 messages by default (`blocks` sets how many), and `messageCount` all of them.
 
@@ -252,6 +255,22 @@ Opens a folder as a project tab and focuses it inside the app. A folder that's a
 ### select_tab `{tab}`
 
 Brings a tab to the front inside the app. The app itself isn't activated.
+
+### close_project `{tab}`
+
+Closes a tab as the sidebar's × does: it stops its processes and goes to the Closed list with its history and agent session, and a repo takes its open worktrees with it. Answers once the tab is off the bar: `{closed: {id, name, cwd, closedAt, worktrees}}`, the new Closed row. A chat's last project closes too; only the chat in front's tabs can be named.
+
+### reopen_project `{id | cwd}`
+
+Reopens a closed project under its old id: `id` is a Closed row's id (a repo comes back with its worktrees), `cwd` any closed tab's folder. Answers `{tab}` once it's on the bar and in front, with `blockCount` holding the history it came back with. An error when nothing came back: it isn't closed, its folder is gone (its row then has `missing: true`), or it wouldn't start, in which case it stays in `closed`.
+
+### remove_project `{tab | id, delete_from_disk?}`
+
+Does what Remove from OctoShell does once confirmed, without the dialog. `tab` is an open tab (id or name), `id` an open tab's id or a Closed row's. Its history, agent session and per-tab keys are deleted, and the folder stays on disk unless `delete_from_disk` is true on an open worktree, which runs `git worktree remove --force` and deletes the folder. `delete_from_disk` is refused, with an error, for any tab outside `~/Library/Caches/octoshell-run/sandbox/`. Removing a Closed row forgets the worktrees closed with it too; their folders stay. Answers `{removed: [ids]}` once none of them is listed. The deleted history's space comes back with the next automatic VACUUM, about 10 s later (see `state.vacuum`).
+
+### storage_keys `{match}`
+
+The localStorage keys whose name contains `match`, sorted: `{keys: [...]}`. With a tab id, these are the keys that tab keeps (mode, agent session, model, account, approval, edits). A removed tab has none.
 
 ### settings_get `{path?}`
 
@@ -313,6 +332,24 @@ Writes one localStorage key (a string as is, anything else as JSON) and reloads 
 ## Stub CLIs
 
 The test build puts `~/Library/Caches/OctoShell-com.octoshell.test/bin` at the front of its PATH at startup. A script the app runs itself (`sh -c`, such as the auto-clean poll's `gh pr list`) finds an executable there before the real one, so a test can stand in for `gh` on a throwaway repo with no GitHub remote. The folder may be missing or empty. Shell tabs run your login files, which set PATH again, so a command typed in a tab still gets the real tool. Agent CLIs the app starts inherit the PATH, so a stub there reaches their tool calls too: remove it when the test ends.
+
+## Stub orchestrator
+
+`claude-stub.mjs` stands in for the orchestrator's `claude`, so a test can script its replies without spending tokens. `installStub(rules)` in `scripts/inapp/lib.mjs` copies it into `<cache>/stub` and writes an executable `<cache>/bin/claude` that runs that copy (`<cache>` is `~/Library/Caches/OctoShell-com.octoshell.test`). The copy matters: the test build may have no privacy grant for `~/Documents`. A fresh `launch()` wipes the cache, so install it after the launch. `removeStub()` deletes both, and the in-app scripts call it when every scenario ends.
+
+- It acts only when its working folder is `<cache>/workdir`, the neutral folder the orchestrator runs in (`platform.rs` `neutral_dir`). Anywhere else (an agent tab, the review agent) it runs the next `claude` on PATH after `<cache>/bin` with the same arguments, stdio and exit code, so agent tabs keep the real CLI. An agent started with no folder also runs in `<cache>/workdir`, and would get the stub.
+- Rules live in `<cache>/stub/script.json`: `[{ match, reply?, delayMs?, error? }]`. For each stream-json user line it reads, it echoes `{"type":"user","isReplay":true,"uuid":…}` and appends `{at, text}` to `<cache>/stub/prompts.jsonl` (`stubPrompts()`). The first rule whose `match` is part of that text answers it after `delayMs`: an `assistant` line and a `result` line with `reply` (session id `stub-<n>`), or with `error`, a result with `is_error: true`. With no rule it answers `stub: no rule matched`. It exits when stdin closes.
+- The text it matches is the whole first message of a turn, which on a fresh conversation carries the workspace context. Match on a token only your prompt contains.
+- Don't type into the orchestrator during a stub turn: a steer keeps stdin open, and the stub answers each message once without the CLI's mid-turn behaviour.
+
+`scripts/inapp/orchestrator.mjs` (O1 to O12) and `scripts/inapp/tabs.mjs` (T1 to T6) use it. Run them from a clean env, as everything here:
+
+```
+env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin node scripts/inapp/orchestrator.mjs [--expect today|fixed] [--only O4]
+env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin node scripts/inapp/tabs.mjs [--expect today|closeKeeps] [--only T4]
+```
+
+`--expect` takes a comma list (`fixed,closeKeeps`) and defaults to `today`. Before each scenario they wait for `IDLE_S` seconds of HID idle (default 300) and for machine pressure to leave RED, then launch the test build fresh. Input during a scenario kills the app, and the scenario runs again after the next idle stretch. Waits that add up past `IDLE_CAP_MIN` minutes (default 60) end the run with exit code 3. Evidence goes to `~/Documents/Code/octoshell-run/evidence/inapp/<HEAD>/<script>/`, one JSON per scenario plus `summary.json`. Any FAIL exits 1. Test folders live in `~/Library/Caches/octoshell-run/sandbox/inapp`.
 
 ## MCP stubs
 

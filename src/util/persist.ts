@@ -32,13 +32,26 @@ export function removeKey(key: string): void {
 export const SEND_NOW_USES = "octoshell.tips.sendNowUses";
 
 export const KEY = {
+  // The open tabs of the chat in front, written for a rollback to an older
+  // build (risk 11). Each chat's own projects live in its row (Task 4.3).
   projects: "octoshell.projects",
+  // The app-wide closed list of older builds. Nothing writes it now: the
+  // registry reads it for the one-time moves, then removes it (Task 4.3).
+  legacyClosedProjects: "octoshell.projects.closed",
+  // Set once today's open and closed tabs have moved into the chats (Task 4.2).
+  sessionsMigrated: "octoshell.sessions.v1",
+  // Set once the tabs a 4.2-only build left in the old lists were taken in (Task 4.3).
+  sessionsReconciled: "octoshell.sessions.reconciled",
   assistant: "octoshell.assistant",
   layout: "octoshell.layout",
   groups: "octoshell.groups",
   actions: "octoshell.actions",
   assistantSessions: "octoshell.assistant.sessions",
+  // Autonomy and live watch: the last pair set in any chat, which new chats start with.
   orchestrator: "octoshell.orchestrator",
+  // A chat's own pair (Task 4.3, S4). Its delete removes it.
+  orchestratorFor: (id: string) => `octoshell.orchestrator.${id}`,
+  // Read by nothing: the registry removes it once at launch (older builds stored the live-watch set).
   watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",
   folded: "octoshell.layout.folded",
@@ -100,6 +113,24 @@ export const KEY = {
   declSeen: (id: string) => `octoshell.declseen.${id}`,
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
 };
+
+/** Every key a tab stores under its id, which is what forgetting a tab removes.
+ *  `effort`, `pr`, `peers` and `declSeen` stay out on purpose: forget() has never
+ *  removed them. */
+export function sessionKeys(id: string): string[] {
+  return [
+    KEY.blocks(id), // legacy localStorage history, if any
+    KEY.agent(id),
+    KEY.mode(id),
+    KEY.turnFailed(id),
+    KEY.rulesOwed(id),
+    KEY.model(id),
+    KEY.provider(id),
+    KEY.agentCfgDir(id),
+    KEY.approval(id),
+    KEY.edits(id),
+  ];
+}
 
 /** The input mode a tab comes back in after a restart: the one it was left in.
  *  A tab saved before the mode was stored comes back as an agent when it has an
