@@ -279,8 +279,16 @@ async function s8() {
     !!behind && ids.length === 2 && !s0.tabs.some((t) => ids.includes(t.id)),
     JSON.stringify({ a, foreground: s0.foreground, behind: behind?.id, ids, onScreen: s0.tabs.map((t) => t.name) }));
   if (!behind || ids.length !== 2) throw new Error("no chat behind with two tabs to act on");
-  const closed = await b("close_project", { session: behind.id, tab: "s8-a1" });
-  const removed = await b("remove_project", { session: behind.id, tab: "s8-a2" });
+  // The bridge finds the tab in the tabs App holds (liveRef). If App's close then reads
+  // the rendered list instead (tabsRef, set only on a render), it finds nothing to close
+  // and the tab stays open: name that cause.
+  const lag = (op) => (e) => {
+    const why = /still open|still listed/.test(e.message) ? "tabsRef lags liveRef: App acted on the rendered list, which didn't have the chat's tabs yet. " : "";
+    check(`S8 ${op} with session on a chat never in front answers`, false, `${why}${e.message}`);
+    throw e;
+  };
+  const closed = await b("close_project", { session: behind.id, tab: "s8-a1" }).catch(lag("close_project"));
+  const removed = await b("remove_project", { session: behind.id, tab: "s8-a2" }).catch(lag("remove_project"));
   const r = await b("sessions", {});
   const row = rowOf(r, behind.id);
   check("S8 close_project and remove_project with session work on a chat never in front: s8-a1 is in its Closed list, s8-a2 is gone, the chat in front is untouched",
