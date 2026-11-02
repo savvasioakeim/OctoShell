@@ -5,6 +5,7 @@ import { Markdown } from "./Markdown";
 import { LocalImage } from "./LocalImage";
 import { fmtTokens } from "./InputBar";
 import { PROVIDERS } from "../agents/providers";
+import { Icon } from "../ui/icons";
 
 /** Tool result collapses past this height with an inner scrollbar. */
 const RESULT_MAX_PX = 280;
@@ -54,10 +55,10 @@ export function AgentTextBlockView({ block, onSendNow }: { block: AgentTextBlock
             this machine run code. */}
         {block.via === "phone" && (
           <span
-            className="rounded-sm border border-amber-400/40 bg-amber-500/10 px-1 text-[10px] text-amber-300"
+            className="inline-flex items-center gap-1.5 rounded-sm border border-amber-400/40 bg-amber-500/10 px-1 text-[10px] text-amber-300"
             title="Sent from the phone companion"
           >
-            📱 phone
+            <Icon name="smartphone" className="h-3 w-3" /> phone
           </span>
         )}
         <span className="text-muted">{fmtTime(block.startedAt)}</span>
@@ -90,9 +91,17 @@ export function AgentTextBlockView({ block, onSendNow }: { block: AgentTextBlock
       {long && (
         <button
           onClick={() => setExpanded((e) => !e)}
-          className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
+          className="mt-1 inline-flex items-center gap-1.5 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
         >
-          {expanded ? "▲ Less" : `▼ ${lines.length - TEXT_LINES_CAP} more lines`}
+          {expanded ? (
+            <>
+              <Icon name="chevron-up" className="h-3 w-3" /> Less
+            </>
+          ) : (
+            <>
+              <Icon name="chevron-down" className="h-3 w-3" /> {lines.length - TEXT_LINES_CAP} more lines
+            </>
+          )}
         </button>
       )}
     </div>
@@ -119,7 +128,13 @@ export function AgentApprovalBlockView({
   return (
     <div className={`rounded-lg border bg-card ${border}`}>
       <div className="flex items-center gap-2 border-b border-edge/70 px-3 py-1.5 text-xs">
-        <span>{pending ? "🛡" : block.status === "approved" ? "✅" : "🚫"}</span>
+        {pending ? (
+          <Icon name="shield-question-mark" className="h-3.5 w-3.5 text-amber-300" />
+        ) : block.status === "approved" ? (
+          <Icon name="circle-check" className="h-3.5 w-3.5 text-emerald-400" />
+        ) : (
+          <Icon name="circle-x" className="h-3.5 w-3.5 text-red-400" />
+        )}
         <span className="font-semibold text-amber-300">
           {pending ? "Tool approval" : block.status === "approved" ? "Approved" : "Denied"}
         </span>
@@ -143,15 +158,15 @@ export function AgentApprovalBlockView({
           <div className="mt-2 flex gap-2">
             <button
               onClick={() => onRespond(block.requestId, true)}
-              className="rounded-sm bg-emerald-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+              className="inline-flex items-center gap-1.5 rounded-sm bg-emerald-700 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-800"
             >
-              ✓ Approve
+              <Icon name="check" className="h-3.5 w-3.5" /> Approve
             </button>
             <button
               onClick={() => onRespond(block.requestId, false)}
-              className="rounded-sm border border-red-400/50 px-3 py-1 text-xs font-medium text-red-300 hover:bg-red-500/20"
+              className="inline-flex items-center gap-1.5 rounded-sm border border-red-400/50 px-3 py-1 text-xs font-medium text-red-300 hover:bg-red-500/20"
             >
-              ✕ Deny
+              <Icon name="x" className="h-3.5 w-3.5" /> Deny
             </button>
           </div>
         )}
@@ -215,7 +230,13 @@ function AgentQuestionBlockView({
   return (
     <div className={`rounded-lg border bg-card ${border}`}>
       <div className="flex items-center gap-2 border-b border-edge/70 px-3 py-1.5 text-xs">
-        <span>{pending ? "❓" : block.status === "approved" ? "✅" : "🚫"}</span>
+        {pending ? (
+          <Icon name="message-circle-question-mark" className="h-3.5 w-3.5 text-sky-300" />
+        ) : block.status === "approved" ? (
+          <Icon name="circle-check" className="h-3.5 w-3.5 text-emerald-400" />
+        ) : (
+          <Icon name="circle-x" className="h-3.5 w-3.5 text-red-400" />
+        )}
         <span className="font-semibold text-sky-300">
           {pending ? "The agent has a question" : block.status === "approved" ? "Answered" : "Declined"}
         </span>
@@ -252,7 +273,7 @@ function AgentQuestionBlockView({
                         }`}
                       >
                         <span className="mt-0.5 select-none text-xs text-sky-300">
-                          {q.multiSelect ? (on ? "☑" : "☐") : on ? "◉" : "○"}
+                          <Icon name={q.multiSelect ? (on ? "square-check" : "box") : on ? "circle-dot" : "circle"} className="h-3.5 w-3.5" />
                         </span>
                         <span className="flex-1">
                           <span className="block text-sm text-gray-100">{o.label}</span>
@@ -271,7 +292,7 @@ function AgentQuestionBlockView({
                       className="select-none text-xs text-sky-300"
                       title="Answer in your own words"
                     >
-                      {q.multiSelect ? (chosen.includes(OTHER) ? "☑" : "☐") : chosen.includes(OTHER) ? "◉" : "○"}
+                      <Icon name={q.multiSelect ? (chosen.includes(OTHER) ? "square-check" : "box") : chosen.includes(OTHER) ? "circle-dot" : "circle"} className="h-3.5 w-3.5" />
                     </button>
                     <input
                       value={other[qi] ?? ""}
@@ -296,9 +317,9 @@ function AgentQuestionBlockView({
             <button
               onClick={submit}
               disabled={!complete}
-              className="rounded-sm bg-sky-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-sm bg-sky-700 px-3 py-1 text-xs font-medium text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              ↩ Send answer{questions.length > 1 ? "s" : ""}
+              <Icon name="corner-down-left" className="h-3.5 w-3.5" /> Send answer{questions.length > 1 ? "s" : ""}
             </button>
             <button
               onClick={() => onRespond(block.requestId, false)}
@@ -368,7 +389,8 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
         ) : null}
         {silentFailure && (
           <div className="mt-1.5 rounded-sm border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[12px] text-red-300">
-            ⚠️ {block.toolName} failed but returned no output — check the agent's next
+            <Icon name="triangle-alert" className="mr-1 inline-block h-3 w-3 align-[-0.15em]" />
+            {block.toolName} failed but returned no output — check the agent's next
             message, or run the command yourself in Shell mode to see the error.
           </div>
         )}
@@ -385,9 +407,17 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
             {result.length > 600 && (
               <button
                 onClick={() => setExpanded((e) => !e)}
-                className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
+                className="mt-1 inline-flex items-center gap-1.5 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
               >
-                {expanded ? "▲ Collapse" : "▼ Show all"}
+                {expanded ? (
+                  <>
+                    <Icon name="chevron-up" className="h-3 w-3" /> Collapse
+                  </>
+                ) : (
+                  <>
+                    <Icon name="chevron-down" className="h-3 w-3" /> Show all
+                  </>
+                )}
               </button>
             )}
           </div>
@@ -450,9 +480,17 @@ export function AgentCommandBlockView({ block }: { block: AgentCommandBlock }) {
             <ContextUsageView used={ctx.used} window={ctx.window} categories={ctx.categories} />
             <button
               onClick={() => setExpanded((e) => !e)}
-              className="mt-2 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
+              className="mt-2 inline-flex items-center gap-1.5 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
             >
-              {expanded ? "▲ Hide the full report" : "▼ Full report"}
+              {expanded ? (
+                <>
+                  <Icon name="chevron-up" className="h-3 w-3" /> Hide the full report
+                </>
+              ) : (
+                <>
+                  <Icon name="chevron-down" className="h-3 w-3" /> Full report
+                </>
+              )}
             </button>
             {expanded && (
               <pre

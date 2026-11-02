@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { serviceStore, useServices, type ServiceEntry } from "./serviceStore";
 import { httpOnly } from "../ports/browserUrl";
 import { OpenInBrowserButton } from "../ui/OpenInBrowser";
+import { Icon } from "../ui/icons";
 
 /** A status dot reflecting the service lifecycle. */
 function StatusDot({ status }: { status: ServiceEntry["status"] }) {
@@ -55,9 +56,9 @@ export function ServiceBar() {
                 <button
                   onClick={() => void navigator.clipboard?.writeText(s.url!)}
                   title="Copy URL"
-                  className="text-[10px] text-sky-300/80 hover:text-sky-200"
+                  className="inline-flex items-center gap-1 text-[10px] text-sky-300 hover:text-sky-200"
                 >
-                  {s.url.replace(/^https?:\/\//, "")} ⧉
+                  {s.url.replace(/^https?:\/\//, "")} <Icon name="copy" className="h-3 w-3" />
                 </button>
               )}
               {s.status === "running" && httpOnly(s.url) && <OpenInBrowserButton url={httpOnly(s.url)!} className="-my-1" />}
@@ -66,7 +67,7 @@ export function ServiceBar() {
                 title="Restart the server"
                 className="text-muted hover:text-accent"
               >
-                ↻
+                <Icon name="rotate-cw" className="h-3.5 w-3.5" />
               </button>
               {s.status === "exited" ? (
                 <button
@@ -74,7 +75,7 @@ export function ServiceBar() {
                   title="Clear"
                   className="text-muted hover:text-gray-200"
                 >
-                  ✕
+                  <Icon name="x" className="h-3.5 w-3.5" />
                 </button>
               ) : (
                 <button
@@ -82,7 +83,7 @@ export function ServiceBar() {
                   title="Stop the service"
                   className="text-red-300 hover:text-red-200"
                 >
-                  ◼
+                  <Icon name="square" className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
@@ -111,7 +112,7 @@ function LogPanel({ service, onClose }: { service: ServiceEntry; onClose: () => 
           )}
         </span>
         <button onClick={onClose} className="hover:text-gray-200" title="Close logs">
-          ▾
+          <Icon name="x" className="h-3 w-3" />
         </button>
       </div>
       <div

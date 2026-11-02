@@ -109,6 +109,10 @@ export type ColumnId = "projects" | "work" | "orchestrator";
 export type ColumnOrder = [ColumnId, ColumnId, ColumnId];
 /** Speech-to-text backend: the browser's free Web Speech API, or Whisper. */
 export type SttEngine = "web" | "whisper";
+/** Language to dictate in: a bare ISO code, or "auto" to follow the computer.
+ *  Not the interface language — an English Windows is no reason to assume
+ *  English speech, and the recogniser has to be told which one to expect. */
+export type DictationLanguage = string;
 /** Which side may interrupt you. "agents" is every dispatched agent (each
  *  one finishing, and each approval it waits on); "orchestrator" is the turn
  *  in the sidebar landing, which on a fanned-out run is one ping instead of
@@ -294,6 +298,9 @@ export interface SettingsState {
   /** Which downloaded Whisper model dictation runs on, when the engine is
    *  Whisper. Only meaningful once that model is actually on disk. */
   whisperModel: string;
+  /** Language the Web Speech engine is asked to recognise ("auto" = the
+   *  computer's). Whisper detects the spoken language on its own. */
+  dictationLanguage: DictationLanguage;
   workspace: WorkspaceSettings;
   appearance: AppearanceSettings;
   notifications: NotificationSettings;
@@ -528,6 +535,7 @@ class SettingsStore {
       // "small" is the smallest size that holds up outside English, which is the
       // trade-off most people want without having to think about it.
       whisperModel: loadJSON<string>(KEY.whisperModel, "small"),
+      dictationLanguage: loadJSON<DictationLanguage>(KEY.dictationLanguage, "auto"),
       // Merge persisted over defaults so a new field added later is filled in.
       workspace: migrateWorkspace({ ...DEFAULT_WORKSPACE, ...loadJSON<Partial<WorkspaceSettings>>(KEY.workspaceSettings, {}) }),
       appearance: (() => {
@@ -605,6 +613,7 @@ class SettingsStore {
     saveJSON(KEY.questionTimeout, next.questionTimeoutMin);
     saveJSON(KEY.sttEngine, next.sttEngine);
     saveJSON(KEY.whisperModel, next.whisperModel);
+    saveJSON(KEY.dictationLanguage, next.dictationLanguage);
     saveJSON(KEY.workspaceSettings, next.workspace);
     saveJSON(KEY.appearanceSettings, next.appearance);
     saveJSON(KEY.notifications, next.notifications);
@@ -744,6 +753,9 @@ class SettingsStore {
   }
   setSttEngine(engine: SttEngine): void {
     this.commit({ ...this.state, sttEngine: engine });
+  }
+  setDictationLanguage(code: DictationLanguage): void {
+    this.commit({ ...this.state, dictationLanguage: code });
   }
   setWhisperModel(id: string): void {
     this.commit({ ...this.state, whisperModel: id });

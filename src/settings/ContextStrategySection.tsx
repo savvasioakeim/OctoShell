@@ -261,7 +261,7 @@ function NumberCell({
       onChange={(ev) => setDraft(ev.target.value)}
       onBlur={commit}
       onKeyDown={(ev) => ev.key === "Enter" && commit()}
-      className="w-full rounded-sm border border-edge bg-well px-1.5 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted/70 focus:border-accent"
+      className="w-full rounded-sm border border-edge bg-well px-1.5 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
     />
   );
 }

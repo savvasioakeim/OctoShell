@@ -14,6 +14,7 @@
 import { useEffect, useState } from "react";
 import { QUIET_MS, STATUS_COLOR, STUCK_MS, vitalityOf } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { Icon } from "../ui/icons";
 
 /** Shown while the agent is thinking or writing with no tool open. */
 const NO_TOOL = "Thinking";
@@ -103,9 +104,9 @@ export function AgentVitals({
         <button
           onClick={onNudge}
           title="End this turn and ask the agent, in the same conversation, where it got to — then it continues"
-          className="shrink-0 rounded-sm border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
         >
-          ↻ Nudge
+          <Icon name="rotate-cw" className="h-3 w-3" /> Nudge
         </button>
       )}
       {!compact && onStop && (
@@ -114,7 +115,7 @@ export function AgentVitals({
           title="Stop"
           className="flex shrink-0 items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
         >
-          ■ Stop
+          <Icon name="square" className="h-3 w-3" /> Stop
         </button>
       )}
     </span>

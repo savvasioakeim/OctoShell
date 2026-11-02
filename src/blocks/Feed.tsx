@@ -13,6 +13,7 @@ import { TerminalBlock } from "./TerminalBlock";
 import { AgentApprovalBlockView, AgentCommandBlockView, AgentCompactBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
 import { ImageRootsContext } from "./LocalImage";
 import { addDirsFor } from "../projects/projectConfig";
+import { Icon } from "../ui/icons";
 
 interface Props {
   blocks: Block[];
@@ -34,6 +35,10 @@ const NEAR_BOTTOM_PX = 60;
  * no longer yank them down; a floating "↓" button (with a new-message count)
  * lets them jump back when ready.
  */
+/** About 100 characters of the feed's text: past this, a line is too long to
+ *  read in one sweep. Shared with the input, so the two line up. */
+export const READING_WIDTH = "mx-auto w-full max-w-[48rem]";
+
 export function Feed({ blocks, controller, altScreen, interacting }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -165,10 +170,14 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
             // The running block hosts the live xterm — it must always stay
             // mounted. Settled blocks are virtualized: unmounted while off-screen
             // (their height preserved) so memory/DOM stay flat with long history.
-            if (running) return <div key={b.id}>{node}</div>;
+            // On a wide window the conversation keeps a reading width, centred;
+            // a terminal block keeps the full width, because its output is laid
+            // out in columns that wrapping would break.
+            const shown = b.kind === "command" ? node : <div className={READING_WIDTH}>{node}</div>;
+            if (running) return <div key={b.id}>{shown}</div>;
             return (
               <VirtualBlock key={b.id} id={b.id} root={scrollRef}>
-                {node}
+                {shown}
               </VirtualBlock>
             );
           })}
@@ -187,7 +196,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
               {newCount}
             </span>
           )}
-          <span>↓ {newCount > 0 ? "new" : "Bottom"}</span>
+          <span className="inline-flex items-center gap-1"><Icon name="arrow-down" className="h-3 w-3" />{newCount > 0 ? "new" : "Bottom"}</span>
         </button>
       )}
     </div>

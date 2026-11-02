@@ -5,7 +5,8 @@
  *  checkout went with it. The deletion is usually what you want, which is why
  *  the checkbox starts ticked, but it should be a thing you agreed to.
  */
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
+import { useDismiss } from "../util/useDismiss";
 
 export function ConfirmRemove({
   title,
@@ -25,20 +26,20 @@ export function ConfirmRemove({
   onCancel: () => void;
 }) {
   const [fromDisk, setFromDisk] = useState(true);
-  // Escape cancels, like the app's other overlays.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  // Escape or a click on the backdrop cancels, like the app's other overlays.
+  // Focus starts on Cancel, the safe answer, and stays in the dialog.
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(true, box, onCancel, { trap: true });
   return (
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4"
       onClick={onCancel}
     >
       <div
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="w-full max-w-md rounded-xl border border-edge bg-panel p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -67,6 +68,7 @@ export function ConfirmRemove({
         <div className="mt-4 flex justify-end gap-2">
           <button
             onClick={onCancel}
+            data-autofocus
             className="rounded-lg border border-edge px-3 py-1.5 text-sm text-gray-200 transition-colors hover:bg-edge"
           >
             Cancel

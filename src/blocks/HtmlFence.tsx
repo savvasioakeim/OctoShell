@@ -4,19 +4,11 @@ import { CopyButton } from "./CopyButton";
 import { FENCE_CODE_CLASS } from "./FencedCode";
 import { previewDoc } from "./htmlPreview";
 import { OpenInBrowserButton } from "../ui/OpenInBrowser";
+import { Icon } from "../ui/icons";
 import { CappedCache } from "../util/cappedCache";
 
-const RenderIcon = () => (
-  <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M1.5 7S3.5 3 7 3s5.5 4 5.5 4-2 4-5.5 4S1.5 7 1.5 7Z" />
-    <circle cx="7" cy="7" r="1.75" />
-  </svg>
-);
-const CodeIcon = () => (
-  <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M5 3.5 1.5 7 5 10.5M9 3.5 12.5 7 9 10.5" />
-  </svg>
-);
+const RenderIcon = () => <Icon name="eye" className="h-3 w-3" />;
+const CodeIcon = () => <Icon name="code-xml" className="h-3 w-3" />;
 
 /** Fences someone switched to the page view, with the height they dragged it
  *  to. The feed unmounts a block that scrolls away, so this brings it back the
