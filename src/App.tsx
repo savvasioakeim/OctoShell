@@ -429,6 +429,9 @@ export function App({ initial }: { initial: ShellController }) {
   const visibleBuilt = useMemo(() => visible.filter(isBuilt), [visible]);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  /** The chat `visible` was rendered for (the test bridge's switch timing). */
+  const visibleOfRef = useRef(fgId);
+  visibleOfRef.current = fgId;
   const visibleBuiltRef = useRef(visibleBuilt);
   visibleBuiltRef.current = visibleBuilt;
   // The tab on screen: the one picked in this chat, else the one it had when
@@ -1641,38 +1644,48 @@ export function App({ initial }: { initial: ShellController }) {
   }, [tabs]);
   const openProjectRef = useRef(openProject);
   openProjectRef.current = openProject;
-  const projectOpsRef = useRef({ closeProject, removeProject, reopenClosed, reopenAt, removeClosed });
-  projectOpsRef.current = { closeProject, removeProject, reopenClosed, reopenAt, removeClosed };
+  const projectOpsRef = useRef({ closeProject, removeProject, reopenClosed, reopenAt, removeClosed, loadSession });
+  projectOpsRef.current = { closeProject, removeProject, reopenClosed, reopenAt, removeClosed, loadSession };
   useEffect(() => {
     if (!__TEST_BRIDGE__ || !hydrated) return;
     let stop: (() => void) | undefined;
     let gone = false;
     void import("./testbridge/testBridge").then((m) => {
       if (gone) return;
-      // The chat in front: its tabs, its Closed list.
+      // The chat in front unless a call names another: its tabs, its Closed list.
+      const inFront = (sid?: string) => !sid || sid === frontId();
       stop = m.startTestBridge({
-        tabs: () => visibleRef.current,
-        activeId: () => activeIdRef.current,
+        tabs: (sid) => (inFront(sid) ? visibleRef.current : tabsOf(sid!)),
+        activeId: (sid) => (inFront(sid) ? activeIdRef.current : (sessionRegistry.projectsOf(sid!)?.activeTabId ?? "")),
+        front: () => visibleOfRef.current,
+        load: (sid) => projectOpsRef.current.loadSession(sid),
         select: setActiveId,
         build: (id) => buildTabRef.current(id),
         open: (cwd, name) => openProjectRef.current(cwd, name),
         close: (id) => projectOpsRef.current.closeProject(id),
-        reopen: ({ id, cwd }) =>
-          (id ? projectOpsRef.current.reopenClosed(id) : cwd && projectOpsRef.current.reopenAt(cwd)) || Promise.resolve(null),
+        reopen: ({ id, cwd }, sid) =>
+          (id ? projectOpsRef.current.reopenClosed(id, undefined, sid) : cwd && projectOpsRef.current.reopenAt(cwd, undefined, sid)) ||
+          Promise.resolve(null),
         // What Remove from OctoShell does once confirmed; the bridge skips the dialog.
-        remove: (id, deleteFromDisk) => {
+        remove: (id, deleteFromDisk, sid = frontId()) => {
           const ops = projectOpsRef.current;
-          if (id !== initial.sessionId && liveRef.current.get(id)?.session === frontId()) {
+          if (id !== initial.sessionId && liveRef.current.get(id)?.session === sid) {
             ops.removeProject(id, deleteFromDisk);
             return [id];
           }
-          const entry = closedRef.current.get(frontId())?.find((e) => e.root.id === id);
+          const entry = closedRef.current.get(sid)?.find((e) => e.root.id === id);
           if (!entry) return [];
-          ops.removeClosed(id);
+          ops.removeClosed(id, sid);
           return allTabIds(entry);
         },
-        closed: () =>
-          closedRows(closedRef.current.get(frontId()) ?? []).map((r) => (missingRef.current.has(r.id) ? { ...r, missing: true } : r)),
+        closed: (sid = frontId()) =>
+          closedRows(closedRef.current.get(sid) ?? []).map((r) => (missingRef.current.has(r.id) ? { ...r, missing: true } : r)),
+        chats: {
+          setForeground: (id) => sessionRegistry.setForeground(id),
+          newSession: () => sessionRegistry.newSession().id,
+          messageCount: (id) => sessionRegistry.row(id)?.messages.length ?? null,
+          storedOpen: (id) => sessionRegistry.projectsOf(id)?.projects.open.length ?? 0,
+        },
       });
     });
     return () => { gone = true; stop?.(); };

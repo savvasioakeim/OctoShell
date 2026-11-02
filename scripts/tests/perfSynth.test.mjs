@@ -1,7 +1,10 @@
 // Run with `node --test "scripts/tests/*.test.mjs"`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeStore, encodeLocalStorageValue } from "../perf/synth.mjs";
+import { makeStore, encodeLocalStorageValue, MOVE_MARKS } from "../perf/synth.mjs";
+import { KEY } from "../../src/util/persist.ts";
+import { SessionRegistry } from "../../src/orchestrator/sessionRegistry.ts";
+import { fakeDeps, fakeHost, flush } from "./fixtures/engineFakes.mjs";
 import { BUDGETS, checkBudgets, laneVerdict, summarizeProcs, median, p90, parsePsOutput } from "../perf/budgets.mjs";
 
 const opts = { chats: 10, tabs: 30, blocks: 200, messages: 40, seed: 1, root: "/sb", format: "today" };
@@ -62,4 +65,73 @@ test("ps output parsing keeps live rows when others died, and skips junk", () =>
   assert.deepEqual(rows[0], { pid: 101, rssMB: 20, cpuS: 1.5, comm: "octoshell" });
   assert.equal(rows[1].cpuS, 3723.5);
   assert.deepEqual(parsePsOutput(""), []); assert.deepEqual(parsePsOutput(undefined), []);
+});
+
+// ── store formats (Task 4.5) ──
+const small = { chats: 3, tabs: 4, blocks: 5, messages: 6, seed: 1, root: "/sb" };
+const rowsOf = (s) => s.chats.map((c) => JSON.parse(c.data));
+test("the sessions format gives every chat row its own tabs and marks the move done", () => {
+  const s = makeStore({ ...small, format: "sessions" });
+  const ids = [...s.blockRows.keys()];
+  rowsOf(s).forEach((r, i) => {
+    assert.deepEqual(r.projects.open.map((t) => t.id), ids.slice(i * 4, i * 4 + 4));
+    assert.deepEqual(r.projects.open.map((t) => t.cwd), s.folders.slice(i * 4, i * 4 + 4));
+    assert.deepEqual(r.projects.closed, []);
+    assert.equal(r.activeTabId, r.projects.open[0].id);
+  });
+  for (const k of MOVE_MARKS) assert.equal(s.localStorage[k], true);
+  assert.deepEqual(s.localStorage["octoshell.projects"], rowsOf(s)[0].projects.open);
+  assert.deepEqual(s.removeKeys, []);
+});
+test("the sessions format is today's store with the tabs moved into the rows", () => {
+  const t = makeStore({ ...small, format: "today" }), s = makeStore({ ...small, format: "sessions" });
+  assert.deepEqual(s.blockRows, t.blockRows);
+  assert.deepEqual(s.folders, t.folders);
+  rowsOf(s).forEach((r, i) => {
+    const { projects: _p, activeTabId: _a, ...rest } = r;
+    assert.deepEqual(rest, rowsOf(t)[i]);
+    assert.equal(s.chats[i].id, t.chats[i].id);
+    assert.equal(s.chats[i].updated_at, t.chats[i].updated_at);
+  });
+});
+test("today's format stores no projects in the rows and clears the move marks", () => {
+  const t = makeStore({ ...small, format: "today" });
+  for (const r of rowsOf(t)) assert.equal("projects" in r, false);
+  assert.deepEqual([...t.removeKeys].sort(), [...MOVE_MARKS].sort());
+  for (const k of MOVE_MARKS) assert.equal(k in t.localStorage, false);
+});
+test("the move marks are the app's own keys", () => {
+  assert.deepEqual([...MOVE_MARKS].sort(), [KEY.sessionsMigrated, KEY.sessionsReconciled].sort());
+});
+test("an unknown store format throws", () => {
+  assert.throws(() => makeStore({ ...small, format: "chats" }), /unknown store format: chats/);
+});
+
+/** What a launch's registry makes of a written store: localStorage as written, today's marks removed. */
+async function launchOn(s) {
+  const local = { ...s.localStorage };
+  for (const k of s.removeKeys) delete local[k];
+  const deps = fakeDeps({ rows: rowsOf(s), local });
+  const r = new SessionRegistry(deps);
+  await r.start(fakeHost());
+  await flush();
+  return { r, deps };
+}
+test("a launch on a sessions store moves nothing and saves no projects change", async () => {
+  const s = makeStore({ ...small, format: "sessions" });
+  const { r, deps } = await launchOn(s);
+  rowsOf(s).forEach((want) => {
+    assert.deepEqual(r.projectsOf(want.id), { projects: want.projects, activeTabId: want.activeTabId });
+  });
+  for (const c of deps.saved) assert.deepEqual(c.projects, rowsOf(s).find((x) => x.id === c.id).projects);
+  for (const k of MOVE_MARKS) assert.equal(deps.storage.store.get(k), true);
+  assert.equal(deps.sessions.getSnapshot().foregroundId, s.chats[0].id);
+});
+test("a launch on today's store moves its open tabs into the newest chat", async () => {
+  const s = makeStore({ ...small, format: "today" });
+  const { r, deps } = await launchOn(s);
+  const [newest, ...rest] = s.chats.map((c) => c.id);
+  assert.deepEqual(r.projectsOf(newest).projects.open.map((t) => t.id), [...s.blockRows.keys()].slice(0, 4));
+  for (const id of rest) assert.deepEqual(r.projectsOf(id).projects.open, []);
+  assert.equal(deps.storage.store.get(MOVE_MARKS[0]), true);
 });

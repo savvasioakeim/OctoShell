@@ -125,7 +125,8 @@ async function switchChats(titles, expected, n = 10) {
   return clickMs;
 }
 
-/** When the build answers `sessions` (lane 4), time switch_session too. The reply shape is lane 4's; read defensively. */
+/** When the build answers `sessions` (lane 4), time switch_session too: `interactiveMs` is measured
+ *  in the page, from the switch to the first frame with the chat's shown tab usable. */
 async function switchSessions(n = 10) {
   const list = await call("sessions", {}, { retryMs: 0 });
   if (list.ok === false || !Array.isArray(list.sessions) || list.sessions.length < 2) return null;
@@ -133,8 +134,9 @@ async function switchSessions(n = 10) {
   for (let i = 0; i < n; i++) {
     guard();
     const target = list.sessions[1 + (i % Math.min(9, list.sessions.length - 1))];
-    const r = await call("switch_session", { id: target.id ?? target.session ?? target }, { retryMs: 0 });
-    if (r.ok === false) return null;
+    const r = await call("switch_session", { session: target.id }, { retryMs: 0 });
+    // A build from before lane 4 has no such op; any other failure is a real one, not a fallback.
+    if (r.ok === false) { if (/unknown op/.test(r.error ?? "")) return null; throw new Error(`switch_session: ${r.error}`); }
     if (typeof r.interactiveMs === "number") out.push(r.interactiveMs);
     await sleep(300);
   }
@@ -158,8 +160,9 @@ async function mainPhase(cfg) {
     const chats = makeStore({ ...store, seed: store.seed, root: "/x" }).chats;
     titles = chats.slice(1, 10).map((c) => JSON.parse(c.data).title); expected = chats.slice(1, 10).map(lastText);
   }
-  const click = await switchChats(titles, expected);
+  // switch_session first, so each chat's first visit (its shown tab built then, 4.3b) is the one timed.
   const interactive = await switchSessions();
+  const click = await switchChats(titles, expected);
   kill();
   return { launches, disk, sampled, click, interactive, written };
 }
