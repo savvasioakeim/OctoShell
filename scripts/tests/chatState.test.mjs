@@ -24,3 +24,12 @@ test("merge keeps the longer copy, drops empty chats and skips a local placehold
   assert.deepEqual(kept.map((c) => [c.id, c.messages.length]), [["1", 5]]); assert.deepEqual(dead, ["2"]);
 });
 test("if every chat is empty, all are kept", () => assert.equal(mergeStoredChats([chat("1", 0, 1), chat("2", 0, 2)], []).kept.length, 2));
+
+test("an empty chat with a draft is kept (Review Focus 1)", () => {
+  const { kept, dead } = mergeStoredChats([chat("1", 3, 100), chat("2", 0, 300)], [], (id) => id === "2");
+  assert.deepEqual(kept.map((c) => c.id).sort(), ["1", "2"]);
+  assert.deepEqual(dead, []);
+});
+
+test("an empty chat without a draft still goes", () =>
+  assert.deepEqual(mergeStoredChats([chat("1", 3, 100), chat("2", 0, 300)], []).dead, ["2"]));

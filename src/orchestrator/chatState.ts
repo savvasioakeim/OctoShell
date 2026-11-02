@@ -133,7 +133,11 @@ export function withStoredProjects(row: ChatSession, stored: ChatSession | undef
 
 /** Merge per id, keeping the longer conversation, newest first. `dead` are the
  *  ids of the empty chats dropped (the caller deletes their rows). */
-export function mergeStoredChats(stored: ChatSession[], local: ChatSession[]): { kept: ChatSession[]; dead: string[] } {
+export function mergeStoredChats(
+  stored: ChatSession[],
+  local: ChatSession[],
+  hasDraft: (id: string) => boolean = () => false,
+): { kept: ChatSession[]; dead: string[] } {
   const byId = new Map(stored.map((s) => [s.id, s]));
   for (const l of local) {
     const db = byId.get(l.id);
@@ -149,7 +153,9 @@ export function mergeStoredChats(stored: ChatSession[], local: ChatSession[]): {
   // holds nothing to lose, and leaving them means the chat list is mostly
   // "New chat". Keep one if that is all there is, so the list is never bare.
   // A chat that owns projects, open or closed, holds them and is never empty.
-  const holds = (s: ChatSession) => s.messages.length > 0 || !!s.projects?.open?.length || !!s.projects?.closed?.length;
+  // Nor is a new chat with only a typed draft: quitting must not lose it.
+  const holds = (s: ChatSession) =>
+    s.messages.length > 0 || !!s.projects?.open?.length || !!s.projects?.closed?.length || hasDraft(s.id);
   const empty = merged.filter((s) => !holds(s));
   const kept = merged.length > empty.length ? merged.filter(holds) : merged;
   return { kept, dead: merged.filter((s) => !kept.includes(s)).map((s) => s.id) };

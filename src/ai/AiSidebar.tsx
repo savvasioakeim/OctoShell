@@ -35,6 +35,8 @@ import {
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { DRAFT } from "../util/drafts";
+import { useDraft } from "../util/useDraft";
 import type { ActionState, Autonomy } from "../orchestrator/chatState";
 import { sessionRegistry } from "../orchestrator/engineDeps";
 import { useSessions } from "../sessions/sessionHooks";
@@ -129,7 +131,10 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
   /** The chat whose Delete was clicked once; a second click deletes it. */
   const [armedDelete, setArmedDelete] = useState<string | null>(null);
   const messages = frontSnap.messages;
-  const [input, setInput] = useState("");
+  // One draft per chat: it follows the chat in front, and is written when
+  // the chat is left, on blur and on quit.
+  // Before the chats load there is no chat yet: that text stays in memory.
+  const [input, setInput, clearInput] = useDraft(chatId ? DRAFT.chat(chatId) : "chat.none", chatId ? "disk" : "session");
   // The chat in front's turn: whether one runs, since when (vitals clock; the
   // CLI answers in one piece, so "last output" is the start until the reply
   // lands), and a turn parked on a usage limit or a lost login. The turns
@@ -960,7 +965,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
                 history.push(input);
                 front.resetWatchSteps();
                 front.send(v, now);
-                setInput("");
+                clearInput();
                 setDrops([]);
               } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
                 history.onArrow(e, input, setInput);

@@ -95,6 +95,9 @@ export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront" | "f
   onSettings(cb: () => void): () => void;
   /** Where each chat's row goes for the UI (the app's `sessionStore`). */
   sessions: SessionStore;
+  /** Whether chat `id` has unsent text in its box, so an empty chat holding
+   *  one isn't cleared out at launch. */
+  hasDraft?(id: string): boolean;
 }
 
 const NO_ACTIONS: Record<string, ActionState> = {};
@@ -534,7 +537,7 @@ export class SessionRegistry {
       this.reconciled(fixed, ids, ok);
       return;
     }
-    const { kept, dead } = mergeStoredChats(stored, local);
+    const { kept, dead } = mergeStoredChats(stored, local, deps.hasDraft);
     const prev = this.fgId;
     for (const id of dead) void deps.deleteChat(id);
     const keptIds = new Set(kept.map((s) => s.id));
