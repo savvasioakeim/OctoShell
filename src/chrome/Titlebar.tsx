@@ -151,8 +151,11 @@ export function Titlebar({
   return (
     <div
       data-tauri-drag-region
-      className={`flex shrink-0 select-none items-center border-b border-edge bg-chrome ${mac ? "h-[28px]" : "h-8"}`}
+      // Three columns with equal sides, so the project box sits in the middle of
+      // the window, not of whatever space the left and right groups leave.
+      className={`grid shrink-0 select-none grid-cols-[minmax(max-content,1fr)_minmax(10rem,40vw)_minmax(max-content,1fr)] items-center border-b border-edge bg-chrome ${mac ? "h-[28px]" : "h-8"}`}
     >
+      <div data-tauri-drag-region className="flex h-full items-center">
       <div data-tauri-drag-region className={`flex shrink-0 items-center gap-2 text-xs ${leftPad}`}>
         <img data-tauri-drag-region src={logoUrl} alt="" aria-hidden className="h-4 w-4" />
         <span data-tauri-drag-region className="font-semibold tracking-wide text-gray-300">OctoShell</span>
@@ -162,12 +165,13 @@ export function Titlebar({
         {navButton(-1)}
         {navButton(1)}
       </div>
+      </div>
 
       {/* The project box, centred in the space left over, which stays a drag
           region around it. It shrinks with the window: the branch goes first,
           then the key hint. */}
-      <div data-tauri-drag-region className="flex h-full min-w-0 flex-1 items-center justify-center px-3">
-        <div className="relative flex w-full min-w-40 max-w-[40vw]">
+      <div data-tauri-drag-region className="flex h-full min-w-0 items-center justify-center px-3">
+        <div className="relative flex w-full min-w-0">
           <button
             type="button"
             aria-haspopup="dialog"
@@ -201,6 +205,7 @@ export function Titlebar({
         </div>
       </div>
 
+      <div data-tauri-drag-region className="flex h-full items-center justify-end">
       <div className={`flex shrink-0 items-center gap-0.5 ${mac ? "pr-2" : "pr-1"}`}>
         {toggle("projects", "Projects", projects.shown ? "Fold Projects" : "Show Projects", panelIcon(projects.side), projects.shown, projects.peeking, PROJECTS_KEYS)}
         {toggle("strategy", "Strategy", strategy ? "Close Strategy" : "Open Strategy", "strategy", strategy, false)}
@@ -243,6 +248,7 @@ export function Titlebar({
         </button>
       </div>
       )}
+      </div>
     </div>
   );
 }

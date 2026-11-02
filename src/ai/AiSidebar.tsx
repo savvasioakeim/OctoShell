@@ -57,6 +57,7 @@ import {
 import { useAdapt } from "../util/usePalette";
 import { FoldButton, type FoldControl } from "../chrome/Rails";
 import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
+import { SEND_NOW_KEYS, keyText } from "../settings/shortcuts";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
 /** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
@@ -2999,7 +3000,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               equals the text's first line, so they align by construction
               instead of by a hand-tuned offset (which drifted between WebView2
               and WebKit). */}
-          <span className="select-none text-sm font-semibold leading-relaxed text-accent"><Icon name="orchestrator" brand className="inline-block h-4 w-4 align-middle" /></span>
+          <span className="flex h-[1lh] shrink-0 select-none items-center text-sm leading-relaxed"><Icon name="orchestrator" brand className="h-4 w-4" /></span>
           <textarea
             ref={inputRef}
             rows={1}
@@ -3033,7 +3034,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               !thinking
                 ? "Ask about all your projects…"
                 : aiProvider === "claude"
-                  ? `Enter = the orchestrator reads it at its next step · ${platform().os === "macos" ? "⌘↵" : "Ctrl+Enter"} = read it now`
+                  ? `Enter = the orchestrator reads it at its next step · ${keyText(SEND_NOW_KEYS, platform().os === "macos" ? "mac" : "other")} = read it now`
                   : "Enter = stop this turn and ask again with this added"
             }
             className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"

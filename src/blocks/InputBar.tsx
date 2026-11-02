@@ -16,7 +16,7 @@ import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "..
 import { usePromptHistory } from "../util/promptHistory";
 import { loadJSON, SEND_NOW_USES } from "../util/persist";
 import { isMac } from "../platform/platform";
-import { keyText } from "../settings/shortcuts";
+import { SEND_NOW_KEYS, keyText } from "../settings/shortcuts";
 import { useDictation } from "../voice/useDictation";
 import { Icon } from "../ui/icons";
 import { useAdapt } from "../util/usePalette";
@@ -629,7 +629,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       }}
       onDrop={(e) => void onDrop(e)}
       onPaste={onPaste}
-      className={`border-t bg-transparent px-3 py-2 transition-colors *:mx-auto *:max-w-[48rem] ${
+      className={`border-t bg-transparent px-3 py-2 transition-colors ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}
     >
@@ -703,7 +703,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
       {agent && agentBusy && controller.hasQueued() && sendNowUses < 3 && (
         <div className="mb-1.5 text-[11px] text-muted">
-          Queued: the agent reads it at its next step. Press {keyText("Mod+Enter", isMac() ? "mac" : "other")} to have it read it now.
+          Queued: the agent reads it at its next step. Press {keyText(SEND_NOW_KEYS, isMac() ? "mac" : "other")} to have it read it now.
         </div>
       )}
       {attachments.length > 0 && (
@@ -808,7 +808,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <button
             onClick={() => controller.setMode(agent ? "shell" : "agent")}
             title={agent ? `Agent mode. Click or ${modeKey} for Shell` : `Shell mode. Click or ${modeKey} for Agent`}
-            className={`select-none text-sm font-semibold leading-relaxed ${agent ? "text-accent" : "text-sky-300"}`}
+            className={`flex h-[1lh] shrink-0 select-none items-center text-sm font-semibold leading-relaxed ${agent ? "text-accent" : "text-sky-300"}`}
           >
             {agent ? <Icon name="agent" brand className="h-4 w-4" /> : <span className="inline-block -translate-y-px">❯</span>}
           </button>

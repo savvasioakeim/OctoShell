@@ -21,6 +21,8 @@ export interface PaletteItem {
 
 /** Enough to scan at a glance; typing narrows the rest. */
 const MAX_ROWS = 12;
+/** With nothing typed, projects stop here so some commands always show. */
+const IDLE_PROJECTS = 6;
 
 type Row = { group: "Projects" | "Commands"; item: PaletteItem };
 
@@ -28,7 +30,7 @@ function matches(projects: PaletteItem[], commands: PaletteItem[], query: string
   const q = query.trim().toLowerCase();
   const hit = (i: PaletteItem) => !q || `${i.label} ${i.detail ?? ""}`.toLowerCase().includes(q);
   return [
-    ...projects.filter(hit).map((item) => ({ group: "Projects" as const, item })),
+    ...projects.filter(hit).slice(0, q ? undefined : IDLE_PROJECTS).map((item) => ({ group: "Projects" as const, item })),
     ...commands.filter(hit).map((item) => ({ group: "Commands" as const, item })),
   ].slice(0, MAX_ROWS);
 }

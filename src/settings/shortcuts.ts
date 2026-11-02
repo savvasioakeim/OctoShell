@@ -71,6 +71,9 @@ export const BACK_KEYS: KeySpec = { mac: "Mod+[", other: "Alt+Left" };
 export const FORWARD_KEYS: KeySpec = { mac: "Mod+]", other: "Alt+Right" };
 /** The title bar's project box and command palette. */
 export const FIND_KEYS = "Mod+K";
+/** Read a queued message now: Ctrl+Enter on every platform, as Claude Code's
+ *  own `chat:sendNow`. ⌘↵ still works on macOS, unlisted. */
+export const SEND_NOW_KEYS = "Ctrl+Enter";
 export const PROJECTS_KEYS = "Mod+B";
 export const ORCHESTRATOR_KEYS = "Mod+Alt+B";
 
@@ -105,7 +108,7 @@ export const SHORTCUTS: Shortcut[] = [
   // InputBar.tsx.
   { group: "input", what: "Send, or run the command", keys: "Enter", note: "While the agent works it queues; while a command runs it goes to the command" },
   { group: "input", what: "New line", keys: "Shift+Enter" },
-  { group: "input", what: "Have the agent read it now", keys: "Mod+Enter", note: "On an empty input, sends the queue now" },
+  { group: "input", what: "Have the agent read it now", keys: SEND_NOW_KEYS, note: "On an empty input, sends the queue now" },
   { group: "input", what: "Earlier or later prompts", keys: "Up or Down", note: "Caret on the first or last line" },
   { group: "input", what: "Complete a path", keys: "Tab", note: "Agent mode: path-like words only" },
   { group: "input", what: "Leave the input", keys: "Shift+Tab", note: "Tab too, on an empty input" },
@@ -116,7 +119,7 @@ export const SHORTCUTS: Shortcut[] = [
 
   // AiSidebar.tsx.
   { group: "orchestrator", what: "Ask, or queue during a turn", keys: "Enter", note: "Providers other than Claude stop and ask again with it added" },
-  { group: "orchestrator", what: "Have it read it now", keys: "Mod+Enter", note: "During a Claude turn; on an empty input, sends the queue" },
+  { group: "orchestrator", what: "Have it read it now", keys: SEND_NOW_KEYS, note: "During a Claude turn; on an empty input, sends the queue" },
   { group: "orchestrator", what: "New line", keys: "Shift+Enter" },
   { group: "orchestrator", what: "Earlier or later prompts", keys: "Up or Down" },
   { group: "orchestrator", what: "Keep a chat you were about to delete", keys: "Esc" },
