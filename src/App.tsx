@@ -11,12 +11,15 @@ import { AiSidebar } from "./ai/AiSidebar";
 import { TraceProgress } from "./blocks/TraceProgress";
 import { FrameHint } from "./blocks/FrameHint";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
-import { Titlebar } from "./chrome/Titlebar";
+import { Titlebar, type BarPart } from "./chrome/Titlebar";
+import { CommandPalette, type PaletteItem } from "./chrome/CommandPalette";
+import { EMPTY_NAV, step, target, visit, type NavHistory } from "./util/navHistory";
+import { BACK_KEYS, FORWARD_KEYS, ORCHESTRATOR_KEYS, PROJECTS_KEYS, shortcutKeys } from "./settings/shortcuts";
 import { OrchestratorRail, ProjectsRail } from "./chrome/Rails";
 import { modalOpen, useDismiss } from "./util/useDismiss";
 import { serviceStore } from "./services/serviceStore";
 import { taskJournal } from "./tasks/taskJournal";
-import { SettingsPage } from "./settings/SettingsPage";
+import { SETTINGS_TABS, SettingsPage } from "./settings/SettingsPage";
 import { UpdatePrompt } from "./updates/UpdatePrompt";
 import { ConfirmRemove } from "./ui/ConfirmRemove";
 import { StrategyPanel } from "./strategy/StrategyPanel";
@@ -37,7 +40,7 @@ import { setHighlightTheme } from "./util/highlight";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
 import { AwayCard } from "./recaps/AwayCard";
 import { startAwayWatch } from "./recaps/recaps";
-import { hasModKey, platform } from "./platform/platform";
+import { hasModKey, isMac, platform } from "./platform/platform";
 import {
   copyDependencyDirsScript,
   copyEnvFilesScript,
@@ -266,6 +269,7 @@ export function App({ initial }: { initial: ShellController }) {
   // which tab to land on and which project row to scroll to / highlight.
   const [settingsInit, setSettingsInit] = useState<{ tab: string; focusCwd?: string } | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   // Startup preload: once projects are restored we eagerly mount every block of
   // every project (desktop app — it's all local), behind a loading overlay, so
   // switching/scrolling afterwards has zero lag. `preloading` drives both the
@@ -413,6 +417,23 @@ export function App({ initial }: { initial: ShellController }) {
   useEffect(() => {
     if (projects.length && activeId === initial.sessionId) setActiveId(projects[0].id);
   }, [projects, activeId, initial.sessionId]);
+
+  // Back and Forward (title bar): every project shown is recorded, in memory
+  // only. Back and Forward set the history first, so recording the project
+  // they land on changes nothing.
+  const [nav, setNav] = useState<NavHistory>(EMPTY_NAV);
+  useEffect(() => {
+    if (active.id !== initial.sessionId) setNav((h) => visit(h, active.id));
+  }, [active.id, initial.sessionId]);
+  const isOpenProject = (id: string) => id !== initial.sessionId && tabs.some((t) => t.id === id);
+  const goNav = (dir: -1 | 1) => {
+    const h = step(nav, dir, isOpenProject);
+    if (h) { setNav(h); setActiveId(h.ids[h.at]); }
+  };
+  const navName = (dir: -1 | 1) => {
+    const id = target(nav, dir, isOpenProject);
+    return tabs.find((t) => t.id === id)?.name ?? null;
+  };
 
   // Keep each controller's display name in sync (used in agent notifications).
   useEffect(() => {
@@ -1009,13 +1030,32 @@ export function App({ initial }: { initial: ShellController }) {
   // list on Settings > Shortcuts (settings/shortcuts.ts) names each of them.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!hasModKey(e)) return;
+      // The title bar's keys (round 11). Windows and Linux leave Alt+arrows,
+      // Ctrl+K and Ctrl+B to a terminal's shell, and never use Ctrl+[, which
+      // is Escape there. ⌘⌥B prints "∫" on a Mac, hence the key code.
+      const mac = isMac();
+      const bar: BarKey | null =
+        !mac && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")
+          ? (e.key === "ArrowLeft" ? "back" : "forward")
+          : !hasModKey(e) || e.shiftKey ? null
+          : mac && !e.altKey && (e.key === "[" || e.code === "BracketLeft") ? "back"
+          : mac && !e.altKey && (e.key === "]" || e.code === "BracketRight") ? "forward"
+          : !e.altKey && e.key.toLowerCase() === "k" ? "find"
+          : (mac ? e.code === "KeyB" : e.key.toLowerCase() === "b") ? (e.altKey ? "orchestrator" : "projects")
+          : null;
+      if (bar && !mac && (e.target instanceof Element ? e.target : document.activeElement)?.closest(".xterm")) return;
+      if (!bar && !hasModKey(e)) return;
       const slash = e.key === "/" || e.code === "Slash";
       // Behind Settings, onboarding or a dialog these would act on a page the
       // user can't see (⌘W closed the project behind Settings). They're still
       // taken, so a key meant for the window never reaches the field in focus.
       if (settingsOpen || onboarding || modalOpen()) {
-        if (slash || /^[twj1-9]$/.test(e.key) || (e.shiftKey && /^k$/i.test(e.key))) e.preventDefault();
+        if (slash || /^[twj1-9]$/.test(e.key) || (e.shiftKey && /^k$/i.test(e.key)) || (bar && hasModKey(e))) e.preventDefault();
+        return;
+      }
+      if (bar) {
+        e.preventDefault();
+        barKey.current(bar);
         return;
       }
       if (slash) {
@@ -1034,7 +1074,7 @@ export function App({ initial }: { initial: ShellController }) {
         const from = e.target instanceof Element ? e.target : document.activeElement;
         if (from?.closest("aside")) return;
         e.preventDefault();
-        active.controller.setMode(active.controller.getSnapshot().mode === "agent" ? "shell" : "agent");
+        flipMode();
       }
       else if (/^[1-9]$/.test(e.key)) {
         // Count projects only: the scratch session at tabs[0] is never shown,
@@ -1100,6 +1140,71 @@ export function App({ initial }: { initial: ShellController }) {
       : folded[id] && canUnfold(id)
       ? { folded: true, side, onClick: () => { setFolded((f) => ({ ...f, [id]: false })); setPeek(null); } }
       : undefined;
+  };
+
+  // The title bar (round 11): its layout toggles, the keys the window's
+  // shortcut handler hands it, and the command palette's rows, built only
+  // while the palette is open.
+  type BarKey = "back" | "forward" | "find" | BarPart;
+  const flipMode = () => active.controller.setMode(active.controller.getSnapshot().mode === "agent" ? "shell" : "agent");
+  // Projects and the orchestrator fold or unfold as their header button does;
+  // folded on their own (no room), they open over the work panel instead.
+  const togglePart = (part: BarPart) => {
+    if (part === "strategy") setStrategyOpen((o) => !o);
+    else if (peek === part) setPeek(null);
+    else (foldControl(part)?.onClick ?? (() => setPeek(part)))();
+  };
+  const barPanel = (id: keyof PanelWidths) => ({
+    shown: !fold[id] || peek === id,
+    peeking: peek === id,
+    side: columns.indexOf(id) < columns.indexOf("work") ? ("left" as const) : ("right" as const),
+  });
+  const barKey = useRef<(k: BarKey) => void>(() => {});
+  barKey.current = (k) =>
+    k === "back" ? goNav(-1) : k === "forward" ? goNav(1) : k === "find" ? setPaletteOpen(true) : togglePart(k);
+  const paletteItems = (): { projects: PaletteItem[]; commands: PaletteItem[] } => {
+    // A pick shows its result, so it closes Settings if the palette was opened
+    // over it; a Settings section opens it again on that section.
+    const pick = (run: (text?: string) => void) => (text?: string) => { setSettingsOpen(false); run(text); };
+    const openSettings = (tab: string | null) => () => { setSettingsInit(tab ? { tab } : null); setSettingsOpen(true); };
+    const nameOf = (id: string) => tabs.find((t) => t.id === id)?.name ?? "a project";
+    const back = navName(-1);
+    const forward = navName(1);
+    const projectsShown = barPanel("projects").shown;
+    const orchestratorShown = barPanel("orchestrator").shown;
+    return {
+      // chats join when feat/projects merges
+      projects: projects.map((t, i) => ({
+        id: t.id,
+        label: t.name,
+        detail: t.worktree ? `worktree of ${nameOf(t.worktree.parentId)}` : gitStats.get(t.id)?.branch || undefined,
+        icon: t.worktree ? "worktree" : "folder",
+        brand: !!t.worktree,
+        keys: i < 9 ? `Mod+${i + 1}` : undefined,
+        run: pick(() => setActiveId(t.id)),
+      })),
+      commands: [
+        { id: "new", label: "New project", icon: "folder-plus", keys: shortcutKeys("Open a project"), run: pick(() => void newProject()) },
+        { id: "worktree", label: "New worktree", detail: `off ${active.name}`, icon: "worktree", brand: true, ask: "Branch name for the new worktree", run: pick((b) => { if (b) void newWorktree(b); }) },
+        { id: "close", label: "Close this project", icon: "x", keys: shortcutKeys("Close this project"), run: pick(() => closeProject(activeId)) },
+        { id: "mode", label: "Shell or Agent for this tab", icon: "shell", keys: shortcutKeys("Shell or Agent for this tab"), run: pick(flipMode) },
+        { id: "clear", label: "Clear this tab's feed", icon: "eraser", keys: shortcutKeys("Clear this tab's feed"), run: pick(() => active.controller.clear()) },
+        { id: "settings", label: "Open Settings", icon: "settings", run: openSettings(null) },
+        ...SETTINGS_TABS.map((t): PaletteItem => ({
+          id: `settings:${t.id}`,
+          label: t.label,
+          detail: "Settings",
+          icon: "settings",
+          keys: t.id === "keyboard" ? shortcutKeys("This page") : undefined,
+          run: openSettings(t.id),
+        })),
+        { id: "strategy", label: strategyOpen ? "Close Strategy" : "Open Strategy", icon: "strategy", run: pick(() => togglePart("strategy")) },
+        { id: "projects", label: projectsShown ? "Fold Projects" : "Show Projects", icon: "panel-left", keys: PROJECTS_KEYS, run: pick(() => togglePart("projects")) },
+        { id: "orchestrator", label: orchestratorShown ? "Fold the orchestrator" : "Show the orchestrator", icon: "panel-right", keys: ORCHESTRATOR_KEYS, run: pick(() => togglePart("orchestrator")) },
+        { id: "back", label: "Back", detail: back ? `to ${back}` : "nowhere to go yet", icon: "arrow-left", keys: BACK_KEYS, run: pick(() => goNav(-1)) },
+        { id: "forward", label: "Forward", detail: forward ? `to ${forward}` : "nowhere to go yet", icon: "arrow-right", keys: FORWARD_KEYS, run: pick(() => goNav(1)) },
+      ],
+    };
   };
 
   // Each column's content, by id. Built here rather than inline in the loop so
@@ -1257,7 +1362,19 @@ export function App({ initial }: { initial: ShellController }) {
       <BrandGradient />
       {onboarding && <OnboardingOverlay onDone={() => setOnboarding(false)} />}
       {!onboarding && preloading && <StartupOverlay progress={preloadProgress} count={tabs.length} />}
-      <Titlebar />
+      <Titlebar
+        project={projects.length ? { name: active.name, branch: gitStats.get(active.id)?.branch ?? "" } : null}
+        back={navName(-1)}
+        forward={navName(1)}
+        // Like a palette pick, a bar control shows its result, so it closes
+        // Settings rather than act on the page hidden behind it.
+        onNav={(d) => { setSettingsOpen(false); goNav(d); }}
+        panels={{ projects: barPanel("projects"), orchestrator: barPanel("orchestrator"), strategy: strategyOpen }}
+        onToggle={(p) => { setSettingsOpen(false); togglePart(p); }}
+        paletteOpen={paletteOpen}
+        onFind={() => setPaletteOpen((o) => !o)}
+        palette={paletteOpen && <CommandPalette {...paletteItems()} onClose={() => setPaletteOpen(false)} />}
+      />
       <div className="relative flex flex-1 flex-col overflow-hidden bg-well">
         <AwayCard onOpen={(id) => { if (tabsRef.current.some((t) => t.id === id)) setActiveId(id); }} />
         <div className="relative flex flex-1 overflow-hidden p-2">
@@ -1284,6 +1401,9 @@ export function App({ initial }: { initial: ShellController }) {
         {settingsOpen && (
           <div className="absolute inset-0 z-40">
             <SettingsPage
+              // A new section asked for while it's open (from the palette)
+              // opens on that section.
+              key={settingsInit?.tab}
               initialTab={settingsInit?.tab}
               focusProjectCwd={settingsInit?.focusCwd}
               projects={tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId }))}
