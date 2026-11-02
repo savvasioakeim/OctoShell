@@ -134,24 +134,29 @@ test("with the clock moving, a background chat's message moves its row to the to
   assert.equal(r.deps.sessions.getSnapshot().foregroundId, "a");
 });
 
-test("an agent change in a tab updates every chat's counts and status; a tab emit that changes nothing publishes nothing", async () => {
+test("an agent change in a tab updates its own chat's counts and status only; a tab emit that changes nothing publishes nothing", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
-  const r = await started(["a", "b"], { tabs: [fe] });
+  // Chat a owns tab 1 (Task 4.3 scopes the counts); b owns nothing.
+  const projects = { open: [{ id: "1", name: "fe", cwd: "/r/fe" }], closed: [] };
+  const r = await started(["a", "b"], { tabs: [fe], rows: [chatRow("a", 1, 1000, { projects }), chatRow("b", 1, 990)] });
   await flush();
-  assert.deepEqual(rowOf(r, "b").counts, { agentsRunning: 0, agentsWaiting: 0, tabs: 1 });
+  assert.deepEqual(rowOf(r, "a").counts, { agentsRunning: 0, agentsWaiting: 0, tabs: 1 });
+  assert.deepEqual(rowOf(r, "b").counts, { agentsRunning: 0, agentsWaiting: 0, tabs: 0 });
+  const b0 = rowOf(r, "b");
   fe.set({ agentBusy: true });
   await flush();
-  for (const x of rowsOf(r)) {
-    assert.equal(x.status, "thinking");
-    assert.deepEqual(x.counts, { agentsRunning: 1, agentsWaiting: 0, tabs: 1 });
-  }
+  assert.equal(rowOf(r, "a").status, "thinking");
+  assert.deepEqual(rowOf(r, "a").counts, { agentsRunning: 1, agentsWaiting: 0, tabs: 1 });
+  // The other chat's row is untouched: same object, still idle.
+  assert.equal(rowOf(r, "b"), b0);
+  assert.equal(rowOf(r, "b").status, "idle");
   const s1 = r.deps.sessions.getSnapshot();
   fe.set({ agentActivity: "Reading a file" });
   await flush();
   assert.equal(r.deps.sessions.getSnapshot(), s1);
   fe.set({ agentBusy: false, agentNeedsInput: true });
   await flush();
-  assert.deepEqual(rowsOf(r).map((x) => [x.status, x.counts.agentsWaiting]), [["waiting", 1], ["waiting", 1]]);
+  assert.deepEqual(rowsOf(r).map((x) => [x.id, x.status, x.counts.agentsWaiting]), [["a", "waiting", 1], ["b", "idle", 0]]);
 });
 
 test("an unconfirmed card makes its chat waiting; dismissing it settles the chat", async () => {

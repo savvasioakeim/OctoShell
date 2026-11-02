@@ -1,13 +1,13 @@
 import type { ChatMessage } from "../ai/AiClient.ts";
 import { parseActions } from "../ai/actions.ts";
-import { chatTitle, mergeStoredChats, parseChatRows } from "./chatState.ts";
+import { chatTitle, mergeStoredChats, parseChatRows, readFlags } from "./chatState.ts";
 import type { ActionState, ChatSession } from "./chatState.ts";
 import { OrchestratorSession } from "./OrchestratorSession.ts";
 import type { EngineController, EngineDeps, EngineTab, OrchestratorHost } from "./OrchestratorSession.ts";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge.ts";
 import { deriveStatus, type AgentInput } from "../sessions/sessionStatus.ts";
 import type { SessionStore } from "../sessions/sessionStore.ts";
-import type { SessionRow, SessionsSnapshot } from "../sessions/sessionTypes.ts";
+import type { SessionProjects, SessionRow, SessionsSnapshot } from "../sessions/sessionTypes.ts";
 import { migrateToSessions, readClosed, readTabs } from "../sessions/migrate.ts";
 
 // Every orchestrator chat, and which one is in front. Pure like the session:
@@ -31,8 +31,14 @@ import { migrateToSessions, readClosed, readTabs } from "../sessions/migrate.ts"
 // goes to the session store (4.1, C10), the one copy the UI reads. A row is
 // rebuilt when its chat emits or an agent's state changes in a tab, and the
 // store drops a publish that changes nothing, so a background chat's work the
-// list doesn't show re-renders nobody. Until 4.3 scopes them, every chat sees
-// every tab, so the agent counts are the same on every row.
+// list doesn't show re-renders nobody. A row's agent counts and status cover
+// the live tabs among its own open projects (Task 4.3).
+//
+// Each chat owns its projects (Task 4.3): App edits them through
+// `updateProjects`, which saves the row, and `setActiveTab`, which is saved
+// with the chat's next save or when it leaves the front. Its autonomy and live
+// watch are its own too (S4), under its own key with the global key as the
+// default for new chats.
 
 /** The registry's list, read from the session store (kept for the phone and the tests). */
 export interface ChatListRow {
@@ -47,7 +53,7 @@ export interface RegistrySnapshot {
   chats: ChatListRow[];
 }
 
-export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront"> {
+export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront" | "flags" | "setFlags"> {
   /** A fresh client for chat `id`'s session (H1). */
   makeClient(id: string): EngineDeps["client"];
   /** The stored chat rows, or null when the database can't be read. */
@@ -55,9 +61,13 @@ export interface RegistryDeps extends Omit<EngineDeps, "client" | "isFront"> {
   /** The localStorage keys chats lived under before the database, and the
    *  live-watch set older builds stored (nothing reads it now). */
   legacy: { sessions: string; single: string; actions: string; watch: string };
-  /** Where today's app-wide tab lists live, and the mark that says they moved
-   *  into the chats (Task 4.2). */
-  projectKeys: { open: string; closed: string; migrated: string };
+  /** Where today's app-wide tab lists live, the mark that says they moved
+   *  into the chats (Task 4.2), and the mark that says the tabs a 4.2-only
+   *  build left there were taken in once more (Task 4.3). */
+  projectKeys: { open: string; closed: string; migrated: string; reconciled: string };
+  /** Where autonomy and live watch are stored: the global pair (the default
+   *  for new chats) and each chat's own (Task 4.3, S4). */
+  flagKeys: { global: string; of(id: string): string };
   /** Listen to a backend event (Tauri's `listen`). */
   listen<T>(event: string, cb: (e: { payload: T }) => void): Promise<() => void>;
   /** Call `cb` on every settings change (C17: only engineDeps.ts reads the store). */
@@ -74,9 +84,14 @@ function agentOf(t: EngineTab): AgentInput {
   return { busy: !!s.agentBusy, needsInput: !!s.agentNeedsInput, waiting: !!s.agentWaiting, blocked: !!s.agentBlocked };
 }
 
-const sameAgents = (a: AgentInput[], b: AgentInput[]): boolean =>
-  a.length === b.length &&
-  a.every((x, i) => x.busy === b[i].busy && x.needsInput === b[i].needsInput && x.waiting === b[i].waiting && x.blocked === b[i].blocked);
+const sameAgent = (x: AgentInput, y: AgentInput | undefined): boolean =>
+  !!y && x.busy === y.busy && x.needsInput === y.needsInput && x.waiting === y.waiting && x.blocked === y.blocked;
+
+const sameAgents = (a: Map<string, AgentInput>, b: Map<string, AgentInput>): boolean =>
+  a.size === b.size && [...a].every(([id, x]) => sameAgent(x, b.get(id)));
+
+/** A fresh empty list each time, so no caller can change a shared one. */
+const noProjects = (): SessionProjects => ({ open: [], closed: [] });
 
 const NO_HOST: OrchestratorHost = {
   tabs: () => [],
@@ -98,6 +113,8 @@ export class SessionRegistry {
   private readonly engines = new Map<string, { s: OrchestratorSession; off: () => void }>();
   private fgId: string;
   private hydrated = false;
+  /** The stored chats came from the database (false while it's unreadable). */
+  private dbRead = false;
   private starting: Promise<void> | null = null;
   private host: OrchestratorHost = NO_HOST;
   /** Controllers whose Ask AI and Stop hooks point here (set once each, H7). */
@@ -115,9 +132,12 @@ export class SessionRegistry {
   private readonly store: SessionStore;
   /** The registry's list, derived from the store's snapshot when read. */
   private derived: { from: SessionsSnapshot; snap: RegistrySnapshot } | null = null;
-  /** Every tab's agent, as the rows' status reads it (every chat sees every
-   *  tab until 4.3). Re-read once per burst of tab changes. */
-  private agents: AgentInput[] = [];
+  /** Every live tab's agent by tab id. A row's status reads the ones among
+   *  its own open projects. Re-read once per burst of tab changes. */
+  private agents = new Map<string, AgentInput>();
+  /** Chats whose front tab changed since their row was last saved. */
+  private readonly activeDirty = new Set<string>();
+  private readonly deleteSubs = new Set<(id: string, projects: SessionProjects) => void>();
   /** How many action cards each message holds, parsed once per message. */
   private readonly cardCount = new WeakMap<ChatMessage, number>();
   /** Each chat's unconfirmed cards, for the messages and states they were counted on. */
@@ -137,15 +157,17 @@ export class SessionRegistry {
   constructor(deps: RegistryDeps) {
     this.deps = deps;
     this.store = deps.sessions;
-    const { makeClient: _m, loadChats: _l, legacy: _g, projectKeys: _k, listen: _n, onSettings: _o, sessions: _s, ...shared } = deps;
+    const { makeClient: _m, loadChats: _l, legacy: _g, projectKeys: _k, flagKeys: fk, listen: _n, onSettings: _o, sessions: _s, ...shared } = deps;
     this.engineDeps = {
       ...shared,
       saveChat: (c) => (this.hydrated ? deps.saveChat(c) : Promise.resolve(false)),
       isFront: (id) => id === this.fgId,
-      // One global pair: every live chat shows the new value.
-      setFlags: (f) => {
-        deps.setFlags(f);
-        for (const { s } of [...this.engines.values()]) s.syncFlags(f);
+      // Each chat's own pair, else the last one set anywhere (S4).
+      flags: (id) => readFlags(deps.storage.load<unknown>(fk.of(id), null), deps.storage.load<unknown>(fk.global, null)),
+      // No other chat changes; the global pair is what a new chat starts with.
+      setFlags: (id, f) => {
+        deps.storage.save(fk.of(id), f);
+        deps.storage.save(fk.global, f);
       },
     };
     // Until the database answers, show what localStorage still has.
@@ -174,6 +196,12 @@ export class SessionRegistry {
     }
     this.tabsChanged();
     return this.starting;
+  }
+
+  /** Whether the chats were read from the database. Until then, or when it
+   *  can't be read, what the app shows is a stand-in for the stored chats. */
+  readFromDb(): boolean {
+    return this.dbRead;
   }
 
   /** A change to the list: the session store's. */
@@ -225,6 +253,7 @@ export class SessionRegistry {
   setForeground(id: string): boolean {
     if (!this.order.includes(id)) return false;
     if (id === this.fgId) return true;
+    this.saveIfDirty(this.fgId);
     this.fgId = id;
     // Stamped and saved as it comes to the front, as AiSidebar's sync did, so
     // a restart lands back on the chat that was open.
@@ -240,6 +269,7 @@ export class SessionRegistry {
     // Reset orchestration runtime state so a fresh chat starts clean: the chat
     // it replaces in front stops following its agents, as the one panel did.
     this.engines.get(this.fgId)?.s.clearWatch();
+    this.saveIfDirty(this.fgId);
     this.order.unshift(row.id);
     this.rows.set(row.id, row);
     this.fgId = row.id;
@@ -252,7 +282,10 @@ export class SessionRegistry {
    *  the newest remaining one comes forward; the list is never left empty. */
   deleteSession(id: string): void {
     if (!this.order.includes(id)) return;
+    const projects = this.projectsOf(id)?.projects ?? noProjects();
     void this.deps.deleteChat(id);
+    this.deps.storage.remove(this.deps.flagKeys.of(id));
+    this.activeDirty.delete(id);
     this.drop(id);
     this.order = this.order.filter((x) => x !== id);
     if (!this.order.length) {
@@ -269,6 +302,56 @@ export class SessionRegistry {
       this.store.setForeground(this.fgId);
     }
     this.thinkingChanged();
+    // App disposes the chat's live tabs and forgets every tab it owned.
+    for (const fn of [...this.deleteSubs]) fn(id, projects);
+  }
+
+  /** Call `fn` with a deleted chat's id and the projects it owned. */
+  onDelete(fn: (id: string, projects: SessionProjects) => void): () => void {
+    this.deleteSubs.add(fn);
+    return () => {
+      this.deleteSubs.delete(fn);
+    };
+  }
+
+  /** Chat `id`'s projects and the tab it had in front. A row older than the
+   *  move reads as no projects. Null for an unknown chat. */
+  projectsOf(id: string): { projects: SessionProjects; activeTabId: string | null } | null {
+    const e = this.engines.get(id)?.s;
+    if (e) return { projects: e.projects ?? noProjects(), activeTabId: e.activeTabId };
+    const r = this.rows.get(id);
+    return r ? { projects: r.projects ?? noProjects(), activeTabId: r.activeTabId ?? null } : null;
+  }
+
+  /** Every chat with its projects, as sessionTabs.ts reads them. */
+  owned(): { id: string; projects: SessionProjects }[] {
+    return this.order.map((id) => ({ id, projects: this.projectsOf(id)!.projects }));
+  }
+
+  /** Chat `id`'s projects changed (App: a tab opened, closed or moved). Saved
+   *  at once. Refused until the stored chats are read, since a longer stored
+   *  copy replaces the row whole. Emptying is `{ open: [], closed: [] }`. */
+  updateProjects(id: string, projects: SessionProjects): Promise<boolean> {
+    if (!this.hydrated || !this.order.includes(id)) return Promise.resolve(false);
+    const e = this.engines.get(id)?.s;
+    if (e) e.setProjects({ projects, activeTabId: e.activeTabId });
+    else this.rows.set(id, { ...this.rows.get(id)!, projects });
+    this.activeDirty.delete(id);
+    this.publish(id);
+    return this.save(id);
+  }
+
+  /** The tab chat `id` shows. Kept in memory and saved with the chat's next
+   *  save, or when it leaves the front: a click on a tab writes nothing. */
+  setActiveTab(id: string, tabId: string | null): void {
+    if (!this.hydrated) return;
+    const cur = this.projectsOf(id);
+    if (!cur || cur.activeTabId === tabId) return;
+    const e = this.engines.get(id)?.s;
+    if (e) e.setActiveTab(tabId);
+    else this.rows.set(id, { ...this.rows.get(id)!, activeTabId: tabId });
+    this.activeDirty.add(id);
+    this.publish(id);
   }
 
   /** Whether any chat's turn is running, in front or not (the taskbar dot). */
@@ -350,8 +433,12 @@ export class SessionRegistry {
     const rows = await deps.loadChats();
     if (rows === null) {
       this.hydrated = true; // database unavailable: carry on with what we have
+      // Today's tabs still show, in memory only: nothing is saved or marked,
+      // so the move runs again at the next launch (Task 4.3).
+      this.migrate();
       return;
     }
+    this.dbRead = true;
     const stored = parseChatRows(rows);
     const local = this.order.map((id) => this.row(id)!);
     if (!stored.length) {
@@ -359,10 +446,12 @@ export class SessionRegistry {
       // drop the old copy once every row is confirmed written.
       this.hydrated = true;
       const changed = this.migrate();
+      const fixed = changed ? null : this.reconcile();
       const ids = [...this.order];
       const ok = await Promise.all(ids.map((id) => this.save(id)));
       if (ok.every(Boolean)) deps.storage.remove(deps.legacy.sessions);
       this.migrated(changed, ids, ok);
+      this.reconciled(fixed, ids, ok);
       return;
     }
     const { kept, dead } = mergeStoredChats(stored, local);
@@ -387,6 +476,7 @@ export class SessionRegistry {
     }
     this.hydrated = true;
     const changed = this.migrate();
+    const fixed = changed ? null : this.reconcile();
     const fg = this.ensure(this.fgId)!;
     if (this.fgId !== prev || adopted) fg.touch();
     this.sync();
@@ -402,6 +492,7 @@ export class SessionRegistry {
         deps.storage.remove(deps.legacy.single); // the pre-sessions single chat, if any
       }
       this.migrated(changed, ids, ok);
+      this.reconciled(fixed, ids, ok);
     });
   }
 
@@ -413,12 +504,28 @@ export class SessionRegistry {
   private migrate(): string[] | null {
     const { storage, projectKeys: k } = this.deps;
     if (storage.load<unknown>(k.migrated, false)) return null;
+    return this.takeStoredTabs();
+  }
+
+  /** Once the move is marked done: a 4.2-only build kept writing today's
+   *  lists, so any tab there that no chat owns goes to the chat in front, one
+   *  time (Task 4.3). Returns the chats to save, or null when done already. */
+  private reconcile(): string[] | null {
+    const { storage, projectKeys: k } = this.deps;
+    if (!storage.load<unknown>(k.migrated, false) || storage.load<unknown>(k.reconciled, false)) return null;
+    return this.takeStoredTabs(this.fgId);
+  }
+
+  /** Give the stored tabs no chat owns to chat `target`, or else the newest. */
+  private takeStoredTabs(target?: string): string[] {
+    const { storage, projectKeys: k } = this.deps;
     const { chats, changed } = migrateToSessions(
       this.order.map((id) => this.row(id)!),
       readTabs(storage.load<unknown>(k.open, [])),
       readClosed(storage.load<unknown>(k.closed, [])),
       this.deps.now(),
       this.deps.uuid,
+      target,
     );
     for (const c of chats) {
       if (!changed.includes(c.id)) continue;
@@ -433,12 +540,30 @@ export class SessionRegistry {
   }
 
   /** Mark the move done once every row it changed was saved (`ok` holds the
-   *  saves of `ids`, in order). Both old lists stay: the open one for a
-   *  rollback (risk 11), the closed one because App reads it until 4.3, which
-   *  removes it once App reads closed projects from the chat rows. */
+   *  saves of `ids`, in order). A move that ran in this build took every tab
+   *  in the old lists already, so it counts as the reconcile too: the closed
+   *  list goes now, or a launch after it would read an entry the user removed
+   *  since as unowned and bring it back. The open list stays for a rollback
+   *  (risk 11). */
   private migrated(changed: string[] | null, ids: string[], ok: boolean[]): void {
     if (!changed || !changed.every((id) => ok[ids.indexOf(id)])) return;
-    this.deps.storage.save(this.deps.projectKeys.migrated, true);
+    const { storage, projectKeys: k } = this.deps;
+    storage.save(k.migrated, true);
+    storage.save(k.reconciled, true);
+    storage.remove(k.closed);
+  }
+
+  /** Mark the reconcile done once its rows are saved, and drop the old closed
+   *  list: App reads closed projects from the chats now (Task 4.3). */
+  private reconciled(changed: string[] | null, ids: string[], ok: boolean[]): void {
+    if (!changed || !changed.every((id) => ok[ids.indexOf(id)])) return;
+    this.deps.storage.save(this.deps.projectKeys.reconciled, true);
+    this.deps.storage.remove(this.deps.projectKeys.closed);
+  }
+
+  /** Save chat `id` if its front tab changed since its last save. */
+  private saveIfDirty(id: string): void {
+    if (this.activeDirty.delete(id)) void this.save(id);
   }
 
   /** Save a chat through its one writer. */
@@ -502,14 +627,20 @@ export class SessionRegistry {
       activeTabId = r.activeTabId ?? null;
       pendingConfirms = this.pendingOf(id, r.messages, r.actionState ?? NO_ACTIONS);
     }
-    const { status, counts } = deriveStatus({ thinking, lastTurnFailed, parked, pendingConfirms, agents: this.agents });
     const open = projects?.open ?? [];
+    const agents: AgentInput[] = [];
+    for (const p of open) {
+      const a = this.agents.get(p.id);
+      if (a) agents.push(a);
+    }
+    const { status, counts } = deriveStatus({ thinking, lastTurnFailed, parked, pendingConfirms, agents });
     return {
       id,
       title,
       updatedAt,
       status,
-      counts,
+      // Every open project counts as a tab, built or not.
+      counts: { ...counts, tabs: open.length },
       projects: open.map((p) => (p.worktree ? { id: p.id, name: p.name, cwd: p.cwd, parentId: p.worktree.parentId } : { id: p.id, name: p.name, cwd: p.cwd })),
       tabIds: open.map((p) => p.id),
       // closedRows() inlined: closedProjects.ts pulls in persist.ts, and this
@@ -558,9 +689,10 @@ export class SessionRegistry {
     this.thinkingChanged();
   }
 
-  /** Re-read every tab's agent; when one changed, every row's status may have. */
+  /** Re-read every tab's agent; when one changed, its chat's status may have.
+   *  Every row is rebuilt and the store keeps the ones that didn't change. */
   private agentsChanged(): void {
-    const next = this.host.tabs().map(agentOf);
+    const next = new Map(this.host.tabs().map((t) => [t.id, agentOf(t)]));
     if (sameAgents(next, this.agents)) return;
     this.agents = next;
     for (const id of this.order) this.publish(id);

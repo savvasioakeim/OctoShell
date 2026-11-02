@@ -156,11 +156,11 @@ test("launch moves the tabs into the newest chat, saves it, then marks the move 
   assert.deepEqual(deps.sessions.getSnapshot().rows.find((x) => x.id === "b").tabIds, ["t1", "t2"]);
   assert.deepEqual(deps.sessions.getSnapshot().rows.find((x) => x.id === "b").closed.map((x) => x.id), ["c"]);
   assert.equal(deps.storage.store.get(PROJECT_KEYS.migrated), true);
-  // Both old lists stay: the open one for a rollback (risk 11), the closed one
-  // because App still reads it until 4.3 (each commit safe on its own).
+  // The open list stays for a rollback (risk 11). The move counts as the
+  // reconcile too (Task 4.3 fix 1), so the closed list goes once it's saved.
   assert.deepEqual(deps.storage.store.get(PROJECT_KEYS.open), TABS);
-  assert.deepEqual(deps.storage.store.get(PROJECT_KEYS.closed), CLOSED);
-  assert.equal(deps.storage.removes.includes(PROJECT_KEYS.closed), false);
+  assert.equal(deps.storage.store.get(PROJECT_KEYS.reconciled), true);
+  assert.equal(deps.storage.store.has(PROJECT_KEYS.closed), false);
 });
 
 test("a failed save leaves the move unmarked, and the next launch finishes it without losing a tab", async () => {
@@ -182,11 +182,13 @@ test("a failed save leaves the move unmarked, and the next launch finishes it wi
   const stored = [...deps.db.values()];
   for (const t of ["t1", "t2", "c"]) assert.deepEqual(owners(stored, t), ["b"], t);
   assert.equal(deps.storage.store.get(PROJECT_KEYS.migrated), true);
-  assert.deepEqual(deps.storage.store.get(PROJECT_KEYS.closed), CLOSED);
+  // Only the launch whose saves all landed drops the closed list.
+  assert.equal(deps.storage.store.has(PROJECT_KEYS.closed), false);
 });
 
 test("once marked done, the move never runs again", async () => {
-  const deps = fakeDeps({ rows: [row("a", 2, 100), row("b", 1, 200)], local: local({ [PROJECT_KEYS.migrated]: true }) });
+  // Task 4.3's one-time reconcile is marked done too, so nothing takes tabs in.
+  const deps = fakeDeps({ rows: [row("a", 2, 100), row("b", 1, 200)], local: local({ [PROJECT_KEYS.migrated]: true, [PROJECT_KEYS.reconciled]: true }) });
   await new SessionRegistry(deps).start(fakeHost());
   await flush();
   for (const c of deps.saved) assert.equal(c.projects, undefined);
@@ -263,6 +265,20 @@ test("an unreadable database leaves the move for the next launch", async () => {
   await flush();
   assert.equal(deps.storage.store.has(PROJECT_KEYS.migrated), false);
   assert.deepEqual(deps.storage.store.get(PROJECT_KEYS.closed), CLOSED);
+});
+
+test("an unreadable database still shows today's tabs in the chat in front, in memory only (Task 4.3)", async () => {
+  const deps = fakeDeps({ rows: null, local: local() });
+  const r = new SessionRegistry(deps);
+  await r.start(fakeHost());
+  await flush();
+  const { projects } = r.projectsOf(r.foreground().id);
+  assert.deepEqual(projects.open.map((t) => t.id), TABS.map((t) => t.id));
+  assert.deepEqual(projects.closed.map((e) => e.root.id), ["c"]);
+  assert.equal(deps.saved.length, 0);
+  assert.equal(deps.storage.store.has(PROJECT_KEYS.migrated), false);
+  // App reads this to leave the rollback copy alone (Task 4.3 fix 4).
+  assert.equal(r.readFromDb(), false);
 });
 
 // ---------------------------------------------------------------- a row with no messages

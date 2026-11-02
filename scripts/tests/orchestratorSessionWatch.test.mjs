@@ -1,6 +1,6 @@
 // Live watch, the flags, the tab hooks and the app-wide checks, run by the
-// sessions and the registry (Task 3.4). Autonomy and live watch stay global
-// (S4: per-chat flags are Task 4.3); each chat keeps its own watch set.
+// sessions and the registry (Task 3.4). Autonomy and live watch are per chat
+// (Task 4.3, S4); each chat keeps its own watch set, in memory only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { asst, fakeTab, flush, session, started, user } from "./fixtures/engineFakes.mjs";
@@ -55,27 +55,65 @@ test("a watched agent's turn ending asks the session that dispatched it, even in
   assert.equal(r.clientOf("a").calls.length, 1);
 });
 
-test("autonomy and live watch stay global: set in one chat, every chat reads them, stored once", async () => {
+test("autonomy is per chat; a new chat starts with the last one set", async () => {
+  const r = await started(["a"]);
+  r.foreground().setAutonomy("auto");
+  const b = r.newSession();
+  assert.equal(b.getSnapshot().autonomy, "auto");
+  b.setAutonomy("confirm");
+  assert.equal(r.get("a").getSnapshot().autonomy, "auto");
+});
+
+test("setting a flag writes the chat's own key and the global one; a chat loads its own, then the global, then the defaults (S4)", async () => {
   const fe = fakeTab("1", "fe", "/r/fe");
-  const r = await started(["a", "b"], { tabs: [fe] });
+  const local = { "octoshell.orchestrator": { autonomy: "auto", liveWatch: false }, "octoshell.orchestrator.b": { autonomy: "confirm", liveWatch: true } };
+  const r = await started(["a", "b"], { tabs: [fe], local });
   const a = r.foreground();
   const b = r.get("b");
-  a.setAutonomy("auto");
-  assert.equal(b.getSnapshot().autonomy, "auto");
-  assert.deepEqual(r.deps.flagWrites, [{ autonomy: "auto", liveWatch: false }]);
-  b.setLiveWatch(true);
-  assert.equal(a.getSnapshot().liveWatch, true);
-  assert.deepEqual(r.deps.flagWrites.at(-1), { autonomy: "auto", liveWatch: true });
-  // A chat built later starts with what is stored.
-  const c = r.newSession();
-  assert.deepEqual([c.getSnapshot().autonomy, c.getSnapshot().liveWatch], ["auto", true]);
-  // Turning watch off in one chat stops every chat's watch, as the one toggle does today.
+  // a has no key of its own: it reads the global pair. b reads its own.
+  assert.deepEqual([a.getSnapshot().autonomy, a.getSnapshot().liveWatch], ["auto", false]);
+  assert.deepEqual([b.getSnapshot().autonomy, b.getSnapshot().liveWatch], ["confirm", true]);
+  a.setLiveWatch(true);
+  const st = r.deps.storage.store;
+  assert.deepEqual(st.get("octoshell.orchestrator.a"), { autonomy: "auto", liveWatch: true });
+  assert.deepEqual(st.get("octoshell.orchestrator"), { autonomy: "auto", liveWatch: true });
+  // The other chat keeps its own pair, in memory and in storage.
+  assert.deepEqual([b.getSnapshot().autonomy, b.getSnapshot().liveWatch], ["confirm", true]);
+  assert.deepEqual(st.get("octoshell.orchestrator.b"), { autonomy: "confirm", liveWatch: true });
+  // Watch off in one chat no longer stops another chat's watch.
   r.setForeground("a");
   await a.runAction("0:0", dispatch("fe", "go"));
   assert.equal(a.isWatching("1"), true);
-  c.setLiveWatch(false);
-  assert.equal(a.isWatching("1"), false);
-  assert.equal(a.getSnapshot().liveWatch, false);
+  b.setLiveWatch(false);
+  assert.equal(a.isWatching("1"), true);
+  assert.equal(a.getSnapshot().liveWatch, true);
+  // Nothing stored at all: the defaults (confirm, watch off).
+  const fresh = await started(["x"]);
+  assert.deepEqual([fresh.foreground().getSnapshot().autonomy, fresh.foreground().getSnapshot().liveWatch], ["confirm", false]);
+  // The old boolean still reads as Auto.
+  const old = await started(["y"], { local: { "octoshell.orchestrator": { autoRun: true } } });
+  assert.equal(old.foreground().getSnapshot().autonomy, "auto");
+});
+
+test("an auto-run reads the chat's own autonomy, not another chat's", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const r = await started(["a", "b"], { tabs: [fe] });
+  r.get("b").setAutonomy("auto");
+  const a = r.get("a");
+  a.update((m) => [...m, asst(`Go.\n\`\`\`octo-actions\n${JSON.stringify([dispatch("fe", "go")])}\n\`\`\``)]);
+  await flush();
+  await flush();
+  assert.equal(fe.runs.length, 0);
+  assert.equal(a.getSnapshot().autonomy, "confirm");
+});
+
+test("deleting a chat removes its own flags key and leaves the global one", async () => {
+  const r = await started(["a", "b"]);
+  r.get("b").setAutonomy("auto");
+  assert.ok(r.deps.storage.store.has("octoshell.orchestrator.b"));
+  r.deleteSession("b");
+  assert.equal(r.deps.storage.store.has("octoshell.orchestrator.b"), false);
+  assert.deepEqual(r.deps.storage.store.get("octoshell.orchestrator"), { autonomy: "auto", liveWatch: false });
 });
 
 test("the watch set lives in memory only: no chat stores it, and a background chat keeps its own", async () => {
@@ -132,7 +170,9 @@ test("Ask AI on a tab asks the chat in front; Stop on a tab drops it from every 
   const r = await started(["a", "b"], { tabs: [fe] });
   const a = r.foreground();
   const b = r.get("b");
+  // Live watch is per chat (Task 4.3): both chats turn it on.
   a.setLiveWatch(true);
+  b.setLiveWatch(true);
   await a.runAction("0:0", dispatch("fe", "go"));
   fe.set({ agentBusy: false }); // no report: nothing to ping
   await flush();

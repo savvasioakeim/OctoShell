@@ -739,7 +739,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
     case "close_project": {
       const tab = findTab(host, a.tab);
       host.close(tab.id);
-      await settle(() => !host.tabs().some((t) => t.id === tab.id), `close_project: "${tab.name}" is still open (the last project never closes)`);
+      await settle(() => !host.tabs().some((t) => t.id === tab.id), `close_project: "${tab.name}" is still open`);
       const row = host.closed().find((r) => r.id === tab.id);
       if (!row) throw new BridgeError(`close_project: "${tab.name}" closed but has no Closed row`);
       return { ok: true, closed: row };
@@ -771,7 +771,7 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         }
       }
       const removed = host.remove(id, a.delete_from_disk === true);
-      if (!removed.length) throw new BridgeError(`remove_project: nothing removed for ${id} (not open, not in closed, or the last project)`);
+      if (!removed.length) throw new BridgeError(`remove_project: nothing removed for ${id} (not open in the chat in front, and not in its closed list)`);
       const gone = new Set(removed);
       await settle(() => !host.tabs().some((t) => gone.has(t.id)) && !host.closed().some((r) => gone.has(r.id)), `remove_project: ${id} is still listed`);
       return { ok: true, removed };

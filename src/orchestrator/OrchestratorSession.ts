@@ -69,9 +69,9 @@ import {
 //
 // 3.4 moves live watch in: each chat follows the agents it dispatched, in
 // front or not, and asks itself the continuation when one finishes. Autonomy
-// and live watch stay one global pair (every chat reads the same; per-chat
-// flags are Task 4.3). Only the chat in front stores its watch set and selects
-// tabs. The app-wide checks (Stop everything, the spend brake, the review
+// and live watch are each chat's own (Task 4.3, S4): a chat starts from its
+// stored pair, else the last pair set anywhere. The watch set lives in memory
+// only. Only the chat in front selects tabs. The app-wide checks (Stop everything, the spend brake, the review
 // handoff) are the registry's, and the memory recorder is the app's.
 
 /** The slice of a tab's controller the engine drives. */
@@ -154,10 +154,12 @@ export interface EngineDeps {
   /** This chat's own client (H1). */
   client: Pick<AiClient, "chatSession" | "liveInput" | "steer" | "sendNow" | "cancel">;
   settings(): SettingsState;
-  /** Autonomy and live watch: one global pair, as today (per chat in 4.3). */
-  flags(): { autonomy: Autonomy; liveWatch: boolean };
-  /** Store them. The registry then tells every live chat (`syncFlags`). */
-  setFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void;
+  /** Chat `id`'s autonomy and live watch as stored: its own pair, else the
+   *  global one, else the defaults (Task 4.3, S4). */
+  flags(id: string): { autonomy: Autonomy; liveWatch: boolean };
+  /** Store chat `id`'s pair under its own key and as the global default for
+   *  new chats. No other chat changes. */
+  setFlags(id: string, f: { autonomy: Autonomy; liveWatch: boolean }): void;
   /** Whether chat `id` is the one on screen. Only that one selects tabs: a
    *  chat working behind it must not steal focus. */
   isFront(id: string): boolean;
@@ -294,7 +296,7 @@ export class OrchestratorSession {
     this.activity = row.updatedAt;
     this.host = host;
     this.deps = deps;
-    const flags = deps.flags();
+    const flags = deps.flags(row.id);
     // A chat saved mid-turn can hold "queued" marks no turn will clear: drop them on load.
     this.snap = {
       id: row.id,
@@ -350,10 +352,17 @@ export class OrchestratorSession {
     return this.row.activeTabId ?? null;
   }
 
-  /** Take the projects the launch move gave this chat (Task 4.2). Not saved
-   *  here: the registry saves the row and checks that the save landed. */
+  /** Take the projects the launch move gave this chat (Task 4.2), or App's
+   *  edit of them (Task 4.3). Not saved here: the registry saves the row and
+   *  checks that the save landed. */
   setProjects(p: Pick<ChatSession, "projects" | "activeTabId">): void {
     this.row = { ...this.row, projects: p.projects, activeTabId: p.activeTabId };
+  }
+
+  /** The tab this chat shows (Task 4.3). Not saved here: the registry decides
+   *  when, so a click on a tab writes nothing. */
+  setActiveTab(tabId: string | null): void {
+    this.row = { ...this.row, activeTabId: tabId };
   }
 
   /** Whether this chat's live watch follows tab `tabId`. */
@@ -487,7 +496,7 @@ export class OrchestratorSession {
     const next = decision === "resendAsIs" ? base : [...base, { role: "user" as const, content: userText }];
     this.update(() => next);
     const settings = deps.settings();
-    const { autonomy, liveWatch } = deps.flags();
+    const { autonomy, liveWatch } = this.snap;
     const aiProvider = settings.orchestrator.provider;
     const aiModel = settings.orchestrator.model;
     const profileId = settings.orchestrator.profileId;
@@ -1003,20 +1012,21 @@ export class OrchestratorSession {
   }
 
   /** The toggle in this chat: what the panel's flags effect did. The pair is
-   *  stored (global), live watch on adopts the agents already running into
-   *  this chat's watch, and switching to Auto runs the newest reply's open cards. */
+   *  stored (this chat's key, and the global default), live watch on adopts the
+   *  agents already running into this chat's watch, and switching to Auto runs
+   *  the newest reply's open cards. */
   private setFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void {
     if (f.autonomy === this.snap.autonomy && f.liveWatch === this.snap.liveWatch) return;
-    this.deps.setFlags(f);
+    this.deps.setFlags(this.id, f);
     this.syncFlags(f);
     this.watch.setEnabled(f.liveWatch, f.liveWatch ? this.host.tabs().map(watchTab) : []);
     this.refreshWatch();
     this.queueAfter();
   }
 
-  /** The global pair changed (in this chat or another). Watch off forgets
-   *  every agent this chat followed, as the one toggle did for the one panel. */
-  syncFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void {
+  /** This chat's pair changed. Watch off forgets every agent this chat
+   *  followed, as the one toggle did for the one panel. */
+  private syncFlags(f: { autonomy: Autonomy; liveWatch: boolean }): void {
     if (this.disposed || (f.autonomy === this.snap.autonomy && f.liveWatch === this.snap.liveWatch)) return;
     this.snap = { ...this.snap, autonomy: f.autonomy, liveWatch: f.liveWatch };
     if (!f.liveWatch) this.watch.setEnabled(false, []);
@@ -1452,7 +1462,7 @@ export class OrchestratorSession {
     const runFrom = (i: number) => {
       const m = messages[i];
       if (!m || m.role !== "assistant") return;
-      auto ??= this.deps.flags().autonomy !== "confirm";
+      auto ??= this.snap.autonomy !== "confirm";
       if (!auto) return;
       parseActions(m.content).actions.forEach((a, j) => {
         const key = `${i}:${j}`;

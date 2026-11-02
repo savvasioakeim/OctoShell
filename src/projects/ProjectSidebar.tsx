@@ -395,15 +395,14 @@ export function ProjectSidebar(props: Props) {
             </button>
           )}
           <span className="flex-1" />
-          {tabs.length > 1 && (
-            <button
-              onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
-              className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
-              title="Close project"
-            >
-              ×
-            </button>
-          )}
+          {/* A chat's last project closes too: a chat with none is valid (H24). */}
+          <button
+            onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
+            className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
+            title="Close project"
+          >
+            ×
+          </button>
         </div>
         {stat && (
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
@@ -1230,17 +1229,13 @@ function ContextMenu({
                 No group
               </button>
             )}
-            {tabs.length > 1 && (
-              <>
-                <div className="my-1 border-t border-edge" />
-                <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onClose(ctx.id!); close(); }}>
-                  Close project
-                </button>
-                <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onRemove(ctx.id!); close(); }}>
-                  Remove from OctoShell
-                </button>
-              </>
-            )}
+            <div className="my-1 border-t border-edge" />
+            <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onClose(ctx.id!); close(); }}>
+              Close project
+            </button>
+            <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onRemove(ctx.id!); close(); }}>
+              Remove from OctoShell
+            </button>
           </>
         )}
 

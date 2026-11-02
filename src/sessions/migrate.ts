@@ -29,8 +29,8 @@ export function readTabs(v: unknown): SavedProject[] {
   return Array.isArray(v) ? v.filter(isTab) : [];
 }
 
-/** A stored closed list, junk entries dropped and partial ones repaired, as
- *  closedProjects' loadClosed does (that module reads localStorage itself). */
+/** A stored closed list (the old app-wide one), junk entries dropped and
+ *  partial ones repaired. */
 export function readClosed(v: unknown): ClosedProject[] {
   if (!Array.isArray(v)) return [];
   const out: ClosedProject[] = [];
@@ -57,8 +57,8 @@ function ownProjects(c: ChatSession): { projects: SessionProjects; fixed: boolea
 const closedIds = (e: ClosedProject): string[] => [e.root.id, ...e.worktrees.map((w) => w.id)];
 
 /** Move today's open and closed tabs into the chats. Every chat comes back with
- *  a `projects` field; the tabs no chat owns yet go to the newest one (by
- *  `updatedAt`), open ones deduped by folder with the first winning, and its
+ *  a `projects` field; the tabs no chat owns yet go to chat `target` when it is
+ *  one of them, else to the newest one (by `updatedAt`), open ones deduped by folder with the first winning, and its
  *  `activeTabId` is its first open tab unless it already has one of its own.
  *  With no chats, one is made to hold them. Messages are never touched.
  *  `changed` names the chats whose row must be saved. */
@@ -68,6 +68,7 @@ export function migrateToSessions(
   closed: ClosedProject[],
   now: number,
   uuid: () => string,
+  target?: string,
 ): { chats: ChatSession[]; changed: string[] } {
   const changed: string[] = [];
   const owned = new Set<string>();
@@ -81,10 +82,12 @@ export function migrateToSessions(
   });
 
   const addOpen = readTabs(open).filter((t) => !owned.has(t.id));
-  let at = -1;
-  out.forEach((c, i) => {
-    if (at < 0 || c.updatedAt > out[at].updatedAt) at = i;
-  });
+  let at = target === undefined ? -1 : out.findIndex((c) => c.id === target);
+  if (at < 0) {
+    out.forEach((c, i) => {
+      if (at < 0 || c.updatedAt > out[at].updatedAt) at = i;
+    });
+  }
   // Only the newcomers are deduped: a tab the chat owns already never leaves it.
   // A newcomer whose folder is open already stays out, so a rerun changes nothing.
   const have = new Set((at < 0 ? [] : out[at].projects!.open).map((t) => t.cwd));

@@ -161,7 +161,7 @@ test("each chat auto-runs its own 0:0 card once, and a chat opened later doesn't
     // A reply from an earlier run, never confirmed.
     row("c", 0, 980, { messages: [user("c0"), asst(dispatchBlock("fe", "old"))] }),
   ];
-  const r = await started(["a", "b", "c"], { rows: stored, tabs: [fe, be], flags: () => ({ autonomy: "auto", liveWatch: false }) });
+  const r = await started(["a", "b", "c"], { rows: stored, tabs: [fe, be], autonomy: "auto" });
   const a = r.get("a");
   const b = r.get("b");
   a.update((m) => [...m, asst(dispatchBlock("fe", "for a"))]);
@@ -198,7 +198,7 @@ test("the chat in front adopting a longer stored copy at launch runs none of its
   const fe = fakeTab("1", "fe", "/r/fe");
   const local = { "octoshell.assistant.sessions": [row("a", 1, 1000)] };
   const stored = [row("a", 0, 1000, { messages: [user("a0"), asst(dispatchBlock("fe", "old"))] })];
-  const r = await started([], { local, rows: stored, tabs: [fe], flags: () => ({ autonomy: "auto", liveWatch: false }) });
+  const r = await started([], { local, rows: stored, tabs: [fe], autonomy: "auto" });
   await flush();
   await flush();
   assert.equal(r.foreground().getSnapshot().messages.length, 2);

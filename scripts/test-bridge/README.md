@@ -258,7 +258,7 @@ Brings a tab to the front inside the app. The app itself isn't activated.
 
 ### close_project `{tab}`
 
-Closes a tab as the sidebar's × does: it stops its processes and goes to the Closed list with its history and agent session, and a repo takes its open worktrees with it. Answers once the tab is off the bar: `{closed: {id, name, cwd, closedAt, worktrees}}`, the new Closed row. The last project never closes, which is an error here.
+Closes a tab as the sidebar's × does: it stops its processes and goes to the Closed list with its history and agent session, and a repo takes its open worktrees with it. Answers once the tab is off the bar: `{closed: {id, name, cwd, closedAt, worktrees}}`, the new Closed row. A chat's last project closes too; only the chat in front's tabs can be named.
 
 ### reopen_project `{id | cwd}`
 

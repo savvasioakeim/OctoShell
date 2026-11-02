@@ -21,7 +21,9 @@ export const row = (id, n, at, x = {}) => ({
 
 export const LEGACY = { sessions: "octoshell.assistant.sessions", single: "octoshell.assistant", actions: "octoshell.actions", watch: "octoshell.watch" };
 /** Where today's tab lists live, and the mark that they moved into the chats (Task 4.2). */
-export const PROJECT_KEYS = { open: "octoshell.projects", closed: "octoshell.projects.closed", migrated: "octoshell.sessions.v1" };
+export const PROJECT_KEYS = { open: "octoshell.projects", closed: "octoshell.projects.closed", migrated: "octoshell.sessions.v1", reconciled: "octoshell.sessions.reconciled" };
+/** Where autonomy and live watch are stored: the global pair and each chat's own (Task 4.3). */
+export const FLAG_KEYS = { global: "octoshell.orchestrator", of: (id) => `octoshell.orchestrator.${id}` };
 
 /** A promise the test settles by hand. */
 function deferred() {
@@ -110,13 +112,16 @@ export function fakeTimers() {
 export function fakeDeps(over = {}) {
   const { rows = [], local = {}, settings: settingsOver, live, liveNever, steerJoins, autonomy = "confirm", liveWatch = false, ...rest } = over;
   const store = new Map(Object.entries(local));
+  // A registry reads the flags from storage: the options seed the global pair.
+  if ((over.autonomy !== undefined || over.liveWatch !== undefined) && !store.has(FLAG_KEYS.global)) store.set(FLAG_KEYS.global, { autonomy, liveWatch });
   let n = 0;
   let clock = 10_000;
   let settings = fakeSettings(settingsOver);
   const settingsSubs = new Set();
   const listeners = new Map();
   const clientOpts = { live: liveNever ? "never" : live, steerJoins };
-  // Autonomy and live watch, global as in the app: every chat reads one pair.
+  // Autonomy and live watch for a session built on its own (a registry reads
+  // and writes them through storage, per chat).
   let flagState = { autonomy, liveWatch };
   const deps = {
     saved: [],
@@ -149,7 +154,7 @@ export function fakeDeps(over = {}) {
     settings: () => settings,
     flags: () => flagState,
     flagWrites: [],
-    setFlags(f) {
+    setFlags(_id, f) {
       flagState = { ...f };
       deps.flagWrites.push({ ...f });
     },
@@ -214,6 +219,7 @@ export function fakeDeps(over = {}) {
     },
     legacy: LEGACY,
     projectKeys: PROJECT_KEYS,
+    flagKeys: FLAG_KEYS,
     /** Each registry's own session store, so tests don't share rows. */
     sessions: createSessionStore(),
     now: () => ++clock,

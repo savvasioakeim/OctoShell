@@ -1,10 +1,10 @@
 // Projects that were closed but not removed: their tabs are remembered so a
 // reopen brings back the same ids, and with them the chats and settings.
-// Pure on purpose, so node tests can load it.
+// Pure on purpose, so node tests can load it. Each chat keeps its own closed
+// list in its row (Task 4.3); the registry reads and saves it.
 
 import { samePath } from "./tabList.ts";
 import type { SavedProject } from "./tabList.ts";
-import { KEY, loadJSON, saveJSON } from "../util/persist.ts";
 
 export interface ClosedProject {
   root: SavedProject;
@@ -97,28 +97,4 @@ export function closedRows(list: ClosedProject[]): ClosedRow[] {
     closedAt: e.closedAt,
     worktrees: e.worktrees.length,
   }));
-}
-
-const isTab = (t: unknown): t is SavedProject =>
-  !!t && typeof t === "object" && typeof (t as SavedProject).id === "string" && typeof (t as SavedProject).cwd === "string";
-
-/** Stored junk is dropped entry by entry instead of breaking startup. */
-export function loadClosed(): ClosedProject[] {
-  const v = loadJSON<unknown>(KEY.closedProjects, []);
-  if (!Array.isArray(v)) return [];
-  const out: ClosedProject[] = [];
-  for (const e of v) {
-    if (!e || typeof e !== "object" || !isTab((e as ClosedProject).root)) continue;
-    const { root, worktrees, closedAt } = e as Partial<ClosedProject> & { root: SavedProject };
-    out.push({
-      root,
-      worktrees: Array.isArray(worktrees) ? worktrees.filter(isTab) : [],
-      closedAt: typeof closedAt === "number" ? closedAt : 0,
-    });
-  }
-  return out;
-}
-
-export function saveClosed(list: ClosedProject[]): void {
-  saveJSON(KEY.closedProjects, list);
 }

@@ -32,17 +32,25 @@ export function removeKey(key: string): void {
 export const SEND_NOW_USES = "octoshell.tips.sendNowUses";
 
 export const KEY = {
+  // The open tabs of the chat in front, written for a rollback to an older
+  // build (risk 11). Each chat's own projects live in its row (Task 4.3).
   projects: "octoshell.projects",
-  closedProjects: "octoshell.projects.closed",
+  // The app-wide closed list of older builds. Nothing writes it now: the
+  // registry reads it for the one-time moves, then removes it (Task 4.3).
+  legacyClosedProjects: "octoshell.projects.closed",
   // Set once today's open and closed tabs have moved into the chats (Task 4.2).
-  // `projects` above stays behind for a rollback; Task 4.3 removes `closedProjects`.
   sessionsMigrated: "octoshell.sessions.v1",
+  // Set once the tabs a 4.2-only build left in the old lists were taken in (Task 4.3).
+  sessionsReconciled: "octoshell.sessions.reconciled",
   assistant: "octoshell.assistant",
   layout: "octoshell.layout",
   groups: "octoshell.groups",
   actions: "octoshell.actions",
   assistantSessions: "octoshell.assistant.sessions",
+  // Autonomy and live watch: the last pair set in any chat, which new chats start with.
   orchestrator: "octoshell.orchestrator",
+  // A chat's own pair (Task 4.3, S4). Its delete removes it.
+  orchestratorFor: (id: string) => `octoshell.orchestrator.${id}`,
   // Read by nothing: the registry removes it once at launch (older builds stored the live-watch set).
   watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",

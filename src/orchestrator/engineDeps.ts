@@ -25,23 +25,10 @@ import { settingsStore } from "../settings/settingsStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
-import type { Autonomy } from "./chatState";
 import type { EngineController } from "./OrchestratorSession";
 import { buildSystem, memorySection } from "./prompt";
 import { SessionRegistry, type RegistryDeps } from "./sessionRegistry";
 import type { TurnRecorderDeps } from "../memory/turnRecorder";
-
-/** Autonomy and live watch as the chat panel stores them (one global pair;
- *  per chat in Task 4.3).
- *  `autoRun` is the old boolean; "autonomous" was a short-lived third state
- *  that is now what Auto means. */
-function flags(): { autonomy: Autonomy; liveWatch: boolean } {
-  const f = loadJSON<{ autoRun?: boolean; autonomy?: string; liveWatch?: boolean }>(KEY.orchestrator, {});
-  return {
-    autonomy: f.autonomy === "confirm" || (!f.autonomy && !f.autoRun) ? "confirm" : "auto",
-    liveWatch: !!f.liveWatch,
-  };
-}
 
 /** An agent that has not started a conversation yet. Smart dispatch sets up
  *  only these: switching one mid-conversation would throw its context away. */
@@ -74,7 +61,8 @@ const realDeps: RegistryDeps = {
   loadChats: loadChatsDb,
   storage: { load: loadJSON, save: saveJSON, remove: removeKey },
   legacy: { sessions: KEY.assistantSessions, single: KEY.assistant, actions: KEY.actions, watch: KEY.watch },
-  projectKeys: { open: KEY.projects, closed: KEY.closedProjects, migrated: KEY.sessionsMigrated },
+  projectKeys: { open: KEY.projects, closed: KEY.legacyClosedProjects, migrated: KEY.sessionsMigrated, reconciled: KEY.sessionsReconciled },
+  flagKeys: { global: KEY.orchestrator, of: KEY.orchestratorFor },
   now: () => Date.now(),
   uuid: () => crypto.randomUUID(),
   // AiClient holds no state, so one per chat costs nothing (H1).
@@ -83,8 +71,6 @@ const realDeps: RegistryDeps = {
   onSettings: (cb) => settingsStore.subscribe(cb),
   sessions: sessionStore,
   settings: () => settingsStore.getSnapshot(),
-  flags,
-  setFlags: (f) => saveJSON(KEY.orchestrator, f),
   buildSystem,
   memorySection,
   accountsForPrompt: () => accountsForPrompt(settingsStore.getSnapshot()),

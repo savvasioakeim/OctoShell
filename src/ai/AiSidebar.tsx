@@ -163,7 +163,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
   // Why an action failed, keyed like actionState. Kept by the session, not
   // stored: a reason is only meaningful next to the run that produced it.
   const actionErr = frontSnap.actionErr;
-  // Autonomy and live watch (one stored pair, kept by the sessions). `confirm`:
+  // Autonomy and live watch (the chat in front's own pair, Task 4.3). `confirm`:
   // every proposed action waits for a click. `auto`: proposed actions run on
   // their own, and the orchestrator decides for itself when to start, stop or
   // re-dispatch agents instead of asking. `liveWatch`: after a dispatch, keep
@@ -613,6 +613,8 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                   // Two clicks to delete: a stray click on a row's edge used to
                   // drop the whole chat, and its ✕ matched the popover's close.
                   const armed = armedDelete === s.id;
+                  // Deleting a chat forgets its projects too, open and closed (Task 4.3).
+                  const owns = s.projects.length + s.closed.length;
                   return (
                     <li key={s.id} className="group flex items-center hover:bg-edge/50" onMouseLeave={() => setArmedDelete(null)}>
                       <button
@@ -633,7 +635,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width }: Props) {
                             : "border border-transparent text-muted opacity-0 transition-opacity hover:text-red-300 focus:opacity-100 group-hover:opacity-100"
                         }`}
                       >
-                        {armed ? "Delete?" : "Delete"}
+                        {armed ? (owns ? `Delete with ${owns} project${owns === 1 ? "" : "s"}?` : "Delete?") : "Delete"}
                       </button>
                     </li>
                   );

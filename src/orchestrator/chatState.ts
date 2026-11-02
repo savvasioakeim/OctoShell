@@ -11,6 +11,25 @@ import type { SessionCounts, SessionProjects, SessionStatus } from "../sessions/
 export type ActionState = "running" | "done" | "dismissed" | "error";
 export type Autonomy = "confirm" | "auto";
 
+/** A chat's autonomy and live watch. */
+export interface Flags {
+  autonomy: Autonomy;
+  liveWatch: boolean;
+}
+
+/** The flags a chat starts with: its own stored pair, else the global one (the
+ *  last pair set in any chat), else confirm with watch off (Task 4.3, S4).
+ *  `autoRun` is the old boolean; "autonomous" was a short-lived third state
+ *  that is now what Auto means. */
+export function readFlags(own: unknown, global: unknown): Flags {
+  const obj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as { autoRun?: boolean; autonomy?: string; liveWatch?: boolean }) : null);
+  const f = obj(own) ?? obj(global) ?? {};
+  return {
+    autonomy: f.autonomy === "confirm" || (!f.autonomy && !f.autoRun) ? "confirm" : "auto",
+    liveWatch: !!f.liveWatch,
+  };
+}
+
 /** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
 /** One saved assistant conversation. The active session's content is the live
  *  `messages`/`actionState`; the rest sit in storage until switched to. */
