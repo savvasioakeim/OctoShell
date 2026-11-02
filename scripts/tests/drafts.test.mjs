@@ -1,0 +1,80 @@
+// Run with `node --test "scripts/tests/*.test.mjs"` (Node 22.18+ loads the .ts module as is).
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import * as d from "../../src/util/drafts.ts";
+
+/** A store that records every write, standing in for localStorage. */
+class FakeBackend {
+  constructor(stored = {}) { this.stored = new Map(Object.entries(stored)); this.writes = []; }
+  load() { return new Map(this.stored); }
+  write(k, json) { this.writes.push([k, json]); json === null ? this.stored.delete(k) : this.stored.set(k, json); }
+}
+
+const A = d.DRAFT.agent("t1"), B = d.DRAFT.agent("t2");
+let b;
+beforeEach(() => { b = new FakeBackend({ [A]: '"hello"' }); d.initDrafts(b); });
+
+test("typing stays in memory", () => {
+  d.keepDraft(B, "a"); d.keepDraft(B, "ab");
+  assert.equal(b.writes.length, 0); assert.equal(d.readDraft(B), "ab");
+});
+test("a stored draft reads back", () => assert.equal(d.readDraft(A), "hello"));
+test("an unknown draft reads as empty", () => assert.equal(d.readDraft("octoshell.draft.agent.none"), ""));
+test("saveDraft writes once, and again only after a change", async () => {
+  d.keepDraft(B, "x"); await d.saveDraft(B); await d.saveDraft(B);
+  assert.deepEqual(b.writes, [[B, '"x"']]);
+  d.keepDraft(B, "xy"); await d.saveDraft(B);
+  assert.deepEqual(b.writes, [[B, '"x"'], [B, '"xy"']]);
+});
+test("flushAll writes only what changed", async () => {
+  d.keepDraft(A, "hello"); d.keepDraft(B, "y");
+  assert.equal(await d.flushAll(), 1); assert.deepEqual(b.writes, [[B, '"y"']]);
+});
+test("an emptied draft is removed on flush", async () => {
+  d.keepDraft(A, ""); await d.flushAll(); assert.deepEqual(b.writes, [[A, null]]);
+});
+test("dropDraft removes at once", () => {
+  d.dropDraft(A); assert.deepEqual(b.writes, [[A, null]]); assert.equal(d.readDraft(A), "");
+});
+test("dropDraft of a draft only in memory writes nothing", () => {
+  d.keepDraft(B, "x"); d.dropDraft(B); assert.equal(b.writes.length, 0); assert.equal(d.readDraft(B), "");
+});
+test("session drafts are never written", async () => {
+  d.keepDraft("q.1.0", "other", "session");
+  assert.equal(await d.saveDraft("q.1.0"), undefined);
+  assert.equal(await d.flushAll(), 0); assert.equal(d.readDraft("q.1.0"), "other");
+});
+test("dropDrafts clears a prefix, stored or only in memory", () => {
+  d.keepDraft("q.1.0", "x", "session"); d.dropDrafts("q.1."); d.dropDrafts("octoshell.draft.agent.");
+  assert.equal(d.readDraft("q.1.0"), ""); assert.equal(d.readDraft(A), ""); assert.deepEqual(b.writes, [[A, null]]);
+});
+test("a draft that looks like a secret stays in memory and never reaches disk", async () => {
+  d.keepDraft(B, "deploy with\nAPI_KEY=abc npm run dev");
+  assert.equal(await d.flushAll(), 0); assert.equal(b.writes.length, 0);
+  assert.equal(d.readDraft(B), "deploy with\nAPI_KEY=abc npm run dev");
+});
+test("a stored draft that turns secret is removed from disk, and kept in memory", async () => {
+  d.keepDraft(A, "hello TOKEN=xyz"); await d.saveDraft(A);
+  assert.deepEqual(b.writes, [[A, null]]); assert.equal(d.readDraft(A), "hello TOKEN=xyz");
+});
+test("a before-flush hook stages; an unchanged value is not rewritten", async () => {
+  const off = d.onBeforeFlush(() => d.stage(d.DRAFT.place, { activeId: "t1" }));
+  assert.equal(await d.flushAll(), 1); assert.equal(await d.flushAll(), 0);
+  assert.deepEqual(d.readStored(d.DRAFT.place, null), { activeId: "t1" });
+  off();
+});
+test("readStored falls back when nothing is stored", () => assert.equal(d.readStored(d.DRAFT.place, 7), 7));
+test("flushAll waits for async writes", async () => {
+  let done = false;
+  b.write = () => new Promise((r) => setTimeout(() => { done = true; r(); }, 5));
+  d.keepDraft(B, "z"); await d.flushAll(); assert.equal(done, true);
+});
+test("a tab's drafts are its agent box, review reply and sidebar task", () =>
+  assert.deepEqual(d.tabDraftKeys("t9"), [d.DRAFT.agent("t9"), d.DRAFT.review("t9"), d.DRAFT.dispatch("t9")]));
+test("sentFromBox: the box's text, alone or with attachments", () => {
+  assert.equal(d.sentFromBox("fix it", "fix it"), true);
+  assert.equal(d.sentFromBox("fix it", 'fix it "/tmp/a b.png"'), true);
+  assert.equal(d.sentFromBox("a", "add tests"), false);
+  assert.equal(d.sentFromBox("fix it", "/compact"), false);
+  assert.equal(d.sentFromBox("", "anything"), false);
+});
