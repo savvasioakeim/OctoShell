@@ -113,10 +113,26 @@ export interface EngineTab {
   worktree?: { repoRoot: string; parentId: string };
 }
 
+/** One of a chat's open projects whose controller isn't built yet (Task
+ *  4.3b): what the chat's row stores. */
+export interface UnbuiltTab {
+  id: string;
+  name: string;
+  cwd: string;
+  worktree?: { repoRoot: string; parentId: string };
+}
+
 /** What a chat's orchestrator gets: its own chat's tabs and the few things it
  *  may do to them (the registry's `hostFor`, Task 4.4). */
 export interface OrchestratorHost {
+  /** The chat's built tabs. Live watch, the listeners and the digests cover these only. */
   tabs(): EngineTab[];
+  /** The chat's open projects that aren't built yet (Task 4.3b). Listed by
+   *  name and resolved like any other; an action that needs one builds it. */
+  unbuilt(): UnbuiltTab[];
+  /** Build this chat's tab `id` and hand it back, or null when it isn't this
+   *  chat's or couldn't start. Building is idempotent. */
+  build(id: string): Promise<EngineTab | null>;
   /** The tab this chat shows: the one on screen when it is in front, else the
    *  one it showed last. */
   activeId(): string;
@@ -230,16 +246,19 @@ export interface EngineDeps {
   /** The dev command pinned in a project's scripts, if any. */
   projectDev(cwd: string): string | undefined;
   /** Where worktrees can be among `tabs` (Settings' root, the tabs' repos,
-   *  the known worktree tabs; H19). */
-  worktreeCtx(tabs: EngineTab[]): WorktreeCtx;
+   *  the known worktree tabs; H19): each tab's folder and worktree, built or not. */
+  worktreeCtx(tabs: { cwd: string; worktree?: { repoRoot: string; parentId: string } }[]): WorktreeCtx;
   /** The session cost limit is hit, summed over every tab in every chat: one
    *  brake for the app (S18), so a chat's own tabs being under it don't count. */
   overSpend(): boolean;
 }
 
-/** A tab as the resolvers see it, with the tab it came from. */
-type RefTab = ResolvableTab & { ref: EngineTab };
+/** A tab as the resolvers see it, with the built tab it came from (none for a
+ *  tab that isn't built yet, Task 4.3b). */
+type RefTab = ResolvableTab & { ref?: EngineTab };
 const refTab = (t: EngineTab, busy = false): RefTab => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), busy, repoRoot: t.worktree?.repoRoot, ref: t });
+/** An unbuilt tab for the resolvers: its stored folder, and no agent running. */
+const lazyRef = (t: UnbuiltTab): RefTab => ({ id: t.id, name: t.name, cwd: t.cwd, busy: false, repoRoot: t.worktree?.repoRoot });
 /** Whether a tab's agent is working, read from its controller now. */
 const busyNow = (t: EngineTab): boolean => !!t.controller.getSnapshot().agentBusy;
 
@@ -543,11 +562,16 @@ export class OrchestratorSession {
     // not questions, and recalling against them would be noise.
     let recalled: Recalled[] = [];
     if (settings.memory.enabled && !userText.startsWith("👁")) {
-      const active = host.tabs().find((p) => p.id === host.activeId())?.name;
+      const activeId = host.activeId();
+      const active = (host.tabs().find((p) => p.id === activeId) ?? host.unbuilt().find((p) => p.id === activeId))?.name;
       recalled = await deps.recall(userText, active, settings.memory.topK);
     }
     try {
       const tabs = host.tabs();
+      // A tab not built yet is still one of the chat's projects (4.3b): named,
+      // and its folder counted, but no live digest.
+      const lazy = host.unbuilt();
+      const names = [...tabs.map((p) => p.name), ...lazy.map((p) => p.name)];
       const opts = {
         provider: aiProvider,
         model: aiModel,
@@ -565,7 +589,7 @@ export class OrchestratorSession {
         // of a server (auth header, tokens in `env`) normally sits in the
         // project-scoped part of the Claude config rather than the user-level
         // one, so the backend needs the open projects' dirs to find it.
-        cwds: tabs.map((p) => p.controller.getSnapshot().cwd).filter(Boolean),
+        cwds: [...tabs.map((p) => p.controller.getSnapshot().cwd), ...lazy.map((p) => p.cwd)].filter(Boolean),
         modMcp: deps.modMcp(),
         // Read-only inspection tools (verify instead of guess; never write code).
         readonly: settings.orchestratorReadonly,
@@ -584,7 +608,7 @@ export class OrchestratorSession {
             .join("\n\n"),
           // Names list still covers EVERY open project so the orchestrator can dispatch to
           // any of them by exact name, even ones we didn't digest.
-          names: tabs.map((p) => p.name).join(", ") || "(none)",
+          names: names.join(", ") || "(none)",
           autonomy,
           liveWatch,
           recalled: r,
@@ -597,7 +621,7 @@ export class OrchestratorSession {
       const buildUpdate = (r: Recalled[], sent: Record<string, string>, sentProjects: string[] | undefined): string =>
         updateOf({
           digests: projectDigests(),
-          names: tabs.map((p) => p.name),
+          names,
           sent,
           sentProjects,
           memory: r.length ? deps.memorySection(r) : "",
@@ -607,7 +631,7 @@ export class OrchestratorSession {
       const handoffMessage = (chat: ChatMessage[]): ChatMessage =>
         handoffOf(
           chat,
-          tabs.map((p) => ({ name: p.name, entries: deps.journal(p.controller.getCwd()) })),
+          [...tabs.map((p) => ({ name: p.name, cwd: p.controller.getCwd() })), ...lazy].map((p) => ({ name: p.name, entries: deps.journal(p.cwd) })),
         );
       // The native claude CLI keeps the conversation, so after the first turn we
       // resume it and send only the new message plus what changed in the
@@ -866,9 +890,16 @@ export class OrchestratorSession {
     return [...tabs, ...this.created];
   }
 
-  /** Where this chat's worktrees can be, read from its tabs now (H19). */
+  /** Where this chat's worktrees can be, read from its tabs now (H19), the
+   *  unbuilt ones included. */
   private worktreeCtx(tabs: EngineTab[] = this.openTabs()): WorktreeCtx {
-    return this.deps.worktreeCtx(tabs);
+    return this.deps.worktreeCtx([...tabs.map((t) => ({ cwd: t.controller.getCwd(), worktree: t.worktree })), ...this.host.unbuilt()]);
+  }
+
+  /** Every tab of this chat as the resolvers see it: the built ones (busy read
+   *  now), then the ones not built yet. */
+  private resolvable(tabs: EngineTab[] = this.host.tabs()): RefTab[] {
+    return [...tabs.map((t) => refTab(t, busyNow(t))), ...this.host.unbuilt().map(lazyRef)];
   }
 
   /** Execute a confirmed action against the resolved project's controller. Never
@@ -887,14 +918,16 @@ export class OrchestratorSession {
       if (a.kind !== "dispatch" || !a.peers?.length) return [];
       const open = this.openTabs();
       const wt = this.worktreeCtx(open);
+      // A peer not built yet is found too, by its stored folder (4.3b).
+      const lazy = host.unbuilt().map(lazyRef);
       return a.peers.map((p) => {
         // A peer is looked up by name only; whether its agent is busy is irrelevant here.
         const tab = p.branch
-          ? open.find((t) => isWorktreeOf(refTab(t), p.project, p.branch!, wt))
-          : pickProject(host.tabs().map((t) => refTab(t, busyNow(t))), p.project, "idle")?.ref;
+          ? [...open.map((t) => refTab(t)), ...lazy].find((t) => isWorktreeOf(t, p.project, p.branch!, wt))
+          : pickProject(this.resolvable(), p.project, "idle");
         return {
           name: tab?.name ?? (p.branch ? `${p.project} (${p.branch})` : p.project),
-          cwd: tab?.controller.getCwd(),
+          cwd: tab?.cwd,
           branch: p.branch,
           project: p.project,
         };
@@ -952,11 +985,17 @@ export class OrchestratorSession {
     // what follows carries it out. Busy is read from each controller now, not
     // from a render's snapshot.
     const tabs = host.tabs();
+    // A tab that isn't built yet resolves like the others (4.3b): no agent
+    // runs there, so it is idle, with no pause and no report.
+    const lazy = host.unbuilt();
     const plan = planAction(a, {
-      tabs: tabs.map((t) => {
-        const snap = t.controller.getSnapshot();
-        return { ...refTab(t, !!snap.agentBusy), halt: snap.agentHalt, report: lastAgentReport(snap.blocks, 200) };
-      }),
+      tabs: [
+        ...tabs.map((t) => {
+          const snap = t.controller.getSnapshot();
+          return { ...refTab(t, !!snap.agentBusy), halt: snap.agentHalt, report: lastAgentReport(snap.blocks, 200) };
+        }),
+        ...lazy.map((t) => ({ ...lazyRef(t), halt: null, report: null })),
+      ],
       overSpend: deps.overSpend(),
       canCreateWorktree: true,
       sentBriefs: { get: (k) => deps.sentBriefs.get(sentKey(this.id, k)) },
@@ -968,8 +1007,16 @@ export class OrchestratorSession {
       fail(plan.reason);
       return;
     }
+    /** The planned tab, built: the one listed, else built now (4.3b). Fails
+     *  the action when it couldn't start. */
+    const live = async (id: string): Promise<EngineTab | null> => {
+      const t = tabs.find((x) => x.id === id) ?? (await host.build(id));
+      if (!t) fail(`couldn't start "${lazy.find((x) => x.id === id)?.name ?? id}". It's in the Closed list now; reopen it, then retry.`);
+      return t;
+    };
     if (plan.kind === "createWorktree") {
-      const src = tabs.find((t) => t.id === plan.sourceId)!;
+      // The source only lends its folder: a repo tab not built yet stays so.
+      const src = [...tabs, ...lazy].find((t) => t.id === plan.sourceId)!;
       if (a.kind !== "dispatch") return;
       const wt = await host.createWorktree(src.id, plan.branch);
       if (!wt || "error" in wt) {
@@ -989,8 +1036,9 @@ export class OrchestratorSession {
       return;
     }
     if (plan.kind === "dispatch") {
-      const p = tabs.find((t) => t.id === plan.tabId)!;
       if (a.kind !== "dispatch") return;
+      const p = await live(plan.tabId);
+      if (!p) return;
       p.controller.setMode("agent");
       if (plan.worktree) {
         await deps.applyChoice(a, p.controller);
@@ -1016,9 +1064,12 @@ export class OrchestratorSession {
     }
     if (plan.kind === "review") {
       // Fire the independent built-in review agent on this project's diff.
-      void tabs.find((t) => t.id === plan.tabId)!.controller.requestReview();
+      const p = await live(plan.tabId);
+      if (!p) return;
+      void p.controller.requestReview();
       this.select(plan.tabId);
     } else {
+      // A tab not built yet has no agent to stop.
       for (const id of plan.tabIds) tabs.find((t) => t.id === id)?.controller.cancelAgent();
       this.select(plan.selectId);
     }
@@ -1215,17 +1266,17 @@ export class OrchestratorSession {
 
   /** Resolve the open worktree/project a QA item refers to (by branch, then
    *  project name). Worktree tabs are named after the sanitized branch. */
-  private resolveByBranch(item: QaItem): EngineTab | undefined {
+  private resolveByBranch(item: QaItem): RefTab | undefined {
     const tabs = this.host.tabs();
-    return pickByBranch(tabs.map((t) => refTab(t)), item, this.worktreeCtx(tabs))?.ref;
+    return pickByBranch(this.resolvable(tabs), item, this.worktreeCtx(tabs));
   }
 
   /** Resolve which open project a feature's BACKEND should run from: prefer a
    *  worktree on the SAME branch that belongs to the backend repo (matched via its
    *  working dir), else fall back to the backend repo's base project. */
-  private resolveBackend(item: QaItem): EngineTab | undefined {
+  private resolveBackend(item: QaItem): RefTab | undefined {
     const tabs = this.host.tabs();
-    return pickBackend(tabs.map((t) => refTab(t)), item, this.worktreeCtx(tabs))?.ref;
+    return pickBackend(this.resolvable(tabs), item, this.worktreeCtx(tabs));
   }
 
   /** Open the floating QA window for these items, wiring server-start (both the
@@ -1253,7 +1304,8 @@ export class OrchestratorSession {
                 ". Open it in OctoShell, then retry.",
             );
           }
-          const cwd = tab.controller.getCwd();
+          // A server needs only the folder: a tab not built yet stays so (4.3b).
+          const cwd = tab.cwd;
           // A user-pinned dev command wins over the orchestrator's guess.
           const command = deps.projectDev(cwd) || item.backend.command;
           const { id: svc, url, reused, refused } = await deps.services.start({ name: `${tab.name} (backend)`, cwd, command, startedBy: "QA" });
@@ -1274,7 +1326,7 @@ export class OrchestratorSession {
               ". Open it in OctoShell, then retry.",
           );
         }
-        const cwd = tab.controller.getCwd();
+        const cwd = tab.cwd;
         const command = deps.projectDev(cwd) || item.startCommand;
         if (!command) {
           throw new Error(
@@ -1314,7 +1366,7 @@ export class OrchestratorSession {
     // tickets). Dispatching them one-by-one only landed the FIRST — the agent
     // was then busy and every later orchestrated runAgent was refused. So
     // group all fix prompts per tab and send ONE combined dispatch.
-    const perTab = new Map<string, { tab: EngineTab; prompts: string[]; titles: string[] }>();
+    const perTab = new Map<string, { tab: RefTab; prompts: string[]; titles: string[] }>();
     for (const r of results) {
       const item = byId.get(r.id);
       if (!item) continue;
@@ -1356,12 +1408,7 @@ export class OrchestratorSession {
       }
     }
     const dispatched: string[] = [];
-    for (const { tab, prompts, titles } of perTab.values()) {
-      const prompt =
-        prompts.length === 1
-          ? prompts[0]
-          : `QA produced ${prompts.length} fixes — do ALL of them:\n\n` +
-            prompts.map((p, i) => `${i + 1}. ${p}`).join("\n\n");
+    const send = (tab: EngineTab, prompt: string, titles: string[]) => {
       tab.controller.setMode("agent");
       if (tab.controller.runAgent(prompt, { orchestrated: true })) {
         this.watchDispatched(tab.id);
@@ -1369,7 +1416,37 @@ export class OrchestratorSession {
       } else {
         failed.push(...titles.map((t) => `${t} (the agent in "${tab.name}" was busy)`));
       }
+    };
+    /** Fixes for tabs not built yet: each is built first, then sent (4.3b). */
+    const later: Promise<void>[] = [];
+    for (const { tab, prompts, titles } of perTab.values()) {
+      const prompt =
+        prompts.length === 1
+          ? prompts[0]
+          : `QA produced ${prompts.length} fixes — do ALL of them:\n\n` +
+            prompts.map((p, i) => `${i + 1}. ${p}`).join("\n\n");
+      if (tab.ref) send(tab.ref, prompt, titles);
+      else {
+        later.push(
+          this.host.build(tab.id).then((built) => {
+            if (built) send(built, prompt, titles);
+            else failed.push(...titles.map((t) => `${t} (couldn't start "${tab.name}")`));
+          }),
+        );
+      }
     }
+    if (later.length) void Promise.all(later).then(() => this.postQaSummary(results, byId, { dispatched, failed, cleaned, notInFront, notThisChat }));
+    else this.postQaSummary(results, byId, { dispatched, failed, cleaned, notInFront, notThisChat });
+  }
+
+  /** The QA summary, once its fixes went out. */
+  private postQaSummary(
+    results: QaResult[],
+    byId: Map<string, QaItem>,
+    o: { dispatched: string[]; failed: string[]; cleaned: string[]; notInFront: string[]; notThisChat: string[] },
+  ): void {
+    if (this.disposed) return;
+    const { dispatched, failed, cleaned, notInFront, notThisChat } = o;
     // The summary doubles as the orchestrator's ONLY record of the QA: it
     // reads the chat history, so verdicts AND the reviewer's notes must be in
     // it (they used to vanish — the orchestrator never saw the notes).

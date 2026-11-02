@@ -29,16 +29,21 @@ import { SmartCommitItem } from "../macros/SmartCommitItem";
 export interface ProjectTab {
   id: string;
   name: string;
+  /** The project's folder as stored (the live one is the controller's). */
+  cwd: string;
   /** If set, this project is a worktree nested under that parent project. */
   parentId?: string;
-  /** Live controller — drives the board node's status color. */
-  controller: ShellController;
+  /** Live controller — drives the board node's status color. Unset while the
+   *  tab isn't built yet (Task 4.3b): its row shows from data, as idle. */
+  controller?: ShellController;
 }
 
 interface Props {
   tabs: ProjectTab[];
   activeId: string;
   onSelect: (id: string) => void;
+  /** Build a tab that isn't built yet, for an item that gives its agent work. */
+  onBuild: (id: string) => Promise<ShellController | null>;
   onClose: (id: string) => void;
   /** Remove from OctoShell, after a confirm: forget the project's history and settings. */
   onRemove: (id: string) => void;
@@ -86,12 +91,14 @@ type Ctx = { x: number; y: number; kind: "project" | "group" | "blank"; id?: str
  *  runs. A cheap status signature filters those out. */
 function useAllSnapshots(tabs: ProjectTab[]): Map<string, ShellSnapshot> {
   const [, force] = useReducer((x) => x + 1, 0);
-  const ids = tabs.map((t) => t.id).join(",");
+  // Only built tabs are listened to; one not built yet reads as idle (4.3b).
+  const built = tabs.filter((t): t is ProjectTab & { controller: ShellController } => !!t.controller);
+  const ids = built.map((t) => t.id).join(",");
   const sigRef = useRef("");
   useEffect(() => {
     const computeSig = () => {
       let s = "";
-      for (const t of tabs) {
+      for (const t of built) {
         const x = t.controller.getSnapshot();
         s += `${t.id}:${x.busy ? 1 : 0}${x.agentBusy ? 1 : 0}${x.agentOrchestrated ? 1 : 0};`;
       }
@@ -105,12 +112,12 @@ function useAllSnapshots(tabs: ProjectTab[]): Map<string, ShellSnapshot> {
         force();
       }
     };
-    const unsubs = tabs.map((t) => t.controller.subscribe(recompute));
+    const unsubs = built.map((t) => t.controller.subscribe(recompute));
     return () => unsubs.forEach((u) => u());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ids]);
   const m = new Map<string, ShellSnapshot>();
-  for (const t of tabs) m.set(t.id, t.controller.getSnapshot());
+  for (const t of built) m.set(t.id, t.controller.getSnapshot());
   return m;
 }
 
@@ -971,7 +978,7 @@ function Board({
 /** Right-click menu — content depends on what was clicked. */
 function ContextMenu({
   ctx, close, groups, assign, onAssign, onCreateGroup, onSetGroupColor, onRenameGroup,
-  onDeleteGroup, onClose, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts, onManualTesting,
+  onDeleteGroup, onClose, onRemove, onSelect, onBuild, tabs, palette, rename, setRename, onOpenProjectScripts, onManualTesting,
 }: Props & {
   ctx: Ctx;
   close: () => void;
@@ -986,17 +993,22 @@ function ContextMenu({
   };
 
   // The project this menu is for (if any), and whether its agent is running.
+  // A project not built yet (4.3b): the items that act on its folder work as
+  // they are, the task box builds it first, and the ones that read its live
+  // session (cancel, terminal, Smart PR and commit) show once it is built.
   const projTab = ctx.kind === "project" ? tabs.find((t) => t.id === ctx.id) : undefined;
-  const projRunning = !!projTab?.controller.getSnapshot().agentBusy;
+  const projCtl = projTab?.controller;
+  const projCwd = projTab ? (projCtl?.getCwd() ?? projTab.cwd) : undefined;
+  const projRunning = !!projCtl?.getSnapshot().agentBusy;
   // A testing worktree's pass, so its QA tabs can be reopened without a rebuild.
-  const manualRun = useManualRun(projTab?.controller.getCwd() ?? "");
+  const manualRun = useManualRun(projCwd ?? "");
 
   // Right-clicking a project asks GitHub, once, whether this branch has a PR.
   // A worktree tab has its own branch and its own cwd, so `gh pr view` there
   // answers for the worktree rather than for the repository it came from.
   const [pr, setPr] = useState<{ number: number; state: string } | "looking" | null>("looking");
   useEffect(() => {
-    const cwd = ctx.kind === "project" ? projTab?.controller.getCwd() : undefined;
+    const cwd = ctx.kind === "project" ? projCwd : undefined;
     if (!cwd) { setPr(null); return; }
     let live = true;
     void (async () => {
@@ -1012,11 +1024,16 @@ function ContextMenu({
     })();
     return () => { live = false; };
   }, [ctx.kind, ctx.id]);
-  /** Dispatch the typed task to a controller (user-initiated → node pulse only). */
-  const dispatch = (controllers: { setMode: (m: "agent") => void; runAgent: (p: string) => void }[], focus?: string) => {
+  /** Dispatch the typed task to these projects' agents (user-initiated → node
+   *  pulse only). One not built yet is built first, then gets it. */
+  const dispatch = (targets: ProjectTab[], focus?: string) => {
     const p = task.trim();
-    if (!p || !controllers.length) return;
-    controllers.forEach((c) => { c.setMode("agent"); c.runAgent(p); });
+    if (!p || !targets.length) return;
+    const run = (c: ShellController) => { c.setMode("agent"); c.runAgent(p); };
+    for (const t of targets) {
+      if (t.controller) run(t.controller);
+      else void onBuild(t.id).then((c) => c && run(c));
+    }
     if (focus) onSelect(focus);
     close();
   };
@@ -1072,7 +1089,7 @@ function ContextMenu({
                 value={task}
                 onChange={(e) => setTask(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && projTab) dispatch([projTab.controller], ctx.id);
+                  if (e.key === "Enter" && projTab) dispatch([projTab], ctx.id);
                   else if (e.key === "Escape") close();
                 }}
                 placeholder="⚡ Give the agent a task…"
@@ -1083,16 +1100,16 @@ function ContextMenu({
             {projRunning && (
               <button
                 className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge"
-                onClick={() => { projTab?.controller.cancelAgent(); close(); }}
+                onClick={() => { projCtl?.cancelAgent(); close(); }}
               >
                 ✕ Cancel agent
               </button>
             )}
-            {projTab?.controller.canOpenInTerminal() && (
+            {projTab && projCtl?.canOpenInTerminal() && (
               <button
                 className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
                 title="Continue this Claude session in the tab's terminal, for /mcp logins and anything else that needs the real CLI. Quit it there and the tab picks the session back up."
-                onClick={() => { void projTab.controller.openInTerminal(); onSelect(projTab.id); close(); }}
+                onClick={() => { void projCtl.openInTerminal(); onSelect(projTab.id); close(); }}
               >
                 ⌨ Open in terminal
               </button>
@@ -1101,7 +1118,7 @@ function ContextMenu({
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {
-                const cwd = projTab?.controller.getCwd();
+                const cwd = projCwd;
                 if (cwd) void invoke("open_in_file_manager", { path: cwd });
                 close();
               }}
@@ -1112,23 +1129,23 @@ function ContextMenu({
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               title="Open this folder in VS Code (needs `code` on PATH)"
               onClick={() => {
-                const cwd = projTab?.controller.getCwd();
+                const cwd = projCwd;
                 if (cwd) void invoke("open_editor", { path: cwd });
                 close();
               }}
             >
               🧩 Open in VS Code
             </button>
-            {projTab && (
+            {projTab && projCtl && (
               <>
-                <SmartPrButton controller={projTab.controller} asMenuItem onAgent={() => onSelect(projTab.id)} />
-                <SmartCommitItem controller={projTab.controller} onReady={() => onSelect(projTab.id)} />
+                <SmartPrButton controller={projCtl} asMenuItem onAgent={() => onSelect(projTab.id)} />
+                <SmartCommitItem controller={projCtl} onReady={() => onSelect(projTab.id)} />
               </>
             )}
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {
-                const cwd = projTab?.controller.getCwd();
+                const cwd = projCwd;
                 if (cwd) onOpenProjectScripts(cwd);
                 close();
               }}
@@ -1138,7 +1155,7 @@ function ContextMenu({
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
               onClick={() => {
-                const cwd = projTab?.controller.getCwd();
+                const cwd = projCwd;
                 if (cwd) {
                   // Same managed-service path as QA: pinned dev command (or a guess
                   // service.rs repairs), with the auto-install guard; shows in Services.
@@ -1157,7 +1174,7 @@ function ContextMenu({
               <button
                 className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
                 onClick={() => {
-                  const cwd = projTab?.controller.getCwd();
+                  const cwd = projCwd;
                   // `gh` opens the browser itself, so this needs no opener plugin.
                   if (cwd) void invoke("run_capture", { cwd, command: "gh pr view --web 2>$null" });
                   close();
@@ -1178,7 +1195,7 @@ function ContextMenu({
                   : "The orchestrator isn't running"
               }
               onClick={() => {
-                const cwd = projTab?.controller.getCwd();
+                const cwd = projCwd;
                 if (cwd && projTab) {
                   requestWorktreeQa({
                     project: projTab.name,
@@ -1251,7 +1268,7 @@ function ContextMenu({
                     value={task}
                     onChange={(e) => setTask(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") dispatch(groupMembers.map((m) => m.controller));
+                      if (e.key === "Enter") dispatch(groupMembers);
                       else if (e.key === "Escape") close();
                     }}
                     placeholder="⚡ Task for every project…"

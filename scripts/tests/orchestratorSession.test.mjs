@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { requestWorktreeQa, orchestratorControl, sendPlanToOrchestrator } from "../../src/strategy/orchestratorBridge.ts";
-import { asst, fakeHost, fakeTab, flush, session, started, LEGACY } from "./fixtures/engineFakes.mjs";
+import { asst, fakeHost, fakeTab, flush, row, session, started, LEGACY } from "./fixtures/engineFakes.mjs";
 
 const texts = (s) => s.getSnapshot().messages.map((m) => m.content);
 
@@ -553,4 +553,80 @@ test("the duplicate guard is per chat: another chat sending the same brief doesn
   r.deleteSession("b");
   assert.equal([...r.deps.sentBriefs.keys()].filter((k) => k.startsWith("b\n")).length, 0);
   assert.equal([...r.deps.sentBriefs.keys()].filter((k) => k.startsWith("a\n")).length, 1);
+});
+
+// ---- Task 4.3b (B4): a tab is built when it is first shown, or when an action needs it ----
+
+const saved = (t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd() });
+/** Chat a: fe built, api not built yet. Chat b: be built, ops not built yet. a is in front. */
+const lazyChats = async (over = {}) => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const be = fakeTab("2", "be", "/r/be");
+  const api = fakeTab("3", "api", "/r/api");
+  const ops = fakeTab("4", "ops", "/r/ops");
+  const rows = [
+    row("a", 1, 1000, { projects: { open: [saved(fe), saved(api)], closed: [] } }),
+    row("b", 1, 990, { projects: { open: [saved(be), saved(ops)], closed: [] } }),
+  ];
+  const r = await started(["a", "b"], { rows, tabsBySession: { a: [fe], b: [be] }, lazyBySession: { a: [api], b: [ops] }, ...over });
+  return { r, fe, be, api, ops };
+};
+
+test("4.3b: a chat's prompt lists its unbuilt tabs by name, with no live digest and no listener on them", async () => {
+  const { r, api } = await lazyChats();
+  assert.deepEqual(r.hostFor("a").unbuilt().map((t) => t.name), ["api"]);
+  r.foreground().send("hi", false);
+  await flush();
+  const sys = r.deps.systemInputs.at(-1);
+  assert.equal(sys.names, "fe, api");
+  assert.doesNotMatch(sys.digests, /## api/);
+  // Its folder still counts for the MCP servers, as when every tab was built.
+  assert.deepEqual(r.clientOf("a").calls.at(-1).opts.cwds, ["/r/fe", "/r/api"]);
+  assert.equal(api.subCount(), 0, "nothing listens to a tab that isn't built");
+  assert.deepEqual(r.host.built, []);
+});
+
+test("4.3b: an action naming an unbuilt tab asks the host to build it, then runs against the built tab", async () => {
+  const { r, api } = await lazyChats();
+  const a = r.foreground();
+  await a.runAction("0:0", { kind: "dispatch", project: "api", prompt: "go" });
+  assert.deepEqual(r.host.built, ["3"]);
+  assert.deepEqual(api.runs.map((x) => x.prompt), ["go"]);
+  assert.equal(a.getSnapshot().actionState["0:0"], "done");
+  assert.deepEqual(r.host.selected, ["3"]);
+  // Built once: a second action finds it built (the app re-lists it on its next render).
+  r.tabsChanged();
+  await a.runAction("0:1", { kind: "review", project: "api" });
+  assert.deepEqual(r.host.built, ["3"]);
+  assert.equal(api.reviews, 1);
+});
+
+test("4.3b: an unbuilt tab that won't start fails the action and runs nothing", async () => {
+  const { r, api } = await lazyChats();
+  r.host.build = async (id) => (r.host.built.push(id), null);
+  const a = r.foreground();
+  await a.runAction("0:0", { kind: "dispatch", project: "api", prompt: "go" });
+  assert.match(a.getSnapshot().actionErr["0:0"], /couldn't start "api"/);
+  assert.equal(api.runs.length, 0);
+});
+
+test("4.3b: an unbuilt tab of another chat still fails as no open project matches, and is never built", async () => {
+  const { r, ops } = await lazyChats();
+  const a = r.foreground();
+  await a.runAction("0:0", { kind: "dispatch", project: "ops", prompt: "go" });
+  assert.match(a.getSnapshot().actionErr["0:0"], /^no open project matches "ops"/);
+  assert.equal(await r.hostFor("a").build("4"), null);
+  assert.deepEqual(r.host.built, []);
+  assert.equal(ops.runs.length, 0);
+  // Its own chat can.
+  assert.equal((await r.hostFor("b").build("4"))?.id, "4");
+  assert.deepEqual(r.host.built, ["4"]);
+});
+
+test("4.3b: a branch dispatch off an unbuilt repo tab makes its worktree without building the repo tab", async () => {
+  const { r } = await lazyChats();
+  await r.foreground().runAction("0:0", { kind: "dispatch", project: "api", branch: "feat/x", prompt: "go" });
+  assert.deepEqual(r.host.created, [["3", "feat/x"]]);
+  assert.deepEqual(r.host.built, []);
+  assert.equal(r.host.createdTabs[0].runs.length, 1);
 });

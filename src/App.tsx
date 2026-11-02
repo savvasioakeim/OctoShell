@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { forgetSession, ShellController } from "./shell/ShellController";
+import { forgetSession, ShellController, storeAgentConfigDir, storedAgent } from "./shell/ShellController";
 import { sandboxLoginCommandFor } from "./agents/providers";
 import { useShell } from "./shell/useShell";
 import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
@@ -22,7 +22,7 @@ import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
-import { dedupeSaved, findByCwd, findByPath, insertWorktreeTab, parseUnopened, samePath, toSaved } from "./projects/tabList";
+import { findByCwd, findByPath, insertWorktreeTab, parseUnopened, samePath, toSaved } from "./projects/tabList";
 import type { SavedProject, WorktreeRef } from "./projects/tabList";
 import {
   addClosed,
@@ -35,7 +35,17 @@ import {
 } from "./projects/closedProjects";
 import type { ClosedProject, ClosedRow } from "./projects/closedProjects";
 import { sessionStore } from "./sessions/sessionStore";
-import { activeAfterClose, activeAfterSwitch, cwdsInOpenSessions, worktreeInUseElsewhere, type Owned } from "./sessions/sessionTabs";
+import {
+  activeAfterClose,
+  activeAfterSwitch,
+  cwdsInOpenSessions,
+  openToSave,
+  ownerOf,
+  tabsFromRow,
+  tabToBuild,
+  worktreeInUseElsewhere,
+  type Owned,
+} from "./sessions/sessionTabs";
 import type { SessionProjects } from "./sessions/sessionTypes";
 import {
   accountKind,
@@ -72,7 +82,9 @@ interface Tab {
   id: string;
   name: string;
   cwd: string;
-  controller: ShellController;
+  /** Built the first time the tab is shown, or when an action needs it (Task
+   *  4.3b). Until then the tab is its row's data and costs nothing else. */
+  controller?: ShellController;
   /** Set when this project is an isolated git worktree: which repo to clean up
    *  on close, and which project it was branched from (for nested display). */
   worktree?: { repoRoot: string; parentId: string };
@@ -80,6 +92,10 @@ interface Tab {
    *  none: "" here, and it never shows as a project. */
   session: string;
 }
+
+/** A tab whose controller is built. */
+type BuiltTab = Tab & { controller: ShellController };
+const isBuilt = (t: Tab): t is BuiltTab => !!t.controller;
 
 /** A tab as a chat's projects store it. */
 const savedOf = (t: Tab): SavedProject => ({ id: t.id, name: t.name, cwd: t.cwd, worktree: t.worktree });
@@ -164,7 +180,8 @@ function useGitStats(tabs: Tab[], activeId: string): Map<string, GitStat> {
     let alive = true;
     const relevant = () =>
       tabsRef.current.filter(
-        (t) => t.id === activeRef.current || t.controller.getSnapshot().touched,
+        // A tab not built yet was touched by nobody (4.3b).
+        (t) => t.id === activeRef.current || !!t.controller?.getSnapshot().touched,
       );
     const tick = () => { if (!document.hidden && alive) void probe(relevant()); };
     tick();
@@ -257,22 +274,28 @@ function ResizeHandle({ onDrag, onReset }: { onDrag: (dx: number) => void; onRes
 }
 
 export function App({ initial }: { initial: ShellController }) {
-  // Every tab whose controller is built, in every chat, plus the home scratch
-  // tab first. A chat's tabs are built the first time it comes to the front and
-  // stay alive after that; only the chat in front renders them (Task 4.3).
-  const [tabs, setTabs] = useState<Tab[]>([
-    { id: initial.sessionId, name: "home", cwd: "", controller: initial, session: "" },
-  ]);
+  /** The home scratch tab: built, in no chat, never shown as a project. */
+  const homeRef = useRef<BuiltTab>({ id: initial.sessionId, name: "home", cwd: "", controller: initial, session: "" });
+  const home = homeRef.current;
+  // Every tab App holds, in every chat that came to the front, plus the home
+  // scratch tab first. A chat's tabs come in as data from its row the first
+  // time it comes to the front (Task 4.3); a tab's controller is built when the
+  // tab is first shown or an action needs it, and stays after that (4.3b).
+  // Only the chat in front renders its tabs.
+  const [tabs, setTabs] = useState<Tab[]>([home]);
   const [activeId, setActiveIdState] = useState(initial.sessionId);
   /** The chat in front. App re-renders when it changes, not when another
    *  chat's row does (a background chat's status re-renders nothing here). */
   const fgId = useSyncExternalStore(sessionStore.subscribe, frontId);
-  /** The built tabs by id, current at once (state lags a render): who owns a
-   *  tab, and what is open in a chat, for code that runs between renders. */
+  /** The tabs App holds by id, built or not, current at once (state lags a
+   *  render): who owns a tab, and what is open in a chat, for code that runs
+   *  between renders. */
   const liveRef = useRef(new Map<string, Tab>());
-  /** Chats whose tabs are built or being built, and the ones that are done.
-   *  Only a done chat's projects are saved, so a half-restored chat can never
-   *  overwrite its row with fewer tabs. */
+  /** Builds in flight by tab id, so two callers share one controller. */
+  const buildingRef = useRef(new Map<string, Promise<BuiltTab | null>>());
+  /** Chats whose tabs are being loaded from their row, and the ones that are
+   *  done. Only a done chat's projects are saved, so a half-loaded chat can
+   *  never overwrite its row with fewer tabs. */
   const builtRef = useRef(new Map<string, Promise<void>>());
   const readyRef = useRef(new Set<string>());
   const [readyVer, setReadyVer] = useState(0);
@@ -392,8 +415,13 @@ export function App({ initial }: { initial: ShellController }) {
   // points at the home folder and leads nowhere.
   const visible = useMemo(() => (fgId ? tabs.filter((t) => t.session === fgId) : []), [tabs, fgId]);
   const projects = visible;
+  /** The chat in front's built tabs: what renders a panel, and what anything
+   *  that reads a live controller sees (4.3b). */
+  const visibleBuilt = useMemo(() => visible.filter(isBuilt), [visible]);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const visibleBuiltRef = useRef(visibleBuilt);
+  visibleBuiltRef.current = visibleBuilt;
   // The tab on screen: the one picked in this chat, else the one it had when
   // it was last in front, else its first, else the scratch session. Derived,
   // so a switch never shows a frame of the chat it left.
@@ -401,14 +429,26 @@ export function App({ initial }: { initial: ShellController }) {
   const wantId = visible.some((t) => t.id === activeId)
     ? activeId
     : activeAfterSwitch({ tabIds: visible.map((t) => t.id), activeTabId: remembered });
-  const active = (wantId ? visible.find((t) => t.id === wantId) : undefined) ?? tabs[0];
+  /** The chat in front's tab on screen, built or still starting. */
+  const shown = wantId ? visible.find((t) => t.id === wantId) : undefined;
+  const shownId = shown?.id ?? home.id;
+  /** The tab on screen when it is built, else the scratch session: what the
+   *  few app-wide actions that need a live shell act on. */
+  const active: BuiltTab = shown && isBuilt(shown) ? shown : home;
   // ...and the state and the chat's row follow it.
   useEffect(() => {
-    if (active.id === activeId) return;
-    setActiveIdState(active.id);
-    if (fgId && active.id !== initial.sessionId) sessionRegistry.setActiveTab(fgId, active.id);
+    if (shownId === activeId) return;
+    setActiveIdState(shownId);
+    if (fgId && shownId !== initial.sessionId) sessionRegistry.setActiveTab(fgId, shownId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active.id, activeId]);
+  }, [shownId, activeId]);
+  // The tab on screen is built if it isn't yet (4.3b): a click, Cmd+1 to 9, a
+  // banner, a chat switch or the tab a close moved to. Its panel shows once
+  // its shell is up.
+  useEffect(() => {
+    if (shown && !isBuilt(shown)) void buildTab(shown.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown]);
 
   /** Pick tab `id` in its chat. The chat in front shows it at once; another
    *  chat remembers it for when it comes back. The scratch session is shown
@@ -435,21 +475,21 @@ export function App({ initial }: { initial: ShellController }) {
   // Notifications ask which tab is showing (a background tab is out of view
   // even in a focused window), and a clicked banner opens the tab it is about,
   // in its own chat, unless that tab has been closed since.
-  useEffect(() => { setVisibleTab(active.id); }, [active.id]);
+  useEffect(() => { setVisibleTab(shownId); }, [shownId]);
   useEffect(() => routeNotificationClicks(showTab), [showTab]);
 
   // Keep each controller's display name in sync (used in agent notifications).
   useEffect(() => {
-    tabs.forEach((t) => { t.controller.displayName = t.name; });
+    tabs.forEach((t) => { if (t.controller) t.controller.displayName = t.name; });
   }, [tabs]);
 
-  const gitStats = useGitStats(visible, active.id);
+  const gitStats = useGitStats(visible, shownId);
 
   // ...and its branch, from the same poll the sidebar badges use, so a banner
   // can say WHICH worktree wants something. The poll covers the chat in front.
   useEffect(() => {
-    visible.forEach((t) => t.controller.setBranch(gitStats.get(t.id)?.branch ?? ""));
-  }, [visible, gitStats]);
+    visibleBuilt.forEach((t) => t.controller.setBranch(gitStats.get(t.id)?.branch ?? ""));
+  }, [visibleBuilt, gitStats]);
 
   // Project groups (workspace-global), persisted.
   const [groupsState, setGroupsState] = useState<GroupsState>(() =>
@@ -518,12 +558,12 @@ export function App({ initial }: { initial: ShellController }) {
     });
   };
 
-  /** A chat's built tabs, in the order the sidebar shows them. */
+  /** A chat's tabs, built or not, in the order the sidebar shows them. */
   const tabsOf = (sid: string, list: Tab[] = tabsRef.current): Tab[] => list.filter((t) => t.session === sid);
-  /** A chat's built tabs, current at once (unordered), for code that awaited. */
+  /** A chat's tabs, built or not, current at once (unordered), for code that awaited. */
   const liveOf = (sid: string): Tab[] => [...liveRef.current.values()].filter((t) => t.session === sid);
-  /** A tab is built: it belongs to `sid` from now on. */
-  const own = (tab: Tab): Tab => {
+  /** App holds a tab: it belongs to `tab.session` from now on. */
+  const own = <T extends Tab>(tab: T): T => {
     liveRef.current.set(tab.id, tab);
     return tab;
   };
@@ -537,53 +577,33 @@ export function App({ initial }: { initial: ShellController }) {
   const closedOf = (sid: string): ClosedProject[] => closedRef.current.get(sid) ?? [];
 
   /** Every chat with its projects: App's own for the chats whose tabs it
-   *  built, the stored rows for the rest (sessionTabs.ts reads these). */
+   *  holds, the stored rows for the rest (sessionTabs.ts reads these). */
   const ownedNow = (): Owned[] =>
     sessionRegistry.owned().map((o) =>
       readyRef.current.has(o.id) ? { id: o.id, projects: { open: liveOf(o.id).map(savedOf), closed: closedOf(o.id) } } : o,
     );
 
-  /** Build chat `sid`'s tabs from its row, once. Each tab comes back under its
-   *  id, so `init` reads its history and agent session. A tab that won't start
-   *  goes to the chat's Closed list, where a reopen can try again, instead of
-   *  stopping the rest (H17: only chats that come to the front are built). */
-  const ensureSession = (sid: string): Promise<void> => {
+  /** Load chat `sid`'s tabs from its row, once: each tab as data, under its
+   *  id, with no controller (4.3b). Nothing starts here; `showSession` and
+   *  `buildTab` start a tab when it is shown or needed. */
+  const loadSession = (sid: string): Promise<void> => {
     const have = builtRef.current.get(sid);
     if (have) return have;
     const run = (async () => {
       // A chat's projects are only known once the stored chats are read.
       await startedRef.current;
       const row = sessionRegistry.projectsOf(sid);
-      if (!row) return;
+      if (!row || deletedRef.current.has(sid)) return;
       const { open, closed } = row.projects;
-      const restored: Tab[] = [];
-      const failed: ClosedProject[] = [];
-      for (const p of dedupeSaved(open)) {
-        if (deletedRef.current.has(sid)) break;
-        // A tab id lives in one chat; never a second controller for it.
-        if (liveRef.current.has(p.id)) continue;
-        const controller = new ShellController(p.id);
-        try {
-          await controller.init(p.cwd);
-        } catch (e) {
-          console.warn(`restore of ${p.cwd} failed`, e);
-          controller.dispose({ save: false });
-          failed.push({ root: p, worktrees: [], closedAt: Date.now() });
-          continue;
-        }
-        restored.push({ id: p.id, name: p.name, cwd: p.cwd, controller, worktree: p.worktree, session: sid });
-      }
-      if (deletedRef.current.has(sid)) {
-        for (const t of restored) t.controller.dispose({ save: false });
-        return;
-      }
-      for (const t of restored) own(t);
-      closedRef.current.set(sid, [...failed, ...closed]);
+      // A tab id lives in one chat; never a second entry for it.
+      const loaded: Tab[] = tabsFromRow(open, sid, (id) => liveRef.current.has(id));
+      for (const t of loaded) own(t);
+      closedRef.current.set(sid, closed);
       // What the row holds now, so the first save is only a real change.
       lastSavedRef.current.set(sid, JSON.stringify({ open: toSaved(open, initial.sessionId), closed }));
       // The tabs first, then the mark: any render that sees the chat as done
       // already has its tabs, so the save below never stores fewer.
-      if (restored.length) setTabs((t) => [...t, ...restored]);
+      if (loaded.length) setTabs((t) => [...t, ...loaded]);
       readyRef.current.add(sid);
       setReadyVer((v) => v + 1);
       setClosedVer((v) => v + 1);
@@ -592,26 +612,103 @@ export function App({ initial }: { initial: ShellController }) {
     return run;
   };
 
-  // The chat in front gets its tabs once the stored chats are read; the first
-  // one done is the app hydrated (the test bridge waits for that).
+  /** Chat `sid` comes to the front (launch or a switch): its tabs load, and
+   *  only the one it shows is built (H17, B4). A tab that won't start goes to
+   *  the chat's Closed list and the next one it would show is tried. */
+  const showSession = async (sid: string): Promise<void> => {
+    await loadSession(sid);
+    for (;;) {
+      const row = sessionRegistry.projectsOf(sid);
+      if (!row || deletedRef.current.has(sid)) return;
+      // In the row's order, which is the sidebar's until the chat's next save.
+      const tabIds = row.projects.open.map((t) => t.id).filter((id) => liveRef.current.get(id)?.session === sid);
+      const id = tabToBuild({ tabIds, activeTabId: row.activeTabId }, (x) => !!liveRef.current.get(x)?.controller);
+      if (!id || (await buildTab(id))) return;
+    }
+  };
+
+  /** Build tab `id`'s controller, once: its shell starts and `init` reads its
+   *  history and agent session by its id. The agent starts on its next turn,
+   *  as always. Two callers share one build. A tab that won't start goes to
+   *  its chat's Closed list, where a reopen can try again. Null when it isn't
+   *  held, or couldn't start. */
+  const buildTab = (id: string): Promise<BuiltTab | null> => {
+    const t = liveRef.current.get(id);
+    if (!t) return Promise.resolve(null);
+    if (isBuilt(t)) return Promise.resolve(t);
+    const have = buildingRef.current.get(id);
+    if (have) return have;
+    const run = buildOnce(t);
+    buildingRef.current.set(id, run);
+    void run.finally(() => {
+      if (buildingRef.current.get(id) === run) buildingRef.current.delete(id);
+    });
+    return run;
+  };
+  const buildOnce = async (t: Tab): Promise<BuiltTab | null> => {
+    const controller = new ShellController(t.id);
+    try {
+      await controller.init(t.cwd);
+      // Its history first: a block written before it lands (an action's
+      // dispatch) would stop the stored history from loading, and the next
+      // save would store the tab without it.
+      await controller.historyLoaded();
+    } catch (e) {
+      console.warn(`start of ${t.cwd} failed`, e);
+      controller.dispose({ save: false });
+      if (liveRef.current.get(t.id) === t) {
+        commitClosed(t.session, [{ root: savedOf(t), worktrees: [], closedAt: Date.now() }, ...closedOf(t.session)]);
+        dropTabs([t.id], t.session);
+      }
+      return null;
+    }
+    const now = liveRef.current.get(t.id);
+    if (!now || isBuilt(now)) {
+      // Closed, removed or its chat deleted while it started (or reopened with
+      // its own controller): this one goes, and nothing of a removed tab stays.
+      controller.dispose({ save: false });
+      if (!now && !ownerOf(ownedNow(), t.id)) forgetSession(t.id);
+      return now && isBuilt(now) ? now : null;
+    }
+    const built: BuiltTab = { ...now, controller };
+    liveRef.current.set(t.id, built);
+    setTabs((prev) => prev.map((x) => (x.id === t.id ? built : x)));
+    return built;
+  };
+  /** Build tab `id` of any chat's open projects, loading that chat's tabs
+   *  first when App doesn't hold them yet (an orchestrator action in a chat
+   *  that never came to the front). */
+  const buildAnywhere = async (id: string): Promise<BuiltTab | null> => {
+    if (!liveRef.current.has(id)) {
+      const sid = sessionRegistry.owned().find((o) => o.projects.open.some((t) => t.id === id))?.id;
+      if (!sid) return null;
+      await loadSession(sid);
+    }
+    return buildTab(id);
+  };
+
+  // The chat in front gets its tabs once the stored chats are read, and its
+  // shown tab is built; the first one done is the app hydrated (the test
+  // bridge waits for that).
   useEffect(() => {
     if (!regReady || !fgId) return;
     let gone = false;
-    void ensureSession(fgId).then(() => {
+    void showSession(fgId).then(() => {
       if (!gone) setHydrated(true);
     });
     return () => { gone = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [regReady, fgId]);
 
-  // Each built chat's projects go to its row when they change (the registry
+  // Each loaded chat's projects go to its row when they change (the registry
   // saves it), and the chat in front's open tabs to `octoshell.projects` for a
-  // rollback to an older build (risk 11). Deduped by folder, as always.
+  // rollback to an older build (risk 11). Deduped by folder, as always. A tab
+  // not built yet is saved as stored, in its place (4.3b).
   const lastSavedRef = useRef(new Map<string, string>());
   useEffect(() => {
     if (!hydrated) return;
     for (const sid of readyRef.current) {
-      const projects: SessionProjects = { open: toSaved(tabsOf(sid, tabs), initial.sessionId), closed: closedOf(sid) };
+      const projects: SessionProjects = { open: openToSave(tabs, sid, initial.sessionId), closed: closedOf(sid) };
       const key = JSON.stringify(projects);
       if (lastSavedRef.current.get(sid) === key) continue;
       lastSavedRef.current.set(sid, key);
@@ -622,7 +719,7 @@ export function App({ initial }: { initial: ShellController }) {
     // Nor when the chats couldn't be read from the database: the chat in front
     // is then a stand-in, and this list is the rollback copy of the real one.
     if (fgId && readyRef.current.has(fgId) && sessionRegistry.readFromDb() && loadJSON<boolean>(KEY.sessionsMigrated, false)) {
-      saveJSON(KEY.projects, toSaved(tabsOf(fgId, tabs), initial.sessionId));
+      saveJSON(KEY.projects, openToSave(tabs, fgId, initial.sessionId));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, closedVer, readyVer, hydrated, fgId, initial.sessionId]);
@@ -635,9 +732,15 @@ export function App({ initial }: { initial: ShellController }) {
   /** Tell the user `line` (a "# ..." note): in the tab on screen, or on the
    *  empty workspace when the chat in front has no tab. */
   const tell = (line: string) => {
-    const now = visibleRef.current.find((t) => t.id === activeIdRef.current) ?? visibleRef.current[0];
+    const built = visibleBuiltRef.current;
+    const now = built.find((t) => t.id === activeIdRef.current) ?? built[0];
     if (now) now.controller.setInput(line);
     else setEmptyNote(line.replace(/^#\s*/, ""));
+  };
+  /** Tell the user `line` in tab `tab`'s input when it is built, else as `tell` does. */
+  const sayIn = (tab: Tab | undefined, line: string) => {
+    if (tab?.controller) tab.controller.setInput(line);
+    else tell(line);
   };
 
   /** Tab ids whose folder was gone at the last reopen (S21). Not stored: the
@@ -666,7 +769,7 @@ export function App({ initial }: { initial: ShellController }) {
   /** A closed tab back under its old id, in chat `sid`; `init` reads its
    *  history and agent session by that id. A tab that fails to start is torn
    *  down again. */
-  const reviveTab = async (saved: SavedProject, sid: string): Promise<Tab> => {
+  const reviveTab = async (saved: SavedProject, sid: string): Promise<BuiltTab> => {
     const controller = new ShellController(saved.id);
     try {
       await controller.init(saved.cwd);
@@ -677,7 +780,7 @@ export function App({ initial }: { initial: ShellController }) {
     }
     return { id: saved.id, name: saved.name, cwd: saved.cwd, controller, worktree: saved.worktree, session: sid };
   };
-  const addRevived = (revived: Tab[]) => {
+  const addRevived = (revived: BuiltTab[]) => {
     for (const t of revived) own(t);
     setTabs((prev) =>
       revived.reduce(
@@ -692,9 +795,9 @@ export function App({ initial }: { initial: ShellController }) {
    *  history stays reachable. A failed root goes back with the failed worktrees
    *  under it; a failed worktree of a root that came up goes back on its own.
    *  Never rejects. */
-  const reviveAll = async (saved: SavedProject[], closedAt: number, sid: string): Promise<Tab[]> => {
+  const reviveAll = async (saved: SavedProject[], closedAt: number, sid: string): Promise<BuiltTab[]> => {
     const results = await Promise.allSettled(saved.map((s) => reviveTab(s, sid)));
-    const up: Tab[] = [];
+    const up: BuiltTab[] = [];
     const failed: SavedProject[] = [];
     results.forEach((r, i) => {
       if (r.status === "fulfilled") up.push(r.value);
@@ -723,14 +826,14 @@ export function App({ initial }: { initial: ShellController }) {
 
   /** Reopens in flight, by tab id, so a second open of the same folder in the
    *  same chat waits for the first instead of making another tab. */
-  const reopeningRef = useRef<Map<string, { cwd: string; sid: string; run: Promise<Tab | null> }>>(new Map());
-  const trackReopen = (id: string, cwd: string, sid: string, run: Promise<Tab | null>) => {
+  const reopeningRef = useRef<Map<string, { cwd: string; sid: string; run: Promise<BuiltTab | null> }>>(new Map());
+  const trackReopen = (id: string, cwd: string, sid: string, run: Promise<BuiltTab | null>) => {
     reopeningRef.current.set(id, { cwd, sid, run });
     void run.finally(() => {
       if (reopeningRef.current.get(id)?.run === run) reopeningRef.current.delete(id);
     });
   };
-  const trackRevive = (saved: SavedProject[], sid: string, run: Promise<Tab[]>) => {
+  const trackRevive = (saved: SavedProject[], sid: string, run: Promise<BuiltTab[]>) => {
     for (const s of saved) trackReopen(s.id, s.cwd, sid, run.then((up) => up.find((t) => t.id === s.id) ?? null));
   };
   const reopeningAt = (cwd: string, sid: string) =>
@@ -741,7 +844,7 @@ export function App({ initial }: { initial: ShellController }) {
    *  that's gone stays listed and is marked missing; a missing repo reopens
    *  nothing. `vouched` is a tab whose folder the caller just had in hand
    *  (picked or listed by git), so it skips the check. */
-  const reopenClosed = (rootId: string, vouched?: string, sid: string = frontId()): Promise<Tab | null> => {
+  const reopenClosed = (rootId: string, vouched?: string, sid: string = frontId()): Promise<BuiltTab | null> => {
     const inFlight = reopeningRef.current.get(rootId);
     if (inFlight) return inFlight.run;
     const found = closedOf(sid).find((e) => e.root.id === rootId);
@@ -750,7 +853,7 @@ export function App({ initial }: { initial: ShellController }) {
     trackReopen(rootId, found.root.cwd, sid, run);
     return run;
   };
-  const reopenClosedOnce = async (found: ClosedProject, sid: string, vouched?: string): Promise<Tab | null> => {
+  const reopenClosedOnce = async (found: ClosedProject, sid: string, vouched?: string): Promise<BuiltTab | null> => {
     const rootId = found.root.id;
     const all = [found.root, ...found.worktrees];
     const there = await Promise.all(
@@ -785,7 +888,7 @@ export function App({ initial }: { initial: ShellController }) {
     hit: { entry: ClosedProject; tab: SavedProject },
     sid: string,
     worktree?: Tab["worktree"],
-  ): Promise<Tab | null> => {
+  ): Promise<BuiltTab | null> => {
     if (hit.tab.id === hit.entry.root.id && hit.entry.worktrees.length) return reopenClosed(hit.entry.root.id, hit.tab.id, sid);
     const inFlight = reopeningRef.current.get(hit.tab.id);
     if (inFlight) return inFlight.run;
@@ -801,7 +904,7 @@ export function App({ initial }: { initial: ShellController }) {
   /** A reopen for `cwd` in chat `sid`: one already running, or a new one when
    *  the folder is in that chat's Closed list (H14). Undefined when it is
    *  neither. Another chat's Closed list is never looked at. */
-  const reopenAt = (cwd: string, worktree?: Tab["worktree"], sid: string = frontId()): Promise<Tab | null> | undefined => {
+  const reopenAt = (cwd: string, worktree?: Tab["worktree"], sid: string = frontId()): Promise<BuiltTab | null> | undefined => {
     const pending = reopeningAt(cwd, sid);
     if (pending) return pending;
     const hit = findClosedByPath(closedOf(sid), cwd);
@@ -853,14 +956,20 @@ export function App({ initial }: { initial: ShellController }) {
   /** Open `folder` as a project tab of the chat in front and focus it.
    *  Shared by the folder picker and the test bridge. The same folder open in
    *  another chat is that chat's own tab: this one gets its own. */
-  const openProject = async (folder: string, name = basename(folder)): Promise<Tab> => {
+  const openProject = async (folder: string, name = basename(folder)): Promise<BuiltTab> => {
     const sid = frontId();
     // No edit before the chat's own tabs are back.
-    await ensureSession(sid);
+    await loadSession(sid);
     if (deletedRef.current.has(sid)) throw new Error("That chat was deleted.");
-    // Already open here? Just focus it instead of spawning a duplicate.
+    // Already open here? Just focus it (built, as it is shown) instead of
+    // spawning a duplicate.
     const existing = findByCwd(liveOf(sid), folder);
-    if (existing) { setActiveId(existing.id); return existing; }
+    if (existing) {
+      const built = await buildTab(existing.id);
+      if (!built) throw new Error(`Couldn't start ${existing.name}. It's in the Closed list now.`);
+      setActiveId(built.id);
+      return built;
+    }
     // Closed earlier in this chat? Bring it back under its old id, with its
     // history (H14). Never a fresh tab instead: closing that one later would
     // forget the old.
@@ -897,9 +1006,9 @@ export function App({ initial }: { initial: ShellController }) {
    *  the same worktree at the same time share one result instead of each running
    *  the git script and adopting the outcome separately — the state store can't
    *  help here, since nothing has been added to it yet while the first call runs. */
-  const creatingRef = useRef<Map<string, Promise<Tab | { error: string }>>>(new Map());
+  const creatingRef = useRef<Map<string, Promise<BuiltTab | { error: string }>>>(new Map());
 
-  const createWorktree = (srcId: string, branch: string, base?: string): Promise<Tab | { error: string }> => {
+  const createWorktree = (srcId: string, branch: string, base?: string): Promise<BuiltTab | { error: string }> => {
     const inFlight = creatingRef.current.get(`${srcId}::${branch.trim()}`);
     if (inFlight) return inFlight;
     const run = createWorktreeOnce(srcId, branch, base);
@@ -907,7 +1016,8 @@ export function App({ initial }: { initial: ShellController }) {
     return run.finally(() => creatingRef.current.delete(`${srcId}::${branch.trim()}`));
   };
 
-  const createWorktreeOnce = async (srcId: string, branch: string, base?: string): Promise<Tab | { error: string }> => {
+  const createWorktreeOnce = async (srcId: string, branch: string, base?: string): Promise<BuiltTab | { error: string }> => {
+    // The source lends its folder only: a tab not built yet stays so (4.3b).
     const src = liveRef.current.get(srcId);
     if (!src?.cwd) return { error: "not a git project (home is not a repo)" };
     const branchName = branch.trim().replace(/[^A-Za-z0-9._/-]/g, "-").replace(/^-+|-+$/g, "");
@@ -1012,7 +1122,7 @@ export function App({ initial }: { initial: ShellController }) {
     name: string,
     repoRoot: string,
     parentId: string,
-  ): Promise<Tab> => {
+  ): Promise<BuiltTab> => {
     const sid = liveRef.current.get(parentId)?.session ?? frontId();
     // One tab per directory in a chat, always. `createWorktreeScript` deliberately
     // REUSES a worktree that is already registered, so a repeated create succeeds
@@ -1022,7 +1132,12 @@ export function App({ initial }: { initial: ShellController }) {
     // refused here, at the one place every caller goes through. Another chat on
     // the same folder is lane 8's to guard (risk 4).
     const existing = findByPath(liveOf(sid), wtPath);
-    if (existing) return existing;
+    if (existing) {
+      // Handed back to be shown or given work: built (4.3b).
+      const built = await buildTab(existing.id);
+      if (!built) throw new Error(`Couldn't start the worktree ${wtPath}. It's in the Closed list now.`);
+      return built;
+    }
     // A closed worktree comes back with its id and history, under today's parent (H14).
     const reopening = reopenAt(wtPath, { repoRoot, parentId }, sid);
     if (reopening) {
@@ -1091,10 +1206,10 @@ export function App({ initial }: { initial: ShellController }) {
   /** Sidebar "New worktree" button: branch off the active project, focus the new
    *  tab, and on failure echo the git error into the source project's input. */
   const newWorktree = async (branch: string) => {
-    const src = active;
+    const src = shown;
     const result = await createWorktree(src?.id ?? "", branch);
     if ("error" in result) {
-      src?.controller.setInput(`# Worktree error: ${result.error}`);
+      sayIn(src, `# Worktree error: ${result.error}`);
       return;
     }
     setActiveId(result.id);
@@ -1110,7 +1225,7 @@ export function App({ initial }: { initial: ShellController }) {
     const src = liveRef.current.get(id);
     if (!src?.cwd || manualBusyRef.current) return;
     const root = (src.worktree && liveRef.current.get(src.worktree.parentId)) || src;
-    const fail = (why: string) => src.controller.setInput(`# Manual testing: ${why}`);
+    const fail = (why: string) => sayIn(src, `# Manual testing: ${why}`);
     manualBusyRef.current = true;
     try {
       const branch = (await captureOut(src.cwd, currentBranchScript())).trim();
@@ -1156,7 +1271,9 @@ export function App({ initial }: { initial: ShellController }) {
     sessionId?: string,
   ): Promise<{ id: string; name: string; controller: ShellController; session: string; worktree?: Tab["worktree"] } | { error: string }> => {
     // The new tab belongs to the chat that asked, so its source must be that
-    // chat's too (Task 4.4): it nests under its parent.
+    // chat's too (Task 4.4): it nests under its parent. A chat that never came
+    // to the front has its tabs loaded first (4.3b).
+    if (sessionId !== undefined) await loadSession(sessionId);
     if (sessionId !== undefined && liveRef.current.get(srcId)?.session !== sessionId) {
       return { error: "that project isn't open in this chat" };
     }
@@ -1175,9 +1292,9 @@ export function App({ initial }: { initial: ShellController }) {
     | null
   >(null);
 
-  /** The folders of the open tabs in chats whose tabs App hasn't built (their
+  /** The folders of the open tabs in chats whose tabs App doesn't hold (their
    *  rows say what they hold). */
-  const openCwdsUnbuilt = (): string[] =>
+  const openCwdsNotLoaded = (): string[] =>
     cwdsInOpenSessions(sessionRegistry.owned().filter((o) => !readyRef.current.has(o.id)), "");
 
   /** Stop what a closing tab started, as Close always did. `keep` is every
@@ -1197,15 +1314,16 @@ export function App({ initial }: { initial: ShellController }) {
     // 862 MB): the next build makes them again, and the checkout stays. Not
     // while a server you started still serves from it, nor once the folder is
     // open in a tab again, in any chat (reopened while the servers were
-    // stopping). A reopen keeps the id, so the check compares controllers.
+    // stopping). A reopen keeps the id but is a new entry, so the check
+    // compares entries (a tab not built yet has no controller to compare).
     if (tab.worktree && !deleteFromDisk) {
       const root = normPath(tab.cwd);
       const under = (p: string) => normPath(p) === root || normPath(p).startsWith(`${root}/`);
       void stopped.then(() => {
         const serving = serviceStore.getSnapshot().some((s) => s.status !== "exited" && under(s.cwd));
         const reopened =
-          [...liveRef.current.values()].some((t) => t.controller !== tab.controller && under(t.cwd)) ||
-          openCwdsUnbuilt().some(under);
+          [...liveRef.current.values()].some((t) => t !== tab && under(t.cwd)) ||
+          openCwdsNotLoaded().some(under);
         if (!serving && !reopened) capture(tab.cwd, removeBuildDirsScript()).catch(() => {});
       });
     }
@@ -1249,8 +1367,9 @@ export function App({ initial }: { initial: ShellController }) {
       if (!t) continue;
       // Never stop what another open tab on the same folder still uses (H18).
       if (!keep.some((c) => samePath(c, t.cwd))) stopServicesFor(t, false, keep);
-      // Writes a save still pending, so the newest blocks are kept (H11).
-      t.controller.dispose();
+      // Writes a save still pending, so the newest blocks are kept (H11). A
+      // tab not built yet has nothing to stop or save.
+      t.controller?.dispose();
     }
     const { list, dropped } = addClosed(closedOf(sid), group.entry);
     commitClosed(sid, list, dropped);
@@ -1284,7 +1403,7 @@ export function App({ initial }: { initial: ShellController }) {
     // as its cwd, so `git worktree remove` would block until the process exits.
     // No save on the way out, then forget: a save written first would bring the
     // keys and the history row back (S13).
-    tab.controller.dispose({ save: false });
+    tab.controller?.dispose({ save: false });
     forgetSession(id);
     if (!openElsewhere) stopServicesFor(tab, sweep, keep);
     // Isolated worktree → remove it from git AND sweep the folder (best-effort,
@@ -1313,7 +1432,7 @@ export function App({ initial }: { initial: ShellController }) {
     const keep = [...cwdsInOpenSessions(ownedNow().filter((o) => o.id !== sid), "")];
     for (const t of live) {
       if (!keep.some((c) => samePath(c, t.cwd))) stopServicesFor(t, false, keep);
-      t.controller.dispose({ save: false });
+      t.controller?.dispose({ save: false });
       liveRef.current.delete(t.id);
     }
     for (const id of ids) forgetSession(id);
@@ -1404,8 +1523,8 @@ export function App({ initial }: { initial: ShellController }) {
     const onKey = (e: KeyboardEvent) => {
       if (!hasModKey(e)) return;
       if (e.key === "t") { e.preventDefault(); void newProject(); }
-      else if (e.key === "w") { e.preventDefault(); closeProject(active.id); }
-      else if (e.shiftKey && (e.key === "K" || e.key === "k")) { e.preventDefault(); active.controller.clear(); }
+      else if (e.key === "w") { e.preventDefault(); closeProject(shownId); }
+      else if (e.shiftKey && (e.key === "K" || e.key === "k")) { e.preventDefault(); (shown ?? active).controller?.clear(); }
       else if (/^[1-9]$/.test(e.key)) {
         // The chat in front's projects, in sidebar order.
         const i = Number(e.key) - 1;
@@ -1415,7 +1534,7 @@ export function App({ initial }: { initial: ShellController }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, active.id]);
+  }, [visible, shown, active.id]);
 
   // Attach the managed-services event stream once, so the bottom ServiceBar shows
   // any server OctoShell starts (from the shell offer or, later, QA mode).
@@ -1428,34 +1547,43 @@ export function App({ initial }: { initial: ShellController }) {
 
   // Answer the mobile server's questions about live state: the chat in front's
   // tabs. Registered once and reading them through the ref, so it never
-  // re-subscribes as projects change.
-  useEffect(() => startMobileBridge(() => visibleRef.current), []);
+  // re-subscribes as projects change. A task sent from the phone to a tab not
+  // built yet builds it first.
+  const buildTabRef = useRef(buildTab);
+  buildTabRef.current = buildTab;
+  useEffect(() => startMobileBridge(() => visibleRef.current, (id) => buildTabRef.current(id)), []);
 
   // "While you were away": watches the window's focus and sums up the chat in
-  // front's tabs on the way back.
-  useEffect(() => startAwayWatch(() => visibleRef.current), []);
+  // front's built tabs on the way back (one not built yet did nothing).
+  useEffect(() => startAwayWatch(() => visibleBuiltRef.current), []);
 
   // The unattended run's test driver (src/testbridge). Only a debug build has
   // `__TEST_BRIDGE__` set (vite.config.ts), so a release bundle drops this block
   // and the module with it. It starts once the saved projects are restored, so
   // the driver never opens a folder that restore is about to bring back.
-  const activeIdRef = useRef(active.id);
-  activeIdRef.current = active.id;
+  const activeIdRef = useRef(shownId);
+  activeIdRef.current = shownId;
 
   // The orchestrator's chats: the registry reads the stored chats once and
   // takes the phone's chat list. Its host reads the tabs through refs, so it is
   // handed over once. It sees every built tab, in every chat, each naming its
   // chat (the app-wide checks and the tab hooks need them all); the registry
-  // gives each chat a view of its own tabs only (Task 4.4).
+  // gives each chat a view of its own tabs only (Task 4.4), its unbuilt ones
+  // from its row, and builds one through `build` (4.3b).
   // A chat's projects come back once the stored chats are read.
-  const orchestratorOpsRef = useRef({ createWorktreeForAgent, requestRemove });
-  orchestratorOpsRef.current = { createWorktreeForAgent, requestRemove };
+  const orchestratorOpsRef = useRef({ createWorktreeForAgent, requestRemove, buildAnywhere });
+  orchestratorOpsRef.current = { createWorktreeForAgent, requestRemove, buildAnywhere };
   useEffect(() => {
+    const engineTab = (t: BuiltTab) => ({ id: t.id, name: t.name, controller: t.controller, session: t.session, worktree: t.worktree });
     startedRef.current = sessionRegistry.start({
       tabs: () =>
         tabsRef.current
-          .filter((t) => t.id !== initial.sessionId)
-          .map((t) => ({ id: t.id, name: t.name, controller: t.controller, session: t.session, worktree: t.worktree })),
+          .filter((t): t is BuiltTab => isBuilt(t) && t.id !== initial.sessionId)
+          .map(engineTab),
+      build: async (id) => {
+        const t = await orchestratorOpsRef.current.buildAnywhere(id);
+        return t && t.id !== initial.sessionId ? engineTab(t) : null;
+      },
       activeId: () => activeIdRef.current,
       // Only a tab of the chat in front: an orchestrator never switches chats.
       select: (id) => {
@@ -1471,7 +1599,7 @@ export function App({ initial }: { initial: ShellController }) {
   // for the whole app, however many chats are open (H6).
   const recorderRef = useRef<TurnRecorder | null>(null);
   useEffect(() => {
-    const rec = startTurnRecorder(() => tabsRef.current.filter((t) => t.id !== initial.sessionId), turnRecorderDeps);
+    const rec = startTurnRecorder(() => tabsRef.current.filter((t): t is BuiltTab => isBuilt(t) && t.id !== initial.sessionId), turnRecorderDeps);
     recorderRef.current = rec;
     rec.tabsChanged();
     return () => {
@@ -1500,6 +1628,7 @@ export function App({ initial }: { initial: ShellController }) {
         tabs: () => visibleRef.current,
         activeId: () => activeIdRef.current,
         select: setActiveId,
+        build: (id) => buildTabRef.current(id),
         open: (cwd, name) => openProjectRef.current(cwd, name),
         close: (id) => projectOpsRef.current.closeProject(id),
         reopen: ({ id, cwd }) =>
@@ -1529,9 +1658,10 @@ export function App({ initial }: { initial: ShellController }) {
   const panels: Record<ColumnId, React.ReactNode> = {
     projects: (
       <ProjectSidebar
-        tabs={projects.map((t) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller }))}
-        activeId={active.id}
+        tabs={projects.map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, parentId: t.worktree?.parentId, controller: t.controller }))}
+        activeId={shownId}
         onSelect={setActiveId}
+        onBuild={(id) => buildTab(id).then((t) => t?.controller ?? null)}
         onClose={closeProject}
         onRemove={requestRemove}
         closed={closedList}
@@ -1592,16 +1722,17 @@ export function App({ initial }: { initial: ShellController }) {
         {projects.length === 0 ? (
           <EmptyWorkspace onNew={newProject} note={emptyNote} />
         ) : (
-          projects.map((t) => (
-            <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
+          // Only built tabs mount anything (4.3b).
+          visibleBuilt.map((t) => (
+            <CenterPanel key={t.id} controller={t.controller} active={t.id === shownId} />
           ))
         )}
       </div>
     ),
     orchestrator: (
       <AiSidebar
-        tabs={projects.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
-        activeId={active.id}
+        tabs={visibleBuilt.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+        activeId={shownId}
         onSelect={setActiveId}
         onCreateWorktree={createWorktreeForAgent}
         onCloseProject={requestRemove}
@@ -1667,7 +1798,7 @@ export function App({ initial }: { initial: ShellController }) {
           ))}
         {strategyOpen && (
           <StrategyPanel
-            projects={visible.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+            projects={visibleBuilt.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
             inset={strategyInset}
             onClose={() => setStrategyOpen(false)}
           />
@@ -1678,7 +1809,7 @@ export function App({ initial }: { initial: ShellController }) {
             <SettingsPage
               initialTab={settingsInit?.tab}
               focusProjectCwd={settingsInit?.focusCwd}
-              projects={visible.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId }))}
+              projects={visible.map((t) => ({ id: t.id, name: t.name, cwd: t.controller?.getCwd() ?? t.cwd, parentId: t.worktree?.parentId }))}
             onApplyProfileToAll={(profileId) => {
               // Only onto the projects whose agent logs in with that kind of
               // account: a Claude profile goes to Claude tabs, a Codex account
@@ -1691,9 +1822,12 @@ export function App({ initial }: { initial: ShellController }) {
               const dir = settingsStore.configDirFor(profileId);
               let applied = 0;
               for (const t of projects) {
-                const tabKind = accountKindFor(t.controller.getSnapshot().agentProvider);
+                // A tab not built yet gets the same stored keys its controller
+                // would write, without starting it (4.3b).
+                const tabKind = accountKindFor(t.controller ? t.controller.getSnapshot().agentProvider : storedAgent(t.id).provider);
                 if (!kind || tabKind !== kind) continue;
-                t.controller.setAgentConfigDir(dir);
+                if (t.controller) t.controller.setAgentConfigDir(dir);
+                else storeAgentConfigDir(t.id, dir);
                 applied++;
               }
               return { applied, skipped: projects.length - applied };

@@ -20,27 +20,35 @@ import { awayState, cameBack, goneAway } from "../recaps/recaps";
 import { manualTests } from "../qa/manualTesting";
 import { orchestratorView } from "../strategy/orchestratorBridge";
 import type { ClosedRow } from "../projects/closedProjects";
+import { KEY, loadJSON, loadMode } from "../util/persist";
 
-/** A tab as App hands it over. */
+/** A tab as App hands it over. A tab not built yet (Task 4.3b) has no
+ *  controller: `state` reports it from its stored keys, and `select_tab`
+ *  builds it. */
 export interface BridgeTab {
   id: string;
   name: string;
   cwd: string;
-  controller: ShellController;
+  controller?: ShellController;
 }
+
+/** A tab whose controller is built. */
+type BuiltBridgeTab = BridgeTab & { controller: ShellController };
 
 /** What App lets the bridge see and do. */
 export interface BridgeHost {
   tabs: () => BridgeTab[];
   activeId: () => string;
   select: (id: string) => void;
+  /** Build tab `id` if it isn't yet; null when it isn't open or won't start. */
+  build: (id: string) => Promise<BuiltBridgeTab | null>;
   /** Open `cwd` as a project tab (or return the one already open there). */
-  open: (cwd: string, name?: string) => Promise<BridgeTab>;
+  open: (cwd: string, name?: string) => Promise<BuiltBridgeTab>;
   /** Close a tab as the sidebar's × does: it goes to the Closed list. */
   close: (id: string) => void;
   /** Reopen a Closed row by its id, or a closed tab by its folder. Null when
    *  nothing came back (not closed, the folder is gone, or it won't start). */
-  reopen: (ref: { id?: string; cwd?: string }) => Promise<BridgeTab | null>;
+  reopen: (ref: { id?: string; cwd?: string }) => Promise<BuiltBridgeTab | null>;
   /** Remove an open tab, or a Closed row by its id, as Remove from OctoShell
    *  does once confirmed. Answers the tab ids it forgot, none when it couldn't. */
   remove: (id: string, deleteFromDisk: boolean) => string[];
@@ -105,12 +113,14 @@ function wireBlock(b: Block): Reply {
 }
 
 function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
+  if (!t.controller) return unbuiltState(t, active);
   const s = t.controller.getSnapshot();
   return {
     id: t.id,
     name: t.name,
     cwd: s.cwd || t.cwd,
     active,
+    built: true,
     mode: s.mode,
     busy: s.busy,
     input: s.input,
@@ -153,6 +163,23 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     review: reviewState(t.controller),
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],
+  };
+}
+
+/** A tab not built yet: its row's data, and the mode and agent session it
+ *  will come back with, read from the keys `init` reads. Nothing runs there. */
+function unbuiltState(t: BridgeTab, active: boolean): Reply {
+  return {
+    id: t.id,
+    name: t.name,
+    cwd: t.cwd,
+    active,
+    built: false,
+    mode: loadMode(t.id),
+    busy: false,
+    agent: { status: "idle", busy: false, sessionId: loadJSON<string | null>(KEY.agent(t.id), null) },
+    blockCount: null,
+    blocks: [],
   };
 }
 
@@ -542,6 +569,7 @@ function feedOf(name: string): HTMLElement {
 
 /** A tab's prompt box: the textarea React rendered for that tab's controller. */
 function promptOf(tab: BridgeTab): HTMLTextAreaElement {
+  if (!tab.controller) throw new BridgeError(`tab "${tab.name}" isn't built yet; select_tab it first`);
   const el = Array.from(document.querySelectorAll("textarea")).find((t) => controllerOf(t) === tab.controller);
   if (!el) throw new BridgeError(`tab "${tab.name}" has no prompt box on screen`);
   return el;
@@ -787,7 +815,10 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       return { ok: true, keys: keys.sort() };
     }
     case "select_tab": {
-      const tab = findTab(host, a.tab);
+      // Selecting a tab builds it, as a click does; the answer waits for that.
+      const found = findTab(host, a.tab);
+      const tab = await host.build(found.id);
+      if (!tab) throw new BridgeError(`select_tab: "${found.name}" couldn't start (see closed)`);
       host.select(tab.id);
       await tick();
       return { ok: true, tab: tabState(tab, true, 0) };

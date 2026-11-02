@@ -106,11 +106,7 @@ const realDeps: RegistryDeps = {
   services: { start: (o) => serviceStore.start(o), stop: (id) => serviceStore.stop(id) },
   projectDev: (cwd) => projectConfigStore.get(cwd).dev,
   // Settings' root, the chat's repos, and its known worktree tabs (H19).
-  worktreeCtx: (tabs) =>
-    worktreeCtxOf(
-      settingsStore.getSnapshot().workspace.worktreeRoot,
-      tabs.map((t) => ({ cwd: t.controller.getCwd(), worktree: t.worktree })),
-    ),
+  worktreeCtx: (tabs) => worktreeCtxOf(settingsStore.getSnapshot().workspace.worktreeRoot, tabs),
 };
 
 export const sessionRegistry = new SessionRegistry(realDeps);

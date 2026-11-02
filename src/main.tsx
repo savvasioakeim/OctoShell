@@ -43,6 +43,7 @@ async function bootstrap() {
           tabs: () => [],
           activeId: () => "",
           select: () => {},
+          build: () => Promise.resolve(null),
           open: () => Promise.reject(new Error("open_tab works in the main window only")),
           close: () => {},
           reopen: () => Promise.resolve(null),

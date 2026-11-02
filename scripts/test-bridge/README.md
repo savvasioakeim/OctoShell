@@ -150,7 +150,7 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   "page": { "visibility": "visible", "focused": false },
   "activeTab": "<id>",
   "tabs": [{
-    "id": "<id>", "name": "t2-shell", "cwd": "/path", "active": true,
+    "id": "<id>", "name": "t2-shell", "cwd": "/path", "active": true, "built": true,
     "mode": "shell", "busy": false, "input": "hello",
     "agent": { "status": "idle", "busy": false, "needsInput": false, "activity": null,
                "provider": "claude", "model": null, "effort": null, "configDir": null, "approval": false,
@@ -168,6 +168,8 @@ The process that runs `mcp.mjs` needs macOS Screen Recording permission (Termina
   "settings": { "...": "every settings value, secrets shown as \"(set)\"" }
 }
 ```
+
+`built` is false for a tab whose shell hasn't started yet. A tab starts the first time it is shown (the chat's tab in front after a launch or a chat switch, then each one when it is first selected) or when an action needs it, so after a restart only the active tab is built. An unbuilt tab answers only `{id, name, cwd, active, built: false, mode, busy: false, agent: {status: "idle", busy: false, sessionId}, blockCount: null, blocks: []}`: its stored folder, and the mode and agent session id it comes back with, read from the keys the tab reads when it starts. `select_tab` builds it. `type` and `key` on its prompt box fail until then.
 
 `agent.inTerminal` is true while the tab's session runs as `claude --resume` in its terminal ("Open in terminal" in the tab menu). Then `mode` is `shell` and `shell.running` holds that command.
 
@@ -254,7 +256,7 @@ Opens a folder as a project tab and focuses it inside the app. A folder that's a
 
 ### select_tab `{tab}`
 
-Brings a tab to the front inside the app. The app itself isn't activated.
+Brings a tab to the front inside the app. The app itself isn't activated. A tab that isn't built yet starts first, with its history, and the answer waits for that: `{tab}` is its built state. An error when it won't start (it moves to `closed`).
 
 ### close_project `{tab}`
 
