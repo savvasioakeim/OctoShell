@@ -131,16 +131,21 @@ async function switchSessions(n = 10) {
   const list = await call("sessions", {}, { retryMs: 0 });
   if (list.ok === false || !Array.isArray(list.sessions) || list.sessions.length < 2) return null;
   const out = [];
+  let noFrames = 0;
   for (let i = 0; i < n; i++) {
     guard();
     const target = list.sessions[1 + (i % Math.min(9, list.sessions.length - 1))];
     const r = await call("switch_session", { session: target.id }, { retryMs: 0 });
     // A build from before lane 4 has no such op; any other failure is a real one, not a fallback.
     if (r.ok === false) { if (/unknown op/.test(r.error ?? "")) return null; throw new Error(`switch_session: ${r.error}`); }
-    if (typeof r.interactiveMs === "number") out.push(r.interactiveMs);
+    if (typeof r.interactiveMs === "number") {
+      out.push(r.interactiveMs);
+      // No animation frame on the way (a hidden window): a timer's number, not comparable.
+      if (r.frames === false) noFrames++;
+    }
     await sleep(300);
   }
-  return out.length ? out : null;
+  return out.length ? { ms: out, noFrames } : null;
 }
 
 async function mainPhase(cfg) {
@@ -202,7 +207,14 @@ export async function run(o) {
     store: { chats: cfg.chats, tabs: cfg.tabs, blocks: cfg.blocks, messages: cfg.messages },
     launchMs: median(m.launches), launches: m.launches,
     idle: m.sampled,
-    switchMs: { median: median(m.click), p90: p90(m.click), all: m.click, method: m.interactive ? "switch_session" : "chats-popover", ...(m.interactive ? { interactiveMs: m.interactive } : {}) },
+    switchMs: { median: median(m.click), p90: p90(m.click), all: m.click, method: m.interactive ? "switch_session" : "chats-popover",
+      ...(m.interactive
+        ? {
+            interactiveMs: m.interactive.ms,
+            noFrameSamples: m.interactive.noFrames,
+            note: "median/p90/all are the Chats popover clicks, run after switch_session here, so every chat is warm; a build without switch_session clicks cold chats. Raw click medians don't compare across those arms.",
+          }
+        : {}) },
     storage: { dbBytes: m.disk.dbBytes, walBytes: m.disk.walBytes, webkitBytes: m.disk.webkitBytes, bytesPerBlock50: b50, bytesPerBlock200: b200, linear: Math.abs(b200 - b50) / Math.max(b200, b50, 1) <= 0.15 },
   };
   r.over = checkBudgets(r);
