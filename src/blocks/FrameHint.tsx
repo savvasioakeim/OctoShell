@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { isMac } from "../platform/platform";
-import { keyText } from "../settings/shortcuts";
+import { SEND_NOW_KEYS, keyText } from "../settings/shortcuts";
 
 /** One short hint for the progress frame while the agent has no plan, so the
  *  frame never sits there empty. Each says something the UI doesn't show on its
@@ -12,7 +12,7 @@ const keys = (spec: string) => keyText(spec, isMac() ? "mac" : "other");
 // asked the backend, and reading it earlier said "Ctrl" on a Mac.
 const hints = () => [
   `${keys("Mod+J")} switches this tab between Shell and Agent.`,
-  `While the agent works, Enter queues a message and ${keys("Mod+Enter")} has it read now.`,
+  `While the agent works, Enter queues a message and ${keys(SEND_NOW_KEYS)} has it read now.`,
   "Paste or drop a screenshot on the input to attach it.",
   `Right-click a project, or press ${keys("Shift+F10")} on it, for worktrees, PRs and more.`,
   "Escape closes the top menu or dialog, and focus goes back where it was.",

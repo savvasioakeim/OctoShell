@@ -159,7 +159,7 @@ export function FoldButton({ fold, framed = false }: { fold?: FoldControl; frame
   if (!fold) return null;
   const label = fold.folded ? "Keep this column open" : "Fold into a rail";
   const cls = framed
-    ? "grid aspect-square shrink-0 place-items-center self-stretch rounded-md border border-edge text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
+    ? "grid h-8 w-8 shrink-0 place-items-center rounded-md border border-edge text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
     : `${ICON_BTN} h-6 w-6 shrink-0`;
   return (
     <button onClick={fold.onClick} title={label} aria-label={label} className={cls}>

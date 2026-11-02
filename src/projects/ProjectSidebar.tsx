@@ -696,7 +696,7 @@ export function ProjectSidebar(props: Props) {
           <button
             onClick={() => setWtInput("")}
             title="Create an isolated git worktree (new branch) off the active project"
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
+            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-edge px-3 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
           >
             <Icon name="worktree" brand className="h-4 w-4" />
             New worktree
@@ -704,7 +704,7 @@ export function ProjectSidebar(props: Props) {
         )}
         <button
           onClick={onNew}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-accent/60 bg-accent/25 px-3 py-1.5 text-xs font-semibold text-gray-100 transition-colors hover:bg-accent/30"
+          className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-accent/60 bg-accent/25 px-3 text-xs font-semibold text-gray-100 transition-colors hover:bg-accent/30"
         >
           <Icon name="plus" className="h-4 w-4" />
           New project
@@ -716,7 +716,7 @@ export function ProjectSidebar(props: Props) {
         <button
           onClick={onOpenSettings}
           title="Settings (agent & orchestrator defaults)"
-          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
+          className="inline-flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md border border-edge px-3 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
         >
           <Icon name="settings" className="h-4 w-4" />
           Settings

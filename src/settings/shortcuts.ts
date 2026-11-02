@@ -65,6 +65,28 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
  *  Windows keyboard-layout switch. */
 export const QA_CAPTURE_KEYS: KeySpec = { mac: "Mod+Shift+2", other: "Ctrl+Alt+Q" };
 
+/** Back and Forward through the projects you looked at. Not Ctrl+[ elsewhere:
+ *  that's Escape in a terminal. */
+export const BACK_KEYS: KeySpec = { mac: "Mod+[", other: "Alt+Left" };
+export const FORWARD_KEYS: KeySpec = { mac: "Mod+]", other: "Alt+Right" };
+/** The title bar's project box and command palette. */
+export const FIND_KEYS = "Mod+K";
+/** Read a queued message now: Ctrl+Enter on every platform, as Claude Code's
+ *  own `chat:sendNow`. ⌘↵ still works on macOS, unlisted. */
+export const SEND_NOW_KEYS = "Ctrl+Enter";
+export const PROJECTS_KEYS = "Mod+B";
+export const ORCHESTRATOR_KEYS = "Mod+Alt+B";
+
+/** A window shortcut that a terminal keeps on Windows and Linux, where Ctrl+K
+ *  and Ctrl+B mean something to the shell: one row per platform, so the note
+ *  shows only where it's true. */
+function notInTerminal(what: string, keys: string): Shortcut[] {
+  return [
+    { group: "window", what, keys: { mac: keys, other: null }, isNew: true },
+    { group: "window", what, keys: { mac: null, other: keys }, note: "Not from a terminal", isNew: true },
+  ];
+}
+
 export const SHORTCUTS: Shortcut[] = [
   // App.tsx, the window's keydown listener.
   { group: "window", what: "Open a project", keys: "Mod+T" },
@@ -73,6 +95,11 @@ export const SHORTCUTS: Shortcut[] = [
   { group: "window", what: "Shell or Agent for this tab", keys: "Mod+J", note: "Not from the orchestrator column" },
   { group: "window", what: "Clear this tab's feed", keys: "Mod+Shift+K", note: "Not while it's busy" },
   { group: "window", what: "This page", keys: "Mod+/", isNew: true },
+  ...notInTerminal("Find a project or command", FIND_KEYS),
+  { group: "window", what: "Back to the previous project", keys: BACK_KEYS, isNew: true },
+  { group: "window", what: "Forward again", keys: FORWARD_KEYS, isNew: true },
+  ...notInTerminal("Fold or show Projects", PROJECTS_KEYS),
+  ...notInTerminal("Fold or show the orchestrator", ORCHESTRATOR_KEYS),
 
   // useDismiss.ts, every overlay.
   { group: "overlays", what: "Close the top menu, panel or dialog", keys: "Esc", note: "Focus goes back where it was" },
@@ -81,7 +108,7 @@ export const SHORTCUTS: Shortcut[] = [
   // InputBar.tsx.
   { group: "input", what: "Send, or run the command", keys: "Enter", note: "While the agent works it queues; while a command runs it goes to the command" },
   { group: "input", what: "New line", keys: "Shift+Enter" },
-  { group: "input", what: "Have the agent read it now", keys: "Mod+Enter", note: "On an empty input, sends the queue now" },
+  { group: "input", what: "Have the agent read it now", keys: SEND_NOW_KEYS, note: "On an empty input, sends the queue now" },
   { group: "input", what: "Earlier or later prompts", keys: "Up or Down", note: "Caret on the first or last line" },
   { group: "input", what: "Complete a path", keys: "Tab", note: "Agent mode: path-like words only" },
   { group: "input", what: "Leave the input", keys: "Shift+Tab", note: "Tab too, on an empty input" },
@@ -92,7 +119,7 @@ export const SHORTCUTS: Shortcut[] = [
 
   // AiSidebar.tsx.
   { group: "orchestrator", what: "Ask, or queue during a turn", keys: "Enter", note: "Providers other than Claude stop and ask again with it added" },
-  { group: "orchestrator", what: "Have it read it now", keys: "Mod+Enter", note: "During a Claude turn; on an empty input, sends the queue" },
+  { group: "orchestrator", what: "Have it read it now", keys: SEND_NOW_KEYS, note: "During a Claude turn; on an empty input, sends the queue" },
   { group: "orchestrator", what: "New line", keys: "Shift+Enter" },
   { group: "orchestrator", what: "Earlier or later prompts", keys: "Up or Down" },
   { group: "orchestrator", what: "Keep a chat you were about to delete", keys: "Esc" },
@@ -138,19 +165,27 @@ export const SHORTCUTS: Shortcut[] = [
   { group: "app", what: "Full screen", keys: { mac: "Mod+Ctrl+F", other: null } },
 ];
 
+/** The keys of a window shortcut by its row's name, for the command palette,
+ *  so a key is written in one place. */
+export function shortcutKeys(what: string): KeySpec | undefined {
+  return SHORTCUTS.find((s) => s.group === "window" && s.what === what)?.keys ?? undefined;
+}
+
 const MAC_KEYS: Record<string, string> = {
   Mod: "⌘", Shift: "⇧", Alt: "⌥", Ctrl: "⌃", Enter: "↵", Esc: "esc", Tab: "⇥", Up: "↑", Down: "↓",
+  Left: "←", Right: "→",
 };
 const OTHER_KEYS: Record<string, string> = {
-  Mod: "Ctrl", Esc: "Esc", Up: "↑", Down: "↓",
+  Mod: "Ctrl", Esc: "Esc", Up: "↑", Down: "↓", Left: "←", Right: "→",
 };
 /** Words a person might type to find a key, per platform, for the filter. */
 const MAC_NAMES: Record<string, string> = {
   Mod: "cmd command", Shift: "shift", Alt: "option opt alt", Ctrl: "control ctrl", Enter: "return enter",
-  Esc: "escape esc", Up: "up arrow", Down: "down arrow",
+  Esc: "escape esc", Up: "up arrow", Down: "down arrow", Left: "left arrow", Right: "right arrow",
 };
 const OTHER_NAMES: Record<string, string> = {
   Mod: "ctrl control", Ctrl: "ctrl control", Esc: "escape esc", Up: "up arrow", Down: "down arrow",
+  Left: "left arrow", Right: "right arrow",
 };
 
 /** The spec for one platform, or null when the row isn't on it. */

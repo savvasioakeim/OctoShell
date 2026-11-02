@@ -77,6 +77,8 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "notifications", label: "Notifications" },
   { id: "system", label: "System" },
 ];
+/** The sections, for the command palette's "open a section" rows. */
+export const SETTINGS_TABS: readonly { id: string; label: string }[] = TABS;
 /** The nav draws a line after these. */
 const LINE_AFTER: TabId[] = ["memory", "workspace"];
 /** Section ids from before the sections were regrouped, still accepted. */

@@ -4,6 +4,10 @@ import {
   SHORTCUTS,
   SHORTCUT_GROUPS,
   QA_CAPTURE_KEYS,
+  BACK_KEYS,
+  FORWARD_KEYS,
+  ORCHESTRATOR_KEYS,
+  shortcutKeys,
   accelerator,
   keyParts,
   keyText,
@@ -65,4 +69,25 @@ test("the filter needs every word, and finds keys by name or symbol", () => {
   // An empty query is the whole list for that platform.
   const all = shortcutsFor("other", "  ").reduce((n, g) => n + g.rows.length, 0);
   assert.equal(all, SHORTCUTS.filter((s) => specFor(s.keys, "other") !== null || s.keys === null).length);
+});
+
+test("the title bar's keys: ⌘[ and Alt+← for Back, never Ctrl+[", () => {
+  assert.equal(keyText(specFor(BACK_KEYS, "mac"), "mac"), "⌘[");
+  assert.equal(keyText(specFor(FORWARD_KEYS, "mac"), "mac"), "⌘]");
+  assert.equal(keyText(specFor(BACK_KEYS, "other"), "other"), "Alt+←");
+  assert.equal(keyText(specFor(FORWARD_KEYS, "other"), "other"), "Alt+→");
+  assert.equal(keyText(ORCHESTRATOR_KEYS, "mac"), "⌘⌥B");
+  assert.equal(keyText(ORCHESTRATOR_KEYS, "other"), "Ctrl+Alt+B");
+  const whats = (p, q) => shortcutsFor(p, q).flatMap((g) => g.rows.map((r) => r.shortcut));
+  // Ctrl+K and Ctrl+B are the shell's in a terminal, and only Windows and Linux say so.
+  assert.equal(whats("other", "find a project")[0].note, "Not from a terminal");
+  assert.equal(whats("mac", "find a project")[0].note, undefined);
+  assert.equal(whats("mac", "find a project").length, 1);
+});
+
+test("the command palette finds its keys by row name", () => {
+  for (const what of ["Open a project", "Close this project", "Shell or Agent for this tab", "Clear this tab's feed", "This page"]) {
+    assert.ok(shortcutKeys(what), what);
+  }
+  assert.equal(shortcutKeys("No such row"), undefined);
 });
