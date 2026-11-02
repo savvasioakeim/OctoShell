@@ -82,3 +82,13 @@ export function openToSave<T extends SavedProject & { session: string }>(tabs: T
     homeId,
   );
 }
+
+/** A build that finished after its tab left App (closed, reopened, removed or
+ *  its chat deleted): whether to forget the tab's stored history and keys
+ *  again. Only for an id that Remove or a chat delete forgot already, since
+ *  the late controller's start may have written keys back. Never because the
+ *  id merely looks unowned: a reopen takes it off the Closed list before it
+ *  holds it again, and forgetting then would delete what the reopen reads. */
+export function forgetAfterLateBuild(id: string, stillHeld: boolean, forgotten: ReadonlySet<string>): boolean {
+  return !stillHeld && forgotten.has(id);
+}

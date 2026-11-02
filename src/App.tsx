@@ -40,7 +40,7 @@ import {
   activeAfterSwitch,
   cwdsInOpenSessions,
   openToSave,
-  ownerOf,
+  forgetAfterLateBuild,
   tabsFromRow,
   tabToBuild,
   worktreeInUseElsewhere,
@@ -293,6 +293,15 @@ export function App({ initial }: { initial: ShellController }) {
   const liveRef = useRef(new Map<string, Tab>());
   /** Builds in flight by tab id, so two callers share one controller. */
   const buildingRef = useRef(new Map<string, Promise<BuiltTab | null>>());
+  /** Tab ids App forgot for good (Remove, a Closed row dropped, a chat
+   *  deleted). A build that finishes late forgets only these again. Ids are
+   *  never reused, so the set only grows, by one id per removed tab. */
+  const forgottenRef = useRef(new Set<string>());
+  /** Forget tab `id`'s stored history and keys, and remember that it was. */
+  const forget = (id: string) => {
+    forgottenRef.current.add(id);
+    forgetSession(id);
+  };
   /** Chats whose tabs are being loaded from their row, and the ones that are
    *  done. Only a done chat's projects are saved, so a half-loaded chat can
    *  never overwrite its row with fewer tabs. */
@@ -646,8 +655,9 @@ export function App({ initial }: { initial: ShellController }) {
     return run;
   };
   const buildOnce = async (t: Tab): Promise<BuiltTab | null> => {
-    const controller = new ShellController(t.id);
+    let controller: ShellController | null = null;
     try {
+      controller = new ShellController(t.id);
       await controller.init(t.cwd);
       // Its history first: a block written before it lands (an action's
       // dispatch) would stop the stored history from loading, and the next
@@ -655,7 +665,7 @@ export function App({ initial }: { initial: ShellController }) {
       await controller.historyLoaded();
     } catch (e) {
       console.warn(`start of ${t.cwd} failed`, e);
-      controller.dispose({ save: false });
+      controller?.dispose({ save: false });
       if (liveRef.current.get(t.id) === t) {
         commitClosed(t.session, [{ root: savedOf(t), worktrees: [], closedAt: Date.now() }, ...closedOf(t.session)]);
         dropTabs([t.id], t.session);
@@ -665,9 +675,12 @@ export function App({ initial }: { initial: ShellController }) {
     const now = liveRef.current.get(t.id);
     if (!now || isBuilt(now)) {
       // Closed, removed or its chat deleted while it started (or reopened with
-      // its own controller): this one goes, and nothing of a removed tab stays.
+      // its own controller): this one goes, unsaved. A removed tab is
+      // forgotten again, since this start may have written keys back. A tab
+      // a reopen is bringing back sits in no list meanwhile, so "no one holds
+      // it" never means forget (forgetAfterLateBuild).
       controller.dispose({ save: false });
-      if (!now && !ownerOf(ownedNow(), t.id)) forgetSession(t.id);
+      if (forgetAfterLateBuild(t.id, !!now, forgottenRef.current)) forgetSession(t.id);
       return now && isBuilt(now) ? now : null;
     }
     const built: BuiltTab = { ...now, controller };
@@ -730,12 +743,25 @@ export function App({ initial }: { initial: ShellController }) {
   const [emptyNote, setEmptyNote] = useState<string | null>(null);
   useEffect(() => setEmptyNote(null), [fgId, visible.length]);
   /** Tell the user `line` (a "# ..." note): in the tab on screen, or on the
-   *  empty workspace when the chat in front has no tab. */
+   *  empty workspace when the chat in front has no tab. When its tabs are
+   *  all still starting, the note waits for the one on screen (4.3b), which
+   *  is being built anyway; one that won't start passes it on. */
   const tell = (line: string) => {
     const built = visibleBuiltRef.current;
     const now = built.find((t) => t.id === activeIdRef.current) ?? built[0];
-    if (now) now.controller.setInput(line);
-    else setEmptyNote(line.replace(/^#\s*/, ""));
+    if (now) {
+      now.controller.setInput(line);
+      return;
+    }
+    // Held now (the ref lags a render): a tab that just failed is gone, so
+    // passing the note on always ends.
+    const tabs = visibleRef.current.filter((t) => liveRef.current.has(t.id));
+    const next = tabs.find((t) => t.id === activeIdRef.current) ?? tabs[0];
+    if (!next) {
+      setEmptyNote(line.replace(/^#\s*/, ""));
+      return;
+    }
+    void buildTab(next.id).then((t) => (t ? t.controller.setInput(line) : tell(line)));
   };
   /** Tell the user `line` in tab `tab`'s input when it is built, else as `tell` does. */
   const sayIn = (tab: Tab | undefined, line: string) => {
@@ -763,7 +789,7 @@ export function App({ initial }: { initial: ShellController }) {
   const commitClosed = (sid: string, list: ClosedProject[], dropped: string[] = []) => {
     closedRef.current.set(sid, list);
     setClosedVer((v) => v + 1);
-    for (const id of dropped) if (!liveRef.current.has(id)) forgetSession(id);
+    for (const id of dropped) if (!liveRef.current.has(id)) forget(id);
   };
 
   /** A closed tab back under its old id, in chat `sid`; `init` reads its
@@ -810,7 +836,7 @@ export function App({ initial }: { initial: ShellController }) {
     // these tabs stays behind (they had left its Closed list already).
     if (deletedRef.current.has(sid)) {
       for (const t of up) t.controller.dispose({ save: false });
-      for (const t of saved) forgetSession(t.id);
+      for (const t of saved) forget(t.id);
       return [];
     }
     if (failed.length) {
@@ -984,7 +1010,7 @@ export function App({ initial }: { initial: ShellController }) {
     await controller.init(folder);
     if (deletedRef.current.has(sid)) {
       controller.dispose({ save: false });
-      forgetSession(controller.sessionId);
+      forget(controller.sessionId);
       throw new Error("That chat was deleted.");
     }
     const tab = own({ id: controller.sessionId, name, cwd: folder, controller, session: sid });
@@ -1149,7 +1175,7 @@ export function App({ initial }: { initial: ShellController }) {
     await controller.init(wtPath);
     if (deletedRef.current.has(sid)) {
       controller.dispose({ save: false });
-      forgetSession(controller.sessionId);
+      forget(controller.sessionId);
       throw new Error("That chat was deleted.");
     }
     const tab = own({
@@ -1404,7 +1430,7 @@ export function App({ initial }: { initial: ShellController }) {
     // No save on the way out, then forget: a save written first would bring the
     // keys and the history row back (S13).
     tab.controller?.dispose({ save: false });
-    forgetSession(id);
+    forget(id);
     if (!openElsewhere) stopServicesFor(tab, sweep, keep);
     // Isolated worktree → remove it from git AND sweep the folder (best-effort,
     // off the UI thread) — see removeWorktreeScript for why both.
@@ -1435,7 +1461,7 @@ export function App({ initial }: { initial: ShellController }) {
       t.controller?.dispose({ save: false });
       liveRef.current.delete(t.id);
     }
-    for (const id of ids) forgetSession(id);
+    for (const id of ids) forget(id);
     closedRef.current.delete(sid);
     readyRef.current.delete(sid);
     builtRef.current.delete(sid);
@@ -1798,7 +1824,8 @@ export function App({ initial }: { initial: ShellController }) {
           ))}
         {strategyOpen && (
           <StrategyPanel
-            projects={visibleBuilt.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+            projects={visible.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+            onBuild={(id) => buildTab(id).then((t) => t?.controller ?? null)}
             inset={strategyInset}
             onClose={() => setStrategyOpen(false)}
           />

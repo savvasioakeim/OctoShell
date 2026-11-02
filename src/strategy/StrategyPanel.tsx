@@ -14,11 +14,14 @@ import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
 export interface StrategyProject {
   id: string;
   name: string;
-  controller: ShellController;
+  /** Unset while the tab isn't built yet (Task 4.3b): picking it builds it. */
+  controller?: ShellController;
 }
 
 interface Props {
   projects: StrategyProject[];
+  /** Build a project that isn't built yet, so its context can be read. */
+  onBuild: (id: string) => Promise<ShellController | null>;
   /** Where to sit, as insets from the workspace edges, so the orchestrator
    *  column stays visible beside it. The orchestrator is not always on the
    *  right any more (Settings → Appearance → Layout), so the caller works out
@@ -29,7 +32,7 @@ interface Props {
 
 /** A compact, model-readable digest of the projects the user attached as context.
  *  Kept short — the participants plan, they don't need the whole history. */
-function buildContextText(selected: StrategyProject[]): string {
+function buildContextText(selected: { name: string; controller: ShellController }[]): string {
   if (!selected.length) return "";
   return selected
     .map((p) => {
@@ -66,15 +69,29 @@ function slug(s: string): string {
  * debate an approach, moderated by the user, before any coding begins. The
  * output is a reusable Execution Plan.
  */
-export function StrategyPanel({ projects, inset, onClose }: Props) {
+export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
   const { roster, plans, session, auto, maxRounds } = useStrategy();
   const [request, setRequest] = useState("");
   const [ctxIds, setCtxIds] = useState<string[]>([]);
   const [library, setLibrary] = useState(false);
 
-  const start = () => {
-    const selected = projects.filter((p) => ctxIds.includes(p.id));
-    void strategyStore.start(request, ctxIds, buildContextText(selected));
+  /** Picking a project that isn't built yet builds it, so its context is
+   *  there by the time the discussion starts (4.3b). */
+  const pickCtx = (ids: string[]) => {
+    for (const p of projects) if (!p.controller && ids.includes(p.id) && !ctxIds.includes(p.id)) void onBuild(p.id);
+    setCtxIds(ids);
+  };
+
+  const start = async () => {
+    // A pick whose build is still running is waited for; one that couldn't
+    // start is left out of the context.
+    const selected = await Promise.all(
+      projects
+        .filter((p) => ctxIds.includes(p.id))
+        .map(async (p) => ({ name: p.name, controller: p.controller ?? (await onBuild(p.id)) })),
+    );
+    const ready = selected.filter((p): p is { name: string; controller: ShellController } => !!p.controller);
+    void strategyStore.start(request, ctxIds, buildContextText(ready));
   };
 
   return (
@@ -140,8 +157,8 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
             request={request}
             setRequest={setRequest}
             ctxIds={ctxIds}
-            setCtxIds={setCtxIds}
-            onStart={start}
+            setCtxIds={pickCtx}
+            onStart={() => void start()}
           />
         ) : (
           <DiscussionView session={session} auto={auto} maxRounds={maxRounds} />

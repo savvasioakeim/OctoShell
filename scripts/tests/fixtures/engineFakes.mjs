@@ -281,6 +281,9 @@ export function fakeHost(over = {}) {
     createdTabs: [],
     removed: [],
     tabs: () => h.list,
+    /** The row's order: `rowOrder` when a test sets one, else the built tabs then the lazy ones. */
+    rowOrder: null,
+    order: () => h.rowOrder ?? [...h.list, ...h.lazy].map((t) => t.id),
     unbuilt: () => h.lazy.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), ...(t.worktree ? { worktree: t.worktree } : {}) })),
     async build(id) {
       h.built.push(id);

@@ -986,6 +986,9 @@ function ContextMenu({
   setRename: (s: string) => void;
 }) {
   const [task, setTask] = useState("");
+  /** Projects a typed task couldn't reach (they wouldn't start); the menu
+   *  stays open with the task kept, and says so. */
+  const [unsent, setUnsent] = useState<string | null>(null);
   const newGroup = (assignTo?: string) => {
     const id = onCreateGroup(`Group ${groups.length + 1}`);
     if (assignTo) onAssign(assignTo, id);
@@ -1025,17 +1028,25 @@ function ContextMenu({
     return () => { live = false; };
   }, [ctx.kind, ctx.id]);
   /** Dispatch the typed task to these projects' agents (user-initiated → node
-   *  pulse only). One not built yet is built first, then gets it. */
+   *  pulse only). One not built yet is built first, then gets it; when one
+   *  won't start, the menu stays open with the task and names it. */
   const dispatch = (targets: ProjectTab[], focus?: string) => {
     const p = task.trim();
     if (!p || !targets.length) return;
     const run = (c: ShellController) => { c.setMode("agent"); c.runAgent(p); };
-    for (const t of targets) {
-      if (t.controller) run(t.controller);
-      else void onBuild(t.id).then((c) => c && run(c));
-    }
+    const pending = targets.filter((t) => !t.controller);
+    for (const t of targets) if (t.controller) run(t.controller);
     if (focus) onSelect(focus);
-    close();
+    if (!pending.length) {
+      close();
+      return;
+    }
+    setUnsent(null);
+    void Promise.all(pending.map((t) => onBuild(t.id).then((c) => (c ? (run(c), null) : t.name)))).then((names) => {
+      const failed = names.filter((n): n is string => !!n);
+      if (failed.length) setUnsent(`Couldn't start ${failed.join(", ")}, so the task wasn't sent there.`);
+      else close();
+    });
   };
   const groupMembers = ctx.kind === "group" ? tabs.filter((t) => !t.parentId && assign[t.id] === ctx.id) : [];
 
@@ -1097,6 +1108,7 @@ function ContextMenu({
                 autoFocus
               />
             </div>
+            {unsent && <div role="status" className="px-3 pb-1 text-[11px] text-red-300">{unsent}</div>}
             {projRunning && (
               <button
                 className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge"
@@ -1276,6 +1288,7 @@ function ContextMenu({
                     autoFocus
                   />
                 </div>
+                {unsent && <div role="status" className="px-3 pb-1 text-[11px] text-red-300">{unsent}</div>}
                 <div className="my-1 border-t border-edge" />
               </>
             )}

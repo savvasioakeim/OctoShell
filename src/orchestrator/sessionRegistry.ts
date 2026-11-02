@@ -133,6 +133,7 @@ const NO_HOST: AppHost = {
 
 const NO_TABS: EngineTab[] = [];
 const NO_UNBUILT: UnbuiltTab[] = [];
+const NO_IDS: readonly string[] = [];
 
 export class SessionRegistry {
   private readonly deps: RegistryDeps;
@@ -293,6 +294,7 @@ export class SessionRegistry {
       tabs: () => (live() ? (this.bySession.get(sid) ?? NO_TABS) : NO_TABS),
       // The rest of its open projects, as data (4.3b).
       unbuilt: () => (live() ? open().filter((t) => !this.ownerOf.has(t.id)) : NO_UNBUILT),
+      order: () => (live() ? open().map((t) => t.id) : NO_IDS),
       build: async (id) => {
         if (!owns(id)) return null;
         const t = await this.host.build(id);

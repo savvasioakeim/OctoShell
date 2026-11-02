@@ -214,7 +214,10 @@ async function ck6() {
   const written = writeStore({ chats: 1, tabs: 5, messages: 0 });
   await start({ fresh: false });
   const ids = (await until("the 5 synthetic tabs", (s) => s.tabs.length === 5 && s.tabs, 60000)).v.map((t) => t.id);
-  // Rows shrink to 80 blocks on their first save (H16): measure once the sizes hold still.
+  // Only the tab in front is built after the restart (Task 4.3b): its row shrinks to 80
+  // blocks on its first save (H16), and the other four keep their 200 until shown. The
+  // reclaim check is relative to the rows' bytes as measured here, so it holds either
+  // way: measure once the sizes hold still.
   const files = () => ["octoshell.db", "octoshell.db-wal"].map((f) => { try { return fs.statSync(path.join(DB_DIR, f)).size; } catch { return 0; } }).join("/");
   await pause(5000);
   let prev = files();

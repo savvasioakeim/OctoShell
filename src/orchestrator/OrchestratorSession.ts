@@ -131,8 +131,11 @@ export interface OrchestratorHost {
    *  name and resolved like any other; an action that needs one builds it. */
   unbuilt(): UnbuiltTab[];
   /** Build this chat's tab `id` and hand it back, or null when it isn't this
-   *  chat's or couldn't start. Building is idempotent. */
+   *  chat's (any more) or couldn't start. Building is idempotent. */
   build(id: string): Promise<EngineTab | null>;
+  /** The ids of the chat's open projects in its row's (the sidebar's) order,
+   *  built or not, so the prompt's project list keeps one order. */
+  order(): readonly string[];
   /** The tab this chat shows: the one on screen when it is in front, else the
    *  one it showed last. */
   activeId(): string;
@@ -571,7 +574,17 @@ export class OrchestratorSession {
       // A tab not built yet is still one of the chat's projects (4.3b): named,
       // and its folder counted, but no live digest.
       const lazy = host.unbuilt();
-      const names = [...tabs.map((p) => p.name), ...lazy.map((p) => p.name)];
+      // In the sidebar's order, so building a tab doesn't reorder the list. A
+      // tab the row doesn't hold yet (a worktree made this turn) goes last.
+      const order = host.order();
+      const at = (id: string) => {
+        const k = order.indexOf(id);
+        return k < 0 ? order.length : k;
+      };
+      const names = [...tabs, ...lazy]
+        .map((p, i) => ({ name: p.name, key: at(p.id), i }))
+        .sort((x, y) => x.key - y.key || x.i - y.i)
+        .map((p) => p.name);
       const opts = {
         provider: aiProvider,
         model: aiModel,
@@ -1011,7 +1024,7 @@ export class OrchestratorSession {
      *  the action when it couldn't start. */
     const live = async (id: string): Promise<EngineTab | null> => {
       const t = tabs.find((x) => x.id === id) ?? (await host.build(id));
-      if (!t) fail(`couldn't start "${lazy.find((x) => x.id === id)?.name ?? id}". It's in the Closed list now; reopen it, then retry.`);
+      if (!t) fail(`couldn't start "${lazy.find((x) => x.id === id)?.name ?? id}": it was closed or removed meanwhile, or its shell didn't start (then it's in the Closed list). Open it, then retry.`);
       return t;
     };
     if (plan.kind === "createWorktree") {

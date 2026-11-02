@@ -630,3 +630,22 @@ test("4.3b: a branch dispatch off an unbuilt repo tab makes its worktree without
   assert.deepEqual(r.host.built, []);
   assert.equal(r.host.createdTabs[0].runs.length, 1);
 });
+
+test("4.3b fix 5: the prompt's project list follows the chat's row order, built or not, so building a tab doesn't reorder it", async () => {
+  const fe = fakeTab("1", "fe", "/r/fe");
+  const api = fakeTab("3", "api", "/r/api");
+  // The row puts api first; only fe is built.
+  const rows = [row("a", 1, 1000, { projects: { open: [saved(api), saved(fe)], closed: [] } })];
+  const r = await started(["a"], { rows, tabsBySession: { a: [fe] }, lazyBySession: { a: [api] } });
+  r.foreground().send("one", false);
+  await flush();
+  assert.equal(r.deps.systemInputs.at(-1).names, "api, fe");
+  // api gets built (an action, a click): same order.
+  await r.hostFor("a").build("3");
+  r.tabsChanged();
+  r.clientOf("a").reply(0, { reply: "ok" });
+  await flush();
+  r.foreground().send("two", false);
+  await flush();
+  assert.equal(r.deps.systemInputs.at(-1).names, "api, fe");
+});

@@ -256,3 +256,18 @@ test("4.3b: saving a chat whose tabs are partly unbuilt stores all of them in th
   const row = [p("a", "/r/a"), p("b", "/r/b"), p("c", "/r/c")];
   assert.equal(JSON.stringify(openToSave(tabsFromRow(row, "S", () => false), "S", "home")), JSON.stringify(row));
 });
+
+import { forgetAfterLateBuild } from "../../src/sessions/sessionTabs.ts";
+
+test("4.3b fix 1: a late build forgets a tab only when Remove or a chat delete forgot it, never one a reopen is bringing back", () => {
+  const forgotten = new Set(["removed"]);
+  // Closed, then reopened before the first build finished: in no list for the
+  // length of the revive. Its history and keys must stay for the reopen.
+  assert.equal(forgetAfterLateBuild("reopening", false, forgotten), false);
+  // Closed and still in the Closed list: kept.
+  assert.equal(forgetAfterLateBuild("closed", false, forgotten), false);
+  // Removed (or its chat deleted) while it started: forgotten again.
+  assert.equal(forgetAfterLateBuild("removed", false, forgotten), true);
+  // Held again (built by the reopen): never.
+  assert.equal(forgetAfterLateBuild("removed", true, forgotten), false);
+});
