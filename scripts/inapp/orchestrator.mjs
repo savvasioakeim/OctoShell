@@ -193,7 +193,7 @@ async function o7() {
 /** Open the Chats popover unless it's already open (its backdrop covers the button). */
 async function openChats() {
   if ((await b("find", { role: "button", name: "New chat", exact: true })).matches.length) return;
-  await b("click", { role: "button", name: "Chats — new chat", exact: false });
+  await b("click", { role: "button", name: "Chats, ", exact: false });
 }
 // From the snapshot, not `find`, which stops at 50 matches: the sidebar and every tab's controls
 // can fill that before the popover's rows. Names come back with their \" escapes undone.
@@ -319,7 +319,7 @@ async function o10() {
   const n0 = (await state()).orchestrator.messageCount;
   await typeBox("O10-GO");
   await until("the stub to have the turn", (s) => s.orchestrator.thinking && stubPrompts().some((p) => p.text.includes("O10-GO")), 15000, 100);
-  await b("click", { role: "button", name: "Stop everything", exact: false });
+  await b("click", { role: "button", name: "Stop", exact: true });
   const t0 = Date.now();
   const stopped = await until("thinking to end", (s) => !s.orchestrator.thinking, 10000, 100);
   const ms = Date.now() - t0;

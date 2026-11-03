@@ -5,7 +5,9 @@
 // --expect closeKeeps is lane 2's behaviour: Close keeps a project (no dialog, a Closed
 // row, the same id and history on reopen), and the worktree dialog moves behind "Remove
 // from OctoShell". Idle and pressure gates: see lib.mjs.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { quit } from "../test-bridge/client.mjs";
 import {
   agentTab, b, buttonNear, check, closeButtonOf, evidence, folder, main, pause, shellTab, shot, shown, slim, start, state,
@@ -15,6 +17,18 @@ import {
 const WT_BUTTON = "Create an isolated git worktree";
 const DIALOG = (name) => `Remove the worktree "${name}"?`;
 const DISK_BOX = "Delete the worktree from disk too";
+
+/** A sandbox repo with one commit and a bare `origin` holding main. Remove deletes a
+ *  worktree folder only when nothing in it is uncommitted and every commit is on a
+ *  remote, and a fresh worktree off main adds no commits. */
+function pushedRepo(name) {
+  const repo = folder(name, { commit: true });
+  const origin = folder(`${name}-origin`);
+  execFileSync("git", ["init", "-q", "--bare"], { cwd: origin });
+  execFileSync("git", ["remote", "add", "origin", origin], { cwd: repo });
+  execFileSync("git", ["push", "-q", "origin", "main"], { cwd: repo });
+  return repo;
+}
 
 /** Click a sidebar row's × ("Close project", its title; ProjectSidebar.tsx:391). */
 async function closeX(name) {
@@ -133,7 +147,7 @@ async function t3({ expect }) {
 async function t4({ expect }) {
   await start();
   await shellTab("t4-keep");
-  const repo = folder("oc-repo4", { commit: true });
+  const repo = pushedRepo("oc-repo4");
   const root = await shellTab("oc-repo4", repo);
   await b("select_tab", { tab: root.id });
   const s = await newWorktree("feat/t4");
@@ -186,6 +200,62 @@ async function t4({ expect }) {
   const deleted = await until("the worktree folder to go", () => !fs.existsSync(wt.cwd), 30000, 500).then(() => true, () => false);
   check(`T4 (${expect.has("closeKeeps") ? "closeKeeps, through Remove from OctoShell" : "today"}) the dialog with the box ticked deletes the folder`, ticked && deleted, `ticked ${ticked}, folder gone ${deleted}`);
   evidence("T4", { ...ev, state: slim(await state()) });
+}
+
+/** Safe delete keeps a worktree with an uncommitted file (lane 2 only: Remove sits in the
+ *  row's menu). The tab goes, the folder stays, and the tab in front says why. */
+async function t4b({ expect }) {
+  if (!expect.has("closeKeeps")) return;
+  await start();
+  await shellTab("t4b-keep");
+  const repo = pushedRepo("oc-repo4b");
+  const root = await shellTab("oc-repo4b", repo);
+  await b("select_tab", { tab: root.id });
+  const wt = tabNamed(await newWorktree("feat/t4b"), "feat-t4b");
+  fs.writeFileSync(path.join(wt.cwd, "wip.txt"), "not committed\n");
+  await rightClickRow("feat-t4b");
+  const [item] = await menuItems("Remove from OctoShell");
+  if (!item) throw new Error("no Remove from OctoShell in feat-t4b's menu");
+  await b("click", { id: item });
+  await untilShown(DIALOG("feat-t4b"), 5000);
+  const ticked = await boxChecked();
+  await b("click", { role: "button", name: "Remove", exact: true });
+  const note = "# Remove worktree: kept feat-t4b on disk, 1 uncommitted file.";
+  const got = await until("the kept note in the tab in front", (x) => !tabNamed(x, "feat-t4b") && x.tabs.find((t) => t.active)?.input === note, 30000)
+    .then((r) => r.s, () => null);
+  const front = (got ?? (await state())).tabs.find((t) => t.active);
+  const kept = fs.existsSync(path.join(wt.cwd, "wip.txt"));
+  check("T4b (closeKeeps) Remove with the box ticked on a worktree with an uncommitted file: the tab goes, the folder stays, the tab in front says why",
+    ticked && !!got && kept, `ticked ${ticked}, folder there ${kept}, front ${front?.name}: ${JSON.stringify(front?.input)}`);
+  evidence("T4b", { created: wt, note: front?.input, state: slim(got ?? (await state())) });
+}
+
+/** Remove on a repo takes its open worktree (lane 2 only). The dialog names the count;
+ *  with the box ticked, a clean pushed worktree's folder goes and the repo's stays. */
+async function t4c({ expect }) {
+  if (!expect.has("closeKeeps")) return;
+  await start();
+  await shellTab("t4c-keep");
+  const repo = pushedRepo("oc-repo4c");
+  const root = await shellTab("oc-repo4c", repo);
+  await b("select_tab", { tab: root.id });
+  const wt = tabNamed(await newWorktree("feat/t4c"), "feat-t4c");
+  await rightClickRow("oc-repo4c");
+  const [item] = await menuItems("Remove from OctoShell");
+  if (!item) throw new Error("no Remove from OctoShell in oc-repo4c's menu");
+  await b("click", { id: item });
+  await untilShown('Remove "oc-repo4c" from OctoShell?', 5000);
+  const says = await shown("Its history, agent conversation and settings are deleted. The folder stays on disk. Its 1 open worktree goes too.");
+  const BOX = "Delete its worktree folder too";
+  const box = (await b("find", { role: "checkbox", name: BOX })).matches;
+  const ticked = !!box.length && box[0].flags.includes("checked");
+  await b("click", { role: "button", name: "Remove", exact: true });
+  const closed = await until("both tabs to go", (x) => !tabNamed(x, "oc-repo4c") && !tabNamed(x, "feat-t4c"), 10000).then(() => true, () => false);
+  const deleted = await until("the worktree folder to go", () => !fs.existsSync(wt.cwd), 30000, 500).then(() => true, () => false);
+  const repoKept = fs.existsSync(path.join(repo, "README.md"));
+  check("T4c (closeKeeps) Remove on a repo names its 1 open worktree, and with the box ticked both tabs go, the worktree folder is deleted and the repo folder stays",
+    says && ticked && closed && deleted && repoKept, `message ${says}, box ticked ${ticked}, tabs gone ${closed}, worktree gone ${deleted}, repo there ${repoKept}`);
+  evidence("T4c", { created: wt, state: slim(await state()) });
 }
 
 async function t5({ expect }) {
@@ -284,6 +354,8 @@ await main("tabs", [
   ["T2", t2],
   ["T3", t3],
   ["T4", t4],
+  ["T4b", t4b],
+  ["T4c", t4c],
   ["T5", t5],
   ["T6", t6],
   ["T7", t7],
