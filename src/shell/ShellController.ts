@@ -37,6 +37,8 @@ import {
 } from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
 import { terminalResumeScript } from "../platform/shellScripts";
+import { agentQueue } from "../agents/agentQueue";
+import { readMcpPolicy, runs, tabServers, toggled } from "../agents/mcpPick";
 import { blockedBy, firstSentence, recapTurnMs, statusLine, waitingOn, type TurnRecord } from "../recaps/recaps";
 import {
   claudeCli,
@@ -463,6 +465,8 @@ export interface ShellSnapshot {
   mode: Mode;
   /** An agent turn is in flight. */
   agentBusy: boolean;
+  /** That turn is waiting for room (Settings → System, Agents and machine load). */
+  agentQueued: boolean;
   /** Whether the last agent turn that ended in this session failed (a non-zero
    *  exit, a pause on a limit or login), or null before any ended. A tool call
    *  that failed inside a turn the agent finished doesn't count. */
@@ -497,6 +501,8 @@ export interface ShellSnapshot {
   agentConfigDir: string | null;
   /** Per-tool approval mode (Claude only): the agent asks before sensitive tools. */
   agentApproval: boolean;
+  /** The MCP servers this tab runs; null is every configured one. */
+  agentMcpServers: string[] | null;
   /** True while ≥1 approval request is pending the user's decision. */
   agentNeedsInput: boolean;
   /** Cumulative token usage for this session's agent (null until first turn ends
@@ -670,6 +676,11 @@ export class ShellController {
   // ---- agent state ----
   private mode: Mode = "shell";
   private agentBusy = false;
+  private agentQueued = false;
+  /** The MCP servers this tab picked, or null for the Settings default. */
+  private mcpPicked: string[] | null = null;
+  /** Agent requests for a server waiting on the user's answer, by request id. */
+  private mcpAsks = new Map<string, (allow: boolean) => void>();
   /** Set when the current turn was started by the orchestrator. */
   private agentOrchestrated = false;
   /** A user prompt typed while a turn was in flight: we cancel the running turn
@@ -891,6 +902,8 @@ export class ShellController {
     touched: false,
     mode: "shell",
     agentBusy: false,
+    agentQueued: false,
+    agentMcpServers: null,
     agentLastTurnFailed: null,
     agentOrchestrated: false,
     agentModel: null,
@@ -1061,6 +1074,7 @@ export class ShellController {
       touched: this.touched,
       mode: this.mode,
       agentBusy: this.agentBusy,
+      agentQueued: this.agentQueued,
       agentLastTurnFailed: this.lastTurnFailed,
       agentOrchestrated: this.agentOrchestrated,
       agentModel: this.agentModel,
@@ -1072,6 +1086,7 @@ export class ShellController {
       agentProvider: this.agentProvider,
       agentConfigDir: this.agentConfigDir,
       agentApproval: this.agentApproval,
+      agentMcpServers: this.mcpServers(),
       agentNeedsInput: this.blocks.some((b) => b.kind === "agentApproval" && b.status === "pending"),
       agentTokens: this.agentTokens,
       agentContext: this.agentContext,
@@ -1272,6 +1287,7 @@ export class ShellController {
     // the workspace default, which asks. Turning approvals off is deliberate.
     this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
     this.agentEdits = loadJSON<Record<string, number>>(KEY.edits(this.sessionId), {});
+    this.mcpPicked = loadJSON<string[] | null>(KEY.mcp(this.sessionId), null);
     // What was typed and not sent, unless something was typed since launch.
     const draft = this.inputValue ? "" : readDraft(DRAFT.agent(this.sessionId));
     if (draft) this.inputValue = draft;
@@ -1501,6 +1517,81 @@ export class ShellController {
    *  Everything goes through serviceStore -- the same path as "Open dev server" in
    *  the sidebar -- so a server an agent starts is a row in the Services panel,
    *  not a process only the agent knows about. */
+  /** The MCP servers this tab runs: its own pick, else the Settings start. */
+  mcpServers(): string[] | null {
+    return tabServers(readMcpPolicy(settingsStore.getSnapshot().system.agentMcp, false), this.mcpPicked);
+  }
+
+  /** The servers this tab could run, as configured for its folder and account. */
+  mcpCatalog(): Promise<{ name: string; kind: string }[]> {
+    return invoke<{ name: string; kind: string }[]>("agent_mcp_catalog", {
+      cwd: this.cwd,
+      configDir: this.agentConfigDir,
+      // The same rule the session loads by: a project set to load only its own
+      // servers offers only those.
+      strictProject: !!projectConfigStore.get(this.cwd).strictMcp,
+    }).catch(() => []);
+  }
+
+  /** Switch one server on or off for this tab. A live session changes at once,
+   *  without a restart; otherwise the next turn starts with the new set. */
+  async setMcpServer(name: string, on: boolean): Promise<{ ok: boolean; error?: string }> {
+    const catalog = (await this.mcpCatalog()).map((c) => c.name);
+    const next = toggled(this.mcpServers(), catalog, name, on);
+    this.mcpPicked = next;
+    saveJSON(KEY.mcp(this.sessionId), next);
+    this.emit();
+    try {
+      const r = await invoke<{ errors?: Record<string, string> } | null>("agent_mcp_set", { id: this.sessionId, names: next });
+      const err = r?.errors?.[name];
+      return err ? { ok: false, error: err } : { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  /** Back to the Settings default for this tab, from its next session. */
+  resetMcp(): void {
+    this.mcpPicked = null;
+    saveJSON(KEY.mcp(this.sessionId), null);
+    this.emit();
+  }
+
+  /** An agent asked for a server (Settings decides: ask, or load it). */
+  private async loadMcpForAgent(name: string, reason: string): Promise<Record<string, unknown>> {
+    const catalog = await this.mcpCatalog();
+    if (!catalog.some((c) => c.name === name)) {
+      return { ok: false, error: `No MCP server named "${name}" is configured here. Call list_mcp_servers for the names.` };
+    }
+    if (runs(this.mcpServers(), name)) return { ok: true, message: `${name} is already running in this session.` };
+    if (readMcpPolicy(settingsStore.getSnapshot().system.agentMcp, false).onRequest === "ask") {
+      const allowed = await this.askMcp(name, reason);
+      if (!allowed) return { ok: false, error: `The user declined to load ${name}. Carry on without it, or say why it's needed.` };
+    }
+    const r = await this.setMcpServer(name, true);
+    return r.ok
+      ? { ok: true, message: `${name} is running now. Its tools are available from your next step.` }
+      : { ok: false, error: `${name} didn't start: ${r.error ?? "unknown error"}` };
+  }
+
+  /** Put the request in front of the user as an approval card in this tab. */
+  private askMcp(name: string, reason: string): Promise<boolean> {
+    const requestId = `local:mcp:${crypto.randomUUID()}`;
+    this.blocks.push({
+      id: crypto.randomUUID(),
+      kind: "agentApproval",
+      requestId,
+      toolName: `Load the ${name} MCP server`,
+      toolInput: reason.trim() || "(no reason given)",
+      rawInput: { name, reason },
+      status: "pending",
+      startedAt: Date.now(),
+    });
+    this.emit();
+    this.notify("agentApproval", "🛡", "The agent wants an MCP server", `${name}: ${reason}`);
+    return new Promise((resolve) => this.mcpAsks.set(requestId, resolve));
+  }
+
   private async answerServices(op: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
     const all = () => serviceStore.getSnapshot();
     const same = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
@@ -1509,6 +1600,20 @@ export class ShellController {
     try {
       if (op === "list") {
         return { ok: true, servers: all().map((e) => this.describeService(e)) };
+      }
+
+      if (op === "mcp_list") {
+        const running = this.mcpServers();
+        const catalog = await this.mcpCatalog();
+        return {
+          ok: true,
+          running: running ?? catalog.map((c) => c.name),
+          available: catalog.filter((c) => !runs(running, c.name)).map((c) => c.name),
+        };
+      }
+
+      if (op === "mcp_load") {
+        return await this.loadMcpForAgent(String(args.name ?? ""), String(args.reason ?? ""));
       }
 
       if (op === "start") {
@@ -1707,6 +1812,16 @@ export class ShellController {
    *  only come from a surface that can't render the questions (the phone), so
    *  it becomes a decline rather than an empty answer the agent would misread. */
   respondApproval(requestId: string, allow: boolean, answers?: Record<string, string>, why?: string): void {
+    const local = this.mcpAsks.get(requestId);
+    if (requestId.startsWith("local:") && !local) return; // already settled
+    if (local) {
+      this.mcpAsks.delete(requestId);
+      const b = this.blocks.find((x) => x.kind === "agentApproval" && x.requestId === requestId);
+      if (b && b.kind === "agentApproval") b.status = allow ? "approved" : "denied";
+      this.emit();
+      local(allow);
+      return;
+    }
     const block = this.blocks.find(
       (b) => b.kind === "agentApproval" && b.requestId === requestId,
     );
@@ -2334,6 +2449,28 @@ export class ShellController {
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
    *  fresh session without re-pushing the user's message. */
   private sendToAgent(prompt: string, resume: string | null, live?: SentWith): void {
+    if (this.disposed) return;
+    // It starts when there's room: the parallel cap, the start burst and the
+    // machine's load allow it (agentQueue). Its clock starts then too.
+    this.agentQueued = true;
+    agentQueue.request(this.sessionId, () => {
+      this.agentQueued = false;
+      if (this.disposed) {
+        agentQueue.finished(this.sessionId);
+        return;
+      }
+      this.agentStartedAt = Date.now();
+      this.emit();
+      this.launchAgent(prompt, resume, live);
+    });
+  }
+
+  /** Waiting for room: start this tab's turn now anyway. */
+  startNow(): void {
+    agentQueue.startNow(this.sessionId);
+  }
+
+  private launchAgent(prompt: string, resume: string | null, live?: SentWith): void {
     this.streamingTextId = null;
     // A slash command goes to the CLI as typed, with nothing in front of it, as
     // in the terminal. Rules owed from the session's start wait for the next
@@ -2476,6 +2613,9 @@ export class ShellController {
       // Same: a change to the list restarts the session on the next turn.
       addDirs,
       uuid: crypto.randomUUID(),
+      // The tab's own MCP servers, changed live without a restart; null loads
+      // the whole config, as before.
+      mcpOnly: this.agentProvider === "claude" ? this.mcpServers() : null,
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
       // with a non-zero code so the error block actually renders.
@@ -2487,6 +2627,13 @@ export class ShellController {
    *  its conversation for the next message; other ACP agents end the session. */
   cancelAgent(): void {
     this.sendGen++;
+    // Still waiting for room: no process to stop, the turn just ends.
+    if (agentQueue.isQueued(this.sessionId)) {
+      agentQueue.cancel(this.sessionId);
+      this.agentQueued = false;
+      if (!this.disposed) this.onAgentDone();
+      return;
+    }
     const cmd =
       this.agentProvider === "acp-codex" ? "acp_interrupt" : isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
     invoke(cmd, { id: this.sessionId }).catch(() => {});
@@ -2646,6 +2793,7 @@ export class ShellController {
    *  append/update blocks. Streaming text deltas (gemini) accumulate into one
    *  assistant block; complete messages (claude) each get their own. */
   private onAgentEvent(data: string): void {
+    agentQueue.started(this.sessionId);
     // Any line at all is a heartbeat, even one we don't render: the agent is
     // alive. Recorded before parsing so a quiet-but-streaming turn never reads
     // as stuck.
@@ -2915,6 +3063,8 @@ export class ShellController {
   }
 
   private onAgentDone(error?: string, code = 0): void {
+    // Its slot goes to the next turn waiting, however this one ended.
+    agentQueue.finished(this.sessionId);
     // Read once, first: a recap and the resume retry return early, and a Stop
     // pressed on them must not carry into a later turn.
     const stopped = this.userStopped;
@@ -2979,6 +3129,10 @@ export class ShellController {
       if (b.kind === "agentTool" && b.status === "running") b.status = "error";
       if (b.kind === "agentApproval" && b.status === "pending") b.status = "denied";
     }
+    // An MCP server request the turn ended on is answered no, so the agent's
+    // call (and the bridge thread behind it) doesn't wait forever.
+    this.mcpAsks.forEach((answer) => answer(false));
+    this.mcpAsks.clear();
     this.agentTools.clear();
     void this.refreshStatusRow();
     if (!idle) this.armIdleCompact();
@@ -3630,6 +3784,10 @@ export class ShellController {
     if (isAcp(this.agentProvider)) this.resetAcpSession();
     else this.cancelAgent();
     invoke("agent_close", { id: this.sessionId }).catch(() => {});
+    agentQueue.finished(this.sessionId);
+    // A server request still waiting on the user is answered no.
+    this.mcpAsks.forEach((answer) => answer(false));
+    this.mcpAsks.clear();
     this.review.dispose();
     this.offPalette();
     this.liveTerm.dispose();

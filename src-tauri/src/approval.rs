@@ -122,9 +122,11 @@ const TOOLS = [
   { name: "update_task_progress", description: "Record progress on the task you were given, in OctoShell's task journal for this project. Call it when you finish a meaningful step, when you are blocked, and ONCE AT THE END. The user's QA for this work is built from this journal, so the final call must say concretely what changed and how a person can verify it.", inputSchema: { type: "object", properties: { summary: { type: "string", description: "What you just did or found, in a sentence or two." }, status: { type: "string", enum: ["in_progress", "blocked", "done"] }, changed: { type: "string", description: "What changed: features, behaviour, files (on the final call)." }, how_to_verify: { type: "string", description: "Concrete steps a person can follow to check it works: where to click, what to expect (on the final call)." } }, required: ["summary"] } },
   { name: "set_task_steps", description: "Show the user your plan for this task as a live progress bar in OctoShell. Use it when your instructions ask for task steps, and then call it FIRST, before any other work, with the ordered steps. Call it again every time you move on to the next step, with the SAME steps and `current` updated. Call it once more with current past the last step when everything is finished.", inputSchema: { type: "object", properties: { steps: { type: "array", items: { type: "string" }, description: "3-7 ordered steps, each a short user-meaningful outcome (\"Create the migration\", \"Write the tests\") -- not internal chatter." }, current: { type: "number", description: "1-based index of the step you are working on NOW. Pass steps.length + 1 when all of them are done." } }, required: ["steps"] } },
   { name: "declare_contract_change", description: "Tell the agents working on related worktrees that you changed something they depend on -- an API route or response, a GraphQL field, a shared type, a database column, a config key. Call it the moment you make the change, not at the end: they are told at the start of their next turn, so an early declaration is the difference between them adapting and them building on the old shape.", inputSchema: { type: "object", properties: { summary: { type: "string", description: "One sentence: what changed, old shape -> new shape." }, surface: { type: "string", description: "Where exactly: the route, field, type or column by name." }, breaking: { type: "boolean", description: "True when code written against the old shape stops working." }, migration: { type: "string", description: "What the other side should do about it." } }, required: ["summary"] } },
+  { name: "list_mcp_servers", description: "The MCP servers configured for this project: which run in this session and which are available but not started (each one costs memory, so a session starts with only what it needs). Call it when a task needs a tool you don't have, such as Blender or Slack.", inputSchema: { type: "object", properties: {} } },
+  { name: "request_mcp_server", description: "Start an available MCP server in this session, by name from list_mcp_servers, when your task needs it. The user may be asked first. On success its tools are there from your next step. Only ask for what the task needs now.", inputSchema: { type: "object", properties: { name: { type: "string" }, reason: { type: "string", description: "One sentence the user reads: what you need it for." } }, required: ["name", "reason"] } },
   { name: "list_related_work", description: "The worktrees your task is tied to: where they are on disk, what their agents have been doing, and what they have declared changed. Use it before assuming how another side behaves -- and you may READ their files, but never edit them.", inputSchema: { type: "object", properties: {} } },
 ];
-const OPS = { list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related" };
+const OPS = { list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related", list_mcp_servers: "mcp_list", request_mcp_server: "mcp_load" };
 function handle(m) {
   if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: (m.params && m.params.protocolVersion) || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "octo_services", version: "1.0.0" } } });
   else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: TOOLS } });
@@ -438,13 +440,15 @@ fn answer_services(
     let request_id = next_id();
     let (tx, rx) = channel::<Value>();
     services_pending.lock().unwrap().insert(request_id.clone(), tx);
+    // A request for an MCP server may wait on the user, like an approval: no
+    // timeout. Closing the tab answers it no.
+    let waits_on_user = op == "mcp_load";
     let _ = app.emit(
         "services://request",
         ServicesEvent { id: session, request_id: request_id.clone(), op, args },
     );
-    let reply = rx
-        .recv_timeout(std::time::Duration::from_secs(90))
-        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "OctoShell did not answer (is this project still open?)" }));
+    let got = if waits_on_user { rx.recv().map_err(|_| ()) } else { rx.recv_timeout(std::time::Duration::from_secs(90)).map_err(|_| ()) };
+    let reply = got.unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "OctoShell did not answer (is this project still open?)" }));
     services_pending.lock().unwrap().remove(&request_id);
     let mut w = stream;
     let _ = writeln!(w, "{reply}");

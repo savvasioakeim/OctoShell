@@ -126,7 +126,9 @@ export function projectDigests(
     const p = group.find((t) => t.snap?.agentBusy) ?? group.find((t) => t.id === activeId) ?? group[0];
     const snap = p.snap;
     const halt = snap?.agentHalt;
-    const agentState = snap?.agentBusy
+    const agentState = snap?.agentQueued
+      ? "WAITING to start: the machine is busy or the parallel-agent limit is reached (Settings); it starts by itself, do not re-dispatch"
+      : snap?.agentBusy
       ? "running"
       : halt?.kind === "limit"
         ? `PAUSED on a usage limit${halt.until ? `, OctoShell resumes it at ${fmtResume(halt.until)}` : ", resumes on an account switch"}; do not re-dispatch`

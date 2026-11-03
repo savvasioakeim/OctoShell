@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { agentQueue } from "../agents/agentQueue";
 import type { ShellController } from "../shell/ShellController";
 import { useShell } from "../shell/useShell";
 import type { AgentProvider } from "../agents/providers";
@@ -296,6 +297,26 @@ const SEG =
 const MENU = "absolute bottom-full z-30 mb-1 w-max max-w-[min(28rem,90vw)] overflow-hidden whitespace-nowrap rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg";
 const MENU_ROW = "flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left";
 
+/** A turn waiting for room: why, and Start now to skip the line
+ *  (Settings → System, Agents and machine load). */
+function Waiting({ controller }: { controller: ShellController }) {
+  const q = useSyncExternalStore(agentQueue.subscribe, agentQueue.getSnapshot);
+  const at = q.queued.indexOf(controller.sessionId);
+  if (at < 0 || !q.reason) return null;
+  const why = at === 0 ? q.reason : `${at} ahead, ${q.reason}`;
+  return (
+    <>
+      <span className="min-w-0 truncate px-1 text-amber-400" title={`Waiting to start: ${why}`}>
+        Waiting: {why}
+      </span>
+      <button type="button" onClick={() => controller.startNow()} className={SEG} title="Start this turn now, whatever the machine says">
+        Start now
+      </button>
+      <Sep />
+    </>
+  );
+}
+
 function TabStatus({ controller, controls, readouts }: { controller: ShellController; controls: ReactNode; readouts: boolean }) {
   const s = useShell(controller);
   const settings = useSettings();
@@ -333,6 +354,7 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
       {/* Readouts keep to the right. Below the widths they're sized for, they
           move to a line of their own rather than run into the controls. */}
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-0.5 pl-2">
+      {s.agentQueued && <Waiting controller={controller} />}
       {readouts && agent && ctx && (
         <div className="relative shrink-0">
           <button onClick={() => toggle("ctx")} aria-haspopup="menu" aria-expanded={open === "ctx"} title="Context window" className={SEG}>

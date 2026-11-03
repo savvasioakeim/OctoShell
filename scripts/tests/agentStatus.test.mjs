@@ -74,3 +74,6 @@ test("a tool that failed inside a finished turn isn't an error", () => {
   s.blocks.splice(1, 0, { kind: "agentTool", status: "error", toolName: "Bash" });
   assert.equal(statusOf(s, NOW), "done");
 });
+
+test("a turn waiting for room reads as working, however long it waits", () =>
+  assert.equal(statusOf(snap({ agentBusy: true, agentQueued: true, agentStartedAt: NOW - STUCK_MS * 3 }), NOW), "active"));

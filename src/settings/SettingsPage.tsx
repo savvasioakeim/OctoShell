@@ -49,6 +49,8 @@ import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
 import { usePlacePart } from "../util/usePlacePart";
+import { DEFAULT_GUARD, readGuard, thresholds, type GuardSettings } from "../agents/machineGuard";
+import { readMcpPolicy, type McpPolicy } from "../agents/mcpPick";
 
 type TabId =
   | "accounts"
@@ -725,6 +727,7 @@ function AiTab({
       </Section>
 
       <OrchestratorMcpSection cwds={projects.map((p) => p.cwd)} />
+      <AgentMcpSection cwds={projects.map((p) => p.cwd)} />
 
       <WorkspaceMemoryCard />
 
@@ -979,6 +982,77 @@ function OrchestratorMcpSection({ cwds }: { cwds: string[] }) {
               </div>
             );
           })}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/** Which MCP servers agent tabs start with, and whether an agent may start
+ *  more by itself (agents/mcpPick.ts). Each tab can change its own from its
+ *  MCP chip. */
+function AgentMcpSection({ cwds }: { cwds: string[] }) {
+  const { profiles, agent, system } = useSettings();
+  const policy = readMcpPolicy(system.agentMcp, false);
+  const set = (patch: Partial<McpPolicy>) => settingsStore.setSystem({ agentMcp: { ...policy, ...patch } });
+  const configDir = profiles.find((p) => p.id === agent.profileId)?.configDir ?? null;
+  const [servers, setServers] = useState<McpServer[] | null>(null);
+  useEffect(() => {
+    if (policy.startWith !== "list") return;
+    let live = true;
+    invoke<McpServer[]>("list_mcp_servers", { configDir, cwds })
+      .then((s) => live && setServers(s))
+      .catch(() => live && setServers([]));
+    return () => {
+      live = false;
+    };
+  }, [policy.startWith, configDir, cwds.join("\u0000")]);
+  return (
+    <Section
+      title="MCP servers for agents"
+      desc="Each MCP server is a process or two per agent (Slack about 90 MB, Blender about 60 MB), started with the session whether it's used or not. A tab can switch its own on or off from the MCP chip in its status row, and an agent can ask for one when its task needs it."
+    >
+      <div className="flex flex-wrap gap-4">
+        <Field label="New agent tabs start with">
+          <Select
+            value={policy.startWith}
+            onChange={(v) => set({ startWith: v as McpPolicy["startWith"] })}
+            options={[
+              { value: "octo", label: "Only OctoShell's own tools (lightest)" },
+              { value: "all", label: "Every server I have configured" },
+              { value: "list", label: "Only the servers I pick" },
+            ]}
+          />
+        </Field>
+        <Field label="When an agent asks for a server" hint="Ask: the request shows as a card in the agent's tab and the server starts only when you allow it. Auto: the server starts right away and the agent carries on.">
+          <Select
+            value={policy.onRequest}
+            onChange={(v) => set({ onRequest: v as McpPolicy["onRequest"] })}
+            options={[
+              { value: "ask", label: "Ask (default)" },
+              { value: "allow", label: "Auto" },
+            ]}
+          />
+        </Field>
+      </div>
+      {policy.startWith === "list" && (
+        <div className="mt-3 space-y-1">
+          {servers === null && <p className="text-xs text-muted">Loading MCP servers…</p>}
+          {servers?.length === 0 && <p className="text-xs text-muted">No MCP servers found in this profile's Claude config.</p>}
+          {servers?.map((sv) => (
+            <div key={sv.name} className="flex items-center gap-2 rounded-sm border border-edge px-2 py-1.5 text-sm">
+              <span className="font-medium">{sv.name}</span>
+              <span className="ml-auto rounded-sm bg-well px-1.5 py-0.5 text-[10px] uppercase text-muted">{sv.transport}</span>
+              <Toggle
+                checked={policy.list.includes(sv.name)}
+                onChange={(v) => set({ list: v ? [...policy.list.filter((n) => n !== sv.name), sv.name] : policy.list.filter((n) => n !== sv.name) })}
+                ariaLabel={`New agent tabs start with ${sv.name}`}
+              />
+            </div>
+          ))}
+          <p className="text-[11px] leading-relaxed text-muted">
+            Servers from a project's own .mcp.json are offered in that project's tabs.
+          </p>
         </div>
       )}
     </Section>
@@ -2328,6 +2402,8 @@ function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () =>
         </div>
       </Section>
 
+      <AgentsLoadSection system={system} />
+
       <UpdatesSection />
       <ChangelogSection />
       <EnvVarsSection />
@@ -3498,6 +3574,134 @@ function ProfileSelect({
 }
 
 /** A sliding switch toggle (track + knob), saying On or Off. */
+/** A number committed on Enter or when the field loses focus, never per key. */
+function NumberSetting({
+  label,
+  value,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onCommit: (n: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const n = Number(draft);
+    if (draft.trim() !== "" && Number.isFinite(n)) onCommit(Math.min(max, Math.max(min, n)));
+    setDraft(null);
+  };
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft ?? String(value)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+      aria-label={label}
+      className="w-24 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm tabular-nums text-gray-100 outline-hidden focus:border-accent"
+    />
+  );
+}
+
+/** Settings → System: how many agents run at once, and when new turns wait for
+ *  the machine to have room (agents/agentQueue.ts). */
+function AgentsLoadSection({ system }: { system: SystemSettings }) {
+  const g = readGuard(system.agents);
+  const set = (patch: Partial<GuardSettings>) => settingsStore.setSystem({ agents: { ...g, ...patch } });
+  const t = thresholds(g);
+  return (
+    <Section
+      title="Agents and machine load"
+      desc="Before an agent starts a turn, OctoShell checks these. A turn that has to wait says why on its tab, with Start now to skip the line. Turns already running are never stopped. Cost: one quick memory and load reading when a turn asks to start, and a fresh one every 5 seconds only while a turn waits."
+    >
+      <div className="flex flex-wrap gap-4">
+        <Field label="Agents working at once">
+          <div className="flex items-center gap-2">
+            <NumberSetting label="Agents working at once" value={g.cap} min={0} max={99} step={1} onCommit={(n) => set({ cap: Math.round(n) })} />
+            <span className="text-xs text-muted">{g.cap === 0 ? "No limit (default)" : "at most"}</span>
+          </div>
+        </Field>
+        <Field label="Agents starting at once">
+          <div className="flex items-center gap-2">
+            <NumberSetting label="Agents starting at once" value={g.burst} min={0} max={99} step={1} onCommit={(n) => set({ burst: Math.round(n) })} />
+            <span className="text-xs text-muted">{g.burst === 0 ? "No limit" : g.burst === DEFAULT_GUARD.burst ? "(default)" : ""}</span>
+          </div>
+        </Field>
+        <Field label="Machine guard">
+          <Select
+            value={g.guard}
+            onChange={(v) => set({ guard: v as GuardSettings["guard"] })}
+            options={[
+              { value: "responsive", label: "Keep the machine responsive (default)" },
+              { value: "custom", label: "My own limits" },
+              { value: "off", label: "Off" },
+            ]}
+          />
+        </Field>
+      </div>
+      {g.guard !== "off" && (
+        <div className="mt-3 flex flex-wrap gap-4">
+          <Field label="Wait from memory pressure">
+            {g.guard === "custom" ? (
+              <Select
+                value={g.pressure}
+                onChange={(v) => set({ pressure: v as GuardSettings["pressure"] })}
+                options={[
+                  { value: "warn", label: "Warning (default)" },
+                  { value: "critical", label: "Critical" },
+                ]}
+              />
+            ) : (
+              <span className="text-sm text-gray-200">Warning</span>
+            )}
+          </Field>
+          <Field label="Wait while load per core is over">
+            {g.guard === "custom" ? (
+              <NumberSetting label="Load per core" value={g.loadPerCore} min={0} max={16} step={0.5} onCommit={(n) => set({ loadPerCore: n })} />
+            ) : (
+              <span className="text-sm tabular-nums text-gray-200">{t.loadPerCore}</span>
+            )}
+          </Field>
+          <Field label="Wait while free memory is under (%)">
+            {g.guard === "custom" ? (
+              <NumberSetting label="Free memory percent" value={g.minFreePct} min={0} max={90} step={1} onCommit={(n) => set({ minFreePct: n })} />
+            ) : (
+              <span className="text-sm tabular-nums text-gray-200">{t.minFreePct}</span>
+            )}
+          </Field>
+          <Field label="When memory is short, put to sleep">
+            <Select
+              value={g.sleep}
+              onChange={(v) => set({ sleep: v as GuardSettings["sleep"] })}
+              options={[
+                { value: "coldThenWarm", label: "Idle agents whose cache expired, then others if critical (default)" },
+                { value: "cold", label: "Only idle agents whose cache expired" },
+                { value: "never", label: "Nothing" },
+              ]}
+            />
+          </Field>
+        </div>
+      )}
+      {g.guard === "responsive" && (
+        <p className="mt-2 text-[11px] leading-relaxed text-muted">
+          Pick My own limits to change the three thresholds. A sleeping agent wakes on its next message with its whole
+          conversation; one whose prompt cache already expired costs nothing extra to wake.
+        </p>
+      )}
+    </Section>
+  );
+}
+
 function Toggle({
   checked,
   onChange,

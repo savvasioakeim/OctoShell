@@ -112,6 +112,8 @@ export const KEY = {
   peers: (id: string) => `octoshell.peers.${id}`,
   declSeen: (id: string) => `octoshell.declseen.${id}`,
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
+  /** The MCP servers this tab picked (null: the Settings default). */
+  mcp: (id: string) => `octoshell.mcp.${id}`,
 };
 
 /** Every key a tab stores under its id, which is what forgetting a tab removes.
@@ -129,6 +131,7 @@ export function sessionKeys(id: string): string[] {
     KEY.agentCfgDir(id),
     KEY.approval(id),
     KEY.edits(id),
+    KEY.mcp(id),
   ];
 }
 

@@ -9,7 +9,7 @@ test("sessionKeys is exactly what forget removes today", () => {
   assert.deepEqual(sessionKeys("X"), [
     "octoshell.blocks.X", "octoshell.agent.X", "octoshell.mode.X", "octoshell.turnFailed.X",
     "octoshell.rulesowed.X", "octoshell.model.X", "octoshell.provider.X", "octoshell.cfgdir.X",
-    "octoshell.approval.X", "octoshell.edits.X",
+    "octoshell.approval.X", "octoshell.edits.X", "octoshell.mcp.X",
   ]);
 });
 
