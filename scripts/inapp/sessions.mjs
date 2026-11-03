@@ -89,7 +89,7 @@ const storedChats = () => new Map(query("SELECT id, data FROM chats").map((r) =>
 
 /** Open the Chats popover unless it's already open (its backdrop covers the button). */
 async function openChats() {
-  if ((await b("find", { role: "button", name: "✚ New chat", exact: true })).matches.length) return;
+  if ((await b("find", { role: "button", name: "New chat", exact: true })).matches.length) return;
   await b("click", { role: "button", name: "Chats — new chat", exact: false });
 }
 
