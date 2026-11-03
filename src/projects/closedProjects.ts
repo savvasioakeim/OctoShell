@@ -40,6 +40,14 @@ export function closeGroup(
   return { entry, closedIds: allTabIds(entry) };
 }
 
+/** The tabs Remove takes, in the order to remove them: a repo's open
+ *  worktrees first, then the repo. A worktree goes alone. Empty when the tab
+ *  isn't open. */
+export function removeGroup(open: SavedProject[], id: string): string[] {
+  const g = closeGroup(open, id, 0);
+  return g ? [...g.entry.worktrees.map((w) => w.id), g.entry.root.id] : [];
+}
+
 /** Newest first. An older entry for the same root folder is replaced; its tab
  *  ids come back in `dropped` so the caller can forget their saved state, minus
  *  any id the new entry reuses (that tab's history must stay). */

@@ -5,6 +5,7 @@
 // --expect closeKeeps is lane 2's behaviour: Close keeps a project (no dialog, a Closed
 // row, the same id and history on reopen), and the worktree dialog moves behind "Remove
 // from OctoShell". Idle and pressure gates: see lib.mjs.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { quit } from "../test-bridge/client.mjs";
 import {
@@ -134,6 +135,12 @@ async function t4({ expect }) {
   await start();
   await shellTab("t4-keep");
   const repo = folder("oc-repo4", { commit: true });
+  // Remove deletes a worktree folder only when every commit in it is on a remote,
+  // so the repo gets a bare origin holding main (the worktree adds no commits).
+  const origin = folder("oc-repo4-origin");
+  execFileSync("git", ["init", "-q", "--bare"], { cwd: origin });
+  execFileSync("git", ["remote", "add", "origin", origin], { cwd: repo });
+  execFileSync("git", ["push", "-q", "origin", "main"], { cwd: repo });
   const root = await shellTab("oc-repo4", repo);
   await b("select_tab", { tab: root.id });
   const s = await newWorktree("feat/t4");

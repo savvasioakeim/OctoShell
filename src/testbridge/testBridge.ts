@@ -32,6 +32,8 @@ export interface BridgeTab {
   name: string;
   cwd: string;
   controller?: ShellController;
+  /** Set on a worktree tab: the repo tab it belongs to. */
+  worktree?: { parentId: string };
 }
 
 /** A tab whose controller is built. */
@@ -62,7 +64,8 @@ export interface BridgeHost {
    *  nothing came back (not closed, the folder is gone, or it won't start). */
   reopen: (ref: { id?: string; cwd?: string }, session?: string) => Promise<BuiltBridgeTab | null>;
   /** Remove an open tab, or a Closed row by its id, as Remove from OctoShell
-   *  does once confirmed. Answers the tab ids it forgot, none when it couldn't. */
+   *  does once confirmed (a repo takes its open worktrees with it). Answers
+   *  the tab ids it forgot, none when it couldn't. */
   remove: (id: string, deleteFromDisk: boolean, session?: string) => string[];
   /** The Closed list, as the sidebar shows it. */
   closed: (session?: string) => ClosedRow[];
@@ -927,9 +930,13 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
         // The bridge never deletes a folder outside the test sandbox: `git worktree
         // remove --force` and rm -rf run with no dialog here.
         const sandbox = `${(await homeDir()).replace(/\/+$/, "")}/Library/Caches/octoshell-run/sandbox/`;
-        const cwd = host.tabs(sid).find((t) => t.id === id)?.cwd ?? "";
-        if (!cwd.startsWith(sandbox) || cwd.split("/").includes("..")) {
-          throw new BridgeError(`remove_project: delete_from_disk only works on an open tab under ${sandbox} (this one is ${cwd || "not open"})`);
+        // A repo takes its open worktrees, and their folders, with it.
+        const group = host.tabs(sid).filter((t) => t.id === id || t.worktree?.parentId === id);
+        const cwds = group.length ? group.map((t) => t.cwd) : [""];
+        for (const cwd of cwds) {
+          if (!cwd.startsWith(sandbox) || cwd.split("/").includes("..")) {
+            throw new BridgeError(`remove_project: delete_from_disk only works on an open tab under ${sandbox} (this one is ${cwd || "not open"})`);
+          }
         }
       }
       const removed = host.remove(id, a.delete_from_disk === true, sid);
