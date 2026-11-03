@@ -7,7 +7,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, loadMode, removeKey, saveJSON, SEND_NOW_USES, sessionKeys } from "../util/persist";
 import { chainWrite } from "../util/writeChain";
-import { DRAFT, dropDraft, keepDraft, readDraft, sentFromBox, tabDraftKeys } from "../util/drafts";
+import { DRAFT, dropDraft, keepDraft, onBeforeFlush, readDraft, sentFromBox, tabDraftKeys } from "../util/drafts";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { createHistoryGuard } from "../util/historyGuard";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
@@ -592,6 +592,12 @@ if (typeof window !== "undefined") {
  * It is framework-agnostic: it exposes a `subscribe`/`getSnapshot` store that
  * React consumes via `useSyncExternalStore`.
  */
+/** Tabs whose blocks save is still waiting on the 400 ms debounce. Quit, window
+ *  close and blur write them now and wait (quit.rs holds the exit for the flush),
+ *  so a reply that lands just before Quit isn't lost. Nothing runs at idle. */
+const pendingSaves = new Set<ShellController>();
+onBeforeFlush(() => Promise.all([...pendingSaves].map((c) => c.flushSave())));
+
 export class ShellController {
   /** Set by the host to route "Ask AI about this" clicks. */
   onAskAi: (block: CommandBlock) => void = () => {};
@@ -1330,20 +1336,35 @@ export class ShellController {
   private scheduleSave(): void {
     if (this.disposed) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
+    pendingSaves.add(this);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
+      pendingSaves.delete(this);
       this.persist();
     }, 400);
+  }
+
+  /** Write a save still waiting on the debounce now; resolves once its blocks
+   *  write has landed (or at once when nothing is pending). */
+  flushSave(): Promise<unknown> {
+    // Before hydration persist() writes nothing, so the timer stays to save
+    // once the stored values are back.
+    if (!this.hydrated) return Promise.resolve();
+    pendingSaves.delete(this);
+    if (!this.saveTimer) return Promise.resolve();
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    return this.persist() ?? Promise.resolve();
   }
 
   /** Image files this tab's tool results stored that aren't deleted yet. */
   private ownedImages = new Set<string>();
 
   /** Delete stored images no block points at any more. */
-  private dropImages(paths: string[]): void {
-    if (!paths.length) return;
+  private dropImages(paths: string[]): Promise<unknown> | undefined {
+    if (!paths.length) return undefined;
     for (const p of paths) this.ownedImages.delete(p);
-    void invoke<number>("delete_tab_images", { tabId: this.sessionId, paths }).catch((e) =>
+    return invoke<number>("delete_tab_images", { tabId: this.sessionId, paths }).catch((e) =>
       console.warn("delete_tab_images failed", e),
     );
   }
@@ -1359,7 +1380,7 @@ export class ShellController {
       .slice(-MAX_PERSISTED_BLOCKS);
   }
 
-  private persist(): void {
+  private persist(): Promise<unknown> | undefined {
     // Never write before the stored values have been read back. A save is on a
     // 400ms debounce and the first shell output can trigger one while `init` is
     // still awaiting the PTY, i.e. before `hydrate` runs — which wrote this
@@ -1368,10 +1389,10 @@ export class ShellController {
     // value for "Default (home)", so hydrate then read it back as a deliberate
     // choice and pinned the tab to an account that was never logged in. Every
     // turn in that tab answered "Not logged in · Please run /login".
-    if (!this.hydrated) return;
+    if (!this.hydrated) return undefined;
     // A closed tab writes nothing: cancelAgent's emit during dispose() would
     // otherwise write rows and keys back after a Remove (H12).
-    if (this.disposed) return;
+    if (this.disposed) return undefined;
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
     // Queued behind this id's earlier writes so forgetSession can wait for them.
     const id = this.sessionId;
@@ -1379,14 +1400,16 @@ export class ShellController {
     const data = JSON.stringify(settled);
     const kept = ownedImagePaths(settled);
     const at = Date.now();
-    void chainWrite(blockWrites, id, () => this.history.save(id, data, at)).then((ok) => {
+    const written = chainWrite(blockWrites, id, () => this.history.save(id, data, at)).then((ok) => {
       // Images go only once the row that no longer points at them is stored;
       // after a failed save (or one skipped after a failed read) the old row
       // still does. A block that arrived during the save may point at the same
       // file (same hash), so it keeps it.
       if (ok !== true) return;
       const now = ownedImagePaths(this.settledBlocks());
-      this.dropImages(droppedImages(this.ownedImages, kept).filter((p) => !now.has(p)));
+      // Returned, so a flush at quit also waits for the files to go: quit.rs
+      // exits right after, and nothing sweeps them later.
+      return this.dropImages(droppedImages(this.ownedImages, kept).filter((p) => !now.has(p)));
     });
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
     // "Open in terminal" runs the agent's session in the shell; that terminal is
@@ -1399,6 +1422,7 @@ export class ShellController {
     saveJSON(KEY.provider(this.sessionId), this.agentProvider);
     saveJSON(KEY.agentCfgDir(this.sessionId), this.agentConfigDir);
     saveJSON(KEY.approval(this.sessionId), this.agentApproval);
+    return written;
   }
 
   /** Toggle per-tool approval (Claude only): asks before sensitive tools. */
@@ -2686,7 +2710,7 @@ export class ShellController {
           if (block.files && !e.result.isError) this.recordEdits(block.files, now);
         } else if (e.result.images) {
           // No block shows it (a task-tracker tool, a block already gone).
-          this.dropImages([...ownedImagePaths([{ kind: "agentTool", images: e.result.images }])]);
+          void this.dropImages([...ownedImagePaths([{ kind: "agentTool", images: e.result.images }])]);
         }
       } else if (e.steps) {
         // ACP plan update: the agent re-sends its whole plan, so replace the
@@ -3571,6 +3595,7 @@ export class ShellController {
    *  `saveTimer` is set only while a save is pending. */
   dispose(opts: { save?: boolean } = {}): void {
     if (opts.save !== false && this.saveTimer && this.hydrated) this.persist();
+    pendingSaves.delete(this);
     // Set first: nothing below may schedule or write a save (H12).
     this.disposed = true;
     // A pause's resume timer must not fire into a closed tab.
