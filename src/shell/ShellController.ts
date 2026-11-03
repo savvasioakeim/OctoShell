@@ -3024,6 +3024,10 @@ export class ShellController {
       });
     }
     this.emit();
+    // The turn's last reply is written now, not 400 ms later: Dock Quit, logout
+    // and AppleScript's quit end the app through terminate:, which never asks the
+    // window to flush. One write per turn.
+    void this.flushSave();
 
     // A user message typed during the turn we just ended — run it now (the agent
     // is idle, so this starts cleanly with no concurrent turn).
