@@ -105,10 +105,57 @@ test("a folder git can't read as a worktree is left alone", (t) => {
   assert.equal(fs.existsSync(path.join(s.wt, "README.md")), true);
 });
 
+test("a worktree with submodules is kept: their git data lives in the repo's worktree entry", (t) => {
+  const s = setup();
+  t.after(s.done);
+  const sub = path.join(s.dir, "sub");
+  fs.mkdirSync(sub);
+  git(sub, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(sub, "s.txt"), "s\n");
+  git(sub, "add", ".");
+  git(sub, "commit", "-q", "-m", "sub");
+  git(s.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "lib");
+  git(s.repo, "commit", "-q", "-m", "add submodule");
+  git(s.repo, "push", "-q", "origin", "main");
+  const wt2 = path.join(s.dir, "wt2");
+  git(s.repo, "worktree", "add", "-q", "-b", "feat/sub", wt2);
+  git(wt2, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+  assert.deepEqual(run(s.repo, wt2), { removed: false, dirty: 0, ahead: 0, problem: "submodules" });
+  assert.equal(fs.existsSync(path.join(wt2, "lib", "s.txt")), true);
+  assert.match(keptReason("wt2", run(s.repo, wt2)), /it has submodules/);
+});
+
+test("a main checkout is never removed, even clean and pushed", (t) => {
+  const s = setup();
+  t.after(s.done);
+  const main = path.join(s.dir, "clone");
+  git(s.dir, "clone", "-q", "-b", "main", path.join(s.dir, "origin.git"), main);
+  assert.equal(fs.existsSync(path.join(main, "README.md")), true);
+  assert.deepEqual(run(s.repo, main), { removed: false, dirty: 0, ahead: 0, problem: "unreadable" });
+  assert.deepEqual(run(s.wt, s.repo), { removed: false, dirty: 0, ahead: 0, problem: "unreadable" });
+  assert.equal(fs.existsSync(path.join(main, "README.md")), true);
+  assert.equal(fs.existsSync(path.join(s.repo, "README.md")), true);
+});
+
+test("check only says safe and deletes nothing; a missing folder is still pruned", (t) => {
+  const s = setup();
+  t.after(s.done);
+  assert.deepEqual(run(s.repo, s.wt, { check: true }), { removed: false, safe: true });
+  assert.equal(fs.existsSync(s.wt), true);
+  assert.equal(registered(s.repo, s.wt), true);
+  fs.writeFileSync(path.join(s.wt, "wip.txt"), "wip\n");
+  assert.deepEqual(run(s.repo, s.wt, { check: true }), { removed: false, dirty: 1, ahead: 0 });
+  fs.rmSync(s.wt, { recursive: true, force: true });
+  assert.deepEqual(run(s.repo, s.wt, { check: true }), { removed: true });
+  assert.equal(registered(s.repo, s.wt), false);
+});
+
 test("the parser reads each line, and anything else as unreadable", () => {
   assert.deepEqual(parseWorktreeRemoval("noise\nOCTO_RM removed\n"), { removed: true });
   assert.deepEqual(parseWorktreeRemoval("OCTO_RM kept dirty=2 ahead=1\r\n"), { removed: false, dirty: 2, ahead: 1 });
   assert.deepEqual(parseWorktreeRemoval("OCTO_RM kept stuck"), { removed: false, dirty: 0, ahead: 0, problem: "stuck" });
+  assert.deepEqual(parseWorktreeRemoval("OCTO_RM kept submodules"), { removed: false, dirty: 0, ahead: 0, problem: "submodules" });
+  assert.deepEqual(parseWorktreeRemoval("OCTO_RM safe"), { removed: false, safe: true });
   assert.deepEqual(parseWorktreeRemoval("OCTO_RM kept unreadable"), { removed: false, dirty: 0, ahead: 0, problem: "unreadable" });
   assert.deepEqual(parseWorktreeRemoval(""), { removed: false, dirty: 0, ahead: 0, problem: "unreadable" });
 });
@@ -119,10 +166,16 @@ test("the PowerShell script has the same steps and the merged flag", () => {
   assert.match(ps, /status --porcelain --untracked-files=all/);
   assert.match(ps, /rev-list --count HEAD --not --remotes/);
   assert.match(ps, /OCTO_RM kept dirty=\$d ahead=\$a/);
-  for (const w of ["OCTO_RM removed", "OCTO_RM kept unreadable", "OCTO_RM kept stuck"]) assert.ok(ps.includes(w), w);
+  for (const w of ["OCTO_RM removed", "OCTO_RM kept unreadable", "OCTO_RM kept stuck", "OCTO_RM kept submodules"]) assert.ok(ps.includes(w), w);
+  assert.match(ps, /Join-Path \$wt '\.git'\) -PathType Leaf/);
+  assert.match(ps, /submodule status/);
+  assert.doesNotMatch(ps, /OCTO_RM safe/);
   const merged = removeWorktreePs("C:\\r\\x", { merged: true });
   assert.doesNotMatch(merged, /--remotes/);
   assert.match(merged, /\$a='0';/);
+  const check = removeWorktreePs("C:\\r\\x", { check: true });
+  assert.match(check, /'OCTO_RM safe'\)?$/);
+  assert.doesNotMatch(check, /worktree remove|Remove-Item/);
 });
 
 test("the note says why, singular and plural right", () => {
