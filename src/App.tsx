@@ -1215,23 +1215,27 @@ export function App({ initial }: { initial: ShellController }) {
         /* missing deps / copy failure is non-fatal — the install guard covers it */
       }
     }
-    // Whatever the user wants run in a new worktree (Settings → Workspace).
-    // Ours links the worktree's Claude memory dir at the parent project's, so an
-    // agent dispatched here starts with the project's context instead of a blank
-    // slate. Best-effort by design: the worktree is already usable, and a broken
-    // command must not cost the user the worktree.
-    const post = settingsStore.getSnapshot().workspace.postWorktreeCommand.trim();
-    if (post) {
-      try {
-        await capture(wtPath, post.replaceAll("{path}", wtPath));
-      } catch (e) {
-        console.warn("post-worktree command failed", e);
-      }
-    }
+    await runPostWorktree(wtPath);
     try {
       return await adoptWorktree(wtPath, dirName, repoRoot, src.id);
     } catch (e) {
       return { error: String(e) };
+    }
+  };
+
+  /** Whatever the user wants run in a new worktree (Settings → Workspace), in
+   *  one created here or one made elsewhere and opened here for the first time.
+   *  Ours links the worktree's Claude memory dir at the parent project's, so an
+   *  agent dispatched there starts with the project's context instead of a
+   *  blank slate. Best-effort by design: the worktree is already usable, and a
+   *  broken command must not cost the user the worktree. */
+  const runPostWorktree = async (wtPath: string): Promise<void> => {
+    const post = settingsStore.getSnapshot().workspace.postWorktreeCommand.trim();
+    if (!post) return;
+    try {
+      await capture(wtPath, post.replaceAll("{path}", wtPath));
+    } catch (e) {
+      console.warn("post-worktree command failed", e);
     }
   };
 
@@ -1968,6 +1972,7 @@ export function App({ initial }: { initial: ShellController }) {
         unopened={unopened}
         onOpenWorktree={async (w) => {
           try {
+            await runPostWorktree(w.path);
             const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
             setActiveId(tab.id);
           } catch (e) {

@@ -1632,7 +1632,8 @@ function WorkspaceTab() {
               className="w-full rounded-sm border border-edge bg-well px-2 py-1 font-mono text-xs text-gray-100 outline-hidden focus:border-accent"
             />
             <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              Runs once in a freshly-created worktree, after the .env and dependency copies.{" "}
+              Runs once in a freshly-created worktree, after the .env and dependency copies, and
+              when a worktree made outside OctoShell is opened from the sidebar.{" "}
               <code>{"{path}"}</code> stands for the worktree's folder. If it fails, the worktree is
               still created and the error goes to the console.
             </p>

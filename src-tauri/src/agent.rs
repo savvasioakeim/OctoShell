@@ -116,6 +116,9 @@ pub struct AgentManager {
     /// Long-lived native claude sessions, one per tab (see the module doc).
     live: Arc<Mutex<HashMap<String, Live>>>,
     reaper_started: Arc<AtomicBool>,
+    /// The reaper's thread, woken when a session starts so it can wait for that
+    /// session's deadline. With no session it sleeps without a timeout.
+    reaper: Arc<Mutex<Option<thread::Thread>>>,
 }
 
 /// An idle live session is shut down after this long, to give back its RAM (the
@@ -125,6 +128,12 @@ pub struct AgentManager {
 /// hour that cache has expired anyway, so keeping the process saves nothing.
 /// A session with background tasks still running is never reaped.
 const LIVE_IDLE: Duration = Duration::from_secs(60 * 60);
+/// How much longer a session idle for `idle` may live, or None when it's due.
+fn idle_left(idle: Option<Duration>) -> Option<Duration> {
+    let idle = idle?;
+    LIVE_IDLE.checked_sub(idle).filter(|d| !d.is_zero())
+}
+
 /// How long Stop waits for the CLI to end the turn on its own before killing it.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(8);
 
@@ -1073,31 +1082,47 @@ impl AgentManager {
         }
     }
 
-    /// Shut idle sessions down to give their RAM back (see `LIVE_IDLE`).
+    /// Shut idle sessions down to give their RAM back (see `LIVE_IDLE`). The
+    /// thread sleeps until the earliest session could be idle long enough, and
+    /// without a timeout while there is none, so an idle app wakes nothing.
     fn start_reaper(&self) {
         if self.reaper_started.swap(true, Ordering::SeqCst) {
+            if let Some(t) = self.reaper.lock().unwrap().as_ref() {
+                t.unpark();
+            }
             return;
         }
         let lives = self.live.clone();
-        thread::spawn(move || loop {
-            thread::sleep(Duration::from_secs(60));
-            let mut map = lives.lock().unwrap();
-            let idle: Vec<String> = map
-                .iter()
-                .filter(|(_, l)| {
+        let handle = thread::spawn(move || loop {
+            let next = {
+                let mut map = lives.lock().unwrap();
+                let mut next: Option<Duration> = None;
+                let mut idle = Vec::new();
+                for (k, l) in map.iter() {
                     let st = l.state.lock().unwrap();
-                    !st.in_turn
-                        && st.background_tasks == 0
-                        && st.last_event.is_none_or(|t| t.elapsed() > LIVE_IDLE)
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
-            for id in idle {
-                if let Some(l) = map.remove(&id) {
-                    kill_live(l);
+                    if st.in_turn || st.background_tasks > 0 {
+                        // Its turn or task ending stamps `last_event`; look again then.
+                        next = Some(next.map_or(LIVE_IDLE, |n| n.min(LIVE_IDLE)));
+                        continue;
+                    }
+                    match idle_left(st.last_event.map(|t| t.elapsed())) {
+                        None => idle.push(k.clone()),
+                        Some(left) => next = Some(next.map_or(left, |n| n.min(left))),
+                    }
                 }
+                for id in idle {
+                    if let Some(l) = map.remove(&id) {
+                        kill_live(l);
+                    }
+                }
+                next
+            };
+            match next {
+                Some(d) => thread::park_timeout(d),
+                None => thread::park(),
             }
         });
+        *self.reaper.lock().unwrap() = Some(handle.thread().clone());
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
@@ -1198,6 +1223,14 @@ pub fn agent_cancel(manager: State<'_, AgentManager>, id: String) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_session_lives_out_its_hour_then_is_due() {
+        assert_eq!(idle_left(None), None, "never used: due now");
+        assert_eq!(idle_left(Some(Duration::from_secs(60))), Some(LIVE_IDLE - Duration::from_secs(60)));
+        assert_eq!(idle_left(Some(LIVE_IDLE)), None);
+        assert_eq!(idle_left(Some(LIVE_IDLE * 2)), None);
+    }
 
     #[test]
     fn read_now_writes_each_message_again_under_a_new_uuid_then_interrupts() {

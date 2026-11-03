@@ -528,14 +528,36 @@ fn merge_servers(cfg: &serde_json::Value, cwds: &[String]) -> serde_json::Map<St
         .and_then(|m| m.as_object())
         .cloned()
         .unwrap_or_default();
-    for cwd in cwds.iter().filter(|c| !c.trim().is_empty()) {
+    let cwds: Vec<&String> = cwds.iter().filter(|c| !c.trim().is_empty()).collect();
+    for cwd in &cwds {
         for layer in project_scoped_servers(cfg, cwd) {
             for (name, def) in layer {
                 merged.insert(name, def);
             }
         }
     }
+    // A server switched off for a project (`/mcp` → disable, kept as the
+    // project's `disabledMcpServers`) stays off there: passing it inline
+    // through `--mcp-config` would start it anyway. The orchestrator spans
+    // every open tab, so it drops one only when all of them have it off.
+    if !cwds.is_empty() {
+        merged.retain(|name, _| !cwds.iter().all(|cwd| disabled_servers(cfg, cwd).contains(name.as_str())));
+    }
     merged
+}
+
+/// The servers turned off for `cwd` or a folder above it (`disabledMcpServers`).
+fn disabled_servers<'a>(cfg: &'a serde_json::Value, cwd: &str) -> std::collections::HashSet<&'a str> {
+    let here = std::path::Path::new(cwd);
+    cfg.get("projects")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flatten()
+        .filter(|(dir, _)| here.starts_with(std::path::Path::new(dir)))
+        .filter_map(|(_, e)| e.get("disabledMcpServers").and_then(|d| d.as_array()))
+        .flatten()
+        .filter_map(|n| n.as_str())
+        .collect()
 }
 
 /// The MCP servers the project at `cwd` lists itself, for an agent started with
@@ -720,6 +742,16 @@ mod mcp_tests {
     fn a_name_prefix_is_not_an_ancestor() {
         let merged = merge_servers(&config(), &["/workshop".to_string()]);
         assert!(merged["partners"].get("headers").is_none());
+    }
+
+    #[test]
+    fn a_server_switched_off_for_a_project_stays_off_there() {
+        let mut cfg = config();
+        cfg["projects"]["/work"]["disabledMcpServers"] = json!(["blender"]);
+        assert!(!merge_servers(&cfg, &["/work/repo".to_string()]).contains_key("blender"));
+        // The orchestrator over two tabs keeps it while one of them still has it on.
+        assert!(merge_servers(&cfg, &["/work/repo".to_string(), "/elsewhere".to_string()]).contains_key("blender"));
+        assert!(merge_servers(&cfg, &[]).contains_key("blender"));
     }
 
     #[test]
