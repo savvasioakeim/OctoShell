@@ -64,6 +64,7 @@ import {
 import { KEY, loadJSON, saveJSON } from "./util/persist";
 import { DRAFT, dropDraft, saveDraft } from "./util/drafts";
 import { launchMode, launchPlace, setPlaceTabs } from "./util/place";
+import { agentQueue } from "./agents/agentQueue";
 import { primeNotifications, routeNotificationClicks, setVisibleTab } from "./notifications/notify";
 import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
@@ -1572,6 +1573,19 @@ export function App({ initial }: { initial: ShellController }) {
   const chatDeletedRef = useRef(chatDeleted);
   chatDeletedRef.current = chatDeleted;
   useEffect(() => sessionRegistry.onDelete((sid, projects) => chatDeletedRef.current(sid, projects)), []);
+  // When memory is short, the agent queue may put idle sessions to sleep:
+  // it asks for them here, only then.
+  useEffect(() => {
+    agentQueue.setIdleSource(() =>
+      [...liveRef.current.values()].filter(isBuilt).flatMap((t) => {
+        const snap = t.controller.getSnapshot();
+        const info = t.controller.idleCompactInfo();
+        if (snap.agentBusy || info.lastRequestAt === null) return [];
+        const ttl = info.cacheTtl === "1h" || info.cacheTtl === "5m" ? info.cacheTtl : null;
+        return [{ id: t.id, lastRequestAt: info.lastRequestAt, cacheTtl: ttl }];
+      }),
+    );
+  }, []);
   // Feed spots are kept only for tabs some chat still has open.
   useEffect(() => {
     setPlaceTabs(() =>

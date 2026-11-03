@@ -33,6 +33,8 @@ export function vitalityOf(lastEventAt: number, now: number, quietMs = QUIET_MS,
 export function statusOf(s?: ShellSnapshot, now = Date.now()): AgentStatus {
   if (!s) return "idle";
   if (s.agentBusy) {
+    // Waiting for room isn't silence: it hasn't started yet.
+    if (s.agentQueued) return "active";
     const last = s.agentLastEventAt ?? s.agentStartedAt;
     if (last != null) {
       const v = vitalityOf(last, now);

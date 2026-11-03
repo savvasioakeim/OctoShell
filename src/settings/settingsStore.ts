@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { AgentProvider } from "../agents/providers";
+import type { GuardSettings } from "../agents/machineGuard";
 import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { DEFAULT_THEME, isKnownTheme } from "../util/theme";
 import type { ContextOverride, ContextStrategy } from "../agents/contextStrategy";
@@ -256,6 +257,9 @@ export interface SystemSettings {
   /** Dev servers that were running when OctoShell closed: ask, restart them,
    *  or leave them stopped. Nothing starts by itself unless this is restart. */
   devServers: "ask" | "restart" | "stop";
+  /** Agents and machine load: how many run at once and when new turns wait for
+   *  room. Read through `readGuard`, which fills in what's missing. */
+  agents?: Partial<GuardSettings>;
 }
 /** The automated review agent: a second agent that vets each coding agent's diff
  *  (with the orchestrator's task context) BEFORE QA is ever offered. Distinct from

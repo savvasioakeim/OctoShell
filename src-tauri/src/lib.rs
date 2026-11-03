@@ -338,6 +338,7 @@ pub fn run() {
             ai::list_mcp_servers,
             skills::list_skills,
             sysstats::system_stats,
+            sysstats::machine_load,
             sound::system_sounds,
             sound::play_sound_file,
             usage::claude_usage,

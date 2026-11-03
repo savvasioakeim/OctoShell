@@ -36,6 +36,7 @@ import {
 } from "../review/ReviewAgentController";
 import { idleCompactAt, idleCompactRefusal, type CompactSettings } from "./idleCompact";
 import { terminalResumeScript } from "../platform/shellScripts";
+import { agentQueue } from "../agents/agentQueue";
 import { blockedBy, firstSentence, recapTurnMs, statusLine, waitingOn, type TurnRecord } from "../recaps/recaps";
 import {
   claudeCli,
@@ -462,6 +463,8 @@ export interface ShellSnapshot {
   mode: Mode;
   /** An agent turn is in flight. */
   agentBusy: boolean;
+  /** That turn is waiting for room (Settings → System, Agents and machine load). */
+  agentQueued: boolean;
   /** Whether the last agent turn that ended in this session failed (a non-zero
    *  exit, a pause on a limit or login), or null before any ended. A tool call
    *  that failed inside a turn the agent finished doesn't count. */
@@ -663,6 +666,7 @@ export class ShellController {
   // ---- agent state ----
   private mode: Mode = "shell";
   private agentBusy = false;
+  private agentQueued = false;
   /** Set when the current turn was started by the orchestrator. */
   private agentOrchestrated = false;
   /** A user prompt typed while a turn was in flight: we cancel the running turn
@@ -882,6 +886,7 @@ export class ShellController {
     touched: false,
     mode: "shell",
     agentBusy: false,
+    agentQueued: false,
     agentLastTurnFailed: null,
     agentOrchestrated: false,
     agentModel: null,
@@ -1052,6 +1057,7 @@ export class ShellController {
       touched: this.touched,
       mode: this.mode,
       agentBusy: this.agentBusy,
+      agentQueued: this.agentQueued,
       agentLastTurnFailed: this.lastTurnFailed,
       agentOrchestrated: this.agentOrchestrated,
       agentModel: this.agentModel,
@@ -2300,6 +2306,28 @@ export class ShellController {
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
    *  fresh session without re-pushing the user's message. */
   private sendToAgent(prompt: string, resume: string | null, live?: SentWith): void {
+    if (this.disposed) return;
+    // It starts when there's room: the parallel cap, the start burst and the
+    // machine's load allow it (agentQueue). Its clock starts then too.
+    this.agentQueued = true;
+    agentQueue.request(this.sessionId, () => {
+      this.agentQueued = false;
+      if (this.disposed) {
+        agentQueue.finished(this.sessionId);
+        return;
+      }
+      this.agentStartedAt = Date.now();
+      this.emit();
+      this.launchAgent(prompt, resume, live);
+    });
+  }
+
+  /** Waiting for room: start this tab's turn now anyway. */
+  startNow(): void {
+    agentQueue.startNow(this.sessionId);
+  }
+
+  private launchAgent(prompt: string, resume: string | null, live?: SentWith): void {
     this.streamingTextId = null;
     // A slash command goes to the CLI as typed, with nothing in front of it, as
     // in the terminal. Rules owed from the session's start wait for the next
@@ -2453,6 +2481,13 @@ export class ShellController {
    *  its conversation for the next message; other ACP agents end the session. */
   cancelAgent(): void {
     this.sendGen++;
+    // Still waiting for room: no process to stop, the turn just ends.
+    if (agentQueue.isQueued(this.sessionId)) {
+      agentQueue.cancel(this.sessionId);
+      this.agentQueued = false;
+      if (!this.disposed) this.onAgentDone();
+      return;
+    }
     const cmd =
       this.agentProvider === "acp-codex" ? "acp_interrupt" : isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
     invoke(cmd, { id: this.sessionId }).catch(() => {});
@@ -2612,6 +2647,7 @@ export class ShellController {
    *  append/update blocks. Streaming text deltas (gemini) accumulate into one
    *  assistant block; complete messages (claude) each get their own. */
   private onAgentEvent(data: string): void {
+    agentQueue.started(this.sessionId);
     // Any line at all is a heartbeat, even one we don't render: the agent is
     // alive. Recorded before parsing so a quiet-but-streaming turn never reads
     // as stuck.
@@ -2881,6 +2917,8 @@ export class ShellController {
   }
 
   private onAgentDone(error?: string, code = 0): void {
+    // Its slot goes to the next turn waiting, however this one ended.
+    agentQueue.finished(this.sessionId);
     // Read once, first: a recap and the resume retry return early, and a Stop
     // pressed on them must not carry into a later turn.
     const stopped = this.userStopped;
@@ -3591,6 +3629,7 @@ export class ShellController {
     if (isAcp(this.agentProvider)) this.resetAcpSession();
     else this.cancelAgent();
     invoke("agent_close", { id: this.sessionId }).catch(() => {});
+    agentQueue.finished(this.sessionId);
     this.review.dispose();
     this.offPalette();
     this.liveTerm.dispose();
