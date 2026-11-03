@@ -311,13 +311,14 @@ export function removeBuildDirsScript(): string {
 
 /** The state (OPEN/MERGED/CLOSED) of the current branch's PR, or nothing. */
 /** One capture per repository for the auto-clean poll: every worktree's branch,
- *  then a marker, then every PR's branch + state. `parseMergedWorktrees`
+ *  then a marker, then every PR's branch + state + number. `parseFinishedWorktrees`
  *  (projects/worktreePrs.ts) reads the two halves. */
 export function worktreePrPollScript(split: string): string {
-  const prs = "gh pr list --state all --limit 100 --json headRefName,state";
+  const prs = "gh pr list --state all --limit 100 --json headRefName,state,number";
+  const q = `'.[] | .headRefName + " " + .state + " " + (.number | tostring)'`;
   return pick(
-    `git worktree list --porcelain; Write-Output '${split}'; ${prs} -q '.[] | .headRefName + " " + .state' 2>$null`,
-    `git worktree list --porcelain; printf '%s\\n' ${shq(split)}; ${prs} -q '.[] | .headRefName + " " + .state' 2>/dev/null; true`,
+    `git worktree list --porcelain; Write-Output '${split}'; ${prs} -q ${q} 2>$null`,
+    `git worktree list --porcelain; printf '%s\\n' ${shq(split)}; ${prs} -q ${q} 2>/dev/null; true`,
   );
 }
 

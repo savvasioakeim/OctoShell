@@ -28,7 +28,7 @@ import { RestartServers } from "./services/RestartServers";
 import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
-import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
+import { normPath, parseFinishedWorktrees, pollCommand } from "./projects/worktreePrs";
 import { findByCwd, findByPath, insertWorktreeTab, parseUnopened, samePath, toSaved } from "./projects/tabList";
 import type { SavedProject, WorktreeRef } from "./projects/tabList";
 import {
@@ -82,7 +82,7 @@ import {
   removeBuildDirsScript,
   removeWorktreeScript,
 } from "./platform/shellScripts";
-import { keptReason, parseWorktreeRemoval } from "./platform/worktreeRemoval";
+import { keptReason, parseWorktreeRemoval, sweepSteps } from "./platform/worktreeRemoval";
 import { capture, captureOut, type Captured } from "./util/capture";
 import { autoVacuumSoon } from "./util/db";
 import { debugOverrides } from "./util/debugOverrides";
@@ -1066,7 +1066,7 @@ export function App({ initial }: { initial: ShellController }) {
     const owned = ownedNow();
     const notes = entry.worktrees
       .filter((w) => w.worktree && !worktreeInUseElsewhere(owned, "", w.cwd))
-      .map((w) => sweepWorktree(w.worktree!.repoRoot, w.cwd, w.name));
+      .map((w) => sweepWorktree(w.worktree!.repoRoot, w.cwd, w.name, false, stopForFolder(w.cwd)).then((x) => x.note));
     void Promise.all(notes).then((n) => tellKept("Remove worktree", n));
   };
   /** Reopen from the Closed list. A folder that's gone shows on its row; a tab
@@ -1452,8 +1452,8 @@ export function App({ initial }: { initial: ShellController }) {
 
   /** Stop what a closing tab started, as Close always did. `keep` is every
    *  folder still open in any chat (H18): what serves from under one stays. */
-  const stopServicesFor = (tab: Tab, deleteFromDisk: boolean, keep: string[]) => {
-    if (!tab.cwd) return;
+  const stopServicesFor = (tab: Tab, deleteFromDisk: boolean, keep: string[]): Promise<unknown> => {
+    if (!tab.cwd) return Promise.resolve();
     // Its servers go with it. A worktree whose folder is about to be deleted
     // loses all of them: anything still serving from it is broken anyway and only
     // holds RAM and a port. A plain project, or a worktree whose folder is kept,
@@ -1480,6 +1480,7 @@ export function App({ initial }: { initial: ShellController }) {
         if (!serving && !reopened) capture(tab.cwd, removeBuildDirsScript()).catch(() => {});
       });
     }
+    return stopped;
   };
 
   /** Take tabs off chat `sid`'s bar. Focus moves as removeTab says, within
@@ -1542,21 +1543,45 @@ export function App({ initial }: { initial: ShellController }) {
     }
   };
 
+  /** What a folder with no open tab of its own (a Closed row's worktree, an
+   *  unopened one) stops when it is about to be deleted: everything serving
+   *  from it, servers you started included, except under folders still open
+   *  in some chat. Kept, it stops nothing, as Close does. */
+  const stopForFolder = (cwd: string) => (removing: boolean): Promise<unknown> =>
+    removing ? serviceStore.stopUnder(cwd, { keepUnder: cwdsInOpenSessions(ownedNow(), "") }) : Promise.resolve();
+
   /** Delete worktree `cwd` from disk, only if nothing in it would be lost (see
-   *  worktreeRemoval.ts); `merged` skips the on-a-remote test. Resolves to why
-   *  it stayed, or null when it's gone. Two git commands, at remove time only. */
-  const sweepWorktree = async (repoRoot: string, cwd: string, name: string, merged = false): Promise<string | null> => {
-    let out = "";
-    try {
-      out = (await capture(repoRoot, removeWorktreeScript(cwd, { merged }))).stdout;
-    } catch {
-      // Didn't run: nothing is known to be deleted, so it reads as kept.
+   *  worktreeRemoval.ts); `merged` skips the on-a-remote test. In the order
+   *  `sweepSteps` gives: it checks first, then `stop(removing)` stops what
+   *  serves from it (everything when it is about to go, or when it is already
+   *  gone; what a kept worktree loses otherwise), and it deletes only after
+   *  that, so nothing serves from a deleted folder and a kept one keeps your
+   *  servers. Another tab that took the folder meanwhile keeps it. Resolves to
+   *  whether it went and, when it stayed, why (no note when another tab holds
+   *  it). A few git commands, at remove time only. */
+  const sweepWorktree = async (
+    repoRoot: string,
+    cwd: string,
+    name: string,
+    merged: boolean,
+    stop: (removing: boolean) => Promise<unknown>,
+  ): Promise<{ removed: boolean; note: string | null }> => {
+    const run = async (check: boolean) => {
+      try {
+        return parseWorktreeRemoval((await capture(repoRoot, removeWorktreeScript(cwd, { merged, check }))).stdout);
+      } catch {
+        // Didn't run: nothing is known to be deleted, so it reads as kept.
+        return parseWorktreeRemoval("");
+      }
+    };
+    // Read again at each step: a tab may open the folder while this runs (H18).
+    const r = await sweepSteps({ run, stop, held: () => worktreeInUseElsewhere(ownedNow(), "", cwd) });
+    if (r.removed) {
+      // The folder is gone, so is the journal of what was done in it.
+      taskJournal.clear(cwd);
+      return { removed: true, note: null };
     }
-    const r = parseWorktreeRemoval(out);
-    if (!r.removed) return keptReason(name, r);
-    // The folder is gone, so is the journal of what was done in it.
-    taskJournal.clear(cwd);
-    return null;
+    return { removed: false, note: "held" in r || "safe" in r ? null : keptReason(name, r) };
   };
   /** Say once why worktree folders stayed on disk, if any did. */
   const tellKept = (label: string, notes: (string | null)[]) => {
@@ -1566,12 +1591,21 @@ export function App({ initial }: { initial: ShellController }) {
 
   /** What Close did before lane 2: stop the tab and forget it. A worktree
    *  with `deleteFromDisk` also loses its folder when that is safe; resolves
-   *  to why it stayed, or null. */
-  const dropProject = (id: string, deleteFromDisk: boolean, merged = false): Promise<string | null> => {
+   *  to why it stayed, or null. `going` is every tab removed with it (it
+   *  included): none of them keeps a folder or a server. With `drop` false
+   *  the caller takes the tabs off the bar, all at once. */
+  const dropProject = (
+    id: string,
+    deleteFromDisk: boolean,
+    { merged = false, going = new Set([id]), drop = true }: { merged?: boolean; going?: Set<string>; drop?: boolean } = {},
+  ): Promise<string | null> => {
     const tab = liveRef.current.get(id);
     if (!tab || id === initial.sessionId) return Promise.resolve(null);
-    // Read before the tab goes: what every chat holds, this tab included.
-    const owned = ownedNow();
+    // Read before the tab goes: what every chat holds, this tab included, and
+    // none of the others going with it.
+    const owned = ownedNow().map((o) =>
+      o.projects ? { ...o, projects: { ...o.projects, open: o.projects.open.filter((t) => t.id === id || !going.has(t.id)) } } : o,
+    );
     // Never sweep a directory any other tab sits in, open or closed, in any
     // chat (H18, Review Focus 4). Removal is `--force` plus `rm -rf`, so
     // removing one of several tabs that share a worktree would delete the
@@ -1587,16 +1621,19 @@ export function App({ initial }: { initial: ShellController }) {
     // keys and the history row back (S13).
     tab.controller?.dispose({ save: false });
     forget(id);
-    if (!openElsewhere) stopServicesFor(tab, sweep, keep);
     // Isolated worktree: remove it from git AND sweep the folder when nothing
-    // in it would be lost (off the UI thread); see removeWorktreeScript.
-    const swept = sweep && tab.worktree ? sweepWorktree(tab.worktree.repoRoot, tab.cwd, tab.name, merged) : Promise.resolve(null);
-    dropTabs([id], tab.session);
-    return swept;
+    // in it would be lost (off the UI thread); see removeWorktreeScript. Its
+    // servers stop once the check says whether the folder goes.
+    const stop = (removing: boolean) => (openElsewhere ? Promise.resolve() : stopServicesFor(tab, removing, keep));
+    const swept = sweep && tab.worktree ? sweepWorktree(tab.worktree.repoRoot, tab.cwd, tab.name, merged, stop).then((x) => x.note) : null;
+    if (!swept) void stop(false);
+    if (drop) dropTabs([id], tab.session);
+    return swept ?? Promise.resolve(null);
   };
-  /** Remove one tab and say why its folder stayed, if it did. */
+  /** Auto-clean's removal of one finished worktree; says why its folder
+   *  stayed, if it did. */
   const removeProject = (id: string, deleteFromDisk: boolean, merged = false) => {
-    void dropProject(id, deleteFromDisk, merged).then((n) => tellKept(merged ? "Auto-clean" : "Remove worktree", [n]));
+    void dropProject(id, deleteFromDisk, { merged }).then((n) => tellKept("Auto-clean", [n]));
   };
   /** Remove after the dialog: a repo takes its open worktree tabs first, each
    *  with its own safe delete and its own held-elsewhere check; the repo's
@@ -1605,7 +1642,11 @@ export function App({ initial }: { initial: ShellController }) {
     const tab = liveRef.current.get(id);
     if (!tab || id === initial.sessionId) return [];
     const ids = removeGroup(heldTabs(tab.session).map(savedOf), id);
-    const notes = ids.map((t) => dropProject(t, deleteFromDisk));
+    const going = new Set(ids);
+    const notes = ids.map((t) => dropProject(t, deleteFromDisk, { going, drop: false }));
+    // One dropTabs for the group, as closeProject does: the bar's order is
+    // only read once, so focus never lands on a tab already gone.
+    dropTabs(ids, tab.session);
     void Promise.all(notes).then((n) => tellKept("Remove worktree", n));
     return ids;
   };
@@ -1704,12 +1745,13 @@ export function App({ initial }: { initial: ShellController }) {
         } catch {
           continue; // gh missing / not authed / no remote — skip silently
         }
-        const finished = new Set(parseMergedWorktrees(out));
+        const finished = new Map(parseFinishedWorktrees(out).map((w) => [w.path, w.merged]));
         if (!finished.size) continue;
         for (const t of group) {
           // Merged: its commits may be squashed off every remote, so only
-          // uncommitted files keep the folder.
-          if (finished.has(normPath(t.cwd))) removeProjectRef.current(t.id, true, true);
+          // uncommitted files keep the folder. Closed unmerged: the full check.
+          const merged = finished.get(normPath(t.cwd));
+          if (merged !== undefined) removeProjectRef.current(t.id, true, merged);
         }
       }
     };
@@ -2358,9 +2400,9 @@ export function App({ initial }: { initial: ShellController }) {
                 return;
               }
               // The row stays until the folder is really gone.
-              void sweepWorktree(w.repoRoot, w.path, w.name).then((note) => {
-                if (note) {
-                  tell(`# Delete worktree: ${note}.`);
+              void sweepWorktree(w.repoRoot, w.path, w.name, false, stopForFolder(w.path)).then(({ removed, note }) => {
+                if (!removed) {
+                  if (note) tell(`# Delete worktree: ${note}.`);
                   return;
                 }
                 setUnopened((u) => ({
