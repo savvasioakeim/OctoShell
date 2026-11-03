@@ -103,7 +103,10 @@ const ICONS = {
   // A worktree: a branch drawn as circuit lines, bending at 45°.
   worktree: "<circle cx=\"7\" cy=\"5\" r=\"2\"/><circle cx=\"7\" cy=\"19\" r=\"2\"/><circle cx=\"17\" cy=\"9\" r=\"2\"/><path d=\"M7 7v10\"/><path d=\"M17 11v1l-4 4H7\"/>",
   // Strategy: three steps around a centre, joined by circuit lines.
-  strategy: "<path d=\"M12 9.5 14.2 11v2.5L12 15l-2.2-1.5V11z\"/><circle cx=\"12\" cy=\"4\" r=\"1.6\"/><circle cx=\"5\" cy=\"19\" r=\"1.6\"/><circle cx=\"19\" cy=\"19\" r=\"1.6\"/><path d=\"M12 5.6v3.9\"/><path d=\"M9.8 13.5 6.2 17.8\"/><path d=\"M14.2 13.5l3.6 4.3\"/>",
+  // Round 14: three roles (triangle, diamond, square) fed from one plan through
+  // rounded elbows, in the GitHub and VS Code icon style. The
+  // plan is an octagon filled by its own stroke, so `brand` colours it too.
+  strategy: "<path d=\"M12.3 1.82 15.07 6.63H9.53z\"/><path d=\"M12.3 6.63V9.6\"/><path d=\"M9.9 12H8.7a2.4 2.4 0 0 0-2.4 2.4v1.65\"/><path d=\"m6.3 16.05 3 3-3 3-3-3z\"/><path d=\"M14.7 12h1.2a2.4 2.4 0 0 1 2.4 2.4v2.4\"/><path d=\"M15.9 16.8h4.8v4.8h-4.8z\"/><path d=\"M11.8 13.2l-.7-.7v-1l.7-.7h1l.7.7v1l-.7.7z\" stroke-width=\"2.4\" stroke-linejoin=\"miter\"/>",
   // QA: a magnifier whose lens holds a check.
   qa: "<circle cx=\"10.5\" cy=\"10.5\" r=\"6.5\"/><path d=\"m15.5 15.5 5 5\"/><path d=\"m7.8 10.6 1.9 1.9 3.6-3.6\"/>",
   // Several QA tabs: a second lens behind the first.

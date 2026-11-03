@@ -13,9 +13,6 @@ import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
 import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
-// Savvas's Strategy artwork redrawn as a vector on a 32-unit grid (round 12),
-// so it stays sharp at 32 and 36 px on any display; the original PNGs stay in assets.
-import strategyArt from "../assets/strategy-small.svg";
 import { Icon, type IconName } from "../ui/icons";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
@@ -531,7 +528,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
                   title="Strategy mode: plan complex work with a moderated multi-agent discussion before coding"
                   className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 @max-[300px]:px-1"
                 >
-                  <img src={strategyArt} alt="" className="h-8 w-8 shrink-0" />
+                  <Icon name="strategy" className="h-5 w-5" />
                   Strategy
                 </button>
               </div>

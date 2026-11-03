@@ -3,9 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
-// Savvas's Strategy artwork redrawn as a vector on a 32-unit grid (round 12),
-// so it stays sharp at 32 and 36 px on any display; the original PNGs stay in assets.
-import strategyArt from "../assets/strategy-small.svg";
 import { Icon } from "../ui/icons";
 import { PROVIDERS } from "../agents/providers";
 import { modelsFor, useSettings } from "../settings/settingsStore";
@@ -127,7 +124,7 @@ export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
     >
       {/* Header — makes it obvious this is the planning phase, not implementation. */}
       <div className="flex shrink-0 items-center gap-3 border-b border-edge bg-linear-to-r from-accent/15 to-transparent px-4 py-2.5">
-        <img src={strategyArt} alt="" className="h-9 w-9 shrink-0 object-contain" />
+        <Icon name="strategy" className="h-6 w-6 text-accent" />
         <div className="min-w-0 flex-1">
           <div className="text-grad text-sm font-semibold">Strategy Mode</div>
           <div className="truncate text-[11px] text-muted">
