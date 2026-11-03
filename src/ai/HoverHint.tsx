@@ -8,7 +8,7 @@ import { Icon, type IconName } from "../ui/icons";
  *  the current one marked). Keyboard focus opens it too. It renders into
  *  document.body with fixed coordinates, so a clipping ancestor (the header's
  *  overflow) can't cut it off; it flips below the pill when there's no room above. */
-export function HoverHint({ hint, children }: { hint: ReactNode; children: ReactNode }) {
+export function HoverHint({ hint, children, className = "" }: { hint: ReactNode; children: ReactNode; className?: string }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const anchorRef = useRef<HTMLSpanElement>(null);
@@ -36,7 +36,7 @@ export function HoverHint({ hint, children }: { hint: ReactNode; children: React
   return (
     <span
       ref={anchorRef}
-      className="relative inline-flex"
+      className={`relative inline-flex ${className}`}
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
       onFocus={() => setOpen(true)}

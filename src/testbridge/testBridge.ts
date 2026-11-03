@@ -873,6 +873,15 @@ async function handle(host: BridgeHost, op: string, a: Args): Promise<Reply> {
       await tick();
       return { ok: true, focused: describe(el), active: document.activeElement === el };
     }
+    case "script_result": {
+      // What the last run_script left (src-tauri/src/testbridge.rs evaluates
+      // it natively, outside the page CSP): its value as JSON, or null while it
+      // hasn't finished. Read once, then cleared.
+      const w = window as unknown as { __octotest_result?: string };
+      const result = w.__octotest_result ?? null;
+      w.__octotest_result = undefined;
+      return { ok: true, result };
+    }
     case "key": {
       const key = str(a.key);
       if (!key) throw new BridgeError("key needs key, like Enter or Ctrl+Enter");

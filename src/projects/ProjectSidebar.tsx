@@ -711,8 +711,9 @@ export function ProjectSidebar(props: Props) {
         </button>
         </>)}
         {/* The fold button sits beside Settings: the tab row above has no room
-            left at the default 216px. */}
-        <div className="flex gap-1.5">
+            left at the default 216px. It takes the column's outer side, so it
+            lands where the rail's open button is once the column folds. */}
+        <div className={`flex gap-1.5 ${fold?.side === "left" ? "flex-row-reverse" : ""}`}>
         <button
           onClick={onOpenSettings}
           title="Settings (agent & orchestrator defaults)"

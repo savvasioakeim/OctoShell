@@ -347,3 +347,21 @@ html {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* A cut in an input box's border (round 13): a strip laid over the border line
+   that holds a mark, a turn's state or the box's tools. Its background is split
+   on the border's centre line, the field's colour on the inside and the
+   surface's colour on the outside, so neither colour crosses where the border
+   would be. The box sets --cut-in (its own fill) and --cut-out (what's around
+   it). A top cut is 20 px tall and a bottom cut 28 px, each centred on the
+   1 px border. Offsets count from inside the border, hence the extra pixel. */
+.edge-cut-top {
+  top: -10.5px;
+  height: 20px;
+  background: linear-gradient(to bottom, var(--cut-out) 50%, var(--cut-in) 50%);
+}
+.edge-cut-bottom {
+  bottom: -14.5px;
+  height: 28px;
+  background: linear-gradient(to bottom, var(--cut-in) 50%, var(--cut-out) 50%);
+}

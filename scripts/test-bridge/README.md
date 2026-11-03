@@ -141,6 +141,14 @@ Presses a key on the tab's prompt box, or on a named element. Joins modifiers wi
 
 Gives an element real keyboard focus, which a synthetic click doesn't. Focusing another element afterwards blurs the first, so its `onBlur` runs (the tunnel token saves on blur). Guards that read the focused element, like ⌘J's "not from the orchestrator column", see it too. Answers with `active: true` when the element took focus.
 
+### run_script `{source, window?}`
+
+Evaluates one JS expression in the page through the webview's native eval (`WebviewWindow::eval`, answered in `src-tauri/src/testbridge.rs`). The page's CSP (`script-src 'self'`) blocks `eval` and `new Function`, but not this. It answers `{started: true}` as soon as the script is handed over; the page keeps the value, as JSON, in `window.__octotest_result`, or `{"error": ...}` if it threw. Collect it with `script_result`. It exists only where the bridge does (test builds, token-checked). Made for a layout checker: `a layout script` sends a layout checker's script this way and prints the findings.
+
+### script_result `{window?}`
+
+Answers `{result}`: the last `run_script`'s value as a JSON string, or null while it hasn't finished. Reading it clears it, so poll until it isn't null.
+
 ### screenshot `{name}`
 
 Captures the test build's main window, even when other windows cover it, with `screencapture -l <window number> -x -o`. The window number comes from CoreGraphics' window list: the largest normal window that the endpoint's pid owns. Saves to `$OCTOTEST_EVIDENCE/<name>.png` and answers `{path, bytes, window, frontmost}`. `frontmost` names the app that was in front at the time.

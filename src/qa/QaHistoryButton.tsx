@@ -15,7 +15,12 @@ function ago(ts: number): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
-export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) {
+/** `labelClass` and `className` let a narrow host hide the word and square the icon. */
+export function QaHistoryButton({ onOpen, labelClass = "", className = "" }: {
+  onOpen: (s: QaSession) => void;
+  labelClass?: string;
+  className?: string;
+}) {
   const sessions = useQaHistory();
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
@@ -39,14 +44,15 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
         ref={btn}
         onClick={toggle}
         title="QA — every QA the orchestrator proposed, with your verdicts"
-        className={`inline-flex h-6 items-center gap-1 rounded-sm border px-1.5 text-[10px] ${
+        aria-label="QA"
+        className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border px-1.5 text-[10px] transition-colors ${className} ${
           pos
             ? "border-emerald-400/60 bg-emerald-500/15 text-gray-100"
             : "border-emerald-500/40 text-muted hover:bg-emerald-500/15 hover:text-gray-200"
         }`}
       >
         <Icon name="qa" brand className="h-4 w-4" />
-        QA
+        <span className={labelClass}>QA</span>
         {unreviewed > 0 && (
           <span className="rounded-sm bg-emerald-500/30 px-1 text-[9px] font-semibold text-emerald-100">{unreviewed}</span>
         )}

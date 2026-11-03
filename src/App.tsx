@@ -2097,7 +2097,15 @@ export function App({ initial }: { initial: ShellController }) {
   // never remounts it (the orchestrator's turn lives in it).
   const renderSide = (id: keyof PanelWidths, side: "left" | "right") => {
     const railTabs = projects.map((t) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller }));
-    const open = () => setPeek((p) => (p === id ? null : id));
+    // One click puts a column back the way it was: folded by hand with room
+    // for it, it opens in place; folded for lack of room, it opens over the
+    // work panel instead.
+    const open = () => {
+      if (folded[id] && canUnfold(id)) {
+        setFolded((f) => ({ ...f, [id]: false }));
+        setPeek(null);
+      } else setPeek((p) => (p === id ? null : id));
+    };
     const [min, max] = WIDTH_BOUNDS[id];
     const isFolded = fold[id];
     return (
