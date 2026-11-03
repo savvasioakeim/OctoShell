@@ -1,6 +1,6 @@
 // Perf run against the "OctoShell Test" build and the synthetic store (see budgets.mjs for the numbers).
 //   node scripts/perf/measure.mjs [--blocks N] [--chats N] [--tabs N] [--messages N]
-//        [--label <name>] [--format today|sessions] [--compare <json>] [--enforce] [--out <json>]
+//        [--label <name>] [--format today|sessions] [--compare <json>] [--enforce] [--out <json>] [--front]
 // Writes ~/Documents/Code/octoshell-run/perf/baseline-<label>.json (run-<label>.json with --compare); label defaults to the buildId.
 // buildId is read from the built app (CFBundleVersion + Info.plist mtime), not the script's worktree, so A/B arms are labelled by what they ran.
 // --enforce exits 1 when the verdict against --compare fails. IDLE_S (default 300) is the HID idle
@@ -165,6 +165,9 @@ async function mainPhase(cfg) {
     const chats = makeStore({ ...store, seed: store.seed, root: "/x" }).chats;
     titles = chats.slice(1, 10).map((c) => JSON.parse(c.data).title); expected = chats.slice(1, 10).map(lastText);
   }
+  // --front: bring the window forward first, since macOS may open it behind other windows,
+  // and a covered window has no animation frames (noFrameSamples), so its timings don't count.
+  if (cfg.front) { try { execFileSync("osascript", ["-e", 'tell application "OctoShell Test" to activate']); } catch {} await sleep(1500); }
   // switch_session first, so each chat's first visit (its shown tab built then, 4.3b) is the one timed.
   const interactive = await switchSessions();
   const click = await switchChats(titles, expected);
@@ -183,6 +186,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--enforce") o.enforce = true;
+    else if (a === "--front") o.front = true;
     else if (["--blocks", "--chats", "--tabs", "--messages"].includes(a)) o[a.slice(2)] = Number(argv[++i]);
     else if (a === "--format") o.format = argv[++i];
     else if (a === "--compare") o.compare = argv[++i];
@@ -197,7 +201,7 @@ export async function run(o) {
   const build = buildId();
   const label = o.label ?? build.replace(/[^\w.-]+/g, "_");
   const baseline = o.compare ? JSON.parse(fs.readFileSync(o.compare, "utf8")) : null;
-  const cfg = { chats: o.chats, tabs: o.tabs, blocks: o.blocks, messages: o.messages, format: o.format, git: o.git, seed: o.seed };
+  const cfg = { chats: o.chats, tabs: o.tabs, blocks: o.blocks, messages: o.messages, format: o.format, git: o.git, seed: o.seed, front: o.front };
   const m = await phase("main", () => mainPhase(cfg));
   const s50 = await phase("storage-50", () => storagePhase(cfg));
   const per = (bytes, blocks) => Math.round(bytes / (cfg.chats * cfg.tabs * blocks));

@@ -11,6 +11,7 @@
 // scripts/perf/writeStore.mjs while the app is quit). S3 and S5 start from that store
 // too. S4 and S5 use the scripted orchestrator (../test-bridge/claude-stub.mjs). Idle and
 // pressure gates: see lib.mjs.
+import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { quit } from "../test-bridge/client.mjs";
@@ -73,9 +74,14 @@ const MARKS = ["octoshell.sessions.reconciled", "octoshell.sessions.v1"];
 
 // ───────────────────────────── the database ─────────────────────────────
 
-/** Rows of the test build's database, read with `sqlite3 -readonly -json`. */
+/** Rows of the test build's database, read with `sqlite3 -readonly -json`. The database
+ *  runs in WAL mode, and a read-only open needs its -shm file, which a clean quit deletes;
+ *  with no -wal left the file is complete, so it is then opened immutable (no locks, no
+ *  -shm). While the app runs, the plain read-only open sees its WAL. */
 function query(sql) {
-  const out = execFileSync("sqlite3", ["-readonly", "-json", DB, sql], { timeout: 10000 }).toString().trim();
+  const quitClean = !fs.existsSync(DB + "-wal");
+  const target = quitClean ? `file:${encodeURI(DB)}?immutable=1` : DB;
+  const out = execFileSync("sqlite3", ["-readonly", "-json", target, sql], { timeout: 10000 }).toString().trim();
   return out ? JSON.parse(out) : [];
 }
 
