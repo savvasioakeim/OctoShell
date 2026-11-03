@@ -974,9 +974,12 @@ function ContextMenu({
   /** Dispatch the typed task to these projects' agents (user-initiated → node
    *  pulse only). One not built yet is built first, then gets it; when one
    *  won't start, the menu stays open with the task and names it. */
+  // Builds in flight from the last Enter: a second Enter waits for them, so
+  // the members that already got the task don't get it twice.
+  const dispatchingRef = useRef(false);
   const dispatch = (targets: ProjectTab[], focus?: string) => {
     const p = task.trim();
-    if (!p || !targets.length) return;
+    if (!p || !targets.length || dispatchingRef.current) return;
     const run = (c: ShellController) => { c.setMode("agent"); c.runAgent(p); };
     const pending = targets.filter((t) => !t.controller);
     for (const t of targets) if (t.controller) run(t.controller);
@@ -986,14 +989,15 @@ function ContextMenu({
       return;
     }
     setUnsent(null);
+    dispatchingRef.current = true;
     void Promise.all(pending.map((t) => onBuild(t.id).then((c) => (c ? (run(c), null) : t.name)))).then((names) => {
       const failed = names.filter((n): n is string => !!n);
-      // Everyone else already has the task: clear it so a second Enter can't
-      // send it to them again.
-      if (failed.length) setTask("");
+      // Someone else already has the task: clear it so a second Enter can't
+      // send it to them again. When nobody got it, keep it for a retry.
+      if (failed.length && failed.length < targets.length) setTask("");
       if (failed.length) setUnsent(`Couldn't start ${failed.join(", ")}, so the task wasn't sent there.`);
       else close();
-    });
+    }).finally(() => { dispatchingRef.current = false; });
   };
   const groupMembers = ctx.kind === "group" ? tabs.filter((t) => !t.parentId && assign[t.id] === ctx.id) : [];
 
