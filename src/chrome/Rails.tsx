@@ -70,9 +70,6 @@ export function ProjectsRail({
   const statuses = useStatuses(tabs);
   return (
     <nav className={RAIL} aria-label="Projects, folded">
-      <button onClick={onOpen} title="Open Projects" aria-label="Open Projects" className={ICON_BTN}>
-        <PanelIcon side={side} />
-      </button>
       <div className="flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto py-0.5">
         {roots.map((t) => {
           const st = statuses.get(t.id) ?? "idle";
@@ -96,6 +93,10 @@ export function ProjectsRail({
           );
         })}
       </div>
+      {/* At the bottom, where the open column's fold button sits. */}
+      <button onClick={onOpen} title="Open Projects" aria-label="Open Projects" className={ICON_BTN}>
+        <PanelIcon side={side} />
+      </button>
     </nav>
   );
 }

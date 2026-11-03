@@ -17,6 +17,12 @@
 //! back out of it (output, command end, ready, cwd), to tell a shell that never
 //! answered from a webview that never heard.
 //!
+//! `run_script` is answered here too: it hands a page expression to the
+//! webview's native eval, which the page's CSP (`script-src 'self'`) doesn't
+//! govern, and the page keeps the result for `script_result` to collect. It is
+//! how a layout checker (a layout checker's script) runs inside
+//! the app.
+//!
 //! None of this is offered to agents inside the app: it isn't in `octo_services`.
 
 use std::collections::{HashMap, VecDeque};
@@ -219,6 +225,7 @@ fn handle_conn(app: &AppHandle, stream: TcpStream) {
         }
         Ok(req) if req.op == "stream_tail" => tail(b, &req.args, ""),
         Ok(req) if req.op == "pty_tail" => tail(b, &req.args, PTY),
+        Ok(req) if req.op == "run_script" => run_script(app, &req.args),
         Ok(req) => ask_webview(app, b, req.op, req.args),
     };
     let mut w = stream;
@@ -274,6 +281,35 @@ fn ask_webview(app: &AppHandle, b: &Bridge, op: String, args: Value) -> Value {
     reply
 }
 
+/// `{source, window?}`: evaluate the expression `source` in the window's page
+/// (main by default) through the webview's native eval. The page CSP blocks
+/// `eval` and `new Function` but not this. The value, as JSON, lands in
+/// `window.__octotest_result` (a thrown error as `{"error": ...}`); poll it with
+/// `script_result`. Answers as soon as the script is handed over.
+fn run_script(app: &AppHandle, args: &Value) -> Value {
+    let Some(source) = args["source"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return json!({ "ok": false, "error": "needs the script source" });
+    };
+    let label = args["window"].as_str().unwrap_or("main");
+    let Some(win) = app.get_webview_window(label) else {
+        return json!({ "ok": false, "error": format!("the {label} window isn't open") });
+    };
+    match win.eval(wrap_script(source)) {
+        Ok(()) => json!({ "ok": true, "started": true }),
+        Err(e) => json!({ "ok": false, "error": format!("eval failed: {e}") }),
+    }
+}
+
+/// The page-side wrapper `run_script` evaluates: clear the last result, then
+/// keep this one as JSON, or the error it threw. The source goes on its own
+/// lines so a trailing `//` comment in it can't swallow the closing brackets.
+fn wrap_script(source: &str) -> String {
+    format!(
+        "window.__octotest_result = undefined;\ntry {{ window.__octotest_result = JSON.stringify((\n{source}\n)) ?? \"null\"; }} \
+         catch (e) {{ window.__octotest_result = JSON.stringify({{ error: String(e) }}); }}"
+    )
+}
+
 /// Length-aware constant-time byte comparison, as in approval.rs.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -292,6 +328,14 @@ mod tests {
 
     /// The tail is per tab, newest last, and `since_seq` leaves out what a
     /// caller has already seen.
+    #[test]
+    fn run_script_wraps_the_source_as_one_expression() {
+        let w = wrap_script("1 + 1 // a trailing comment");
+        assert!(w.starts_with("window.__octotest_result = undefined;"));
+        assert!(w.contains("JSON.stringify((\n1 + 1 // a trailing comment\n))"));
+        assert!(w.contains("catch (e)"));
+    }
+
     #[test]
     fn stream_tail_keeps_each_tabs_last_lines() {
         let b = bridge();

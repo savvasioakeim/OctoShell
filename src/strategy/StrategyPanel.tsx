@@ -3,8 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
-// Savvas's artwork at exactly 2x its 36 px box, so no resampling blurs it.
-import strategyArt from "../assets/strategy-36.png";
+// Savvas's Strategy artwork redrawn as a vector on a 32-unit grid (round 12),
+// so it stays sharp at 32 and 36 px on any display; the original PNGs stay in assets.
+import strategyArt from "../assets/strategy-small.svg";
 import { Icon } from "../ui/icons";
 import { PROVIDERS } from "../agents/providers";
 import { modelsFor, useSettings } from "../settings/settingsStore";

@@ -13,10 +13,9 @@ import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
 import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
-// Savvas's Strategy artwork, cropped and scaled to 96px (23 KB) so its detail
-// stays sharp at the button's size; the 1254px original stays in assets.
-// Savvas's artwork at exactly 2x its 32 px box, so no resampling blurs it.
-import strategyArt from "../assets/strategy-32.png";
+// Savvas's Strategy artwork redrawn as a vector on a 32-unit grid (round 12),
+// so it stays sharp at 32 and 36 px on any display; the original PNGs stay in assets.
+import strategyArt from "../assets/strategy-small.svg";
 import { Icon, type IconName } from "../ui/icons";
 import { UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
@@ -251,7 +250,9 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [input]);
+    // The placeholder changes with the turn (and the chat in front), and a
+    // long one wraps, so it sizes the empty box too.
+  }, [input, thinking, chatId]);
 
   // Keep the memory store in step with settings. It owns the resident index, so
   // switching the toggle off frees the RAM rather than merely stopping writes.
@@ -453,7 +454,9 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
 
   // Anything in flight to stop: any chat's orchestrator turn, or any busy agent.
   const anyAgentBusy = tabs.some((p) => snaps.get(p.id)?.agentBusy);
-  const canStop = anyThinking || anyAgentBusy;
+  // Something Stop all would end besides this chat's turn: an agent, or
+  // another chat's turn.
+  const othersBusy = anyAgentBusy || (anyThinking && !thinking);
 
   // Agents panel: tag each project with its status, count per status (for the
   // filter tabs), then filter + float the important ones up (active → error →
@@ -482,20 +485,36 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
     { id: "idle", label: "Idle", count: agentCounts.idle },
   ];
 
+  // Watch's label: how many agents it follows and the step, or just its name.
+  const watchLabel =
+    liveWatch && watchingNow > 0 ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}` : "Watch";
+
   return (
     <aside
       className="flex shrink-0 flex-col gap-2 overflow-hidden rounded-xl border border-edge bg-panel p-2"
       style={{ width }}
     >
-      {/* Title, then a compact single-row button strip beneath it. */}
-      <div className="px-1">
+      {/* Title row: the name, the chat in front's list, the account readout and
+          the fold. Below it one control row that never wraps: labels drop by
+          container query as the column narrows (round 12, option B). Stop
+          lives on the input box's edge, where the turn it ends is typed. */}
+      <div className="@container px-1">
         <div className="flex items-center gap-1.5">
           <span className="text-grad text-sm font-semibold">Orchestrator</span>
-          {thinking && (
-            <span className="text-[11px]">
-              <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={180_000} stuckMs={420_000} compact />
-            </span>
-          )}
+          <button
+            onClick={() => {
+              setChatSearch("");
+              setSessionMenu(true);
+            }}
+            title={`Chats (${sessions.length}): start a new one or switch`}
+            aria-label={`Chats, ${sessions.length}`}
+            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-accent/40 px-1 text-[10px] text-muted transition-colors hover:bg-accent/15 hover:text-gray-200"
+          >
+            <Icon name="messages-square" className="h-3.5 w-3.5" />
+            <span className="@max-[350px]:hidden">Chats</span>
+            <span className="tabular-nums">{sessions.length}</span>
+            <Icon name="chevron-down" className="h-3 w-3" />
+          </button>
           <OrchestratorStatus
             provider={aiProvider}
             profile={supportsProfile(aiProvider) ? activeProfile : null}
@@ -503,50 +522,25 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
           />
           <FoldButton fold={fold} />
         </div>
-        {/* One panel split by a single centre divider: Strategy (the primary
-            planning entry) on the left, the run-controls cluster on the right,
-            reading as two glued panels joined by that vertical line. The panel
-            can be as narrow as 232px, so the cluster wraps rather than clipping
-            its last button. */}
         <div className="mt-1 flex items-stretch overflow-hidden rounded-lg border border-edge bg-card">
           {onOpenStrategy && (
-            <div className="flex items-center px-1 py-1">
-              <button
-                onClick={onOpenStrategy}
-                title="Strategy mode: plan complex work with a moderated multi-agent discussion before coding"
-                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/15"
-              >
-                <img src={strategyArt} alt="" className="h-8 w-8 shrink-0 object-contain" />
-                Strategy
-              </button>
-            </div>
+            <>
+              <div className="flex shrink-0 items-center px-1 py-1 @max-[300px]:px-0.5">
+                <button
+                  onClick={onOpenStrategy}
+                  title="Strategy mode: plan complex work with a moderated multi-agent discussion before coding"
+                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 @max-[300px]:px-1"
+                >
+                  <img src={strategyArt} alt="" className="h-8 w-8 shrink-0" />
+                  Strategy
+                </button>
+              </div>
+              <div className="w-px self-stretch bg-edge" />
+            </>
           )}
-          <div className="w-px self-stretch bg-edge" />
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1">
-          <button
-            onClick={stopAll}
-            disabled={!canStop}
-            title="Stop everything — orchestrator + all agents (like Escape)"
-            className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-semibold ${
-              canStop
-                ? "bg-red-500/25 text-red-200 hover:bg-red-500/35"
-                : "border border-edge text-muted"
-            }`}
-          >
-            <Icon name="square" className="h-4 w-4" /> Stop
-          </button>
-          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
-          <button
-            onClick={() => {
-              setChatSearch("");
-              setSessionMenu(true);
-            }}
-            title="Chats — new chat + switch/search existing"
-            className="inline-flex h-6 items-center gap-1 rounded-sm border border-[#7c5cff]/50 px-1.5 text-[10px] text-muted hover:bg-[#7c5cff]/15 hover:text-gray-200"
-          >
-            <Icon name="messages-square" className="h-4 w-4" />
-            {sessions.length}
-          </button>
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 px-1.5 py-1 @max-[300px]:px-1">
+          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} labelClass="@max-[350px]:hidden" className="@max-[350px]:min-w-6 @max-[350px]:justify-center @max-[350px]:px-0" />
+          <span className="flex-1" />
           <HoverHint
             hint={
               <>
@@ -558,17 +552,20 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
           >
             <button
               onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : "confirm"))}
-              className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
+              aria-label={autonomy === "auto" ? "Auto" : "Confirm"}
+              className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-6 @max-[330px]:justify-center @max-[330px]:px-0 ${
                 autonomy === "auto" ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
-              <Icon name={autonomy === "auto" ? "lock-open" : "lock"} className="h-4 w-4" />{" "}
-              {autonomy === "auto" ? "Auto" : "Confirm"}
+              <Icon name={autonomy === "auto" ? "lock-open" : "lock"} className="h-4 w-4" />
+              <span className="@max-[330px]:hidden">{autonomy === "auto" ? "Auto" : "Confirm"}</span>
             </button>
           </HoverHint>
           <HoverHint
+            className="min-w-0"
             hint={
               <>
+                {watchLabel !== "Watch" && <span className="mb-1 block text-gray-200">{watchLabel}</span>}
                 <HintRow icon="eye" label="Watch" active={liveWatch}>Live watch: each time an agent it dispatched finishes a turn, the orchestrator is pinged to take the next step, until it says the plan is done. Shows how many agents it is following and the step count.</HintRow>
                 <HintRow icon="eye" label="Watch off" active={!liveWatch}>Agents finish into silence; you bring the results back yourself.</HintRow>
               </>
@@ -576,19 +573,14 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
           >
             <button
               onClick={() => setLiveWatch((v) => !v)}
-              className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
+              aria-label={watchLabel}
+              className={`inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-6 @max-[330px]:justify-center @max-[330px]:px-0 ${
                 liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
               {liveWatch && watchingNow > 0 && <WorkingNode />}
-              <Icon name="eye" className="h-4 w-4" />{" "}
-              <span className="truncate">
-                {liveWatch
-                  ? watchingNow > 0
-                    ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}`
-                    : "Watch"
-                  : "Watch"}
-              </span>
+              <Icon name="eye" className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 truncate @max-[330px]:hidden">{watchLabel}</span>
             </button>
           </HoverHint>
           </div>
@@ -889,20 +881,12 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             </div>
           );
         })}
-        {thinking && (
-          <div className="px-0.5 text-xs">
-            {/* The orchestrator turn is one blocking CLI call, so there is no
-                heartbeat: quiet and stuck are wall-clock only, with longer
-                thresholds than an agent (it reads the whole workspace first). */}
-            <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={180_000} stuckMs={420_000} onStop={stopAll} />
-          </div>
-        )}
       </div>
 
       <PendingStrip items={pendingItems} onRunAll={(rows) => rows.forEach((it) => it.onConfirm?.())} />
 
       <div
-        className="border-t border-edge p-2"
+        className="border-t border-edge p-2 pt-3"
         onDragOver={(e) => {
           if (!dragHasFiles(e.dataTransfer)) return;
           e.preventDefault();
@@ -925,7 +909,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
           </div>
         )}
         {drops.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
+          <div className="mb-3 flex flex-wrap gap-1.5">
             {drops.map((p, i) => (
               <span
                 key={`${p}-${i}`}
@@ -945,10 +929,47 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
           </div>
         )}
         <div
-          className={`flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
+          className={`relative flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
             dropping ? "border-accent bg-accent/5" : "border-accent/90"
           }`}
         >
+          {/* The box's top edge while something runs: the turn's clock and a
+              Stop for this chat's turn and its watch, plus Stop all while any
+              agent works (the same as Escape). Nothing shows at rest. It sits
+              on the border, in the padding kept for it, so it never moves the
+              text being typed. The orchestrator turn is one blocking CLI call,
+              so quiet and stuck are wall-clock only, with longer thresholds
+              than an agent's (it reads the whole workspace first). */}
+          {(thinking || othersBusy) && (
+            <div className="absolute -top-2.5 right-2 flex h-5 max-w-[calc(100%-1rem)] items-center gap-1.5 bg-card px-1.5 text-[11px]">
+              {thinking && (
+                <>
+                  <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={180_000} stuckMs={420_000} compact />
+                  <button
+                    onClick={() => {
+                      front.stopTurn();
+                      front.clearWatch();
+                    }}
+                    title="Stop the orchestrator's turn and its watch. Agents keep working."
+                    aria-label="Stop"
+                    className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 font-medium text-red-300 transition-colors hover:bg-red-500/25 active:bg-red-500/35"
+                  >
+                    <Icon name="square" className="h-3 w-3" /> Stop
+                  </button>
+                </>
+              )}
+              {othersBusy && (
+                <button
+                  onClick={stopAll}
+                  title="Stop the orchestrator and every agent (Escape)"
+                  aria-label="Stop all"
+                  className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 font-medium text-muted transition-colors hover:border-red-400/50 hover:bg-red-500/15 hover:text-red-300 active:bg-red-500/25"
+                >
+                  <Icon name="square" className="h-3 w-3" /> Stop all
+                </button>
+              )}
+            </div>
+          )}
           {/* Same font-size + line-height as the textarea: the icon's line box
               equals the text's first line, so they align by construction
               instead of by a hand-tuned offset (which drifted between WebView2
