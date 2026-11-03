@@ -2414,7 +2414,7 @@ const CenterPanel = memo(function CenterPanel({
   controller: ShellController;
   active: boolean;
 }) {
-  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentOrchestrated, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentProgress, agentApproval, agentMcp } = useShell(controller);
+  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentOrchestrated, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentProgress, agentApproval, agentMcp, agentMcpServers } = useShell(controller);
   const reviewSnap = useReview(controller);
   const [view, setView] = useState<CenterView>("coding");
   // The Review view only exists while a review agent is active; fall back to Coding
@@ -2472,6 +2472,7 @@ const CenterPanel = memo(function CenterPanel({
         agentProvider={agentProvider}
         agentConfigDir={agentConfigDir}
         agentMcp={agentMcp}
+        agentMcpServers={agentMcpServers}
         agentApproval={agentApproval}
       />
       </>

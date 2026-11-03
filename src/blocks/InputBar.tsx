@@ -1,5 +1,5 @@
 import { AgentVitals } from "./Vitals";
-import { McpChip } from "./McpChip";
+import { McpChip, McpServersChip } from "./McpChip";
 import { StatusRow, prettyModel } from "./StatusRow";
 import { useEffect, useRef, useState } from "react";
 import { useDismiss } from "../util/useDismiss";
@@ -54,6 +54,8 @@ interface Props {
   agentApproval: boolean;
   /** MCP servers of the live session that failed or need a login. */
   agentMcp: McpProblem[];
+  /** The MCP servers this tab runs; null is every configured one. */
+  agentMcpServers: string[] | null;
 }
 
 /** Compact token count, e.g. 1234 → "1.2k", 45000 → "45k". */
@@ -104,7 +106,7 @@ export function looksLikeProse(line: string): boolean {
 }
 
 
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentApproval, agentMcp }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentApproval, agentMcp, agentMcpServers }: Props) {
   const adapt = useAdapt();
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
@@ -121,7 +123,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const [thoughtOpen, setThoughtOpen] = useState(false);
   // The control menus (model / effort / profile / MCP) share one slot: opening
   // one closes the others, and a click anywhere else or Escape closes them all.
-  type PillMenu = "model" | "effort" | "profile" | "mcp";
+  type PillMenu = "model" | "effort" | "profile" | "mcp" | "mcpServers";
   const [pillMenu, setPillMenu] = useState<PillMenu | null>(null);
   const togglePill = (m: PillMenu) => setPillMenu((o) => (o === m ? null : m));
   const modelMenu = pillMenu === "model";
@@ -456,6 +458,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         <>
           <Dot />
           <McpChip controller={controller} problems={agentMcp} open={pillMenu === "mcp"} onToggle={() => togglePill("mcp")} />
+        </>
+      )}
+      {agent && agentProvider === "claude" && agentMcp.length === 0 && (
+        <>
+          <Dot />
+          <McpServersChip
+            controller={controller}
+            running={agentMcpServers}
+            open={pillMenu === "mcpServers"}
+            onToggle={() => togglePill("mcpServers")}
+          />
         </>
       )}
 

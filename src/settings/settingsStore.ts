@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { AgentProvider } from "../agents/providers";
 import type { GuardSettings } from "../agents/machineGuard";
+import { readMcpPolicy, type McpPolicy } from "../agents/mcpPick";
 import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { DEFAULT_THEME, isKnownTheme } from "../util/theme";
 import type { ContextOverride, ContextStrategy } from "../agents/contextStrategy";
@@ -260,6 +261,9 @@ export interface SystemSettings {
   /** Agents and machine load: how many run at once and when new turns wait for
    *  room. Read through `readGuard`, which fills in what's missing. */
   agents?: Partial<GuardSettings>;
+  /** Which MCP servers agent tabs start with, and whether an agent may load
+   *  more on its own. Fixed at the first launch that has this setting. */
+  agentMcp?: McpPolicy;
 }
 /** The automated review agent: a second agent that vets each coding agent's diff
  *  (with the orchestrator's task context) BEFORE QA is ever offered. Distinct from
@@ -582,7 +586,17 @@ class SettingsStore {
       // "octoshell.settings.notifications" key, so a value saved by either side
       // is read back here unchanged.
       notifications: mergeNotifications(loadJSON<Partial<NotificationSettings>>(KEY.notifications, {})),
-      system: { ...DEFAULT_SYSTEM, ...loadJSON<Partial<SystemSettings>>(KEY.systemSettings, {}) },
+      system: (() => {
+        const saved = loadJSON<Partial<SystemSettings>>(KEY.systemSettings, {});
+        const sys: SystemSettings = { ...DEFAULT_SYSTEM, ...saved };
+        // Set once: an install from before this setting keeps every configured
+        // MCP server; a new one starts with only OctoShell's own tools.
+        if (!saved.agentMcp) {
+          sys.agentMcp = readMcpPolicy(undefined, loadJSON<boolean>(KEY.onboardingDone, false));
+          saveJSON(KEY.systemSettings, sys);
+        }
+        return sys;
+      })(),
       reviewAgent: { ...DEFAULT_REVIEW_AGENT, ...loadJSON<Partial<ReviewAgentSettings>>(KEY.reviewAgent, {}) },
       ollama: { ...DEFAULT_OLLAMA, ...loadJSON<Partial<OllamaSettings>>(KEY.ollamaSettings, {}) },
       orchestratorMcp: loadJSON<string[]>(KEY.orchestratorMcp, []),

@@ -345,6 +345,8 @@ pub fn run() {
             usage::codex_usage,
             usage::list_codex_homes,
             agent::agent_send,
+            agent::agent_mcp_set,
+            ai::agent_mcp_catalog,
             agent::agent_cancel,
             agent::agent_steer,
             agent::agent_send_now,

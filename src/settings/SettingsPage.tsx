@@ -50,6 +50,7 @@ import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
 import { usePlacePart } from "../util/usePlacePart";
 import { DEFAULT_GUARD, readGuard, thresholds, type GuardSettings } from "../agents/machineGuard";
+import { readMcpPolicy, type McpPolicy } from "../agents/mcpPick";
 
 type TabId =
   | "accounts"
@@ -726,6 +727,7 @@ function AiTab({
       </Section>
 
       <OrchestratorMcpSection cwds={projects.map((p) => p.cwd)} />
+      <AgentMcpSection cwds={projects.map((p) => p.cwd)} />
 
       <WorkspaceMemoryCard />
 
@@ -980,6 +982,77 @@ function OrchestratorMcpSection({ cwds }: { cwds: string[] }) {
               </div>
             );
           })}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/** Which MCP servers agent tabs start with, and whether an agent may start
+ *  more by itself (agents/mcpPick.ts). Each tab can change its own from its
+ *  MCP chip. */
+function AgentMcpSection({ cwds }: { cwds: string[] }) {
+  const { profiles, agent, system } = useSettings();
+  const policy = readMcpPolicy(system.agentMcp, false);
+  const set = (patch: Partial<McpPolicy>) => settingsStore.setSystem({ agentMcp: { ...policy, ...patch } });
+  const configDir = profiles.find((p) => p.id === agent.profileId)?.configDir ?? null;
+  const [servers, setServers] = useState<McpServer[] | null>(null);
+  useEffect(() => {
+    if (policy.startWith !== "list") return;
+    let live = true;
+    invoke<McpServer[]>("list_mcp_servers", { configDir, cwds })
+      .then((s) => live && setServers(s))
+      .catch(() => live && setServers([]));
+    return () => {
+      live = false;
+    };
+  }, [policy.startWith, configDir, cwds.join("\u0000")]);
+  return (
+    <Section
+      title="MCP servers for agents"
+      desc="Each MCP server is a process or two per agent (Slack about 90 MB, Blender about 60 MB), started with the session whether it's used or not. A tab can switch its own on or off from the MCP chip in its status row, and an agent can ask for one when its task needs it."
+    >
+      <div className="flex flex-wrap gap-4">
+        <Field label="New agent tabs start with">
+          <Select
+            value={policy.startWith}
+            onChange={(v) => set({ startWith: v as McpPolicy["startWith"] })}
+            options={[
+              { value: "octo", label: "Only OctoShell's own tools (lightest)" },
+              { value: "all", label: "Every server I have configured" },
+              { value: "list", label: "Only the servers I pick" },
+            ]}
+          />
+        </Field>
+        <Field label="When an agent asks for a server">
+          <Select
+            value={policy.onRequest}
+            onChange={(v) => set({ onRequest: v as McpPolicy["onRequest"] })}
+            options={[
+              { value: "ask", label: "Ask me (default)" },
+              { value: "allow", label: "Start it without asking" },
+            ]}
+          />
+        </Field>
+      </div>
+      {policy.startWith === "list" && (
+        <div className="mt-3 space-y-1">
+          {servers === null && <p className="text-xs text-muted">Loading MCP servers…</p>}
+          {servers?.length === 0 && <p className="text-xs text-muted">No MCP servers found in this profile's Claude config.</p>}
+          {servers?.map((sv) => (
+            <div key={sv.name} className="flex items-center gap-2 rounded-sm border border-edge px-2 py-1.5 text-sm">
+              <span className="font-medium">{sv.name}</span>
+              <span className="ml-auto rounded-sm bg-well px-1.5 py-0.5 text-[10px] uppercase text-muted">{sv.transport}</span>
+              <Toggle
+                checked={policy.list.includes(sv.name)}
+                onChange={(v) => set({ list: v ? [...policy.list.filter((n) => n !== sv.name), sv.name] : policy.list.filter((n) => n !== sv.name) })}
+                ariaLabel={`New agent tabs start with ${sv.name}`}
+              />
+            </div>
+          ))}
+          <p className="text-[11px] leading-relaxed text-muted">
+            Servers from a project's own .mcp.json are offered in that project's tabs.
+          </p>
         </div>
       )}
     </Section>

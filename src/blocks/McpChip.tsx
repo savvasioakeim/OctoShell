@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { McpProblem, ShellController } from "../shell/ShellController";
 
 /** Per server, what the chip is doing about it. */
@@ -89,6 +89,83 @@ export function McpChip({ controller, problems, open, onToggle }: {
               </div>
             );
           })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The MCP servers this tab runs, each switched on or off for this tab alone
+ *  (agents/mcpPick.ts). Reads the list only when opened. */
+export function McpServersChip({ controller, running, open, onToggle }: {
+  controller: ShellController;
+  running: string[] | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const [catalog, setCatalog] = useState<{ name: string; kind: string }[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void controller.mcpCatalog().then((c) => live && setCatalog(c));
+    return () => {
+      live = false;
+    };
+  }, [open, controller]);
+  const count = running === null ? "all" : String(running.length);
+  const flip = async (name: string, on: boolean) => {
+    setBusy(name);
+    setError(null);
+    const r = await controller.setMcpServer(name, on);
+    setBusy(null);
+    if (!r.ok) setError(`${name}: ${r.error}`);
+  };
+  return (
+    <div className="relative">
+      <button
+        onClick={onToggle}
+        title="MCP servers in this tab. Each one is a process or two, so a tab runs only what it needs; switch one on here, or the agent asks for it."
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:text-gray-200"
+      >
+        MCP {count}
+      </button>
+      {open && (
+        <div className="absolute bottom-full left-0 z-30 mb-1 w-72 overflow-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg">
+          {catalog === null && <p className="px-2.5 py-1 text-muted">Reading the MCP config…</p>}
+          {catalog?.length === 0 && <p className="px-2.5 py-1 text-muted">No MCP servers are configured for this project.</p>}
+          {catalog?.map((c) => {
+            const on = running === null || running.includes(c.name);
+            return (
+              <label key={c.name} className="flex cursor-pointer items-center justify-between gap-3 px-2.5 py-1 hover:bg-edge">
+                <span className="truncate text-gray-200">{c.name}</span>
+                <span className="flex shrink-0 items-center gap-2">
+                  {busy === c.name && <span className="text-muted">Starting…</span>}
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    disabled={busy !== null}
+                    onChange={(e) => void flip(c.name, e.target.checked)}
+                    aria-label={`Run ${c.name} in this tab`}
+                  />
+                </span>
+              </label>
+            );
+          })}
+          {error && <p className="break-words px-2.5 py-1 text-red-300">{error}</p>}
+          {running === null && catalog && catalog.length > 0 && (
+            <p className="px-2.5 py-1 text-[11px] leading-relaxed text-muted">
+              Switching one off makes this tab run only the ones ticked here. Plugin and claude.ai servers aren't listed, so they stop too.
+            </p>
+          )}
+          {running !== null && (
+            <button type="button" onClick={() => controller.resetMcp()} className="w-full px-2.5 py-1 text-left text-muted hover:bg-edge hover:text-gray-200">
+              Use the Settings default
+            </button>
+          )}
         </div>
       )}
     </div>

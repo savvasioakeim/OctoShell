@@ -560,6 +560,45 @@ fn disabled_servers<'a>(cfg: &'a serde_json::Value, cwd: &str) -> std::collectio
         .collect()
 }
 
+/// Every MCP server an agent in `cwd` could use: the user's, the project-scoped
+/// ones (nearest folder wins), and the `.mcp.json` files from `cwd` up, minus
+/// any switched off for the project. What a tab picks from (Settings, MCP
+/// servers for agents, and the tab's MCP chip).
+pub(crate) fn available_mcp_servers(config_dir: Option<&str>, cwd: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut all = mcp_servers_map(config_dir, &[cwd.to_string()]);
+    for (name, def) in project_mcp_servers_map(config_dir, cwd) {
+        all.entry(name).or_insert(def);
+    }
+    all
+}
+
+/// One server a tab can pick, as the UI may see it: no command, no headers.
+#[derive(Serialize)]
+pub struct McpChoice {
+    pub name: String,
+    /// "stdio" (a local process) or "http"/"sse" (nothing runs locally).
+    pub kind: String,
+}
+
+#[tauri::command]
+pub fn agent_mcp_catalog(cwd: String, config_dir: Option<String>, strict_project: Option<bool>) -> Vec<McpChoice> {
+    // The same set a session loads from (agent.rs `picked_servers`).
+    let all = if strict_project.unwrap_or(false) {
+        project_mcp_servers_map(config_dir.as_deref(), &cwd)
+    } else {
+        available_mcp_servers(config_dir.as_deref(), &cwd)
+    };
+    let mut out: Vec<McpChoice> = all
+        .into_iter()
+        .map(|(name, def)| McpChoice {
+            name,
+            kind: def.get("type").and_then(|t| t.as_str()).unwrap_or("stdio").to_string(),
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
 /// The MCP servers the project at `cwd` lists itself, for an agent started with
 /// `--strict-mcp-config` (Settings → Project Scripts, "Load only the MCP servers
 /// this project lists"). That flag makes the CLI skip every server it would

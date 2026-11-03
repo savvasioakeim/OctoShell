@@ -152,6 +152,40 @@ struct Live {
     /// Tells a reader thread whose process was replaced not to touch the new one.
     gen: u64,
     state: Arc<Mutex<LiveState>>,
+    /// The MCP servers OctoShell manages for this session, when the tab picks
+    /// its own (None: the CLI loads its whole config, as before). Changed live
+    /// with `mcp_set_servers`, so a pick never restarts the session.
+    mcp: Option<McpManaged>,
+}
+
+/// What a session with OctoShell-managed MCP servers needs to change them.
+#[derive(Clone)]
+struct McpManaged {
+    servers: serde_json::Map<String, serde_json::Value>,
+    /// OctoShell's own two (they carry this session's bridge token), always kept.
+    octo: serde_json::Map<String, serde_json::Value>,
+    cwd: String,
+    config_dir: Option<String>,
+    strict_project: bool,
+}
+
+impl McpManaged {
+    /// The full set for `names`: the picked servers plus OctoShell's own.
+    fn with(&self, names: &[String]) -> serde_json::Map<String, serde_json::Value> {
+        let mut out = picked_servers(self.config_dir.as_deref(), &self.cwd, self.strict_project, names);
+        out.extend(self.octo.clone());
+        out
+    }
+}
+
+/// The servers named in `names` that an agent in `cwd` can use.
+fn picked_servers(config_dir: Option<&str>, cwd: &str, strict_project: bool, names: &[String]) -> serde_json::Map<String, serde_json::Value> {
+    let all = if strict_project {
+        crate::ai::project_mcp_servers_map(config_dir, cwd)
+    } else {
+        crate::ai::available_mcp_servers(config_dir, cwd)
+    };
+    all.into_iter().filter(|(n, _)| names.iter().any(|x| x == n)).collect()
 }
 
 #[derive(Default)]
@@ -350,6 +384,7 @@ impl AgentManager {
         add_dirs: Vec<String>,
         services_script: Option<String>,
         uuid: Option<String>,
+        mcp_only: Option<Vec<String>>,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         // The whole tree: `kill()` alone ended the CLI and left its MCP sidecar and
@@ -466,8 +501,14 @@ impl AgentManager {
             // CLI loads no server on its own and only the project's servers, plus
             // OctoShell's own two below, are passed in. A sandboxed run keeps its
             // container's own config, as before.
+            // A tab that picks its own servers (Settings, MCP servers for agents)
+            // gets only those, plus OctoShell's own two below.
+            let managed = mcp_only.is_some() && !sandboxed;
             let mut servers = if sandboxed {
                 serde_json::Map::new()
+            } else if let Some(names) = mcp_only.as_deref() {
+                args.push("--strict-mcp-config".into());
+                picked_servers(config_dir.as_deref(), &cwd, strict_mcp, names)
             } else if strict_mcp {
                 args.push("--strict-mcp-config".into());
                 crate::ai::project_mcp_servers_map(config_dir.as_deref(), &cwd)
@@ -516,6 +557,17 @@ impl AgentManager {
                 }
                 None => args.push("--dangerously-skip-permissions".into()),
             }
+            let managed = managed.then(|| McpManaged {
+                octo: servers
+                    .iter()
+                    .filter(|(k, _)| k.as_str() == "octo" || k.as_str() == "octo_services")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                servers: servers.clone(),
+                cwd: cwd.clone(),
+                config_dir: config_dir.clone(),
+                strict_project: strict_mcp,
+            });
             if !servers.is_empty() {
                 args.push("--mcp-config".into());
                 args.push(serde_json::json!({ "mcpServers": servers }).to_string());
@@ -525,7 +577,7 @@ impl AgentManager {
                 args.push(serde_json::Value::Object(settings).to_string());
             }
             if live_mode {
-                return self.send_live(app, id, prompt, cwd, resume, model, effort, config_dir, args, uuid);
+                return self.send_live(app, id, prompt, cwd, resume, model, effort, config_dir, args, uuid, managed);
             }
             if let Some(r) = &resume { args.push("--resume".into()); args.push(r.clone()); }
             if let Some(m) = &model { args.push("--model".into()); args.push(m.clone()); }
@@ -709,11 +761,21 @@ impl AgentManager {
         config_dir: Option<String>,
         base_args: Vec<String>,
         uuid: Option<String>,
+        managed: Option<McpManaged>,
     ) -> Result<(), String> {
+        // A managed MCP set is changed live, so it isn't part of what restarts
+        // the session; whether the set is managed at all still is.
+        let key_args: Vec<&str> = base_args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if managed.is_some() && i > 0 && base_args[i - 1] == "--mcp-config" { "managed" } else { a.as_str() }
+            })
+            .collect();
         let key = [
             cwd.as_str(),
             config_dir.as_deref().unwrap_or(""),
-            &base_args.join("\u{1}"),
+            &key_args.join("\u{1}"),
             // Going back to "Default" can't be done live; a restart does it.
             if model.is_some() { "m" } else { "-" },
             if effort.is_some() { "e" } else { "-" },
@@ -728,6 +790,14 @@ impl AgentManager {
                 let alive = l.child.try_wait().ok().flatten().is_none();
                 if l.key == key && idle && alive {
                     let mut ok = true;
+                    if let Some(m) = &managed {
+                        if l.mcp.as_ref().map(|c| &c.servers) != Some(&m.servers) {
+                            ok &= l
+                                .write(control(serde_json::json!({ "subtype": "mcp_set_servers", "servers": m.servers })))
+                                .is_ok();
+                            l.mcp = Some(m.clone());
+                        }
+                    }
                     if l.model != model {
                         if let Some(m) = &model {
                             ok &= l.write(control(serde_json::json!({ "subtype": "set_model", "model": m }))).is_ok();
@@ -811,7 +881,7 @@ impl AgentManager {
             unanswered: HashSet::new(),
         }));
         let gen = LIVE_GEN.fetch_add(1, Ordering::Relaxed);
-        let live = Live { child, stdin, key, model, effort, gen, state: state.clone() };
+        let live = Live { child, stdin, key, model, effort, gen, state: state.clone(), mcp: managed };
         // Written from here, not from a thread: stdin stays open, and the pipe is
         // drained by the CLI itself, so a long brief can't wedge this call.
         if let Err(e) = live.write(user_message(&uuid, &prompt, false)) {
@@ -992,6 +1062,37 @@ impl AgentManager {
     /// `control_response`: `Ok` with the response body on success, `Err` with the
     /// CLI's error, or `not-live` when the tab has no live session. Blocks, so
     /// call it off the main thread.
+    /// Change a live session's MCP servers to `names` (plus OctoShell's own)
+    /// without restarting it. Ok(None) when the tab has no live session or
+    /// doesn't pick its own servers: its next turn starts with the new set.
+    pub fn set_mcp(&self, id: &str, names: &[String]) -> Result<Option<serde_json::Value>, String> {
+        let next = {
+            let map = self.live.lock().unwrap();
+            match map.get(id).and_then(|l| l.mcp.clone()) {
+                Some(m) => McpManaged { servers: m.with(names), ..m },
+                None => return Ok(None),
+            }
+        };
+        let mut got = self.control_call(
+            id,
+            serde_json::json!({ "subtype": "mcp_set_servers", "servers": next.servers }),
+            Duration::from_secs(60),
+        )?;
+        // A name that isn't configured for this folder can't start: say so,
+        // rather than let the caller read silence as success.
+        for n in names.iter().filter(|n| !next.servers.contains_key(n.as_str())) {
+            if let Some(errors) = got.get_mut("errors").and_then(|e| e.as_object_mut()) {
+                errors.insert(n.clone(), serde_json::json!("not configured for this project"));
+            } else if let Some(obj) = got.as_object_mut() {
+                obj.insert("errors".into(), serde_json::json!({ n.clone(): "not configured for this project" }));
+            }
+        }
+        if let Some(l) = self.live.lock().unwrap().get_mut(id) {
+            l.mcp = Some(next);
+        }
+        Ok(Some(got))
+    }
+
     pub(crate) fn control_call(&self, id: &str, request: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String> {
         let msg = control(request);
         let rid = msg["request_id"].as_str().unwrap_or_default().to_string();
@@ -1177,6 +1278,7 @@ pub fn agent_send(
     strict_mcp: Option<bool>,
     add_dirs: Option<Vec<String>>,
     uuid: Option<String>,
+    mcp_only: Option<Vec<String>>,
 ) -> Result<(), String> {
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
@@ -1190,7 +1292,19 @@ pub fn agent_send(
         add_dirs.unwrap_or_default(),
         bridge.services_script_path(),
         uuid,
+        mcp_only,
     )
+}
+
+/// Change a tab's MCP servers now (see `AgentManager::set_mcp`). Answers what
+/// the CLI added, removed and couldn't start, or null when the change waits for
+/// the tab's next turn.
+#[tauri::command]
+pub async fn agent_mcp_set(manager: State<'_, AgentManager>, id: String, names: Vec<String>) -> Result<Option<serde_json::Value>, String> {
+    let m = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || m.set_mcp(&id, &names))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
