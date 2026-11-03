@@ -189,7 +189,7 @@ export class SessionRegistry {
   /** How many action cards each message holds, parsed once per message. */
   private readonly cardCount = new WeakMap<ChatMessage, number>();
   /** Each chat's unconfirmed cards, for the messages and states they were counted on. */
-  private readonly pending = new Map<string, { m: ChatMessage[]; a: Record<string, ActionState>; n: number }>();
+  private readonly pending = new Map<string, { m: ChatMessage[]; a: Record<string, ActionState>; auto: boolean; n: number }>();
   /** Whether any chat's turn runs, as last told to `subscribeThinking`. */
   private thinkingNow = false;
   private readonly thinkingSubs = new Set<() => void>();
@@ -741,12 +741,13 @@ export class SessionRegistry {
       updatedAt = e.activityAt;
       projects = e.projects;
       activeTabId = e.activeTabId;
-      pendingConfirms = this.pendingOf(id, snap.messages, snap.actionState);
+      const auto = snap.autonomy !== "confirm";
+      pendingConfirms = this.pendingOf(id, snap.messages, snap.actionState, auto ? (k) => e.hasAutoRan(k) : undefined);
     } else {
       const r = this.rows.get(id)!;
       ({ title, updatedAt, projects } = r);
       activeTabId = r.activeTabId ?? null;
-      pendingConfirms = this.pendingOf(id, r.messages, r.actionState ?? NO_ACTIONS);
+      pendingConfirms = this.pendingOf(id, r.messages, r.actionState ?? NO_ACTIONS, undefined);
     }
     const open = projects?.open ?? [];
     const agents: AgentInput[] = [];
@@ -778,22 +779,33 @@ export class SessionRegistry {
     };
   }
 
-  /** The action cards in `messages` with no state yet: neither confirmed nor
-   *  dismissed. Counted again only when the messages or the states change. */
-  private pendingOf(id: string, m: ChatMessage[], a: Record<string, ActionState>): number {
+  /** The action cards the user can still answer: in replies after their last
+   *  message, with no state yet (neither confirmed nor dismissed), and not
+   *  already taken by auto-run (`ranAuto`, given for an Auto chat only; its
+   *  seeded keys are the old cards that never get a state). Older cards were
+   *  ignored by moving on and must not hold the chat on "waiting". Counted
+   *  again only when the messages, the states or the mode change. */
+  private pendingOf(id: string, m: ChatMessage[], a: Record<string, ActionState>, ranAuto?: (key: string) => boolean): number {
+    const auto = !!ranAuto;
     const memo = this.pending.get(id);
-    if (memo && memo.m === m && memo.a === a) return memo.n;
+    if (memo && memo.m === m && memo.a === a && memo.auto === auto) return memo.n;
     let n = 0;
-    m.forEach((msg, i) => {
-      if (msg.role !== "assistant") return;
+    let from = 0;
+    for (let i = m.length - 1; i >= 0; i--) if (m[i].role === "user") { from = i + 1; break; }
+    for (let i = from; i < m.length; i++) {
+      const msg = m[i];
+      if (msg.role !== "assistant") continue;
       let cards = this.cardCount.get(msg);
       if (cards === undefined) {
         cards = parseActions(msg.content).actions.length;
         this.cardCount.set(msg, cards);
       }
-      for (let j = 0; j < cards; j++) if (!a[`${i}:${j}`]) n++;
-    });
-    this.pending.set(id, { m, a, n });
+      for (let j = 0; j < cards; j++) {
+        const key = `${i}:${j}`;
+        if (!a[key] && !ranAuto?.(key)) n++;
+      }
+    }
+    this.pending.set(id, { m, a, auto, n });
     return n;
   }
 

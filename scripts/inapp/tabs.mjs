@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import { quit } from "../test-bridge/client.mjs";
 import {
-  agentTab, b, buttonNear, check, evidence, folder, main, pause, shellTab, shot, shown, slim, start, state,
+  agentTab, b, buttonNear, check, closeButtonOf, evidence, folder, main, pause, shellTab, shot, shown, slim, start, state,
   tabNamed, until, untilShown,
 } from "./lib.mjs";
 
@@ -16,9 +16,9 @@ const WT_BUTTON = "Create an isolated git worktree";
 const DIALOG = (name) => `Remove the worktree "${name}"?`;
 const DISK_BOX = "Delete the worktree from disk too";
 
-/** Click a sidebar row's × ("Close project"). */
+/** Click a sidebar row's × ("Close project", its title; ProjectSidebar.tsx:391). */
 async function closeX(name) {
-  const id = await buttonNear(name, "Close project");
+  const id = await closeButtonOf(name);
   if (!id) throw new Error(`no × next to "${name}" in the sidebar`);
   await b("click", { id });
 }
@@ -28,7 +28,7 @@ async function closeX(name) {
  *  right click goes to the row's own ×: the contextmenu event rises to the row, as from
  *  any spot on it. */
 async function rightClickRow(name) {
-  const id = await buttonNear(name, "Close project");
+  const id = await closeButtonOf(name);
   if (!id) throw new Error(`no sidebar row for "${name}"`);
   await b("click", { id, button: "right" });
 }

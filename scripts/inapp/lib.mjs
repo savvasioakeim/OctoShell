@@ -219,6 +219,19 @@ export async function buttonNear(text, button, within = 8) {
   return null;
 }
 
+/** The id of the × ("Close project") button on the sidebar row for project `name`.
+ *  A row is itself a button (ProjectSidebar.tsx:343) and the snapshot does not list what
+ *  is inside a button, so the × is not in the snapshot. `find` does see it, though. Every
+ *  row's name reads "<project>×<branch…>" (the row's text), and the × buttons come back in
+ *  the same document order as the rows, so the Nth × belongs to the Nth row. */
+export async function closeButtonOf(name) {
+  const rows = (await b("find", { role: "button", name: "×" })).matches;
+  const xs = (await b("find", { role: "button", name: "Close project", exact: true })).matches;
+  if (rows.length !== xs.length) throw new Error(`the sidebar has ${rows.length} project rows but ${xs.length} Close project buttons (a menu open?)`);
+  const i = rows.findIndex((r) => r.name.includes(`${name}×`));
+  return i < 0 ? null : xs[i].id;
+}
+
 // ───────────────────────────── app and folders ─────────────────────────────
 
 /** Launch the test build and point agents and the orchestrator at haiku on the test profile.

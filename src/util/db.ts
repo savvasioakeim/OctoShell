@@ -6,6 +6,7 @@
 // One row per session holds the whole settled-blocks array as a JSON string —
 // same shape we used in localStorage, so the migration is a straight copy.
 import Database from "@tauri-apps/plugin-sql";
+import type { BlocksRead } from "./historyGuard";
 
 let dbPromise: Promise<Database> | null = null;
 
@@ -14,17 +15,18 @@ function db(): Promise<Database> {
   return dbPromise;
 }
 
-/** The JSON blob of blocks for a session, or null if none stored yet. */
-export async function loadBlocksDb(sessionId: string): Promise<string | null> {
+/** The JSON blob of blocks for a session: data is null if none stored yet, and
+ *  ok is false when the read itself failed (never treat that as "no history"). */
+export async function loadBlocksDb(sessionId: string): Promise<BlocksRead> {
   try {
     const rows = await (await db()).select<{ data: string }[]>(
       "SELECT data FROM blocks WHERE session_id = $1",
       [sessionId],
     );
-    return rows.length ? rows[0].data : null;
+    return { ok: true, data: rows.length ? rows[0].data : null };
   } catch (e) {
     console.warn("loadBlocksDb failed", e);
-    return null;
+    return { ok: false };
   }
 }
 
