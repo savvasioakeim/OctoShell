@@ -8,6 +8,7 @@ import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, loadMode, removeKey, saveJSON, SEND_NOW_USES, sessionKeys } from "../util/persist";
 import { chainWrite } from "../util/writeChain";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
+import { createHistoryGuard } from "../util/historyGuard";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
@@ -741,6 +742,8 @@ export class ShellController {
   /** Whether the stored session state has been read back yet. Until it has,
    *  saving would persist this object's field defaults over it (see `persist`). */
   private hydrated = false;
+  /** Blocks upserts go through it: a failed history read blocks them. */
+  private history = createHistoryGuard({ load: loadBlocksDb, save: saveBlocksDb });
   /** Settles once the stored history is in `blocks` (see `historyLoaded`). */
   private blocksLoaded: Promise<void> = Promise.resolve();
   /** Running token total for this session's agent (null = none reported yet). */
@@ -1279,7 +1282,7 @@ export class ShellController {
     // Behind this id's pending writes: a tab reopened right after Close must
     // read the save its Close just issued, not the row before it.
     const id = this.sessionId;
-    const data = (await chainWrite(blockWrites, id, () => loadBlocksDb(id))) as string | null;
+    const data = (await chainWrite(blockWrites, id, () => this.history.load(id))) as string | null;
     if (data) {
       try { saved = JSON.parse(data) as Block[]; } catch { saved = null; }
     } else {
@@ -1289,9 +1292,15 @@ export class ShellController {
       const legacy = loadJSON<Block[]>(KEY.blocks(this.sessionId), []);
       if (legacy.length) {
         saved = legacy;
-        void saveBlocksDb(this.sessionId, JSON.stringify(legacy), Date.now()).then((ok) => {
-          if (ok) removeKey(KEY.blocks(this.sessionId));
-        });
+        // A failed read says nothing about the row, so no copy then. The copy
+        // goes through the write chain so a Remove's delete can't land first.
+        if (!this.history.readFailed) {
+          const json = JSON.stringify(legacy);
+          const at = Date.now();
+          void chainWrite(blockWrites, id, () => saveBlocksDb(id, json, at)).then((ok) => {
+            if (ok) removeKey(KEY.blocks(id));
+          });
+        }
       }
     }
     // Apply only if nothing has happened yet, so we never clobber a live block
@@ -1340,7 +1349,7 @@ export class ShellController {
     const id = this.sessionId;
     const data = JSON.stringify(this.settledBlocks());
     const at = Date.now();
-    void chainWrite(blockWrites, id, () => saveBlocksDb(id, data, at));
+    void chainWrite(blockWrites, id, () => this.history.save(id, data, at));
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
     // "Open in terminal" runs the agent's session in the shell; that terminal is
     // gone after a restart, so the tab comes back as the agent.

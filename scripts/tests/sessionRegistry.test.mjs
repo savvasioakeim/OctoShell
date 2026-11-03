@@ -227,3 +227,21 @@ test("the chat list updates its title when the first message comes in", async ()
   assert.ok(calls > 0);
   assert.equal(r.getSnapshot().chats.find((c) => c.id === s.id).title, "hello there");
 });
+
+// M5: only a card the user can still answer reads as waiting.
+const CARD = "Do it.\n```octo-actions\n" + '[{"action":"dispatch","project":"a","prompt":"p"}]' + "\n```";
+const statusOfRow = (deps, id) => deps.sessions.getSnapshot().rows.find((x) => x.id === id).status;
+
+test("an old unconfirmed card before a newer user message is not waiting", async () => {
+  const deps = fakeDeps({ rows: [row("a", 0, 100, { messages: [user("q"), asst(CARD), user("moved on"), asst("fine")] })] });
+  const r = new SessionRegistry(deps);
+  await r.start(fakeHost());
+  assert.notEqual(statusOfRow(deps, "a"), "waiting");
+});
+
+test("a fresh unconfirmed card after the last user message is waiting", async () => {
+  const deps = fakeDeps({ rows: [row("a", 0, 100, { messages: [user("q"), asst(CARD)] })] });
+  const r = new SessionRegistry(deps);
+  await r.start(fakeHost());
+  assert.equal(statusOfRow(deps, "a"), "waiting");
+});

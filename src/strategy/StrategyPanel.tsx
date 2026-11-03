@@ -99,18 +99,30 @@ export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
     setCtxIds(ids);
   };
 
+  const startingRef = useRef(false);
+  const [starting, setStarting] = useState(false);
   const start = async () => {
-    // A pick whose build is still running is waited for; one that couldn't
-    // start is left out of the context.
-    const selected = await Promise.all(
-      projects
-        .filter((p) => ctxIds.includes(p.id))
-        .map(async (p) => ({ name: p.name, controller: p.controller ?? (await onBuild(p.id)) })),
-    );
-    const ready = selected.filter((p): p is { name: string; controller: ShellController } => !!p.controller);
-    draft.request = "";
-    draft.ctxIds = [];
-    void strategyStore.start(request, ctxIds, buildContextText(ready));
+    // A second click while a pick is still building would start a second
+    // discussion over the first.
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    try {
+      // A pick whose build is still running is waited for; one that couldn't
+      // start is left out of the context.
+      const selected = await Promise.all(
+        projects
+          .filter((p) => ctxIds.includes(p.id))
+          .map(async (p) => ({ name: p.name, controller: p.controller ?? (await onBuild(p.id)) })),
+      );
+      const ready = selected.filter((p): p is { name: string; controller: ShellController } => !!p.controller);
+      draft.request = "";
+      draft.ctxIds = [];
+      void strategyStore.start(request, ctxIds, buildContextText(ready));
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
+    }
   };
 
   return (
@@ -179,6 +191,7 @@ export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
             ctxIds={ctxIds}
             setCtxIds={pickCtx}
             onStart={() => void start()}
+            starting={starting}
           />
         ) : (
           <DiscussionView session={session} auto={auto} maxRounds={maxRounds} />
@@ -200,6 +213,7 @@ function SetupView({
   ctxIds,
   setCtxIds,
   onStart,
+  starting,
 }: {
   roster: StrategyParticipant[];
   projects: StrategyProject[];
@@ -208,9 +222,10 @@ function SetupView({
   ctxIds: string[];
   setCtxIds: (ids: string[]) => void;
   onStart: () => void;
+  starting: boolean;
 }) {
   const enabled = roster.filter((p) => p.enabled).length;
-  const canStart = request.trim().length > 0 && enabled > 0;
+  const canStart = request.trim().length > 0 && enabled > 0 && !starting;
   const toggleCtx = (id: string) =>
     setCtxIds(ctxIds.includes(id) ? ctxIds.filter((x) => x !== id) : [...ctxIds, id]);
 

@@ -988,6 +988,9 @@ function ContextMenu({
     setUnsent(null);
     void Promise.all(pending.map((t) => onBuild(t.id).then((c) => (c ? (run(c), null) : t.name)))).then((names) => {
       const failed = names.filter((n): n is string => !!n);
+      // Everyone else already has the task: clear it so a second Enter can't
+      // send it to them again.
+      if (failed.length) setTask("");
       if (failed.length) setUnsent(`Couldn't start ${failed.join(", ")}, so the task wasn't sent there.`);
       else close();
     });
