@@ -124,7 +124,7 @@ export function StrategyPanel({ projects, onBuild, inset, onClose }: Props) {
     >
       {/* Header — makes it obvious this is the planning phase, not implementation. */}
       <div className="flex shrink-0 items-center gap-3 border-b border-edge bg-linear-to-r from-accent/15 to-transparent px-4 py-2.5">
-        <Icon name="strategy" className="h-6 w-6 text-accent" />
+        <Icon name="strategy" brand className="h-6 w-6" />
         <div className="min-w-0 flex-1">
           <div className="text-grad text-sm font-semibold">Strategy Mode</div>
           <div className="truncate text-[11px] text-muted">

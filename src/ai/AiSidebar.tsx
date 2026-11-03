@@ -528,7 +528,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
                   title="Strategy mode: plan complex work with a moderated multi-agent discussion before coding"
                   className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 @max-[300px]:px-1"
                 >
-                  <Icon name="strategy" className="h-5 w-5" />
+                  <Icon name="strategy" brand className="h-5 w-5" />
                   Strategy
                 </button>
               </div>

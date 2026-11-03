@@ -441,17 +441,6 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const seg = "shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:text-gray-200";
   const controls = (
     <>
-      <button
-        onClick={() => controller.setMode(agent ? "shell" : "agent")}
-        title={agent ? `Agent mode. Click or ${modeKey} for Shell. Enter sends, Shift+Enter adds a line, Tab completes a path.` : `Shell mode. Click or ${modeKey} for Agent. Enter runs, Shift+Enter adds a line, Tab completes.`}
-        className={`${seg} font-medium ${agent ? "text-accent" : "text-sky-300"}`}
-      >
-        <span className="inline-flex items-center gap-1">
-          <Icon name={agent ? "agent" : "shell"} brand className="h-3 w-3" />
-          {agent ? "Agent" : "Shell"}
-        </span>
-      </button>
-
       {agent && agentProvider === "claude" && agentMcp.length > 0 && (
         <>
           <Dot />
@@ -629,7 +618,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       }}
       onDrop={(e) => void onDrop(e)}
       onPaste={onPaste}
-      className={`border-t bg-transparent px-3 py-2 transition-colors ${
+      className={`border-t bg-transparent px-3 pb-2 pt-1.5 transition-colors ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}
     >
@@ -727,7 +716,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </div>
       )}
 
-      <div className="relative">
+      {/* pt-3: room for the mode mark and the turn's state, which reach 12 px
+          above the box, so they never cover the line or a chip over it. */}
+      <div className="relative pt-3">
         {menu && (
           <ul className="absolute bottom-full left-0 z-20 mb-1 max-h-60 w-full overflow-auto rounded-lg border border-edge bg-panel shadow-lg">
             {menu.items.map((it, i) => (
@@ -746,16 +737,27 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </ul>
         )}
 
-        {/* The box keeps its whole width for text: the turn's state sits in a
-            cut on the top edge, attach and dictate in one on the bottom edge
-            (round 13). The mode shows once, in the status row under the box,
-            where clicking it switches Shell and Agent. */}
+        {/* The box keeps its whole width for text: the mode mark sits in a cut
+            on the top edge's left (click it to switch Shell and Agent), the
+            turn's state in one on its right, attach and dictate in one on the
+            bottom edge (rounds 13, 15). */}
         <div
-          className={`relative flex rounded-lg border bg-card px-3 pb-4 pt-2.5 ${
+          className={`relative flex rounded-lg border bg-card px-3 pb-4 pt-3.5 ${
             agent ? "border-accent/90 focus-within:border-accent" : "border-edge focus-within:border-accent/60"
           }`}
           style={{ "--cut-in": "var(--color-card)", "--cut-out": "var(--color-card)" } as React.CSSProperties}
         >
+          <div className="edge-cut-top absolute left-3 flex items-center px-1.5">
+            <button
+              onClick={() => controller.setMode(agent ? "shell" : "agent")}
+              title={agent ? `Agent mode. Click or ${modeKey} for Shell. Enter sends, Shift+Enter adds a line, Tab completes a path.` : `Shell mode. Click or ${modeKey} for Agent. Enter runs, Shift+Enter adds a line, Tab completes.`}
+              aria-label={agent ? "Agent" : "Shell"}
+              style={{ color: adapt(agent ? AGENT_HEX : SHELL_HEX, TEXT_CONTRAST) }}
+              className={`${NEON_TILE} h-6 w-6`}
+            >
+              <Icon name={agent ? "agent" : "shell"} className="h-4 w-4" />
+            </button>
+          </div>
           {/* What's running sits on the box's top edge, so nothing above the
               box appears or moves when a turn or a command starts. */}
           {(agent ? agentBusy : altScreen || interacting || busy) && (
@@ -827,7 +829,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               title="Attach a file (path)"
               aria-label="Attach a file (path)"
               style={{ color: adapt(ATTACH_HEX, TEXT_CONTRAST) }}
-              className={TOOL_TILE}
+              className={`${NEON_TILE} h-7 w-7`}
             >
               <Icon name="paperclip" className="h-4 w-4" />
             </button>
@@ -844,7 +846,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               }
               aria-label="Dictate (speech-to-text)"
               style={{ color: adapt(MIC_HEX, TEXT_CONTRAST) }}
-              className={`${TOOL_TILE} ${
+              className={`${NEON_TILE} h-7 w-7 ${
                 dictation.recording ? "animate-pulse opacity-100 ring-2 ring-pink-400" : ""
               } ${dictation.thinking ? "animate-pulse opacity-100 ring-2 ring-accent" : ""} ${
                 dictation.error ? "opacity-100 ring-2 ring-red-400" : ""
@@ -863,17 +865,19 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   );
 }
 
-/** Attach and dictate keep their own colours from the old picture tiles (cyan
- *  and pink), which people know them by and which tell them apart at a
- *  glance; the icon, border and tint all follow that one colour, held at
- *  text contrast so the pale tiles still read on the light themes. */
+/** The input's marks keep the colours of the old picture tiles, which people
+ *  know them by: Shell blue, Agent purple, attach cyan, dictate pink. Each is
+ *  held at text contrast so it still reads on the light themes. */
+export const SHELL_HEX = "#38bdf8";
+export const AGENT_HEX = "#a855f7";
 export const ATTACH_HEX = "#22d3ee";
 export const MIC_HEX = "#e879f9";
-// The tile sits across the box's border (round 13), so its tint is mixed onto
-// the field's colour (--cut-in) rather than laid over it: an opaque chip, not
-// a see-through square that shows the border's two colours through it.
-export const TOOL_TILE =
-  "grid h-7 w-7 place-items-center rounded-md border border-[color-mix(in_oklab,currentColor_40%,var(--cut-in))] bg-[color-mix(in_oklab,currentColor_10%,var(--cut-in))] transition-colors hover:bg-[color-mix(in_oklab,currentColor_20%,var(--cut-in))]";
+/** A neon tile in its text colour, as the old pictures were: a solid border, a
+ *  soft glow round the tile and the glyph, and a tint mixed onto the field's
+ *  colour (--cut-in) so the tile is opaque where it crosses the box's border.
+ *  Static shadows, nothing animates. Size it at the call. */
+export const NEON_TILE =
+  "grid shrink-0 place-items-center rounded-md border border-current bg-[color-mix(in_oklab,currentColor_12%,var(--cut-in))] shadow-[0_0_6px_color-mix(in_oklab,currentColor_45%,transparent)] transition-colors hover:bg-[color-mix(in_oklab,currentColor_24%,var(--cut-in))] [&>svg]:drop-shadow-[0_0_2px_currentColor]";
 
 /** The separator between two parts of the status row. */
 const Dot = () => <span className="text-muted" aria-hidden>·</span>;

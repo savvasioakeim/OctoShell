@@ -327,7 +327,7 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
       ref={rowRef}
       role="group"
       aria-label="Status row"
-      className="@container mt-1.5 flex min-w-0 flex-wrap items-center gap-0.5 text-[11px] leading-5 text-muted"
+      className="@container mt-1.5 flex min-w-0 flex-wrap items-center gap-0.5 text-[11px] leading-5 text-muted [&>span[aria-hidden]:first-child]:hidden"
     >
       {controls}
       {/* Readouts keep to the right. Below the widths they're sized for, they
