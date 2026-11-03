@@ -82,7 +82,7 @@ import {
   removeBuildDirsScript,
   removeWorktreeScript,
 } from "./platform/shellScripts";
-import { keptReason, parseWorktreeRemoval } from "./platform/worktreeRemoval";
+import { keptReason, parseWorktreeRemoval, sweepSteps } from "./platform/worktreeRemoval";
 import { capture, captureOut, type Captured } from "./util/capture";
 import { autoVacuumSoon } from "./util/db";
 import { debugOverrides } from "./util/debugOverrides";
@@ -1066,7 +1066,7 @@ export function App({ initial }: { initial: ShellController }) {
     const owned = ownedNow();
     const notes = entry.worktrees
       .filter((w) => w.worktree && !worktreeInUseElsewhere(owned, "", w.cwd))
-      .map((w) => sweepWorktree(w.worktree!.repoRoot, w.cwd, w.name));
+      .map((w) => sweepWorktree(w.worktree!.repoRoot, w.cwd, w.name, false, stopForFolder(w.cwd)).then((x) => x.note));
     void Promise.all(notes).then((n) => tellKept("Remove worktree", n));
   };
   /** Reopen from the Closed list. A folder that's gone shows on its row; a tab
@@ -1543,20 +1543,29 @@ export function App({ initial }: { initial: ShellController }) {
     }
   };
 
+  /** What a folder with no open tab of its own (a Closed row's worktree, an
+   *  unopened one) stops when it is about to be deleted: everything serving
+   *  from it, servers you started included, except under folders still open
+   *  in some chat. Kept, it stops nothing, as Close does. */
+  const stopForFolder = (cwd: string) => (removing: boolean): Promise<unknown> =>
+    removing ? serviceStore.stopUnder(cwd, { keepUnder: cwdsInOpenSessions(ownedNow(), "") }) : Promise.resolve();
+
   /** Delete worktree `cwd` from disk, only if nothing in it would be lost (see
-   *  worktreeRemoval.ts); `merged` skips the on-a-remote test. It checks first,
-   *  then `stop(removing)` stops what serves from it (everything when it is
-   *  about to go, as for a kept worktree otherwise), then it deletes, so
-   *  nothing serves from a deleted folder and a kept one keeps your servers.
-   *  Resolves to why it stayed, or null when it's gone. A few git commands, at
-   *  remove time only. */
+   *  worktreeRemoval.ts); `merged` skips the on-a-remote test. In the order
+   *  `sweepSteps` gives: it checks first, then `stop(removing)` stops what
+   *  serves from it (everything when it is about to go, or when it is already
+   *  gone; what a kept worktree loses otherwise), and it deletes only after
+   *  that, so nothing serves from a deleted folder and a kept one keeps your
+   *  servers. Another tab that took the folder meanwhile keeps it. Resolves to
+   *  whether it went and, when it stayed, why (no note when another tab holds
+   *  it). A few git commands, at remove time only. */
   const sweepWorktree = async (
     repoRoot: string,
     cwd: string,
     name: string,
-    merged = false,
-    stop: (removing: boolean) => Promise<unknown> = () => Promise.resolve(),
-  ): Promise<string | null> => {
+    merged: boolean,
+    stop: (removing: boolean) => Promise<unknown>,
+  ): Promise<{ removed: boolean; note: string | null }> => {
     const run = async (check: boolean) => {
       try {
         return parseWorktreeRemoval((await capture(repoRoot, removeWorktreeScript(cwd, { merged, check }))).stdout);
@@ -1565,19 +1574,14 @@ export function App({ initial }: { initial: ShellController }) {
         return parseWorktreeRemoval("");
       }
     };
-    let r = await run(true);
-    if (!r.removed && "safe" in r) {
-      await stop(true).catch(() => {});
-      r = await run(false);
-    } else if (!r.removed) {
-      await stop(false).catch(() => {});
-    }
+    // Read again at each step: a tab may open the folder while this runs (H18).
+    const r = await sweepSteps({ run, stop, held: () => worktreeInUseElsewhere(ownedNow(), "", cwd) });
     if (r.removed) {
       // The folder is gone, so is the journal of what was done in it.
       taskJournal.clear(cwd);
-      return null;
+      return { removed: true, note: null };
     }
-    return "safe" in r ? null : keptReason(name, r);
+    return { removed: false, note: "held" in r || "safe" in r ? null : keptReason(name, r) };
   };
   /** Say once why worktree folders stayed on disk, if any did. */
   const tellKept = (label: string, notes: (string | null)[]) => {
@@ -1621,7 +1625,7 @@ export function App({ initial }: { initial: ShellController }) {
     // in it would be lost (off the UI thread); see removeWorktreeScript. Its
     // servers stop once the check says whether the folder goes.
     const stop = (removing: boolean) => (openElsewhere ? Promise.resolve() : stopServicesFor(tab, removing, keep));
-    const swept = sweep && tab.worktree ? sweepWorktree(tab.worktree.repoRoot, tab.cwd, tab.name, merged, stop) : null;
+    const swept = sweep && tab.worktree ? sweepWorktree(tab.worktree.repoRoot, tab.cwd, tab.name, merged, stop).then((x) => x.note) : null;
     if (!swept) void stop(false);
     if (drop) dropTabs([id], tab.session);
     return swept ?? Promise.resolve(null);
@@ -2396,9 +2400,9 @@ export function App({ initial }: { initial: ShellController }) {
                 return;
               }
               // The row stays until the folder is really gone.
-              void sweepWorktree(w.repoRoot, w.path, w.name).then((note) => {
-                if (note) {
-                  tell(`# Delete worktree: ${note}.`);
+              void sweepWorktree(w.repoRoot, w.path, w.name, false, stopForFolder(w.path)).then(({ removed, note }) => {
+                if (!removed) {
+                  if (note) tell(`# Delete worktree: ${note}.`);
                   return;
                 }
                 setUnopened((u) => ({

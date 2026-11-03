@@ -137,3 +137,34 @@ export function keptReason(name: string, r: Kept): string {
   ].filter(Boolean);
   return `kept ${name} on disk, ${why.join(" and ")}`;
 }
+
+/** The order a safe delete runs in, with the app's side effects passed in so
+ *  node tests can drive it:
+ *  1. `run(true)` checks. A folder already gone was pruned: `stop(true)` stops
+ *     whatever still serves from where it was.
+ *  2. Not safe: `stop(false)` (what a kept worktree gets), and it stays.
+ *  3. Safe: unless `held()` says another tab now has the folder, `stop(true)`
+ *     stops everything serving from it, `held()` is asked again (the stop
+ *     takes a moment), and only then `run(false)` deletes (checking again).
+ *  Held answers `{ removed: false, held: true }`: kept, with nothing to add to
+ *  what the held case already says. */
+export async function sweepSteps(deps: {
+  run: (check: boolean) => Promise<WorktreeRemoval>;
+  stop: (removing: boolean) => Promise<unknown>;
+  held: () => boolean;
+}): Promise<WorktreeRemoval | { removed: false; held: true }> {
+  const stop = (removing: boolean) => deps.stop(removing).catch(() => {});
+  const r = await deps.run(true);
+  if (r.removed) {
+    await stop(true);
+    return r;
+  }
+  if (!("safe" in r)) {
+    await stop(false);
+    return r;
+  }
+  if (deps.held()) return { removed: false, held: true };
+  await stop(true);
+  if (deps.held()) return { removed: false, held: true };
+  return deps.run(false);
+}

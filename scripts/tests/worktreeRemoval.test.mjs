@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  keptReason, parseWorktreeRemoval, removeWorktreePs, removeWorktreeSh,
+  keptReason, parseWorktreeRemoval, removeWorktreePs, removeWorktreeSh, sweepSteps,
 } from "../../src/platform/worktreeRemoval.ts";
 import { removeGroup } from "../../src/projects/closedProjects.ts";
 
@@ -192,4 +192,56 @@ test("Remove on a repo takes its open worktrees first; a worktree goes alone", (
   assert.deepEqual(removeGroup(open, "be"), ["w3", "be"]);
   assert.deepEqual(removeGroup(open, "w1"), ["w1"]);
   assert.deepEqual(removeGroup(open, "nope"), []);
+});
+
+/** sweepSteps with fakes: `checks` is what each run answers in turn; the log
+ *  records run(check) and stop(removing) calls in order. */
+function steps(checks, heldAt = () => false) {
+  const log = [];
+  let asked = 0;
+  const p = sweepSteps({
+    run: async (check) => { log.push(check ? "check" : "delete"); return checks.shift(); },
+    stop: async (removing) => { log.push(removing ? "stop all" : "stop kept"); },
+    held: () => heldAt(asked++),
+  });
+  return p.then((r) => ({ r, log }));
+}
+
+test("sweepSteps: a folder already gone still stops what served from it", async () => {
+  const { r, log } = await steps([{ removed: true }]);
+  assert.deepEqual(r, { removed: true });
+  assert.deepEqual(log, ["check", "stop all"]);
+});
+
+test("sweepSteps: kept gets the kept-worktree stop and no delete", async () => {
+  const { r, log } = await steps([{ removed: false, dirty: 1, ahead: 0 }]);
+  assert.deepEqual(r, { removed: false, dirty: 1, ahead: 0 });
+  assert.deepEqual(log, ["check", "stop kept"]);
+});
+
+test("sweepSteps: safe stops everything first, then deletes", async () => {
+  const { r, log } = await steps([{ removed: false, safe: true }, { removed: true }]);
+  assert.deepEqual(r, { removed: true });
+  assert.deepEqual(log, ["check", "stop all", "delete"]);
+});
+
+test("sweepSteps: held before the stop keeps it and stops nothing", async () => {
+  const { r, log } = await steps([{ removed: false, safe: true }], () => true);
+  assert.deepEqual(r, { removed: false, held: true });
+  assert.deepEqual(log, ["check"]);
+});
+
+test("sweepSteps: held once the stop is done keeps it, no delete run", async () => {
+  const { r, log } = await steps([{ removed: false, safe: true }], (n) => n >= 1);
+  assert.deepEqual(r, { removed: false, held: true });
+  assert.deepEqual(log, ["check", "stop all"]);
+});
+
+test("sweepSteps: a failing stop doesn't stop the sweep", async () => {
+  const r = await sweepSteps({
+    run: async (check) => (check ? { removed: false, safe: true } : { removed: true }),
+    stop: async () => { throw new Error("boom"); },
+    held: () => false,
+  });
+  assert.deepEqual(r, { removed: true });
 });
