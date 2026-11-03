@@ -324,6 +324,10 @@ export class OrchestratorSession {
    *  chat when this object is built counts as run (S2): only replies that land
    *  later run on their own, and nothing re-dispatches at launch. */
   private readonly autoRan = new Set<string>();
+  /** Whether auto-run has already taken (or was seeded past) this action card. */
+  hasAutoRan(key: string): boolean {
+    return this.autoRan.has(key);
+  }
   /** Worktrees a dispatch made that the host's tab list may not show yet ("Run
    *  all" fires every dispatch before the app renders the first one's tab). */
   private created: EngineTab[] = [];

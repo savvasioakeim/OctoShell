@@ -227,7 +227,7 @@ export interface SettingsProject {
   parentId?: string;
 }
 
-/** How many open projects took the profile, and how many run an agent that
+/** How many of the front chat's projects took the profile, and how many run an agent that
  *  can't use it and were left alone. */
 export interface ApplyProfileResult {
   applied: number;
@@ -627,7 +627,7 @@ function AiTab({
               }}
               className="rounded-lg border border-edge px-3 py-1.5 text-xs text-gray-200 transition-colors hover:bg-edge"
             >
-              Apply this profile to all open projects
+              Apply this profile to all projects in this chat
             </button>
             <span className="text-xs text-muted">
               {applied
@@ -2575,7 +2575,7 @@ function ProjectScriptsTab({ projects, focusCwd }: { projects: SettingsProject[]
       desc="Pin the exact dev-server and test commands per project. When set, OctoShell uses these instead of guessing, so QA and managed-run stop falling back to the wrong npm script. Leave a field blank to keep auto-detection. Seed test data runs only for manual testing, and a worktree without its own uses its repo's. With the Done gate on (Review & QA), Tests is the command that must pass before an agent's done counts, and a worktree without its own uses its repo's."
     >
       {rows.length === 0 ? (
-        <p className="text-xs text-muted">No open projects.</p>
+        <p className="text-xs text-muted">No open projects in this chat.</p>
       ) : (
         <div className="space-y-5">
           {parents.map((repo) => {
