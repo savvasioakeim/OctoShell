@@ -892,6 +892,10 @@ export function App({ initial }: { initial: ShellController }) {
    *  history and agent session by that id. A tab that fails to start is torn
    *  down again. */
   const reviveTab = async (saved: SavedProject, sid: string): Promise<BuiltTab> => {
+    // A build of this id still running (closed while it started) disposes when
+    // it lands, and that kills the pty and agent keyed by the id. Let it land
+    // first so the new controller opens its own after.
+    await buildingRef.current.get(saved.id)?.catch(() => null);
     const controller = new ShellController(saved.id);
     try {
       await controller.init(saved.cwd);
@@ -1583,7 +1587,7 @@ export function App({ initial }: { initial: ShellController }) {
 
   // Auto-clean (Settings → Workspace = "onMerge"): periodically ask GitHub whether
   // each worktree's PR has merged/closed and, if so, remove the worktree. Reads via
-  // refs so the long-lived interval always sees the latest tabs/close handler.
+  // refs so the timer chain below always sees the latest tabs/close handler.
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   // The auto-clean poll calls the immediate form: those worktrees are already

@@ -9,6 +9,7 @@ import { KEY, loadJSON, loadMode, removeKey, saveJSON, SEND_NOW_USES, sessionKey
 import { chainWrite } from "../util/writeChain";
 import { DRAFT, dropDraft, keepDraft, readDraft, sentFromBox, tabDraftKeys } from "../util/drafts";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
+import { createHistoryGuard } from "../util/historyGuard";
 import { notifyEvent, type NotifyContext, type NotifyOptions } from "../notifications/notify";
 import type { NotifyEventId } from "../notifications/events";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep, type ContextUsage } from "../agents/providers";
@@ -751,6 +752,8 @@ export class ShellController {
   /** Whether the stored session state has been read back yet. Until it has,
    *  saving would persist this object's field defaults over it (see `persist`). */
   private hydrated = false;
+  /** Blocks upserts go through it: a failed history read blocks them. */
+  private history = createHistoryGuard({ load: loadBlocksDb, save: saveBlocksDb });
   /** Settles once the stored history is in `blocks` (see `historyLoaded`). */
   private blocksLoaded: Promise<void> = Promise.resolve();
   /** Running token total for this session's agent (null = none reported yet). */
@@ -1292,7 +1295,7 @@ export class ShellController {
     // Behind this id's pending writes: a tab reopened right after Close must
     // read the save its Close just issued, not the row before it.
     const id = this.sessionId;
-    const data = (await chainWrite(blockWrites, id, () => loadBlocksDb(id))) as string | null;
+    const data = (await chainWrite(blockWrites, id, () => this.history.load(id))) as string | null;
     if (data) {
       try { saved = JSON.parse(data) as Block[]; } catch { saved = null; }
       // Its images are ours even if the row isn't applied below: the next save
@@ -1305,9 +1308,15 @@ export class ShellController {
       const legacy = loadJSON<Block[]>(KEY.blocks(this.sessionId), []);
       if (legacy.length) {
         saved = legacy;
-        void saveBlocksDb(this.sessionId, JSON.stringify(legacy), Date.now()).then((ok) => {
-          if (ok) removeKey(KEY.blocks(this.sessionId));
-        });
+        // A failed read says nothing about the row, so no copy then. The copy
+        // goes through the write chain so a Remove's delete can't land first.
+        if (!this.history.readFailed) {
+          const json = JSON.stringify(legacy);
+          const at = Date.now();
+          void chainWrite(blockWrites, id, () => saveBlocksDb(id, json, at)).then((ok) => {
+            if (ok) removeKey(KEY.blocks(id));
+          });
+        }
       }
     }
     // Apply only if nothing has happened yet, so we never clobber a live block
@@ -1370,10 +1379,11 @@ export class ShellController {
     const data = JSON.stringify(settled);
     const kept = ownedImagePaths(settled);
     const at = Date.now();
-    void chainWrite(blockWrites, id, () => saveBlocksDb(id, data, at)).then((ok) => {
+    void chainWrite(blockWrites, id, () => this.history.save(id, data, at)).then((ok) => {
       // Images go only once the row that no longer points at them is stored;
-      // after a failed save the old row still does. A block that arrived during
-      // the save may point at the same file (same hash), so it keeps it.
+      // after a failed save (or one skipped after a failed read) the old row
+      // still does. A block that arrived during the save may point at the same
+      // file (same hash), so it keeps it.
       if (ok !== true) return;
       const now = ownedImagePaths(this.settledBlocks());
       this.dropImages(droppedImages(this.ownedImages, kept).filter((p) => !now.has(p)));

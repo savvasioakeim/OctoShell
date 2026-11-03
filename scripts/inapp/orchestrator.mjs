@@ -32,9 +32,13 @@ async function ask(text, { more = 2, ms = 60000 } = {}) {
   return (await until(`the turn for "${text}" to land`, (s) => !s.orchestrator.thinking && s.orchestrator.messageCount >= n0 + more, ms)).s;
 }
 
+// Round 9 put an <Icon> where the emoji were, so the pills are named by their words alone:
+// "Confirm" / "Auto" (the autonomy pill, AiSidebar.tsx:556-557), "Watch" (AiSidebar.tsx:580-581).
+// The dispatch card's own button is also "Confirm" (AiSidebar.tsx:1234), and sits below the
+// header in the document, so the pill is the first match and the card's button the last.
 async function setAuto() {
-  await b("click", { role: "button", name: "🔒 Confirm", exact: true });
-  await until("the autonomy pill to read Auto", async () => (await b("find", { role: "button", name: "🔓 Auto", exact: true })).matches.length > 0, 5000);
+  await b("click", { role: "button", name: "Confirm", exact: true, nth: 0 });
+  await until("the autonomy pill to read Auto", async () => (await b("find", { role: "button", name: "Auto", exact: true })).matches.length > 0, 5000);
 }
 
 const settled = (name, ms = 180000) => until(`${name} to settle`, (s) => { const t = tabNamed(s, name); return t && !t.agent.busy && t.agent.status !== "active"; }, ms, 500);
@@ -62,7 +66,9 @@ async function o1to3() {
     await pause(400);
   }
   check("O1 confirm: no turn in oc-a for 5 s after the card", started === null, started === null ? "" : `turn started after ${started} ms`);
-  await b("click", { role: "button", name: "✓ Confirm", exact: true });
+  const confirms = (await b("find", { role: "button", name: "Confirm", exact: true })).matches;
+  if (confirms.length < 2) throw new Error(`expected the autonomy pill and the card's Confirm, found ${confirms.length} button(s) named Confirm`);
+  await b("click", { id: confirms[confirms.length - 1].id });
   const went = await until("oc-a to get the first prompt", (s) => userBlocks(tabNamed(s, "oc-a"), P1) === 1, 20000);
   check("O1 confirm: clicking the card's Confirm starts the turn", true, `prompt in oc-a ${went.ms} ms after the click`);
   await untilShown("Sent a task to", 10000);
@@ -119,7 +125,12 @@ async function o4() {
 async function o5() {
   await start();
   const a = await agentTab("oc-a");
+  // Wait until the tab is in front, in agent mode and built, then type. The 4ccc9e0 run left oc-a
+  // with no user block, not busy and no session 90 s later: the Enter had been dropped, and
+  // waiting for `sleep 20` hid that. Fail early and say so if the prompt doesn't land.
+  await until("oc-a to be active, built and in agent mode", (s) => { const t = tabNamed(s, "oc-a"); return t && t.active && t.mode === "agent" && t.built !== false; }, 10000, 200);
   await b("type", { tab: a.id, text: "Use the Bash tool to run exactly this command: sleep 20. Then reply with the single word done.", submit: true });
+  await until("the sleep prompt to land in oc-a as a user block (the Enter was not dropped)", (s) => tabNamed(s, "oc-a").blockCount > 0, 15000, 300);
   await until("oc-a to be running sleep 20", (s) => {
     const t = tabNamed(s, "oc-a");
     return t.agent.busy && t.blocks.some((x) => x.kind === "agentTool" && x.status === "running" && /sleep 20/.test(x.input));
@@ -162,7 +173,7 @@ async function o7() {
     { match: "O7-GO", reply: dispatch("oc-a", P) },
   ]);
   await setAuto();
-  await b("click", { role: "button", name: "👁 Watch", exact: true });
+  await b("click", { role: "button", name: "Watch", exact: true });
   await ask("O7-GO");
   await until("oc-a to get the watched prompt", (s) => userBlocks(tabNamed(s, "oc-a"), P) >= 1, 20000);
   const pill = (await b("find", { role: "button", name: "working" })).matches.map((m) => m.name);
@@ -181,10 +192,15 @@ async function o7() {
 
 /** Open the Chats popover unless it's already open (its backdrop covers the button). */
 async function openChats() {
-  if ((await b("find", { role: "button", name: "✚ New chat", exact: true })).matches.length) return;
+  if ((await b("find", { role: "button", name: "New chat", exact: true })).matches.length) return;
   await b("click", { role: "button", name: "Chats — new chat", exact: false });
 }
-const chatRows = async () => (await b("find", { role: "button" })).matches.map((m) => m.name);
+// From the snapshot, not `find`, which stops at 50 matches: the sidebar and every tab's controls
+// can fill that before the popover's rows. Names come back with their \" escapes undone.
+const chatRows = async () => {
+  const { tree } = await b("snapshot", { max_chars: 500000 });
+  return [...(tree || "").matchAll(/- button "((?:[^"\\]|\\.)*)" \[e\d+\]/g)].map((m) => m[1].replace(/\\"/g, '"'));
+};
 
 const pill = async (name) => (await b("find", { role: "button", name, exact: true })).matches.length > 0;
 
@@ -203,17 +219,17 @@ async function o8({ expect }) {
   installStub([{ match: "O8-FIRST", reply: "O8-REPLY one" }]);
   await ask("O8-FIRST");
   await openChats();
-  await b("click", { role: "button", name: "✚ New chat", exact: true });
+  await b("click", { role: "button", name: "New chat", exact: true });
   const fresh = await until("an empty chat", (s) => s.orchestrator.messageCount === 0, 5000);
   check("O8 New chat gives messageCount 0", true, `${fresh.ms} ms`);
   if (fixed) {
     const empty = await until("the new chat's empty sidebar", (s) => s.tabs.length === 0, 5000).then((r) => r.s, () => null);
     const panel = await shown("No projects yet");
     check("O8 (fixed) New chat empties the sidebar and the work panel", !!empty && panel, JSON.stringify({ tabs: (empty ?? (await state())).tabs.map((t) => t.name), emptyWorkspace: panel }));
-    check("O2 (fixed) a new chat starts from the last autonomy set (Auto)", await pill("🔓 Auto"));
+    check("O2 (fixed) a new chat starts from the last autonomy set (Auto)", await pill("Auto"));
     // This chat goes back to Confirm, so the first chat's own Auto is what switching back must show.
-    await b("click", { role: "button", name: "🔓 Auto", exact: true });
-    await until("the new chat's pill to read Confirm", async () => pill("🔒 Confirm"), 5000);
+    await b("click", { role: "button", name: "Auto", exact: true });
+    await until("the new chat's pill to read Confirm", async () => pill("Confirm"), 5000);
   }
   await openChats();
   const listed = (await b("find", { role: "button", name: "O8-FIRST", exact: true })).matches.length > 0;
@@ -227,7 +243,7 @@ async function o8({ expect }) {
     check("O8 (fixed) switching back restores the tabs and the previous active tab",
       !!tabs && JSON.stringify(s.tabs.map((t) => t.id)) === JSON.stringify(first.ids),
       JSON.stringify({ want: first, got: { ids: s.tabs.map((t) => t.id), active: s.activeTab } }));
-    check("O2 (fixed) autonomy is per chat: the first chat still reads Auto after the new one was set to Confirm", await pill("🔓 Auto"));
+    check("O2 (fixed) autonomy is per chat: the first chat still reads Auto after the new one was set to Confirm", await pill("Auto"));
   }
   await openChats();
   await b("click", { role: "button", name: 'Delete "O8-FIRST"', exact: true });
@@ -237,7 +253,7 @@ async function o8({ expect }) {
   await openChats();
   const rows = await chatRows();
   const gone = !rows.some((n) => n === "O8-FIRST" || n === "● O8-FIRST");
-  check("O8 a two-click Delete removes it from the list", armed && gone && rows.includes("✚ New chat"), `armed after one click: ${armed}; buttons now: ${JSON.stringify(rows.filter((n) => /O8|New chat/.test(n)))}`);
+  check("O8 a two-click Delete removes it from the list", armed && gone && rows.includes("New chat"), `armed after one click: ${armed}; buttons now: ${JSON.stringify(rows.filter((n) => /O8|New chat/.test(n)))}`);
   await b("key", { name: "Search chats", key: "Escape" }).catch(() => {});
   evidence("O8", { state: slim(await state()) });
 }
@@ -349,7 +365,7 @@ async function o12({ expect }) {
   ]);
   await ask("O12-OTHER");
   await openChats();
-  await b("click", { role: "button", name: "✚ New chat", exact: true });
+  await b("click", { role: "button", name: "New chat", exact: true });
   await until("an empty chat", (s) => s.orchestrator.messageCount === 0, 5000);
   await typeBox("O12-ASK");
   await until("the stub to have the slow turn", (s) => s.orchestrator.thinking && stubPrompts().some((p) => p.text.includes("O12-ASK")), 15000, 100);
