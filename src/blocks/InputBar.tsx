@@ -616,10 +616,12 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <Dot />
           <button
             onClick={() => controller.setAgentApproval(!agentApproval)}
-            title={agentApproval ? "Asks before Bash, Edit and Write. Click to let it run without asking." : "Runs without asking. Click to have it ask before Bash, Edit and Write."}
+            title={agentApproval
+              ? "Ask: the agent waits for your OK before each command it runs and each file it edits or writes (Bash, Edit, Write). Click for Auto, where it does them without asking."
+              : "Auto: the agent runs commands and edits files without asking you. Click for Ask, where it waits for your OK before each one."}
             className={`${seg} ${agentApproval ? "text-amber-300" : ""}`}
           >
-            {agentApproval ? "Approve" : "Auto"}
+            {agentApproval ? "Ask" : "Auto"}
           </button>
         </>
       )}

@@ -1024,13 +1024,13 @@ function AgentMcpSection({ cwds }: { cwds: string[] }) {
             ]}
           />
         </Field>
-        <Field label="When an agent asks for a server">
+        <Field label="When an agent asks for a server" hint="Ask: the request shows as a card in the agent's tab and the server starts only when you allow it. Auto: the server starts right away and the agent carries on.">
           <Select
             value={policy.onRequest}
             onChange={(v) => set({ onRequest: v as McpPolicy["onRequest"] })}
             options={[
-              { value: "ask", label: "Ask me (default)" },
-              { value: "allow", label: "Start it without asking" },
+              { value: "ask", label: "Ask (default)" },
+              { value: "allow", label: "Auto" },
             ]}
           />
         </Field>

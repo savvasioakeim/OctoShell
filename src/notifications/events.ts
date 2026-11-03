@@ -45,8 +45,8 @@ export const NOTIFY_EVENTS: NotifyEventDef[] = [
   },
   {
     id: "orchestratorAction",
-    label: "An action is waiting for Confirm",
-    desc: "A dispatch, review or stop card needs your click (Confirm mode).",
+    label: "An action is waiting for your OK",
+    desc: "A dispatch, review or stop card needs your click (orchestrator in Ask mode).",
     group: "Needs you",
     action: "both",
     sound: "bundled:notification",
@@ -62,7 +62,7 @@ export const NOTIFY_EVENTS: NotifyEventDef[] = [
   {
     id: "agentApproval",
     label: "An agent needs approval",
-    desc: "A tool call is waiting for your ✓ (Confirm mode).",
+    desc: "A tool call is waiting for your ✓ (agent in Ask mode).",
     group: "Needs you",
     action: "both",
     sound: "bundled:notification",

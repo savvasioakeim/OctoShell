@@ -432,7 +432,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
   );
   const pendingItems = useMemo(() => [...chatItems, ...waitingItems], [chatItems, waitingItems]);
 
-  // Announce a new thing to answer. Only in Confirm mode for action cards: in
+  // Announce a new thing to answer. Only in Ask mode for action cards: in
   // Auto they run themselves, and a banner for something that
   // needs no click is exactly the noise that trains people to ignore banners.
   useEffect(() => {
@@ -444,7 +444,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
       if (item.key.startsWith("qa:")) {
         notifyEvent("qaReady", "🔍", "QA is ready", item.label, { project: "Orchestrator" });
       } else if (autonomy === "confirm") {
-        notifyEvent("orchestratorAction", "🚀", "An action is waiting for your Confirm", item.label, { project: "Orchestrator" });
+        notifyEvent("orchestratorAction", "🚀", "An action is waiting for your OK", item.label, { project: "Orchestrator" });
       }
     }
     for (const key of [...seen]) {
@@ -545,20 +545,20 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             hint={
               <>
                 <span className="mb-1 block text-muted">Click to switch. How much the orchestrator does on its own:</span>
-                <HintRow icon="lock" label="Confirm" active={autonomy === "confirm"}>Every proposed action waits for your click.</HintRow>
+                <HintRow icon="lock" label="Ask" active={autonomy === "confirm"}>Every dispatch, review or stop it proposes waits as a card for your click.</HintRow>
                 <HintRow icon="lock-open" label="Auto" active={autonomy === "auto"}>Proposed actions run without a click, and it decides by itself when to start, stop or re-dispatch agents. It stops to ask only for a product decision it can't work out.</HintRow>
               </>
             }
           >
             <button
               onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : "confirm"))}
-              aria-label={autonomy === "auto" ? "Auto" : "Confirm"}
+              aria-label={autonomy === "auto" ? "Auto" : "Ask"}
               className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-6 @max-[330px]:justify-center @max-[330px]:px-0 ${
                 autonomy === "auto" ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
               <Icon name={autonomy === "auto" ? "lock-open" : "lock"} className="h-4 w-4" />
-              <span className="@max-[330px]:hidden">{autonomy === "auto" ? "Auto" : "Confirm"}</span>
+              <span className="@max-[330px]:hidden">{autonomy === "auto" ? "Auto" : "Ask"}</span>
             </button>
           </HoverHint>
           <HoverHint
