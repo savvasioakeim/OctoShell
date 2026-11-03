@@ -746,15 +746,20 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </ul>
         )}
 
+        {/* The box keeps its whole width for text: the turn's state sits in a
+            cut on the top edge, attach and dictate in one on the bottom edge
+            (round 13). The mode shows once, in the status row under the box,
+            where clicking it switches Shell and Agent. */}
         <div
-          className={`relative flex items-start gap-2 rounded-lg border bg-card py-2.5 pl-3 pr-2 ${
+          className={`relative flex rounded-lg border bg-card px-3 pb-4 pt-2.5 ${
             agent ? "border-accent/90 focus-within:border-accent" : "border-edge focus-within:border-accent/60"
           }`}
+          style={{ "--cut-in": "var(--color-card)", "--cut-out": "var(--color-card)" } as React.CSSProperties}
         >
           {/* What's running sits on the box's top edge, so nothing above the
               box appears or moves when a turn or a command starts. */}
           {(agent ? agentBusy : altScreen || interacting || busy) && (
-            <div className="absolute -top-2.5 right-3 flex max-w-[75%] items-center gap-2 rounded-sm bg-card px-1.5 text-[11px] leading-5 text-muted">
+            <div className="edge-cut-top absolute right-3 flex max-w-[75%] items-center gap-2 px-1.5 text-[11px] leading-5 text-muted">
               {agent ? (
                 <>
                   <span className="min-w-0 truncate">
@@ -801,17 +806,6 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               )}
             </div>
           )}
-          {/* The mode's own symbol, and a second way to switch it. Same font size
-              and line height as the textarea, so it sits level with the first line.
-              Both glyphs draw centred on the x-height; 1px up puts them on the
-              line's middle, where the caret and the capitals centre (measured). */}
-          <button
-            onClick={() => controller.setMode(agent ? "shell" : "agent")}
-            title={agent ? `Agent mode. Click or ${modeKey} for Shell` : `Shell mode. Click or ${modeKey} for Agent`}
-            className={`flex h-[1lh] shrink-0 select-none items-center text-sm font-semibold leading-relaxed ${agent ? "text-accent" : "text-sky-300"}`}
-          >
-            {agent ? <Icon name="agent" brand className="h-4 w-4" /> : <span className="inline-block -translate-y-px">❯</span>}
-          </button>
           <textarea
             ref={ref}
             rows={5}
@@ -826,7 +820,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
             autoFocus
           />
-          <div className="flex shrink-0 flex-col gap-1 self-end">
+          <div className="edge-cut-bottom absolute right-3 flex items-center gap-1.5 px-1.5">
             {/* Attach a file: its path rides along as an attachment chip. */}
             <button
               onClick={() => void pickFiles()}
@@ -860,7 +854,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             </button>
           </div>
         </div>
-        <StatusRow controller={controller} controls={controls} />
+        {/* Room for the tools' cut, which reaches 14 px under the box. */}
+        <div className="pt-2.5">
+          <StatusRow controller={controller} controls={controls} />
+        </div>
       </div>
     </div>
   );
@@ -872,8 +869,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
  *  text contrast so the pale tiles still read on the light themes. */
 export const ATTACH_HEX = "#22d3ee";
 export const MIC_HEX = "#e879f9";
+// The tile sits across the box's border (round 13), so its tint is mixed onto
+// the field's colour (--cut-in) rather than laid over it: an opaque chip, not
+// a see-through square that shows the border's two colours through it.
 export const TOOL_TILE =
-  "grid h-7 w-7 place-items-center rounded-md border border-current/40 bg-current/10 transition-colors hover:bg-current/20";
+  "grid h-7 w-7 place-items-center rounded-md border border-[color-mix(in_oklab,currentColor_40%,var(--cut-in))] bg-[color-mix(in_oklab,currentColor_10%,var(--cut-in))] transition-colors hover:bg-[color-mix(in_oklab,currentColor_20%,var(--cut-in))]";
 
 /** The separator between two parts of the status row. */
 const Dot = () => <span className="text-muted" aria-hidden>·</span>;

@@ -932,6 +932,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
           className={`relative flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
             dropping ? "border-accent bg-accent/5" : "border-accent/90"
           }`}
+          style={{ "--cut-in": "var(--color-panel)", "--cut-out": "var(--color-card)" } as React.CSSProperties}
         >
           {/* The box's top edge while something runs: the turn's clock and a
               Stop for this chat's turn and its watch, plus Stop all while any
@@ -941,7 +942,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
               so quiet and stuck are wall-clock only, with longer thresholds
               than an agent's (it reads the whole workspace first). */}
           {(thinking || othersBusy) && (
-            <div className="absolute -top-2.5 right-2 flex h-5 max-w-[calc(100%-1rem)] items-center gap-1.5 bg-card px-1.5 text-[11px]">
+            <div className="edge-cut-top absolute right-2 flex max-w-[calc(100%-3rem)] items-center gap-1.5 px-1.5 text-[11px]">
               {thinking && (
                 <>
                   <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={180_000} stuckMs={420_000} compact />
@@ -970,11 +971,8 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
               )}
             </div>
           )}
-          {/* Same font-size + line-height as the textarea: the icon's line box
-              equals the text's first line, so they align by construction
-              instead of by a hand-tuned offset (which drifted between WebView2
-              and WebKit). */}
-          <span className="flex h-[1lh] shrink-0 select-none items-center text-sm leading-relaxed"><Icon name="orchestrator" brand className="h-4 w-4" /></span>
+          {/* No mark in the box: the column's title already says Orchestrator,
+              so the text keeps the box's whole width (round 13). */}
           <textarea
             ref={inputRef}
             rows={1}
