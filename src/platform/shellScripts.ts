@@ -10,6 +10,7 @@
 // The PowerShell strings are the originals, moved here verbatim.
 
 import { isWindows, platform } from "./platform";
+import { removeWorktreePs, removeWorktreeSh, type RemoveOptions } from "./worktreeRemoval";
 
 /** Single-quote a value for POSIX sh: safe for any characters, including `$`,
  *  spaces and quotes. */
@@ -276,20 +277,13 @@ export function copyDependencyDirsScript(wtPath: string): string {
   );
 }
 
-/** Remove a worktree from git AND sweep its folder. `worktree remove`
- *  deregisters BEFORE deleting, so a lingering handle (a just-closed pty, an
- *  editor, an antivirus scan of node_modules) can leave the folder behind while
- *  git already considers it gone — which then blocks every future `worktree
- *  add` on the same branch. Run in the repo root. */
-export function removeWorktreeScript(wtPath: string): string {
-  return pick(
-    `git worktree remove "${wtPath}" --force 2>&1 | Out-Null;` +
-      `if(Test-Path "${wtPath}"){Remove-Item -LiteralPath "${wtPath}" -Recurse -Force -ErrorAction SilentlyContinue};` +
-      "git worktree prune 2>&1",
-    `git worktree remove ${shq(wtPath)} --force >/dev/null 2>&1; ` +
-      `[ -e ${shq(wtPath)} ] && rm -rf ${shq(wtPath)}; ` +
-      "git worktree prune 2>&1; true",
-  );
+/** Remove a worktree from git AND sweep its folder, only when nothing in it
+ *  would be lost: no uncommitted file and every commit on a remote (`merged`
+ *  skips the remote test). Otherwise the folder stays. Prints one `OCTO_RM`
+ *  line; `parseWorktreeRemoval` reads it. See worktreeRemoval.ts. Run in the
+ *  repo root. */
+export function removeWorktreeScript(wtPath: string, opts: RemoveOptions = {}): string {
+  return pick(removeWorktreePs(wtPath, opts), removeWorktreeSh(wtPath, opts));
 }
 
 /** Folder names of framework and bundler caches (`.next`, and the

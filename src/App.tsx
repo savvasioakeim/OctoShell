@@ -38,6 +38,7 @@ import {
   closeGroup,
   dropFromClosed,
   findClosedByPath,
+  removeGroup,
   takeClosed,
 } from "./projects/closedProjects";
 import type { ClosedProject, ClosedRow } from "./projects/closedProjects";
@@ -81,6 +82,7 @@ import {
   removeBuildDirsScript,
   removeWorktreeScript,
 } from "./platform/shellScripts";
+import { keptReason, parseWorktreeRemoval } from "./platform/worktreeRemoval";
 import { capture, captureOut, type Captured } from "./util/capture";
 import { autoVacuumSoon } from "./util/db";
 import { debugOverrides } from "./util/debugOverrides";
@@ -109,6 +111,19 @@ const isBuilt = (t: Tab): t is BuiltTab => !!t.controller;
 
 /** A tab as a chat's projects store it. */
 const savedOf = (t: Tab): SavedProject => ({ id: t.id, name: t.name, cwd: t.cwd, worktree: t.worktree });
+
+/** "2 open worktrees", "1 closed worktree". */
+const worktreeCount = (n: number, kind: string) => `${n} ${kind} worktree${n === 1 ? "" : "s"}`;
+/** The Remove dialogs' option for a repo's worktree folders: ticked, and each
+ *  folder still gets the safe-delete check. */
+const worktreeDiskOption = (n: number) => ({
+  label: n === 1 ? "Delete its worktree folder too" : "Delete their worktree folders too",
+  hint:
+    (n === 1
+      ? "Deleted only when nothing in it is uncommitted and every commit is on origin. Otherwise it stays on disk and OctoShell says why."
+      : "Each one is deleted only when nothing in it is uncommitted and every commit is on origin. Otherwise it stays on disk and OctoShell says why.") +
+    " The repo folder always stays.",
+});
 
 /** The chat in front, read now (a switch from the registry lands before React renders it). */
 const frontId = (): string => sessionStore.getSnapshot().foregroundId ?? "";
@@ -1037,14 +1052,22 @@ export function App({ initial }: { initial: ShellController }) {
     return hit ? reopenFound(hit, sid, worktree) : undefined;
   };
 
-  /** Forget an entry of chat `sid`'s Closed list: every tab in it. Worktree
-   *  folders stay on disk and show again as unopened rows, where today's
-   *  dialog can delete them. */
-  const removeClosed = (rootId: string, sid: string = frontId()) => {
+  /** Forget an entry of chat `sid`'s Closed list: every tab in it. With
+   *  `deleteFromDisk`, each of its worktree folders that no other chat holds
+   *  goes when that is safe (sweepWorktree); the rest stay on disk and show
+   *  again as unopened rows. */
+  const removeClosed = (rootId: string, sid: string = frontId(), deleteFromDisk = false) => {
     const { entry, rest } = takeClosed(closedOf(sid), rootId);
     if (!entry) return;
     commitClosed(sid, rest, allTabIds(entry));
     markMissing(allTabIds(entry), new Set());
+    if (!deleteFromDisk) return;
+    // The entry is gone from the list, so this is everyone else (H18).
+    const owned = ownedNow();
+    const notes = entry.worktrees
+      .filter((w) => w.worktree && !worktreeInUseElsewhere(owned, "", w.cwd))
+      .map((w) => sweepWorktree(w.worktree!.repoRoot, w.cwd, w.name));
+    void Promise.all(notes).then((n) => tellKept("Remove worktree", n));
   };
   /** Reopen from the Closed list. A folder that's gone shows on its row; a tab
    *  that won't start goes back in the list, and this says so. */
@@ -1416,7 +1439,7 @@ export function App({ initial }: { initial: ShellController }) {
   /** What the removal dialog is currently asking about (null = closed). */
   const [pendingRemove, setPendingRemove] = useState<
     | { kind: "tab"; id: string; name: string }
-    | { kind: "remove"; id: string; name: string }
+    | { kind: "remove"; id: string; name: string; worktrees: number }
     | { kind: "closed"; id: string; name: string; worktrees: number; sid: string }
     | { kind: "unopened"; path: string; name: string; repoRoot: string; parentId: string }
     | null
@@ -1507,23 +1530,52 @@ export function App({ initial }: { initial: ShellController }) {
   };
 
   /** Remove from OctoShell, after a confirm. A worktree gets today's dialog,
-   *  with the option to delete it from disk. */
+   *  with the option to delete it from disk. A repo's dialog says how many of
+   *  its open worktrees go with it, with the same option for their folders. */
   const requestRemove = (id: string) => {
     const tab = liveRef.current.get(id);
     if (!tab || id === initial.sessionId) return;
-    setPendingRemove({ kind: tab.worktree ? "tab" : "remove", id, name: tab.name });
+    if (tab.worktree) setPendingRemove({ kind: "tab", id, name: tab.name });
+    else {
+      const worktrees = removeGroup(heldTabs(tab.session).map(savedOf), id).length - 1;
+      setPendingRemove({ kind: "remove", id, name: tab.name, worktrees });
+    }
   };
 
-  /** What Close did before lane 2: stop the tab and forget it. */
-  const removeProject = (id: string, deleteFromDisk: boolean) => {
+  /** Delete worktree `cwd` from disk, only if nothing in it would be lost (see
+   *  worktreeRemoval.ts); `merged` skips the on-a-remote test. Resolves to why
+   *  it stayed, or null when it's gone. Two git commands, at remove time only. */
+  const sweepWorktree = async (repoRoot: string, cwd: string, name: string, merged = false): Promise<string | null> => {
+    let out = "";
+    try {
+      out = (await capture(repoRoot, removeWorktreeScript(cwd, { merged }))).stdout;
+    } catch {
+      // Didn't run: nothing is known to be deleted, so it reads as kept.
+    }
+    const r = parseWorktreeRemoval(out);
+    if (!r.removed) return keptReason(name, r);
+    // The folder is gone, so is the journal of what was done in it.
+    taskJournal.clear(cwd);
+    return null;
+  };
+  /** Say once why worktree folders stayed on disk, if any did. */
+  const tellKept = (label: string, notes: (string | null)[]) => {
+    const kept = notes.filter((n): n is string => !!n);
+    if (kept.length) tell(`# ${label}: ${kept.join("; ")}.`);
+  };
+
+  /** What Close did before lane 2: stop the tab and forget it. A worktree
+   *  with `deleteFromDisk` also loses its folder when that is safe; resolves
+   *  to why it stayed, or null. */
+  const dropProject = (id: string, deleteFromDisk: boolean, merged = false): Promise<string | null> => {
     const tab = liveRef.current.get(id);
-    if (!tab || id === initial.sessionId) return;
+    if (!tab || id === initial.sessionId) return Promise.resolve(null);
     // Read before the tab goes: what every chat holds, this tab included.
     const owned = ownedNow();
     // Never sweep a directory any other tab sits in, open or closed, in any
     // chat (H18, Review Focus 4). Removal is `--force` plus `rm -rf`, so
     // removing one of several tabs that share a worktree would delete the
-    // checkout out from under the others, taking any uncommitted work with it.
+    // checkout out from under the others.
     const held = worktreeInUseElsewhere(owned, id, tab.cwd);
     // Services stay up for folders open in any chat.
     const keep = cwdsInOpenSessions(owned, id);
@@ -1536,14 +1588,26 @@ export function App({ initial }: { initial: ShellController }) {
     tab.controller?.dispose({ save: false });
     forget(id);
     if (!openElsewhere) stopServicesFor(tab, sweep, keep);
-    // Isolated worktree → remove it from git AND sweep the folder (best-effort,
-    // off the UI thread) — see removeWorktreeScript for why both.
-    if (sweep && tab.worktree) {
-      capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});
-      // The folder is gone, so is the journal of what was done in it.
-      taskJournal.clear(tab.cwd);
-    }
+    // Isolated worktree: remove it from git AND sweep the folder when nothing
+    // in it would be lost (off the UI thread); see removeWorktreeScript.
+    const swept = sweep && tab.worktree ? sweepWorktree(tab.worktree.repoRoot, tab.cwd, tab.name, merged) : Promise.resolve(null);
     dropTabs([id], tab.session);
+    return swept;
+  };
+  /** Remove one tab and say why its folder stayed, if it did. */
+  const removeProject = (id: string, deleteFromDisk: boolean, merged = false) => {
+    void dropProject(id, deleteFromDisk, merged).then((n) => tellKept(merged ? "Auto-clean" : "Remove worktree", [n]));
+  };
+  /** Remove after the dialog: a repo takes its open worktree tabs first, each
+   *  with its own safe delete and its own held-elsewhere check; the repo's
+   *  folder always stays. Answers the tab ids removed. */
+  const removeWithWorktrees = (id: string, deleteFromDisk: boolean): string[] => {
+    const tab = liveRef.current.get(id);
+    if (!tab || id === initial.sessionId) return [];
+    const ids = removeGroup(heldTabs(tab.session).map(savedOf), id);
+    const notes = ids.map((t) => dropProject(t, deleteFromDisk));
+    void Promise.all(notes).then((n) => tellKept("Remove worktree", n));
+    return ids;
   };
 
   /** A chat was deleted (the Chats list): its live tabs are disposed, every
@@ -1643,7 +1707,9 @@ export function App({ initial }: { initial: ShellController }) {
         const finished = new Set(parseMergedWorktrees(out));
         if (!finished.size) continue;
         for (const t of group) {
-          if (finished.has(normPath(t.cwd))) removeProjectRef.current(t.id, true);
+          // Merged: its commits may be squashed off every remote, so only
+          // uncommitted files keep the folder.
+          if (finished.has(normPath(t.cwd))) removeProjectRef.current(t.id, true, true);
         }
       }
     };
@@ -1820,8 +1886,8 @@ export function App({ initial }: { initial: ShellController }) {
   }, [tabs]);
   const openProjectRef = useRef(openProject);
   openProjectRef.current = openProject;
-  const projectOpsRef = useRef({ closeProject, removeProject, reopenClosed, reopenAt, removeClosed, loadSession });
-  projectOpsRef.current = { closeProject, removeProject, reopenClosed, reopenAt, removeClosed, loadSession };
+  const projectOpsRef = useRef({ closeProject, removeWithWorktrees, reopenClosed, reopenAt, removeClosed, loadSession });
+  projectOpsRef.current = { closeProject, removeWithWorktrees, reopenClosed, reopenAt, removeClosed, loadSession };
   useEffect(() => {
     if (!__TEST_BRIDGE__ || !hydrated) return;
     let stop: (() => void) | undefined;
@@ -1849,12 +1915,11 @@ export function App({ initial }: { initial: ShellController }) {
         remove: (id, deleteFromDisk, sid = frontId()) => {
           const ops = projectOpsRef.current;
           if (id !== initial.sessionId && liveRef.current.get(id)?.session === sid) {
-            ops.removeProject(id, deleteFromDisk);
-            return [id];
+            return ops.removeWithWorktrees(id, deleteFromDisk);
           }
           const entry = closedRef.current.get(sid)?.find((e) => e.root.id === id);
           if (!entry) return [];
-          ops.removeClosed(id, sid);
+          ops.removeClosed(id, sid, deleteFromDisk);
           return allTabIds(entry);
         },
         closed: (sid = frontId()) =>
@@ -2231,27 +2296,32 @@ export function App({ initial }: { initial: ShellController }) {
             message="OctoShell forgets its history and agent session either way. What happens to the checkout is up to you."
             diskOption={{
               label: "Delete the worktree from disk too",
-              hint: "Runs git worktree remove --force and deletes the folder. Anything in there that is not committed is gone. Unticked, the worktree stays on disk and you can open it again later.",
+              hint: "Deleted only when nothing in it is uncommitted and every commit is on origin. Otherwise it stays on disk and OctoShell says why. Unticked, the worktree stays on disk and you can open it again later.",
             }}
             confirmLabel="Remove"
             onCancel={() => setPendingRemove(null)}
             onConfirm={(fromDisk) => {
               const { id } = pendingRemove;
               setPendingRemove(null);
-              removeProject(id, fromDisk);
+              removeWithWorktrees(id, fromDisk);
             }}
           />
         )}
         {pendingRemove?.kind === "remove" && (
           <ConfirmRemove
             title={`Remove "${pendingRemove.name}" from OctoShell?`}
-            message="Its history, agent conversation and settings are deleted. The folder stays on disk."
+            message={`Its history, agent conversation and settings are deleted. The folder stays on disk.${
+              pendingRemove.worktrees
+                ? ` Its ${worktreeCount(pendingRemove.worktrees, "open")} ${pendingRemove.worktrees === 1 ? "goes" : "go"} too.`
+                : ""
+            }`}
+            diskOption={pendingRemove.worktrees ? worktreeDiskOption(pendingRemove.worktrees) : undefined}
             confirmLabel="Remove"
             onCancel={() => setPendingRemove(null)}
-            onConfirm={() => {
-              const { id } = pendingRemove;
+            onConfirm={(fromDisk) => {
+              const { id, worktrees } = pendingRemove;
               setPendingRemove(null);
-              removeProject(id, false);
+              removeWithWorktrees(id, worktrees > 0 && fromDisk);
             }}
           />
         )}
@@ -2260,24 +2330,23 @@ export function App({ initial }: { initial: ShellController }) {
             title={`Remove "${pendingRemove.name}" from OctoShell?`}
             message={`Its history, agent conversation and settings are deleted. The folder stays on disk.${
               pendingRemove.worktrees
-                ? ` Its ${pendingRemove.worktrees} closed worktree${pendingRemove.worktrees === 1 ? "" : "s"} ${
-                    pendingRemove.worktrees === 1 ? "goes" : "go"
-                  } too. Their folders stay on disk.`
+                ? ` Its ${worktreeCount(pendingRemove.worktrees, "closed")} ${pendingRemove.worktrees === 1 ? "goes" : "go"} too.`
                 : ""
             }`}
+            diskOption={pendingRemove.worktrees ? worktreeDiskOption(pendingRemove.worktrees) : undefined}
             confirmLabel="Remove"
             onCancel={() => setPendingRemove(null)}
-            onConfirm={() => {
-              const { id, sid } = pendingRemove;
+            onConfirm={(fromDisk) => {
+              const { id, sid, worktrees } = pendingRemove;
               setPendingRemove(null);
-              removeClosed(id, sid);
+              removeClosed(id, sid, worktrees > 0 && fromDisk);
             }}
           />
         )}
         {pendingRemove?.kind === "unopened" && (
           <ConfirmRemove
             title={`Delete the worktree "${pendingRemove.name}"?`}
-            message="This worktree is not open in any chat, so removing it means deleting it: git worktree remove --force, then the folder itself. Anything in there that is not committed is gone."
+            message="This worktree is not open in any chat, so removing it means deleting it: git worktree remove, then the folder itself. That only happens when nothing in it is uncommitted and every commit is on origin. Otherwise it stays on disk and OctoShell says why."
             confirmLabel="Delete"
             onCancel={() => setPendingRemove(null)}
             onConfirm={() => {
@@ -2288,11 +2357,17 @@ export function App({ initial }: { initial: ShellController }) {
                 tell(`# Delete worktree: another chat still has ${w.name}. Remove it there first.`);
                 return;
               }
-              void capture(w.repoRoot, removeWorktreeScript(w.path)).catch(() => {});
-              setUnopened((u) => ({
-                ...u,
-                [w.parentId]: (u[w.parentId] ?? []).filter((x) => x.path !== w.path),
-              }));
+              // The row stays until the folder is really gone.
+              void sweepWorktree(w.repoRoot, w.path, w.name).then((note) => {
+                if (note) {
+                  tell(`# Delete worktree: ${note}.`);
+                  return;
+                }
+                setUnopened((u) => ({
+                  ...u,
+                  [w.parentId]: (u[w.parentId] ?? []).filter((x) => x.path !== w.path),
+                }));
+              });
             }}
           />
         )}
