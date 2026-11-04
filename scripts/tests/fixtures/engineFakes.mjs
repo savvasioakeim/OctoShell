@@ -178,6 +178,7 @@ export function fakeDeps(over = {}) {
     haltKind: () => null,
     limitResetFor: async () => null,
     nextOrchestratorAccount: async () => null,
+    orchestratorRoomAt: () => null,
     moveOrchestrator: () => {},
     fmtResume: (until) => `at ${until}`,
     notify(id, icon, title, body, meta, opts) {

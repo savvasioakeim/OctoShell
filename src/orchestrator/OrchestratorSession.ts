@@ -215,6 +215,8 @@ export interface EngineDeps {
   /** The best account for the orchestrator to move to, leaving out those it has
    *  already run out on; null if its provider has no accounts or none has room. */
   nextOrchestratorAccount(provider: string, except: readonly (string | null)[]): Promise<{ id: string; name: string } | null>;
+  /** When an account of that provider next has room, or null if no reading says. */
+  orchestratorRoomAt(provider: string): number | null;
   moveOrchestrator(profileId: string): void;
   fmtResume(until: number): string;
   notify(
@@ -762,25 +764,31 @@ export class OrchestratorSession {
           halt === "limit"
             ? await deps.limitResetFor(aiProvider === "acp-codex" ? "codex" : "claude", activeProfile?.configDir ?? null)
             : null;
+        if (this.cancelled.has(reqId)) return; // Stop during the read
         // Smart dispatch's "moves itself": in auto mode nobody is there to switch
         // the account, so it goes to the best one, or else keeps trying at the
         // reset or, with no reset time known, on one timer per pause.
         const self = settings.dispatchTiers;
         const moves = halt === "limit" && autonomy === "auto" && self.enabled && self.moveSelfOnLimit;
-        const until = moves ? reset ?? deps.now() / 1000 + RETRY_UNKNOWN_RESET_S : reset;
-        this.setParked({ text: userText, kind: halt, until, profileId, reason: String(err) });
+        // It waits for the first reset on any account, not just this one's.
+        const nowSec = deps.now() / 1000;
+        const room = moves ? [reset, deps.orchestratorRoomAt(aiProvider)].filter((t): t is number => !!t && t > nowSec) : [];
+        const until = moves ? (room.length ? Math.min(...room) : nowSec + RETRY_UNKNOWN_RESET_S) : reset;
+        let target: { id: string; name: string } | null = null;
         if (moves) {
           this.triedAccounts.add(activeProfile?.configDir ?? null);
-          const target = await deps.nextOrchestratorAccount(aiProvider, [...this.triedAccounts]);
-          if (this.snap.parked?.profileId === profileId && target) {
-            // Its old conversation belongs to the old account, so the resend opens
-            // a fresh one, from a hand-off.
-            this.rememberCli({ cliSessionId: null, sentDigests: {}, sentModes: "", sentProjects: [], sentMemory: [] });
-            deps.notify("orchestratorFailed", "🔁", `The orchestrator moved to "${target.name}"`, "Its account ran out. It carries on there, with a hand-off.", { project: "Orchestrator" }, { dot: "done" });
-            deps.moveOrchestrator(target.id);
-            this.settingsChanged();
-            return;
-          }
+          target = await deps.nextOrchestratorAccount(aiProvider, [...this.triedAccounts]);
+          if (this.cancelled.has(reqId)) return; // Stop during the read: nothing parks, nothing moves
+        }
+        this.setParked({ text: userText, kind: halt, until, profileId, reason: String(err) });
+        if (target) {
+          // Its old conversation belongs to the old account, so the resend opens
+          // a fresh one, from a hand-off.
+          this.rememberCli({ cliSessionId: null, sentDigests: {}, sentModes: "", sentProjects: [], sentMemory: [] });
+          deps.notify("orchestratorFailed", "🔁", `The orchestrator moved to "${target.name}"`, "Its account ran out. It carries on there, with a hand-off.", { project: "Orchestrator" }, { dot: "done" });
+          deps.moveOrchestrator(target.id);
+          this.settingsChanged();
+          return;
         }
         deps.notify(
           "orchestratorFailed",
@@ -1557,6 +1565,8 @@ export class OrchestratorSession {
         const ms = Math.max(0, parked.until * 1000 - this.deps.now()) + 60_000;
         this.resendTimer = this.deps.timers.set(() => {
           this.resendTimer = null;
+          // The wait is over, so the accounts it ran out on are candidates again.
+          this.triedAccounts.clear();
           void this.ask(parked.text, { resend: true });
         }, ms);
       }

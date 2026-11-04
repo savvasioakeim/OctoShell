@@ -9,6 +9,8 @@ import {
   hookName,
   isGuard,
   lineDiff,
+  looksSecret,
+  maskCommand,
   maskText,
   parseRoot,
   printRoot,
@@ -133,6 +135,22 @@ test("the diff never shows a credential, in any layout", () => {
   const a = maskText('{"API_KEY":"aaaaaaaa"}');
   const b = maskText('{"API_KEY":"bbbbbbbb"}');
   assert.notEqual(a, b, "a changed token of the same length still shows as changed");
+});
+
+test("a credential is seen under more names, and inside longer values", () => {
+  for (const [name, value] of [
+    ["x-api-key", "abc"],
+    ["X-Auth-Token", "abc"],
+    ["OPENAI_KEY", "abc"],
+    ["DB_PASS", "abc"],
+    ["STRIPE_KEY", "sk_live_abc"],
+    ["DATABASE_URL", "postgres://u:p@host/db"],
+    ["HOOK", "API=sk-x ./hook.sh"],
+  ]) assert.ok(looksSecret(name, value), `${name}=${value}`);
+  for (const [name, value] of [["apiKeyHelper", "/bin/helper"], ["model", "opus"], ["PATH", "/usr/bin"], ["SITE", "https://example.com:8080/a"], ["task", "task-sk-list"]])
+    assert.ok(!looksSecret(name, value), `${name}=${value}`);
+  assert.match(maskCommand("API=sk-x ./hook.sh"), /hidden/);
+  assert.equal(maskCommand("echo hi"), "echo hi");
 });
 
 test("the line diff marks what changed", () => {

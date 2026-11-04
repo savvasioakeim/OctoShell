@@ -5,7 +5,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { AiClient } from "../ai/AiClient";
 import type { OrchestratorAction } from "../ai/actions";
-import { accountsForPrompt, rankAccounts, resolveChoice } from "../ai/dispatchChoice";
+import { accountsForPrompt, nextRoomAt, rankAccounts, resolveChoice } from "../ai/dispatchChoice";
 import { fmtResume, haltKind, limitResetFor } from "../ai/limits";
 import { guideDate, guideText } from "../ai/modelGuide";
 import { usageStore } from "../ai/usageStore";
@@ -46,14 +46,20 @@ async function applyChoice(a: Extract<OrchestratorAction, { kind: "dispatch" }>,
   const s = settingsStore.getSnapshot();
   if (!s.dispatchTiers.enabled) return;
   if (!isNewAgent(c)) {
-    // Its last turn failed and the orchestrator names another account: it judged
-    // this a limit OctoShell couldn't see. Switching starts a fresh session, and
-    // the dispatch's own brief is what that session gets.
-    const now = c.getSnapshot();
-    if (!a.account || !now.agentLastTurnFailed || now.agentBusy || now.agentHalt) return;
+    // The orchestrator judged this a limit OctoShell couldn't see and asked to
+    // move it. Switching starts a fresh session, and the dispatch's own brief is
+    // what that session gets. Asked for by name only, so a stray "account" on a
+    // working agent can't throw its conversation away.
+    const idle = () => {
+      const now = c.getSnapshot();
+      return !now.agentBusy && !now.agentHalt;
+    };
+    if (!a.account || !a.moveAccount || !idle()) return;
     await usageStore.ensureFresh(60_000);
+    if (!idle()) return; // someone started a turn during the read
+    const now = c.getSnapshot();
     const moved = resolveChoice({ account: a.account }, { provider: now.agentProvider, configDir: now.agentConfigDir }, settingsStore.getSnapshot());
-    if (moved.configDir !== c.getSnapshot().agentConfigDir) c.setAgentConfigDir(moved.configDir);
+    if (moved.configDir !== now.agentConfigDir) c.setAgentConfigDir(moved.configDir);
     return;
   }
   // Numbers a few minutes old are fine; hours old would pick a full account.
@@ -109,6 +115,10 @@ const realDeps: RegistryDeps = {
     await usageStore.ensureFresh(60_000);
     const best = rankAccounts(settingsStore.getSnapshot(), kind, except)[0];
     return best ? { id: best.id, name: best.name } : null;
+  },
+  orchestratorRoomAt: (provider) => {
+    const kind = accountKindFor(provider as AgentProvider);
+    return kind ? nextRoomAt(settingsStore.getSnapshot(), kind) : null;
   },
   moveOrchestrator: (profileId) => settingsStore.setOrchestratorDefaults({ profileId }),
   fmtResume,

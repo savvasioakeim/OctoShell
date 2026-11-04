@@ -23,6 +23,8 @@ export interface RankUsage {
 
 export interface RankProfile {
   id: string;
+  /** Absent = Claude, as on profiles saved before Codex accounts existed. */
+  provider?: "claude" | "codex";
   name: string;
   configDir: string;
   autoAllowed?: boolean;
@@ -39,20 +41,24 @@ const MIN_HOURS = 1;
 const AT_LIMIT = 100;
 
 /** What the plan name suggests, on each vendor's own scale. Only a starting
- *  value: plans change, so the per-account size in Settings overrides it. */
-const CODEX_SIZES: Record<string, number> = { free: 0.25, plus: 1, team: 1, business: 1, edu: 1, enterprise: 1, prolite: 5, pro: 10 };
+ *  value: plans change, so the per-account size in Settings overrides it. A plan
+ *  named with its multiple ("max 20x") says so itself. */
+const PLAN_SIZES: Record<"claude" | "codex", Record<string, number>> = {
+  claude: { free: 0.25, pro: 1, max: 5, team: 1, enterprise: 1 },
+  codex: { free: 0.25, plus: 1, team: 1, business: 1, edu: 1, enterprise: 1, prolite: 5, pro: 10 },
+};
 
-export function sizeFromPlan(plan: string | null | undefined): number {
+export function sizeFromPlan(kind: "claude" | "codex", plan: string | null | undefined): number {
   const p = plan?.trim().toLowerCase();
   if (!p) return 1;
   const multiple = /(\d+(?:\.\d+)?)\s*x\b/.exec(p);
   if (multiple) return Number(multiple[1]);
-  return CODEX_SIZES[p] ?? 1;
+  return PLAN_SIZES[kind][p] ?? 1;
 }
 
 /** The size in force: the user's if it's a usable number, else the plan's. */
 export function accountSize(p: RankProfile, usage: RankUsage | null | undefined): number {
-  return typeof p.size === "number" && p.size > 0 ? p.size : sizeFromPlan(usage?.plan);
+  return typeof p.size === "number" && p.size > 0 ? p.size : sizeFromPlan(p.provider ?? "claude", usage?.plan);
 }
 
 /** A window's used percent now: one whose reset has passed has started over. */

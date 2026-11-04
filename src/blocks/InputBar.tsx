@@ -434,10 +434,16 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     // input it sends the queue, with text it sends that text. Shift+Enter is
     // always a new line.
     const queued = agent && agentBusy && controller.hasQueued();
-    if (e.key === "Enter" && queued && !value.trim() && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
+    // With Ctrl or Cmd held too it's still a new line, which WebKit won't type
+    // by itself.
+    if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      e.currentTarget.setRangeText("\n", e.currentTarget.selectionStart, e.currentTarget.selectionEnd, "end");
+      controller.setInput(e.currentTarget.value);
+    } else if (e.key === "Enter" && queued && !value.trim() && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       sendNow();
-    } else if (e.key === "Enter" && agent && agentBusy && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
+    } else if (e.key === "Enter" && agent && agentBusy && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       submit(true);
     } else if (e.key === "Enter" && !e.shiftKey) {

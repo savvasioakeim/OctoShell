@@ -396,14 +396,24 @@ export function guardConfirmation(losses: { lost: { event: string; entry: HookEn
 // ───────────────────────────── secrets ─────────────────────────────
 
 /** An environment variable or header name that usually holds a credential
- *  (CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY, Authorization). Settings keys such as
- *  apiKeyHelper hold a path, so only UPPER_CASE names and Authorization count. */
-const SECRET_NAME = /^[A-Z0-9_]*(TOKEN|SECRET|PASSW|API_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH)[A-Z0-9_]*$|^[Aa]uthorization$/;
-/** A value that looks like a credential whatever it's called. */
-const SECRET_VALUE = /^(sk-|ghp_|gho_|github_pat_|xox[abpors]-|AKIA|eyJ)/;
+ *  (CLAUDE_CODE_OAUTH_TOKEN, OPENAI_KEY, DB_PASS, x-api-key, Authorization).
+ *  Settings keys such as apiKeyHelper hold a path, so only UPPER_CASE names,
+ *  hyphenated header names and Authorization count. Hiding one too many only
+ *  costs a look at the file. */
+const SECRET_NAME =
+  /^[A-Z0-9_]*(TOKEN|SECRET|PASS|_KEY|API_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH)[A-Z0-9_]*$|^[Aa]uthorization$|^[A-Za-z0-9]+(-[A-Za-z0-9]+)*-(token|secret|key|auth|authorization)$/i;
+const UPPER_OR_HEADER = /^[A-Z0-9_]+$|^[Aa]uthorization$|-/;
+/** A value that looks like a credential whatever it's called, on its own or
+ *  inside a longer string (a command, a URL with a password in it). */
+const SECRET_VALUE = /(?:^|[\s="':])(sk[-_]|ghp_|gho_|github_pat_|xox[abpors]-|AKIA|eyJ[A-Za-z0-9_-]{10})|:\/\/[^/\s:@]+:[^/\s@]+@/;
 
 export function looksSecret(name: string, value: string): boolean {
-  return SECRET_NAME.test(name) || SECRET_VALUE.test(value);
+  return (SECRET_NAME.test(name) && UPPER_OR_HEADER.test(name)) || SECRET_VALUE.test(value);
+}
+
+/** A hook's command for the list: hidden whole if it carries a credential. */
+export function maskCommand(command: string): string {
+  return looksSecret("", command) ? `(hidden, ${command.length} characters, it holds a credential)` : command;
 }
 
 /** A short fingerprint of a hidden value (FNV-1a, 4 hex digits), so a diff

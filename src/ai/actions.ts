@@ -27,6 +27,9 @@ export type OrchestratorAction =
       provider?: string;
       /** Smart dispatch: the account's name as listed to the orchestrator. */
       account?: string;
+      /** Move an agent already in a conversation to `account`, for a limit
+       *  OctoShell couldn't see. It starts a fresh session there. */
+      moveAccount?: boolean;
       model?: string;
       effort?: string;
     }
@@ -111,6 +114,7 @@ function normalize(item: any): OrchestratorAction | null {
     if (typeof item.model === "string" && item.model.trim()) out.model = item.model.trim();
     if (typeof item.provider === "string" && item.provider.trim()) out.provider = item.provider.trim().toLowerCase();
     if (typeof item.account === "string" && item.account.trim()) out.account = item.account.trim();
+    if (item.moveAccount === true) out.moveAccount = true;
     const effort = typeof item.effort === "string" ? item.effort.trim().toLowerCase() : "";
     if (["low", "medium", "high", "xhigh", "max"].includes(effort)) out.effort = effort;
     return out;

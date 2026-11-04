@@ -42,10 +42,14 @@ test("size: the user's value wins, then the plan, then 1", () => {
   assert.equal(accountSize(acct("a"), usage(0, 1, { plan: "max 20x" })), 20);
   assert.equal(accountSize(acct("a", { size: 0 }), usage(0, 1, { plan: "max 5x" })), 5);
   assert.equal(accountSize(acct("a", { size: -3 }), null), 1);
-  assert.equal(sizeFromPlan("pro"), 10);
-  assert.equal(sizeFromPlan("Plus"), 1);
-  assert.equal(sizeFromPlan("something new"), 1);
-  assert.equal(sizeFromPlan(null), 1);
+  assert.equal(sizeFromPlan("codex", "pro"), 10);
+  assert.equal(sizeFromPlan("codex", "Plus"), 1);
+  assert.equal(sizeFromPlan("claude", "pro"), 1, "each vendor has its own scale");
+  assert.ok(sizeFromPlan("claude", "pro") < sizeFromPlan("claude", "max 5x"));
+  assert.equal(sizeFromPlan("claude", "something new"), 1);
+  assert.equal(sizeFromPlan("codex", null), 1);
+  assert.equal(accountSize(acct("a", { provider: "codex" }), usage(0, 1, { plan: "pro" })), 10);
+  assert.equal(accountSize(acct("a"), usage(0, 1, { plan: "pro" })), 1);
 });
 
 test("weight: positive spares, negative drains first, unset does nothing", () => {

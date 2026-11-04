@@ -250,7 +250,7 @@ export function Feed({ blocks, controller, altScreen, interacting, active }: Pro
               🐙 OctoShell — type a command below to get started.
             </div>
           )}
-          {blocks.map((b) => {
+          {blocks.map((b, i) => {
             const running =
               ((b.kind === "command" || b.kind === "agentTool") && b.status === "running") ||
               (b.kind === "agentApproval" && b.status === "pending");
@@ -283,7 +283,7 @@ export function Feed({ blocks, controller, altScreen, interacting, active }: Pro
             // (their height preserved) so memory/DOM stay flat with long history.
             if (running) return <div key={b.id} data-bid={b.id}>{node}</div>;
             return (
-              <VirtualBlock key={b.id} id={b.id} root={scrollRef}>
+              <VirtualBlock key={b.id} id={b.id} root={scrollRef} newest={i >= blocks.length - HIDDEN_MOUNT_TAIL}>
                 {node}
               </VirtualBlock>
             );
@@ -373,13 +373,19 @@ function scheduleMount(cb: () => void): () => void {
  * blocks never mounts in one long task; the 800px lookahead mounts a block
  * before it scrolls into view.
  */
+/** How many of the newest blocks may mount at once while the window is hidden. */
+const HIDDEN_MOUNT_TAIL = 8;
+
 function VirtualBlock({
   id,
   root,
+  newest,
   children,
 }: {
   id: string;
   root: RefObject<HTMLDivElement>;
+  /** Among the last few blocks of the feed when it first rendered. */
+  newest: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -387,8 +393,9 @@ function VirtualBlock({
   // mounts at once: WebKit runs no observer callbacks or frames then, so it would
   // stay a placeholder, out of the DOM, until the window shows again. Nothing
   // paints while hidden, and once it's back the observer unmounts what's off-screen.
-  const [visible, setVisible] = useState(() => document.visibilityState === "hidden");
-  const [mounted, setMounted] = useState(() => document.visibilityState === "hidden");
+  // Only the newest blocks: a whole history restored while hidden stays placeholders.
+  const [visible, setVisible] = useState(() => newest && document.visibilityState === "hidden");
+  const [mounted, setMounted] = useState(() => newest && document.visibilityState === "hidden");
   const heightRef = useRef(heightCache.get(id) ?? EST_HEIGHT);
 
   useLayoutEffect(() => {

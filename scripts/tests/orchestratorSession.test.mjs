@@ -200,6 +200,35 @@ test("with nowhere to go and no reset time it still has a timer, so it can't sta
   assert.equal(r.deps.timers.pending.length, 1);
 });
 
+test("it waits for the first reset on any account, and those it ran out on count again after", async () => {
+  const seen = [];
+  const r = session(moverDeps({ autonomy: "auto", now: () => 1_000_000, reset: 5000, orchestratorRoomAt: () => 2000, nextOrchestratorAccount: async (_p, except) => (seen.push([...except]), null) }));
+  r.s.send("a", false);
+  await flush();
+  r.client.fail(0, "limit");
+  await flush();
+  assert.equal(r.s.getSnapshot().parked.until, 2000, "the other account's reset, not its own");
+  r.deps.timers.pending[0].fn();
+  await flush();
+  r.client.fail(1, "limit");
+  await flush();
+  assert.deepEqual(seen, [["/one"], ["/one"]], "only the account of this try, not a growing list");
+});
+
+test("Stop during the account lookup neither parks nor moves", async () => {
+  let release;
+  const r = session(moverDeps({ autonomy: "auto", nextOrchestratorAccount: () => new Promise((f) => (release = f)), moveOrchestrator: () => assert.fail("moved after Stop") }));
+  r.s.send("a", false);
+  await flush();
+  r.client.fail(0, "limit");
+  await flush();
+  r.s.stopTurn();
+  release({ id: "p2", name: "two" });
+  await flush();
+  assert.equal(r.client.calls.length, 1, "nothing went out again");
+  assert.equal(r.s.getSnapshot().parked, null, "and nothing waits to");
+});
+
 test("a lost CLI session falls back to one fresh full turn", async () => {
   const { s, client } = session();
   s.send("a", false);

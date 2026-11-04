@@ -850,6 +850,8 @@ export class ShellController {
   /** See {@link ShellSnapshot.agentHalt}. */
   private agentHalt: AgentHalt | null = null;
   private limitCheck = false;
+  /** Which limit check is current: a new turn, Stop or an account switch ends it. */
+  private limitCheckId = 0;
   /** Accounts this task has already run out on since its last good turn, so
    *  moving on a limit can't go round in a circle on stale or failed readings. */
   private limitTried = new Set<string | null>();
@@ -1904,6 +1906,10 @@ export class ShellController {
   setAgentConfigDir(configDir: string | null): void {
     if (configDir === this.agentConfigDir) return;
     this.agentConfigDir = configDir;
+    this.limitCheckId++;
+    this.limitCheck = false;
+    // A running ACP adapter keeps the account it started with, so it has to go.
+    if (isAcp(this.agentProvider)) this.resetAcpSession();
     // Switching accounts invalidates the old session — start fresh next turn.
     this.agentSessionId = null;
     this.agentLimits = null;
@@ -3205,7 +3211,8 @@ export class ShellController {
     if (this.pendingUserPrompt) {
       const p = this.pendingUserPrompt;
       this.pendingUserPrompt = null;
-      this.orchestratedBeforeQueue ||= wasOrchestrated;
+      const d = settingsStore.getSnapshot().dispatchTiers;
+      this.orchestratedBeforeQueue ||= wasOrchestrated && d.enabled && d.moveOnLimit;
       this.runAgent(p);
       return;
     }
@@ -3272,15 +3279,12 @@ export class ShellController {
     wasOrchestrated: boolean,
     turnStart: number | null,
   ): Promise<void> {
+    const id = ++this.limitCheckId;
     this.limitCheck = true;
     this.emit();
     const until = await limitResetFor(account, this.agentConfigDir);
+    if (this.disposed || id !== this.limitCheckId) return;
     this.limitCheck = false;
-    if (this.disposed) return;
-    if (this.agentBusy || this.agentHalt) {
-      this.emit();
-      return;
-    }
     if (until && until * 1000 > Date.now()) {
       this.markLimitStop(record, "This account's usage limit is used up.");
       this.startHalt("limit", `limit|${until}`, true);
@@ -3771,6 +3775,8 @@ export class ShellController {
 
   /** End a pause without resuming (a new turn, or the emergency stop). */
   clearHalt(): void {
+    this.limitCheckId++;
+    this.limitCheck = false;
     if (this.haltTimer) clearTimeout(this.haltTimer);
     this.haltTimer = null;
     if (!this.agentHalt) return;

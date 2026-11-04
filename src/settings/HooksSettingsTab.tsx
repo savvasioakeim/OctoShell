@@ -18,6 +18,7 @@ import {
   isGuard,
   lineDiff,
   looksSecret,
+  maskCommand,
   maskText,
   parseRoot,
   printRoot,
@@ -251,6 +252,11 @@ async function planFor(kind: AccountKind, target: { name: string; configDir: str
     put(main, mainName, printRoot(next));
   } else {
     const parked = await readFile(kind, target.configDir, DISABLED_FILE);
+    // Same as the main file: one that doesn't parse would read as {} and the save
+    // would drop every hook waiting in it.
+    if (parked.text !== null && validateConfig(DISABLED_FILE, parked.text, parked.text, kind, [])) {
+      throw new Error(`${parked.path} isn't valid JSON right now. Fix it by hand first; a copy of it may sit beside it as a backup.`);
+    }
     const parkedRoot = parseRoot(parked.text);
     const [fromFile, fromRoot, toFile, toName, toRoot] =
       op.kind === "disable"
@@ -855,6 +861,9 @@ export function HooksSettingsTab() {
             {root.disableAllHooks === true && (
               <p className="text-xs text-red-300">{`disableAllHooks is on in ${mainName}, so none of these hooks run.`}</p>
             )}
+            {parked?.text != null && validateConfig(DISABLED_FILE, parked.text, parked.text, kind, []) && (
+              <p className="text-xs text-red-300">{`${parked.path} isn't valid JSON, so the hooks turned off in it don't show here.`}</p>
+            )}
             {listErr && <p className="text-xs text-red-300">{`Couldn't list the hooks: ${listErr}`}</p>}
             {!listErr && rows === null && <p className="text-xs text-muted">{`Asking ${cli} for the hooks…`}</p>}
             {rows && (
@@ -872,8 +881,8 @@ export function HooksSettingsTab() {
                       {r.matcher && <span className="font-mono text-accent">{r.matcher}</span>}
                       {guard && <span className="rounded-sm bg-red-500/15 px-1.5 py-0.5 text-xs text-red-300">guard</span>}
                     </div>
-                    <div className="truncate font-mono text-xs text-muted" title={r.command}>
-                      {r.command}
+                    <div className="truncate font-mono text-xs text-muted" title={maskCommand(r.command)}>
+                      {maskCommand(r.command)}
                     </div>
                   </div>
                   <span className="mt-0.5 shrink-0 rounded-sm bg-well px-1.5 py-0.5 text-xs text-muted">{r.source}</span>
@@ -906,8 +915,8 @@ export function HooksSettingsTab() {
                         <span className="font-medium text-gray-200 line-through">{r.event}</span>
                         {r.matcher && <span className="font-mono text-muted">{r.matcher}</span>}
                       </div>
-                      <div className="truncate font-mono text-xs text-muted" title={r.command}>
-                        {r.command}
+                      <div className="truncate font-mono text-xs text-muted" title={maskCommand(r.command)}>
+                        {maskCommand(r.command)}
                       </div>
                     </div>
                     <button
