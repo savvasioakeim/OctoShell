@@ -16,9 +16,10 @@ import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvF
 import { describeToolActivity } from "./agentStatus";
 import { droppedImages, ownedImagePaths, type ToolImage } from "../agents/toolImages";
 import { SteerChain } from "./steerChain";
-import { accountKindFor, profilesFor, settingsStore, type AccountKind, type ProgressSteps } from "../settings/settingsStore";
+import { accountKindFor, profilesFor, settingsStore, type AccountKind, type Profile, type ProgressSteps } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
-import { rankAccounts } from "../ai/dispatchChoice";
+import { nextRoomAt, rankAccounts } from "../ai/dispatchChoice";
+import { limitEvidence } from "../ai/accountRank";
 import { usageStore, type Usage } from "../ai/usageStore";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
@@ -116,6 +117,10 @@ const MAX_EDITS = 500;
 /** The CLI's native task-tracker tools (this build's replacement for TodoWrite).
  *  Their calls drive the trace progress bar and are hidden from the feed. */
 const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
+
+/** How long a task Smart dispatch keeps going waits before trying again when
+ *  every account is full and none says when it resets. */
+const RETRY_UNKNOWN_RESET_S = 30 * 60;
 
 /** How far back `currentActivity` looks for the running tool block. */
 const ACTIVITY_SCAN = 40;
@@ -544,6 +549,9 @@ export interface ShellSnapshot {
    *  here: a limit pause resumes itself (`until`, or an account switch), a login
    *  one waits for someone to log in. */
   agentHalt: AgentHalt | null;
+  /** The turn ended oddly and OctoShell is reading the account's usage to see
+   *  whether it was a limit. Counts as still in flight for the orchestrator. */
+  agentLimitCheck: boolean;
   /** The last turn ended on `STATUS: WAITING` with no background task left
    *  running, so nothing will start the next turn but you. `on` is what it
    *  waits on ("on the deploy", or ""), `at` when the turn ended. Cleared by
@@ -841,6 +849,13 @@ export class ShellController {
   private sendGen = 0;
   /** See {@link ShellSnapshot.agentHalt}. */
   private agentHalt: AgentHalt | null = null;
+  private limitCheck = false;
+  /** Accounts this task has already run out on since its last good turn, so
+   *  moving on a limit can't go round in a circle on stale or failed readings. */
+  private limitTried = new Set<string | null>();
+  /** The turn a queued message followed was orchestrated: the task is still the
+   *  orchestrator's if that message then hits a limit. */
+  private orchestratedBeforeQueue = false;
   /** Set when a limit moved the task to another account: the next resume sends
    *  a hand-off brief instead of the bare task. */
   private movedAccount = false;
@@ -929,6 +944,7 @@ export class ShellController {
     agentLiveModel: null,
     branch: "",
     agentHalt: null,
+    agentLimitCheck: false,
     agentWaiting: null,
     agentBlocked: null,
     agentDoneGate: null,
@@ -1102,6 +1118,7 @@ export class ShellController {
       agentLiveModel: this.agentLiveModel,
       branch: this.branchName,
       agentHalt: this.agentHalt,
+      agentLimitCheck: this.limitCheck,
       agentWaiting: this.waiting,
       agentBlocked: this.blocked,
       agentDoneGate: this.doneGate,
@@ -3188,10 +3205,13 @@ export class ShellController {
     if (this.pendingUserPrompt) {
       const p = this.pendingUserPrompt;
       this.pendingUserPrompt = null;
+      this.orchestratedBeforeQueue ||= wasOrchestrated;
       this.runAgent(p);
       return;
     }
     if (idle) return;
+    const task = wasOrchestrated || this.orchestratedBeforeQueue;
+    this.orchestratedBeforeQueue = false;
 
     // A usage limit or a lost login: pause, never fail into a retry. The CLI
     // reports both as a synthetic "⚠️ …" message, sometimes with exit 0.
@@ -3208,9 +3228,30 @@ export class ShellController {
         record.error ??= haltText.trim().split("\n")[0] || undefined;
       }
       this.settleGatedTurn(record);
-      this.startHalt(halt, haltText, wasOrchestrated);
+      this.startHalt(halt, haltText, task);
       return;
     }
+
+    // Smart dispatch keeps an orchestrated task moving, and not every limit says
+    // so in words we know. A stop that could be one is checked against the
+    // account's own reading, once per such turn. No gated turn gets here: those
+    // said DONE and didn't fail.
+    const account = accountKindFor(this.agentProvider);
+    const moving = settingsStore.getSnapshot().dispatchTiers;
+    if (task && !stopped && !gated && account && moving.enabled && moving.moveOnLimit) {
+      const text = this.turnText();
+      const evidence = limitEvidence({ failed, rejected: this.rateRejectedReset !== null, text, limitWords: haltKind(text) === "limit" });
+      if (evidence === "certain") {
+        this.markLimitStop(record, text || "The usage limit was reached.");
+        this.startHalt("limit", text, true);
+        return;
+      }
+      if (evidence === "check") {
+        void this.checkForLimit(account, record, failed, error, wasOrchestrated, turnStart);
+        return;
+      }
+    }
+    this.limitTried.clear();
 
     // Until the gate answers there's no review pass and no banner.
     if (gated && record) {
@@ -3218,6 +3259,43 @@ export class ShellController {
       return;
     }
     this.afterTurn(failed, error, record, wasOrchestrated, turnStart);
+  }
+
+  /** Read the account's usage for a turn that may have stopped on a limit with
+   *  no message saying so: paused if a window is full, otherwise an ordinary end
+   *  of turn. A new turn started meanwhile has the tab, and this one is over. */
+  private async checkForLimit(
+    account: "claude" | "codex",
+    record: TurnRecord | undefined,
+    failed: boolean,
+    error: string | undefined,
+    wasOrchestrated: boolean,
+    turnStart: number | null,
+  ): Promise<void> {
+    this.limitCheck = true;
+    this.emit();
+    const until = await limitResetFor(account, this.agentConfigDir);
+    this.limitCheck = false;
+    if (this.disposed) return;
+    if (this.agentBusy || this.agentHalt) {
+      this.emit();
+      return;
+    }
+    if (until && until * 1000 > Date.now()) {
+      this.markLimitStop(record, "This account's usage limit is used up.");
+      this.startHalt("limit", `limit|${until}`, true);
+      return;
+    }
+    this.limitTried.clear();
+    this.emit();
+    this.afterTurn(failed, error, record, wasOrchestrated, turnStart);
+  }
+
+  private markLimitStop(record: TurnRecord | undefined, why: string): void {
+    this.lastTurnFailed = true;
+    if (!record) return;
+    record.failed = true;
+    record.error ??= why.trim().split("\n")[0] || undefined;
   }
 
   private logTurn(record: TurnRecord): void {
@@ -3567,6 +3645,18 @@ export class ShellController {
     return undefined;
   }
 
+  /** What the agent said in the turn that just ended, last message first. */
+  private turnText(): string {
+    const out: string[] = [];
+    for (let i = this.blocks.length - 1; i >= 0; i--) {
+      const b = this.blocks[i];
+      if (b.kind !== "agentText") continue;
+      if (b.role === "user") break;
+      out.push(b.text);
+    }
+    return out.join("\n").trim();
+  }
+
   /** The CLI's own "⚠️ …" messages from the turn that just ended. */
   private turnWarnings(): string[] {
     const out: string[] = [];
@@ -3595,7 +3685,6 @@ export class ShellController {
     const kindOf = this.agentProvider === "acp-codex" ? "codex" : "claude";
     // Smart dispatch with "move on limit": an orchestrated task carries on in a
     // fresh session on another allowed account with room, instead of waiting.
-    // The orchestrator itself is never moved; that one stays yours to switch.
     const dispatch = settingsStore.getSnapshot().dispatchTiers;
     if (orchestrated && dispatch.enabled && dispatch.moveOnLimit && accountKindFor(this.agentProvider)) {
       void this.moveOnLimit(halt, kindOf, text);
@@ -3606,39 +3695,66 @@ export class ShellController {
     this.emit();
   }
 
-  /** Try another account; if none has room, fall back to waiting for the reset. */
+  /** Try another account; if none has room, wait for the first one that will. */
   private async moveOnLimit(halt: AgentHalt, kind: "claude" | "codex", text: string): Promise<void> {
-    const from = this.agentConfigDir;
+    this.limitTried.add(this.agentConfigDir);
     await usageStore.ensureFresh(60_000);
     if (this.agentHalt !== halt) return; // resumed or replaced meanwhile
-    const next = rankAccounts(settingsStore.getSnapshot(), kind, from)[0];
+    const s = settingsStore.getSnapshot();
+    const next = rankAccounts(s, kind, [...this.limitTried])[0];
     if (!next) {
-      this.scheduleLimitResume(halt, kind, text);
+      this.scheduleLimitResume(halt, kind, text, { roomAt: nextRoomAt(s, kind) });
       return;
     }
+    this.moveTo(next);
+  }
+
+  private moveTo(next: Profile): void {
     this.pushNote(`⏸ Usage limit on this account. Moving the task to "${next.name}", in a fresh session with a hand-off.`);
     this.movedAccount = true;
     // Switching the account resumes a paused turn (see setAgentConfigDir).
     this.setAgentConfigDir(next.configDir);
   }
 
-  /** Wait out a limit: resume at the reset time when one can be found. */
-  private scheduleLimitResume(halt: AgentHalt, kindOf: "claude" | "codex", text: string): void {
+  /** A task that waited because every account was full: the wait is over, so
+   *  take the best account now, which may be this one again. */
+  private async wakeOrchestratedTask(kind: "claude" | "codex"): Promise<void> {
+    const halt = this.agentHalt;
+    this.limitTried.clear();
+    await usageStore.ensureFresh(60_000);
+    if (!halt || this.agentHalt !== halt) return;
+    const best = rankAccounts(settingsStore.getSnapshot(), kind)[0];
+    if (best && best.configDir !== this.agentConfigDir) this.moveTo(best);
+    else this.resumeHalted();
+  }
+
+  /** Wait out a limit: resume at the reset time when one can be found. `moving`
+   *  is a task Smart dispatch keeps going: it wakes at the first reset on any
+   *  account, and with no reset time known it tries again after a while, as one
+   *  timer per pause, so it never waits on someone noticing. */
+  private scheduleLimitResume(halt: AgentHalt, kindOf: "claude" | "codex", text: string, moving?: { roomAt: number | null }): void {
     const where = this.displayName || "OctoShell";
     const now = Date.now() / 1000;
     const known = [resetFromText(text), this.rateRejectedReset].find((t): t is number => !!t && t > now) ?? null;
-    void (known !== null ? Promise.resolve(known) : limitResetFor(kindOf, this.agentConfigDir)).then((until) => {
+    void (known !== null ? Promise.resolve(known) : limitResetFor(kindOf, this.agentConfigDir)).then((own) => {
       // Resumed, cleared, or replaced by a newer pause while the lookup ran (it
       // can take seconds); only the pause that asked may schedule the resume.
       if (this.agentHalt !== halt) return;
+      const known = [own, moving?.roomAt].filter((t): t is number => !!t && t * 1000 > Date.now());
+      const guessed = moving && !known.length;
+      const until = known.length ? Math.min(...known) : guessed ? Date.now() / 1000 + RETRY_UNKNOWN_RESET_S : null;
       this.agentHalt = { ...halt, until };
       if (until) {
         if (this.haltTimer) clearTimeout(this.haltTimer);
         // A minute past the reset, so the first request isn't the one that
         // races the window rolling over.
         const ms = Math.max(0, until * 1000 - Date.now()) + 60_000;
-        this.haltTimer = setTimeout(() => this.resumeHalted(), ms);
-        this.pushNote(`⏸ Paused on a usage limit. OctoShell resumes this task at ${fmtResume(until)}, or as soon as you switch this tab to another account.`);
+        this.haltTimer = setTimeout(() => (moving ? void this.wakeOrchestratedTask(kindOf) : this.resumeHalted()), ms);
+        this.pushNote(
+          guessed
+            ? `⏸ Paused on a usage limit, with no reset time to go on and no other account with room. OctoShell tries again at ${fmtResume(until)}, or as soon as you switch this tab to another account.`
+            : `⏸ Paused on a usage limit. OctoShell resumes this task at ${fmtResume(until)}, or as soon as you switch this tab to another account.`,
+        );
       } else {
         this.pushNote("⏸ Paused on a usage limit (reset time unknown). Switch this tab to another account to resume now, or send any message once the limit resets.");
       }

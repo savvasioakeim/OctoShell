@@ -212,6 +212,10 @@ export interface EngineDeps {
   ensureUsageFresh(ms: number): Promise<void>;
   haltKind(e: string): "limit" | "login" | null;
   limitResetFor(kind: "claude" | "codex", configDir: string | null): Promise<number | null>;
+  /** The best account for the orchestrator to move to, leaving out those it has
+   *  already run out on; null if its provider has no accounts or none has room. */
+  nextOrchestratorAccount(provider: string, except: readonly (string | null)[]): Promise<{ id: string; name: string } | null>;
+  moveOrchestrator(profileId: string): void;
   fmtResume(until: number): string;
   notify(
     id: NotifyEventId,
@@ -267,8 +271,12 @@ const busyNow = (t: EngineTab): boolean => !!t.controller.getSnapshot().agentBus
 
 /** A turn the live watch still waits on: the agent is working, or its Done
  *  gate (Settings, Review) is still deciding whether its done counts. */
+/** How long the orchestrator waits before trying again when it can't move and no
+ *  reset time is known. */
+const RETRY_UNKNOWN_RESET_S = 30 * 60;
+
 function inFlight(s: ShellSnapshot | undefined): boolean {
-  return !!s?.agentBusy || s?.agentDoneGate?.state === "running";
+  return !!s?.agentBusy || s?.agentDoneGate?.state === "running" || !!s?.agentLimitCheck;
 }
 
 /** A tab as live watch sees it, read from the controller NOW (not from a
@@ -304,6 +312,8 @@ export class OrchestratorSession {
   /** The turn in flight (so Stop can cancel it, and the backend's mid-turn
    *  events find it), and the ids Stop cancelled (their late result is dropped). */
   private currentReq: string | null = null;
+  /** Accounts it ran out on since its last good turn: moving can't circle back. */
+  private triedAccounts = new Set<string | null>();
   private readonly cancelled = new Set<string>();
   /** Whether the turn in flight can take a message typed meanwhile (the claude
    *  CLI can; the API and the other transports can't). Null until known. */
@@ -714,6 +724,7 @@ export class OrchestratorSession {
         : [];
       this.update((cur) => appendReply(cur, next, out.r.reply, handoffNote));
       this.patch({ lastTurnFailed: false });
+      this.triedAccounts.clear();
       if (resumable) {
         // CLI state goes into this chat's row and nowhere else (H25).
         this.rememberCli({
@@ -747,11 +758,30 @@ export class OrchestratorSession {
       // account changes. The user message stays as the chat's last line.
       const halt = deps.haltKind(String(err));
       if (halt) {
-        const until =
+        const reset =
           halt === "limit"
             ? await deps.limitResetFor(aiProvider === "acp-codex" ? "codex" : "claude", activeProfile?.configDir ?? null)
             : null;
+        // Smart dispatch's "moves itself": in auto mode nobody is there to switch
+        // the account, so it goes to the best one, or else keeps trying at the
+        // reset or, with no reset time known, on one timer per pause.
+        const self = settings.dispatchTiers;
+        const moves = halt === "limit" && autonomy === "auto" && self.enabled && self.moveSelfOnLimit;
+        const until = moves ? reset ?? deps.now() / 1000 + RETRY_UNKNOWN_RESET_S : reset;
         this.setParked({ text: userText, kind: halt, until, profileId, reason: String(err) });
+        if (moves) {
+          this.triedAccounts.add(activeProfile?.configDir ?? null);
+          const target = await deps.nextOrchestratorAccount(aiProvider, [...this.triedAccounts]);
+          if (this.snap.parked?.profileId === profileId && target) {
+            // Its old conversation belongs to the old account, so the resend opens
+            // a fresh one, from a hand-off.
+            this.rememberCli({ cliSessionId: null, sentDigests: {}, sentModes: "", sentProjects: [], sentMemory: [] });
+            deps.notify("orchestratorFailed", "🔁", `The orchestrator moved to "${target.name}"`, "Its account ran out. It carries on there, with a hand-off.", { project: "Orchestrator" }, { dot: "done" });
+            deps.moveOrchestrator(target.id);
+            this.settingsChanged();
+            return;
+          }
+        }
         deps.notify(
           "orchestratorFailed",
           "⏸",

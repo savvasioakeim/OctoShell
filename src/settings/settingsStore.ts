@@ -9,6 +9,7 @@ import { KEY, loadJSON, saveJSON } from "../util/persist";
 import type { AgentProvider } from "../agents/providers";
 import type { GuardSettings } from "../agents/machineGuard";
 import { readMcpPolicy, type McpPolicy } from "../agents/mcpPick";
+import { migrateDispatchCap } from "../ai/accountRank";
 import { NOTIFY_EVENTS, type NotifyAction, type NotifyEventId } from "../notifications/events";
 import { DEFAULT_THEME, isKnownTheme } from "../util/theme";
 import type { ContextOverride, ContextStrategy } from "../agents/contextStrategy";
@@ -27,6 +28,13 @@ export interface Profile {
   /** May automatic dispatch pick this account? Absent = yes. Off keeps the
    *  account for when you choose it yourself (a shared one you want to spare). */
   autoAllowed?: boolean;
+  /** Smart dispatch: how big the plan is, on the vendor's own scale. Absent =
+   *  what the reported plan suggests (see accountRank.ts). */
+  size?: number | null;
+  /** Smart dispatch: positive spares this account, negative drains it first. */
+  weight?: number | null;
+  /** Smart dispatch: this account's own cap in percent; absent = the global one. */
+  maxUsedPercent?: number | null;
 }
 
 export function accountKind(p: Profile): AccountKind {
@@ -75,11 +83,14 @@ export interface DispatchTiersSettings {
   /** How to weigh quality against usage when the guide leaves room. */
   preference: DispatchPreference;
   /** An account whose 5-hour or weekly window is past this (percent) is not
-   *  picked for new work. */
-  maxUsedPercent: number;
+   *  picked for new work. Null = no cap: only a full account is skipped. */
+  maxUsedPercent: number | null;
   /** When an agent hits a usage limit, carry the task over to another allowed
    *  account of the same provider that has room, instead of waiting. */
   moveOnLimit: boolean;
+  /** In auto mode, the orchestrator moves itself to the best account when its
+   *  own runs out, with a hand-off, instead of waiting for you. */
+  moveSelfOnLimit: boolean;
   /** Your edited or re-researched guide; null = the built-in one. */
   guide: string | null;
   /** Model per rung, for an older reply that names a tier instead of a model.
@@ -425,13 +436,15 @@ function migrateWorkspace(w: WorkspaceSettings): WorkspaceSettings {
   return w;
 }
 const KEEP_FOREIGN_MIGRATED = "octoshell.migrated.keepForeignServers";
+const DISPATCH_CAP_MIGRATED = "octoshell.migrated.dispatchNoCap";
 
 /** Sensible claude aliases; other providers fall back to the tab's own model. */
 const DEFAULT_DISPATCH_TIERS: DispatchTiersSettings = {
   enabled: false,
   preference: "balanced",
-  maxUsedPercent: 85,
+  maxUsedPercent: null,
   moveOnLimit: true,
+  moveSelfOnLimit: false,
   guide: null,
   ladder: { cheap: "haiku", standard: "sonnet", capable: "opus" },
 };
@@ -603,7 +616,15 @@ class SettingsStore {
       skillsOff: loadJSON<string[]>(KEY.skillsOff, []),
       autoUpdateCheck: loadJSON<boolean>(KEY.autoUpdateCheck, true),
       orchestratorReadonly: loadJSON<boolean>(KEY.orchestratorReadonly, true),
-      dispatchTiers: { ...DEFAULT_DISPATCH_TIERS, ...loadJSON<Partial<DispatchTiersSettings>>(KEY.dispatchTiers, {}) },
+      dispatchTiers: (() => {
+        const saved = loadJSON<Partial<DispatchTiersSettings>>(KEY.dispatchTiers, {});
+        const done = loadJSON<boolean>(DISPATCH_CAP_MIGRATED, false);
+        const migrated = migrateDispatchCap(saved, done);
+        // Written now: the flag below means it won't run a second time.
+        if (migrated !== saved) saveJSON(KEY.dispatchTiers, migrated);
+        if (!done) saveJSON(DISPATCH_CAP_MIGRATED, true);
+        return { ...DEFAULT_DISPATCH_TIERS, ...migrated };
+      })(),
       memory: { ...DEFAULT_MEMORY, ...loadJSON<Partial<MemorySettings>>(KEY.memorySettings, {}) },
       mobile: (() => {
         const saved = loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {});

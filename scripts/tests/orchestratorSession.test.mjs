@@ -141,6 +141,65 @@ test("a parked turn resends when the orchestrator account changes", async () => 
   assert.equal(s.getSnapshot().parked, null);
 });
 
+// Smart dispatch's "moves itself": the switch, the mode and the account to go to.
+const moverDeps = (x = {}) => ({
+  haltKind: () => "limit",
+  settings: { dispatchTiers: { enabled: true, moveSelfOnLimit: true, preference: "balanced" }, orchestrator: { provider: "claude", model: null, profileId: "p1" }, profiles: [{ id: "p1", name: "one", configDir: "/one" }] },
+  ...x,
+});
+
+function parkedAuto(opts, target = null) {
+  const seen = { moved: [], tried: [] };
+  const r = session({
+    autonomy: "auto",
+    ...opts,
+    nextOrchestratorAccount: async (_p, except) => {
+      seen.tried.push([...except]);
+      return target;
+    },
+    moveOrchestrator: (id) => {
+      seen.moved.push(id);
+      r.deps.setSettings({ orchestrator: { provider: "claude", model: null, profileId: id } });
+    },
+  });
+  return { ...r, seen };
+}
+
+test("in auto mode with the setting on, the orchestrator moves itself and resends on the new account", async () => {
+  const r = parkedAuto(moverDeps(), { id: "p2", name: "two" });
+  r.s.send("a", false);
+  await flush();
+  r.client.fail(0, "limit");
+  await flush();
+  assert.deepEqual(r.seen.moved, ["p2"]);
+  assert.deepEqual(r.seen.tried, [["/one"]]);
+  assert.equal(r.client.calls.length, 2, "the parked turn went out again");
+  assert.equal(r.client.calls[1].opts.resume ?? null, null, "in a fresh conversation");
+  assert.equal(r.s.getSnapshot().parked, null);
+});
+
+test("it doesn't move itself in confirm mode, or with the setting off", async () => {
+  for (const [mode, on] of [["confirm", true], ["auto", false]]) {
+    const r = parkedAuto(moverDeps({ autonomy: mode, settings: { dispatchTiers: { enabled: true, moveSelfOnLimit: on, preference: "balanced" } } }), { id: "p2", name: "two" });
+    r.s.send("a", false);
+    await flush();
+    r.client.fail(0, "limit");
+    await flush();
+    assert.deepEqual(r.seen.moved, [], `${mode} ${on}`);
+    assert.equal(r.s.getSnapshot().parked.kind, "limit");
+  }
+});
+
+test("with nowhere to go and no reset time it still has a timer, so it can't stay parked for good", async () => {
+  const r = parkedAuto(moverDeps());
+  r.s.send("a", false);
+  await flush();
+  r.client.fail(0, "limit");
+  await flush();
+  assert.ok(r.s.getSnapshot().parked.until, "a retry time");
+  assert.equal(r.deps.timers.pending.length, 1);
+});
+
 test("a lost CLI session falls back to one fresh full turn", async () => {
   const { s, client } = session();
   s.send("a", false);

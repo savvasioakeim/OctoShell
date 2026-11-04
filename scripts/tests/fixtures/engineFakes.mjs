@@ -177,6 +177,8 @@ export function fakeDeps(over = {}) {
     ensureUsageFresh: async () => {},
     haltKind: () => null,
     limitResetFor: async () => null,
+    nextOrchestratorAccount: async () => null,
+    moveOrchestrator: () => {},
     fmtResume: (until) => `at ${until}`,
     notify(id, icon, title, body, meta, opts) {
       deps.notified.push({ id, icon, title, body, meta, opts });

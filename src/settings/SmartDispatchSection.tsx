@@ -3,6 +3,8 @@
 // under Advanced, because most people never need to touch them.
 
 import { useState } from "react";
+import { accountSize } from "../ai/accountRank";
+import { usageStore, useUsage } from "../ai/usageStore";
 import { AiClient } from "../ai/AiClient";
 import {
   BUILTIN_GUIDE,
@@ -14,7 +16,7 @@ import {
   researchPrompt,
   staleReasons,
 } from "../ai/modelGuide";
-import { settingsStore, useSettings, type DispatchPreference } from "./settingsStore";
+import { accountKind, settingsStore, useSettings, type DispatchPreference } from "./settingsStore";
 import { Field, Section, Select, ToggleRow } from "./SettingsPage";
 
 const PREFERENCES: { value: DispatchPreference; label: string }[] = [
@@ -28,6 +30,113 @@ type Research =
   | { state: "running" }
   | { state: "done"; guide: string }
   | { state: "error"; message: string };
+
+const INPUT = "w-full rounded-sm border border-edge bg-well px-2 py-1.5 text-sm tabular-nums text-gray-100 outline-hidden placeholder:text-muted focus:border-accent";
+
+/** A number that is saved when you leave the field or press Enter, never while
+ *  typing. Empty means unset. Out-of-range input snaps to the nearest allowed value. */
+function NumberInput({
+  value,
+  onCommit,
+  min,
+  max,
+  placeholder,
+  label,
+}: {
+  value: number | null | undefined;
+  onCommit: (v: number | null) => void;
+  min: number;
+  max: number;
+  placeholder?: string;
+  label: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const n = Number(draft);
+    onCommit(draft.trim() === "" || !Number.isFinite(n) ? null : Math.min(max, Math.max(min, n)));
+    setDraft(null);
+  };
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step="any"
+      aria-label={label}
+      placeholder={placeholder}
+      value={draft ?? value ?? ""}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+      }}
+      className={INPUT}
+    />
+  );
+}
+
+/** The per-account numbers ranking uses. The size starts from the plan the vendor
+ *  reports (shown as the placeholder) and can be overridden when plans change. */
+function AccountTuning() {
+  const settings = useSettings();
+  const usage = useUsage();
+  const accounts = settings.profiles.filter((p) => p.autoAllowed !== false);
+  if (!accounts.length) return <p className="text-xs text-muted">No account is marked "Auto may use" in Profiles & AI.</p>;
+  const grid = "grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_4.5rem] items-center gap-2";
+  return (
+    <div>
+      <div className={`${grid} mb-1 text-xs text-muted`}>
+        <span>Account</span>
+        <span>Size</span>
+        <span>Weight</span>
+        <span>Cap %</span>
+      </div>
+      <div className="space-y-1.5">
+        {accounts.map((p) => {
+          const u = usage[p.id]?.usage;
+          return (
+            <div key={p.id} className={grid}>
+              <div className="min-w-0">
+                <div className="truncate text-sm text-gray-200" title={p.name}>{p.name}</div>
+                <div className="truncate text-xs capitalize text-muted">
+                  {accountKind(p)}, {u?.plan ?? "plan not reported"}
+                </div>
+              </div>
+              <NumberInput
+                label={`Size of ${p.name}`}
+                value={p.size}
+                placeholder={String(accountSize({ ...p, size: null }, u))}
+                min={0.01}
+                max={1000}
+                onCommit={(v) => settingsStore.setProfile(p.id, { size: v })}
+              />
+              <NumberInput
+                label={`Weight of ${p.name}`}
+                value={p.weight}
+                placeholder="0"
+                min={-5}
+                max={5}
+                onCommit={(v) => settingsStore.setProfile(p.id, { weight: v })}
+              />
+              <NumberInput
+                label={`Cap of ${p.name}`}
+                value={p.maxUsedPercent}
+                placeholder={settings.dispatchTiers.maxUsedPercent === null ? "none" : String(settings.dispatchTiers.maxUsedPercent)}
+                min={1}
+                max={100}
+                onCommit={(v) => settingsStore.setProfile(p.id, { maxUsedPercent: v })}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-xs leading-relaxed text-muted">
+        The best account is the one with the most left per hour to its weekly reset, times its size. Size counts within one provider. Weight: each +1 halves an account's score so it's spared, each -1 doubles it so it's drained first.
+      </p>
+    </div>
+  );
+}
 
 export function SmartDispatchSection() {
   const settings = useSettings();
@@ -61,12 +170,12 @@ export function SmartDispatchSection() {
   return (
     <Section
       title="Smart dispatch"
-      desc="The orchestrator picks the provider, account, model and effort for each new agent, from the model guide and how much each account has left. An agent that's already working keeps what it has. The orchestrator's own account is always yours to choose."
+      desc="The orchestrator picks the provider, account, model and effort for each new agent, from the model guide and how much each account has left. An agent that's already working keeps what it has. The orchestrator's own account stays yours to choose unless you let it move itself."
     >
       <div className="space-y-3">
         <ToggleRow
           label="Orchestrator picks who does each new task"
-          desc="Each dispatch card shows the pick. OctoShell only uses accounts marked 'Auto may use' that have room, and fixes a pick that doesn't fit."
+          desc="Each dispatch card shows the pick. OctoShell only uses accounts marked 'Auto may use' that have room, spends what expires soonest first, and fixes a pick that doesn't fit."
           checked={d.enabled}
           onChange={(v) => settingsStore.setDispatchTiers({ enabled: v })}
         />
@@ -81,9 +190,15 @@ export function SmartDispatchSection() {
             </Field>
             <ToggleRow
               label="Move a task to another account when one runs out"
-              desc="When an agent hits its usage limit, it carries on in a fresh session on another allowed account with room, with a hand-off note. Off, or no account has room: it waits for the reset."
+              desc="When an agent hits its usage limit, or stops and its account reads full, it carries on in a fresh session on another allowed account, with a hand-off note. If every account is full it waits for the first reset. Off: it waits for its own reset."
               checked={d.moveOnLimit}
               onChange={(v) => settingsStore.setDispatchTiers({ moveOnLimit: v })}
+            />
+            <ToggleRow
+              label="Orchestrator moves itself when its account runs out"
+              desc="Only in auto mode, where nobody is there to switch it. It goes to the best allowed account and carries on with a hand-off. This changes the orchestrator's account in Settings."
+              checked={d.moveSelfOnLimit}
+              onChange={(v) => settingsStore.setDispatchTiers({ moveSelfOnLimit: v })}
             />
             {stale.length > 0 && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-500/[0.07] px-3 py-2 text-xs leading-relaxed text-amber-200">
@@ -93,19 +208,27 @@ export function SmartDispatchSection() {
                 </button>
               </div>
             )}
-            <details className="rounded-lg border border-edge px-3 py-2">
-              <summary className="cursor-pointer text-sm text-gray-200">Advanced: usage cap and model guide</summary>
+            <details
+              className="rounded-lg border border-edge px-3 py-2"
+              onToggle={(e) => {
+                // The plans shown here come with the usage readings.
+                if (e.currentTarget.open) void usageStore.ensureFresh(5 * 60_000);
+              }}
+            >
+              <summary className="cursor-pointer text-sm text-gray-200">Advanced: accounts, usage cap and model guide</summary>
               <div className="mt-3 space-y-3">
+                <AccountTuning />
                 <Field label="Don't pick an account past (percent of its 5-hour or weekly limit)">
-                  <input
-                    type="number"
-                    min={10}
-                    max={100}
-                    step={5}
-                    value={d.maxUsedPercent}
-                    onChange={(e) => settingsStore.setDispatchTiers({ maxUsedPercent: Math.min(100, Math.max(10, Number(e.target.value) || 85)) })}
-                    className="w-24 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
-                  />
+                  <div className="w-24">
+                    <NumberInput
+                      label="Usage cap for every account"
+                      value={d.maxUsedPercent}
+                      placeholder="No cap"
+                      min={1}
+                      max={100}
+                      onCommit={(v) => settingsStore.setDispatchTiers({ maxUsedPercent: v })}
+                    />
+                  </div>
                 </Field>
                 <div>
                   <div className="mb-1 flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted">

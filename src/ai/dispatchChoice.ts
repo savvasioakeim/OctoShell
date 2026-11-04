@@ -9,7 +9,8 @@
 
 import { modelsFor, type AgentProvider } from "../agents/providers";
 import { accountKind, type AccountKind, type Profile, type SettingsState } from "../settings/settingsStore";
-import { usedPercent, usageStore } from "./usageStore";
+import { describeUsage, hasRoom, pickAccount, rankProfiles, soonestRoom } from "./accountRank";
+import { usageStore } from "./usageStore";
 import { connectedProviders, type GuideProvider } from "./modelGuide";
 
 /** The CLI a guide provider runs on in OctoShell. */
@@ -38,17 +39,20 @@ function guideProviderOf(p: AgentProvider): GuideProvider | null {
   return null;
 }
 
-/** Accounts automatic dispatch may use for a provider, best first: allowed,
- *  under the cap, least used. Unknown usage sorts after known, never excluded:
- *  a failed read must not take an account out of rotation. */
-export function rankAccounts(s: SettingsState, kind: AccountKind, exceptDir?: string | null): Profile[] {
-  const cap = s.dispatchTiers.maxUsedPercent;
-  return s.profiles
-    .filter((p) => accountKind(p) === kind && p.autoAllowed !== false && p.configDir !== exceptDir)
-    .map((p) => ({ p, used: usedPercent(usageStore.get(p.id)?.usage) }))
-    .filter((x) => x.used === null || x.used < cap)
-    .sort((a, b) => (a.used ?? 101) - (b.used ?? 101))
-    .map((x) => x.p);
+const usageOf = (p: Profile) => usageStore.get(p.id)?.usage;
+const nowSec = () => Date.now() / 1000;
+
+/** Accounts automatic dispatch may use for a provider, best first (see
+ *  accountRank.ts). Unknown usage sorts last, never excluded. */
+export function rankAccounts(s: SettingsState, kind: AccountKind, except: readonly (string | null)[] = []): Profile[] {
+  const list = s.profiles.filter((p) => accountKind(p) === kind);
+  return rankProfiles(list, usageOf, { cap: s.dispatchTiers.maxUsedPercent, except, nowSec: nowSec() });
+}
+
+/** When an account of this provider next has room, or null if no reading says. */
+export function nextRoomAt(s: SettingsState, kind: AccountKind): number | null {
+  const list = s.profiles.filter((p) => accountKind(p) === kind);
+  return soonestRoom(list, usageOf, s.dispatchTiers.maxUsedPercent, nowSec());
 }
 
 /** Validate what the orchestrator asked for into a choice that can run.
@@ -65,14 +69,9 @@ export function resolveChoice(
 
   let configDir: string | null = provider === current.provider ? current.configDir : null;
   if (kind === "claude" || kind === "codex") {
-    const ranked = rankAccounts(s, kind);
-    const named = ask.account
-      ? ranked.find((p) => p.name.toLowerCase() === ask.account!.toLowerCase() || p.id === ask.account)
-      : undefined;
-    const keep = ranked.find((p) => p.configDir === configDir);
-    // Asked-for account if it passes, else the tab's own if it passes, else the
-    // one with the most room. None left: keep what the tab had.
-    configDir = (named ?? keep ?? ranked[0])?.configDir ?? configDir;
+    // The asked-for account if it passes, else the best one. None left: keep what
+    // the tab had.
+    configDir = pickAccount(rankAccounts(s, kind), ask.account)?.configDir ?? configDir;
   }
 
   const models = modelsFor(provider).map((m) => m.value).filter((v): v is string => !!v);
@@ -86,10 +85,12 @@ export function resolveChoice(
   return { provider, configDir, model, effort, label };
 }
 
-/** The accounts block for the orchestrator: each account it may pick, with
- *  how full it is. Accounts turned off for automatic use are left out. */
+/** The accounts block for the orchestrator: each account it may pick, best
+ *  first, with how full it is and when that resets. Accounts turned off for
+ *  automatic use are left out; full ones stay listed, marked, after the rest. */
 export function accountsForPrompt(s: SettingsState): string {
   const cap = s.dispatchTiers.maxUsedPercent;
+  const now = nowSec();
   const lines: string[] = [];
   for (const kind of connectedProviders(s)) {
     if (kind === "gemini") {
@@ -98,12 +99,11 @@ export function accountsForPrompt(s: SettingsState): string {
     }
     const list = s.profiles.filter((p) => accountKind(p) === kind && p.autoAllowed !== false);
     if (!list.length) lines.push(`- ${kind}: the default login (no usage readings)`);
-    for (const p of list) {
-      const u = usageStore.get(p.id)?.usage;
-      const w = (x: { usedPercent: number } | null | undefined, n: string) => (x ? `${n} ${Math.round(x.usedPercent)}%` : "");
-      const reading = u && !u.error ? [w(u.session, "5h"), w(u.week, "week")].filter(Boolean).join(", ") : "usage unknown";
-      const full = (usedPercent(u) ?? 0) >= cap ? ` (over the ${cap}% cap: don't pick)` : "";
-      lines.push(`- ${kind} · "${p.name}": ${reading}${full}`);
+    const ranked = rankAccounts(s, kind);
+    for (const p of [...ranked, ...list.filter((x) => !ranked.includes(x))]) {
+      const u = usageOf(p);
+      const full = hasRoom(p, u, cap, now) ? "" : " (full or over its cap: don't pick)";
+      lines.push(`- ${kind} · "${p.name}": ${describeUsage(u, now)}${full}`);
     }
   }
   return lines.join("\n");

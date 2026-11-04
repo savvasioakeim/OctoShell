@@ -167,8 +167,52 @@ fn chrono_free_parse_rfc3339(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + se - offset)
 }
 
+/// The plan Claude Code recorded for this login. `.claude.json` holds the account
+/// profile the CLI fetched; only `oauthAccount` is read, and it has no tokens, so
+/// the credentials and the keychain stay out of it.
+fn claude_plan_in(raw: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(rename = "oauthAccount")]
+        account: Option<Account>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Account {
+        organization_rate_limit_tier: Option<String>,
+        user_rate_limit_tier: Option<String>,
+        organization_type: Option<String>,
+        plan_display_name: Option<String>,
+    }
+    let a = serde_json::from_str::<File>(raw).ok()?.account?;
+    // "default_claude_max_20x" names the multiple, which is what sizes the account.
+    let tier = a.user_rate_limit_tier.or(a.organization_rate_limit_tier).unwrap_or_default();
+    if let Some(at) = tier.find("max_") {
+        return Some(tier[at..].replace('_', " "));
+    }
+    a.organization_type
+        .map(|t| t.trim_start_matches("claude_").to_owned())
+        .filter(|t| !t.is_empty())
+        .or(a.plan_display_name)
+}
+
+fn claude_plan(config_dir: Option<&str>) -> Option<String> {
+    let file = match config_dir.filter(|d| !d.is_empty()) {
+        Some(dir) => std::path::PathBuf::from(dir).join(".claude.json"),
+        None => crate::platform::home_dir()?.join(".claude.json"),
+    };
+    claude_plan_in(&std::fs::read_to_string(file).ok()?)
+}
+
+/// Usage plus the plan, which doesn't need the login: it shows even when the
+/// usage read fails.
 #[tauri::command]
 pub async fn claude_usage(config_dir: Option<String>) -> Usage {
+    let plan = claude_plan(config_dir.as_deref());
+    Usage { plan, ..claude_usage_read(config_dir).await }
+}
+
+async fn claude_usage_read(config_dir: Option<String>) -> Usage {
     let token = match claude_token(config_dir.as_deref()) {
         Ok(t) => t,
         Err(e) => return fail(e),
@@ -376,6 +420,18 @@ pub fn list_codex_homes(home: String) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_plan_comes_from_the_account_profile() {
+        let tier = r#"{"primaryApiKey":"x","oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x","userRateLimitTier":null,"organizationType":"claude_max","planDisplayName":"Ultra"}}"#;
+        assert_eq!(claude_plan_in(tier).as_deref(), Some("max 20x"));
+        let pro = r#"{"oauthAccount":{"organizationRateLimitTier":"default_claude_ai","organizationType":"claude_pro"}}"#;
+        assert_eq!(claude_plan_in(pro).as_deref(), Some("pro"));
+        let display = r#"{"oauthAccount":{"planDisplayName":"Ultra"}}"#;
+        assert_eq!(claude_plan_in(display).as_deref(), Some("Ultra"));
+        assert_eq!(claude_plan_in(r#"{"projects":{}}"#), None);
+        assert_eq!(claude_plan_in("not json"), None);
+    }
 
     #[test]
     fn keychain_service_matches_claude_code() {

@@ -5,7 +5,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { AiClient } from "../ai/AiClient";
 import type { OrchestratorAction } from "../ai/actions";
-import { accountsForPrompt, resolveChoice } from "../ai/dispatchChoice";
+import { accountsForPrompt, rankAccounts, resolveChoice } from "../ai/dispatchChoice";
 import { fmtResume, haltKind, limitResetFor } from "../ai/limits";
 import { guideDate, guideText } from "../ai/modelGuide";
 import { usageStore } from "../ai/usageStore";
@@ -21,7 +21,7 @@ import { openQaWindow } from "../qa/qaHost";
 import { aggregateReviews } from "../review/ReviewAgentController";
 import { serviceStore } from "../services/serviceStore";
 import { sessionStore } from "../sessions/sessionStore";
-import { settingsStore } from "../settings/settingsStore";
+import { accountKindFor, settingsStore } from "../settings/settingsStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
 import { DRAFT, dropDraft, onBeforeFlush, readDraft } from "../util/drafts";
@@ -44,7 +44,18 @@ function isNewAgent(c: EngineController): boolean {
  *  dispatchChoice.ts). An agent already in a conversation keeps its own. */
 async function applyChoice(a: Extract<OrchestratorAction, { kind: "dispatch" }>, c: EngineController): Promise<void> {
   const s = settingsStore.getSnapshot();
-  if (!s.dispatchTiers.enabled || !isNewAgent(c)) return;
+  if (!s.dispatchTiers.enabled) return;
+  if (!isNewAgent(c)) {
+    // Its last turn failed and the orchestrator names another account: it judged
+    // this a limit OctoShell couldn't see. Switching starts a fresh session, and
+    // the dispatch's own brief is what that session gets.
+    const now = c.getSnapshot();
+    if (!a.account || !now.agentLastTurnFailed || now.agentBusy || now.agentHalt) return;
+    await usageStore.ensureFresh(60_000);
+    const moved = resolveChoice({ account: a.account }, { provider: now.agentProvider, configDir: now.agentConfigDir }, settingsStore.getSnapshot());
+    if (moved.configDir !== c.getSnapshot().agentConfigDir) c.setAgentConfigDir(moved.configDir);
+    return;
+  }
   // Numbers a few minutes old are fine; hours old would pick a full account.
   await usageStore.ensureFresh(5 * 60_000);
   const snap = c.getSnapshot();
@@ -92,6 +103,14 @@ const realDeps: RegistryDeps = {
   ensureUsageFresh: (ms) => usageStore.ensureFresh(ms),
   haltKind: (e) => haltKind(e),
   limitResetFor,
+  nextOrchestratorAccount: async (provider, except) => {
+    const kind = accountKindFor(provider as AgentProvider);
+    if (!kind) return null;
+    await usageStore.ensureFresh(60_000);
+    const best = rankAccounts(settingsStore.getSnapshot(), kind, except)[0];
+    return best ? { id: best.id, name: best.name } : null;
+  },
+  moveOrchestrator: (profileId) => settingsStore.setOrchestratorDefaults({ profileId }),
   fmtResume,
   notify: notifyEvent,
   journal: (cwd) => taskJournal.get(cwd)?.entries ?? [],
