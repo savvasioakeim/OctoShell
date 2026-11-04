@@ -6,8 +6,9 @@ import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { Icon } from "../ui/icons";
 
 /** A sidebar folded into a 44px rail: what it holds at a glance, and one click
- *  to open it in full. The rail stays while the panel shows over the work area,
- *  so the same place closes it. The column itself stays mounted, so nothing in
+ *  to open it in full. While the panel shows over the work area it takes the
+ *  rail's slot and the rail goes invisible (`covered`), keeping its place in the
+ *  row so the work panel doesn't move. The column itself stays mounted, so nothing in
  *  it is lost while it's folded. */
 
 interface RailTab {
@@ -61,6 +62,7 @@ export function ProjectsRail({
   activeId,
   side,
   expanded,
+  covered,
   onSelect,
   onOpen,
 }: {
@@ -69,6 +71,7 @@ export function ProjectsRail({
   side: "left" | "right";
   /** The panel is showing over the work area, so the button folds it. */
   expanded: boolean;
+  covered: boolean;
   onSelect: (id: string) => void;
   onOpen: () => void;
 }) {
@@ -76,7 +79,7 @@ export function ProjectsRail({
   const roots = tabs.filter((t) => !t.parentId);
   const statuses = useStatuses(tabs);
   return (
-    <nav className={RAIL} aria-label="Projects, folded">
+    <nav className={`${RAIL} ${covered ? "invisible" : ""}`} aria-label="Projects, folded">
       <div className="flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto py-0.5">
         {roots.map((t) => {
           const st = statuses.get(t.id) ?? "idle";
@@ -112,12 +115,14 @@ export function OrchestratorRail({
   tabs,
   side,
   expanded,
+  covered,
   onOpen,
 }: {
   tabs: RailTab[];
   side: "left" | "right";
   /** The panel is showing over the work area, so the buttons fold it. */
   expanded: boolean;
+  covered: boolean;
   onOpen: () => void;
 }) {
   const adapt = useAdapt();
@@ -126,7 +131,7 @@ export function OrchestratorRail({
   const working = statuses.filter(isRunning).length;
   const label = expanded ? "Fold the orchestrator" : "Open the Orchestrator";
   return (
-    <nav className={RAIL} aria-label="Orchestrator, folded">
+    <nav className={`${RAIL} ${covered ? "invisible" : ""}`} aria-label="Orchestrator, folded">
       <button onClick={onOpen} title={label} aria-label={label} aria-expanded={expanded} className={expanded ? ICON_BTN_ON : ICON_BTN}>
         <PanelIcon side={side} expanded={expanded} />
       </button>

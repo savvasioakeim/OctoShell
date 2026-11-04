@@ -102,13 +102,22 @@ export function sideOf(id: PanelId, columns: readonly string[]): "left" | "right
   return columns.indexOf(id) < columns.indexOf("work") ? "left" : "right";
 }
 
-/** How far from its own window edge an overlay starts: right on the work panel's
- *  edge, past its own rail and anything else on that side, so it only ever covers
- *  the work panel and the rail stays there to click. */
+/** Whether an overlay takes its own rail's place: it does when nothing sits between
+ *  that rail and the work panel, so a panel never shows twice. With another panel
+ *  in between (a custom column order) it can't without covering that panel, so the
+ *  rail stays and is what folds it. */
+export function overlayCoversRail(id: PanelId, columns: readonly string[]): boolean {
+  return Math.abs(columns.indexOf(id) - columns.indexOf("work")) === 1;
+}
+
+/** How far from its own window edge an overlay starts. It never covers the other
+ *  panel: everything further out than it on that side stays, and it reaches its own
+ *  rail's slot when it can. */
 export function overlayOffset(id: PanelId, columns: readonly string[], plan: LayoutPlan): number {
   const workAt = columns.indexOf("work");
   const before = sideOf(id, columns) === "left" ? columns.slice(0, workAt) : columns.slice(workAt + 1);
-  return before.reduce((n, c) => n + plan[c as PanelId].flow + HANDLE_PX, EDGE_PX);
+  const outer = overlayCoversRail(id, columns) ? before.filter((c) => c !== id) : before;
+  return outer.reduce((n, c) => n + plan[c as PanelId].flow + HANDLE_PX, EDGE_PX);
 }
 
 /** The panel Escape closes, if one is showing over the work panel. */

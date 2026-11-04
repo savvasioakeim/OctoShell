@@ -25,6 +25,7 @@ import {
   foldOvers,
   foldPanel,
   loadPanelState,
+  overlayCoversRail,
   overlayOffset,
   panelLayout,
   pinTitle,
@@ -401,8 +402,9 @@ export function App({ initial }: { initial: ShellController }) {
   useEffect(() => { removeKey(KEY.folded); }, []);
   const panelPlan = useMemo(() => panelLayout(panelState, winW, layout), [panelState, winW, layout]);
   // Escape and a click on the work panel close what shows over it. Its own button
-  // and the rail close it too, and neither is "outside" any more, so the rail no
-  // longer closes it on pointerdown and opens it again on the click.
+  // closes it too (and the rail, in a column order where the rail stays in view),
+  // and neither is "outside", so nothing closes it on pointerdown and opens it
+  // again on the click.
   const overRef = useRef<HTMLDivElement>(null);
   const overId = topOverlay(panelState, panelPlan);
   useDismiss(overId !== null, overRef, () => { if (overId) setPanelState((p) => foldPanel(p, overId)); }, { outside: false });
@@ -2152,7 +2154,7 @@ export function App({ initial }: { initial: ShellController }) {
   })();
 
   // A sidebar column. Unless it's docked it shows its rail, and over the work panel
-  // the column itself opens beside the rail, resizable from its inner edge. Either
+  // the column itself opens in the rail's slot, resizable from its inner edge. Either
   // way the column sits at the same place in the tree, so folding never remounts
   // it (the orchestrator's turn lives in it).
   const renderSide = (id: PanelId, side: "left" | "right") => {
@@ -2160,15 +2162,16 @@ export function App({ initial }: { initial: ShellController }) {
     const { show } = panelPlan[id];
     const docked = show === "docked";
     const over = show === "over";
+    const covered = over && overlayCoversRail(id, columns);
     const toggle = () => setPanelState((p) => togglePanel(p, id));
     const drag = (dx: number) => setLayout((l) => dragWidths(panelState, winW, l, id, side === "left" ? dx : -dx));
     return (
       <>
         {!docked &&
           (id === "projects" ? (
-            <ProjectsRail tabs={railTabs} activeId={shownId} side={side} expanded={over} onSelect={setActiveId} onOpen={toggle} />
+            <ProjectsRail tabs={railTabs} activeId={shownId} side={side} expanded={over} covered={covered} onSelect={setActiveId} onOpen={toggle} />
           ) : (
-            <OrchestratorRail tabs={railTabs} side={side} expanded={over} onOpen={toggle} />
+            <OrchestratorRail tabs={railTabs} side={side} expanded={over} covered={covered} onOpen={toggle} />
           ))}
         <div
           ref={overId === id ? overRef : undefined}

@@ -35,6 +35,7 @@ import {
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { NEON_TILE, ORCHESTRATOR_HEX } from "../blocks/InputBar";
 import { platform } from "../platform/platform";
 import { DRAFT } from "../util/drafts";
 import { launchPlace } from "../util/place";
@@ -952,7 +953,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
           </div>
         )}
         <div
-          className={`relative flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
+          className={`relative flex items-start gap-2 rounded-lg border bg-panel px-3 pb-2.5 pt-3.5 focus-within:border-accent ${
             dropping ? "border-accent bg-accent/5" : "border-accent/90"
           }`}
           style={{ "--cut-in": "var(--color-panel)", "--cut-out": "var(--color-card)" } as React.CSSProperties}
@@ -965,7 +966,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
               so quiet and stuck are wall-clock only, with longer thresholds
               than an agent's (it reads the whole workspace first). */}
           {(thinking || othersBusy) && (
-            <div className="edge-cut-top absolute right-2 flex max-w-[calc(100%-3rem)] items-center gap-1.5 px-1.5 text-[11px]">
+            <div className="edge-cut-top absolute right-2 flex max-w-[calc(100%-5.5rem)] items-center gap-1.5 px-1.5 text-[11px]">
               {thinking && (
                 <>
                   <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={180_000} stuckMs={420_000} compact />
@@ -994,8 +995,18 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
               )}
             </div>
           )}
-          {/* No mark in the box: the column's title already says Orchestrator,
-              so the text keeps the box's whole width (round 13). */}
+          {/* The box's mark on its top edge, where a tab's input has its Agent or Shell
+              mark, so the two inputs tell apart at a glance. A plain mark: this box
+              has no modes to switch. */}
+          <div className="edge-cut-top absolute left-3 flex items-center px-1.5">
+            <span
+              title="Orchestrator"
+              style={{ color: adapt(ORCHESTRATOR_HEX, TEXT_CONTRAST) }}
+              className={`${NEON_TILE} h-6 w-6`}
+            >
+              <Icon name="orchestrator" brand className="h-4 w-4" />
+            </span>
+          </div>
           <textarea
             ref={inputRef}
             rows={1}

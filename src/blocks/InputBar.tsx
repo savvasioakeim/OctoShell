@@ -539,8 +539,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </>
       )}
 
+      {/* Model and effort are what the next turn runs on, so effort goes last: the
+          work panel keeps 480 px at every window size, which this always fits. */}
       {agent && supportsEffort(agentProvider) && (
-        <span className="contents @max-[28rem]:hidden">
+        <span className="contents @max-[22rem]:hidden">
           <Dot />
           <div className="relative">
             <button
@@ -904,6 +906,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
  *  held at text contrast so it still reads on the light themes. */
 export const SHELL_HEX = "#38bdf8";
 export const AGENT_HEX = "#a855f7";
+export const ORCHESTRATOR_HEX = "#f472b6";
 export const ATTACH_HEX = "#22d3ee";
 export const MIC_HEX = "#e879f9";
 /** A neon tile in its text colour, as the old pictures were: a solid border, a

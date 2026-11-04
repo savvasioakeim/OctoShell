@@ -13,6 +13,7 @@ import {
   foldPanel,
   loadPanelState,
   openPanel,
+  overlayCoversRail,
   overlayOffset,
   panelLayout,
   pinTitle,
@@ -154,19 +155,22 @@ test("the hover text says what the state does, and says so when the window is th
   assert.match(pinTitle("The orchestrator", float, p.orchestrator), /^The orchestrator is floating/);
 });
 
-test("the overlay sits on the work panel's edge, past its own rail and any panel beside it", () => {
+test("an open overlay takes its rail's slot, so the panel doesn't show twice", () => {
   const s = fresh({ projects: { open: true, pinned: false } });
   const p = panelLayout(s, 1440, WIDTHS);
-  assert.equal(overlayOffset("projects", COLUMNS, p), EDGE_PX + RAIL_PX + HANDLE_PX);
-  const sameSide = ["projects", "orchestrator", "work"];
-  assert.equal(
-    overlayOffset("projects", sameSide, p),
-    EDGE_PX + RAIL_PX + HANDLE_PX + p.orchestrator.flow + HANDLE_PX,
-    "goes past the orchestrator, so it only ever covers the work panel",
-  );
+  assert.equal(overlayCoversRail("projects", COLUMNS), true);
+  assert.equal(overlayOffset("projects", COLUMNS, p), EDGE_PX);
   const o = fresh({ orchestrator: { open: true, pinned: false } });
+  assert.equal(overlayOffset("orchestrator", COLUMNS, panelLayout(o, 1440, WIDTHS)), EDGE_PX);
+  // With the orchestrator between Projects and the work panel, covering the slot
+  // would cover the orchestrator, so Projects opens past it and keeps its rail.
+  const sameSide = ["projects", "orchestrator", "work"];
+  assert.equal(overlayCoversRail("projects", sameSide), false);
+  assert.equal(overlayOffset("projects", sameSide, p), EDGE_PX + RAIL_PX + HANDLE_PX + p.orchestrator.flow + HANDLE_PX);
+  // The inner one still takes its slot, with the outer panel left alone.
+  assert.equal(overlayCoversRail("orchestrator", sameSide), true);
   const q = panelLayout(o, 1440, WIDTHS);
-  assert.equal(overlayOffset("orchestrator", COLUMNS, q), EDGE_PX + RAIL_PX + HANDLE_PX);
+  assert.equal(overlayOffset("orchestrator", sameSide, q), EDGE_PX + q.projects.flow + HANDLE_PX);
 });
 
 test("a drag stops where the work panel would go under its floor, and sets what is on screen", () => {
