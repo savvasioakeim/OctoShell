@@ -71,6 +71,16 @@
   ::before {
     border-color: var(--color-edge);
   }
+  /* The I-beam belongs to text fields. Everything else keeps the arrow, and
+     stays selectable: this sets the cursor, not user-select. */
+  html {
+    cursor: default;
+  }
+  textarea,
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="color"], [type="file"]),
+  [contenteditable="true"] {
+    cursor: text;
+  }
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;

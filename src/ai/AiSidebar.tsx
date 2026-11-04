@@ -242,14 +242,32 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
   }, [messages, thinking]);
 
   // Auto-grow the input like the main InputBar (chat-style, capped then scrolls).
+  // A folded column stays mounted with display:none, where scrollHeight reads 0:
+  // measuring there left the box 0 px tall and impossible to type in once the
+  // column came back. So it skips while hidden and measures when shown.
+  const sizeInput = useCallback(() => {
+    const el = inputRef.current;
+    if (!el || !el.offsetParent) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, []);
+  // The placeholder changes with the turn (and the chat in front), and a long
+  // one wraps, so it sizes the empty box too.
+  useEffect(sizeInput, [input, thinking, chatId, sizeInput]);
+  // A new width re-wraps the text, and being shown is a new width. Only the
+  // width: the height is ours, and reacting to it would loop.
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-    // The placeholder changes with the turn (and the chat in front), and a
-    // long one wraps, so it sizes the empty box too.
-  }, [input, thinking, chatId]);
+    let width = el.offsetWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.offsetWidth === width) return;
+      width = el.offsetWidth;
+      sizeInput();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [sizeInput]);
 
   // Keep the memory store in step with settings. It owns the resident index, so
   // switching the toggle off frees the RAM rather than merely stopping writes.
@@ -320,10 +338,14 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
   const dismissAction = useCallback((key: string) => front.dismissAction(key), [front]);
   const startQa = useCallback((items: QaItem[], qaId?: string) => front.startQa(items, qaId), [front]);
 
-  // QA sessions waved out of the strip for this run. They stay in QA history
-  // (the header button); this only stops them asking again until restart.
-  const [qaHidden, setQaHidden] = useState<Set<string>>(() => new Set());
   const qaSessions = useQaHistory();
+  // Each message's QA fingerprint: a QA belongs to the chats whose messages fed
+  // it. Nothing is stored for it, so QA from before this works the same way.
+  const msgAt = useMemo(() => new Map(messages.map((m, i) => [qaKey(m.content), i])), [messages]);
+  const inThisChat = useCallback(
+    (s: { key?: string; keys?: string[] }) => [s.key, ...(s.keys ?? [])].some((k) => !!k && msgAt.has(k)),
+    [msgAt],
+  );
   const jumpTo = useCallback((i: number) => {
     const el = logRef.current?.querySelector<HTMLElement>(`[data-msg="${i}"]`);
     if (!el) return;
@@ -333,10 +355,11 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
     el.classList.add("octo-flash");
   }, []);
 
-  /** Everything the orchestrator is waiting on you for: unanswered action
-   *  cards, actions that failed, a QA offer not yet opened, and agent tabs the
-   *  watchdog flagged (waiting, with nothing running to wake them). Recomputed
-   *  from the chat and the tabs, nothing extra is stored. */
+  /** What this chat is waiting on you for, so it isn't lost as the conversation
+   *  scrolls on: unanswered action cards, actions that failed, its QA not yet
+   *  finished, and the agents it follows that the watchdog flagged. Recomputed
+   *  from the chat and the tabs. Dismissals live in the chat's action state, so
+   *  they survive a restart. */
   // What the strip showed last render, so a newly-arrived item announces itself
   // once. Keyed, not counted: dismissing one and gaining another is not "new".
   const announcedRef = useRef<Set<string>>(new Set());
@@ -368,24 +391,27 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
     // proposal for the same projects into one session, so this is one row per
     // project group with something left to decide, and the row stays until every
     // feature in it has a verdict. Jumping goes to the newest message that fed it.
-    const keyAt = new Map(messages.map((m, i) => [qaKey(m.content), i]));
     for (const sess of qaSessions) {
-      if (!isQaOpen(sess) || qaHidden.has(sess.id)) continue;
       const msgIdx = [sess.key, ...(sess.keys ?? [])]
-        .map((k) => (k ? keyAt.get(k) : undefined))
+        .map((k) => (k ? msgAt.get(k) : undefined))
         .filter((i): i is number => i !== undefined);
-      const newest = msgIdx.length ? Math.max(...msgIdx) : undefined;
+      if (!isQaOpen(sess) || !msgIdx.length) continue;
+      const newest = Math.max(...msgIdx);
       const left = qaTally(sess).pending;
       const n = sess.items.length;
+      // The count is part of the key so a session that grows asks again, even
+      // after you dismissed it at its old size.
+      const key = `qa:${sess.id}:${n}`;
+      if (actionState[key]) continue;
       out.push({
-        // The count is part of the key so a session that grows announces itself again.
-        key: `qa:${sess.id}:${n}`,
+        key,
         icon: "qa",
         label: `QA ${n} feature${n > 1 ? "s" : ""}${sess.results && left < n ? ` (${left} left)` : ""}: ${sess.items.map((q) => q.title).join(", ")}`,
         state: "pending",
-        onJump: () => (newest !== undefined ? jumpTo(newest) : startQa(sess.items, sess.id)),
+        confirmLabel: "Open this QA",
+        onJump: () => jumpTo(newest),
         onConfirm: () => startQa(sess.items, sess.id),
-        onDismiss: () => setQaHidden((h) => new Set(h).add(sess.id)),
+        onDismiss: () => dismissAction(key),
       });
     }
     if (parked) {
@@ -403,14 +429,14 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
       });
     }
     return out;
-  }, [messages, actionState, actionErr, qaSessions, qaHidden, jumpTo, runAction, dismissAction, startQa, parked, ask]);
+  }, [messages, msgAt, actionState, actionErr, qaSessions, jumpTo, runAction, dismissAction, startQa, parked, ask]);
 
   // Tabs the watchdog flagged. `snaps` is new on every render, so the rows are
   // rebuilt only when the set of flags (or a flagged tab's name) changes. The
   // tab told you itself (agentWaiting), so these never announce here.
   const waiting = tabs.flatMap((t) => {
     const w = snaps.get(t.id)?.agentWaiting;
-    return w ? [{ t, w }] : [];
+    return w && front.isWatching(t.id) ? [{ t, w }] : [];
   });
   const waitingSig = waiting.map(({ t, w }) => `${t.id}:${w.at}:${t.name}`).join("|");
   const waitingItems = useMemo<PendingItem[]>(
@@ -425,7 +451,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
         onDismiss: () => t.controller.dismissWaiting(),
       })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [waitingSig, onSelect],
+    [waitingSig, onSelect, chatId],
   );
   const pendingItems = useMemo(() => [...chatItems, ...waitingItems], [chatItems, waitingItems]);
 
@@ -526,9 +552,9 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
                 <button
                   onClick={onOpenStrategy}
                   title="Strategy mode: plan complex work with a moderated multi-agent discussion before coding"
-                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 @max-[300px]:px-1"
+                  className="inline-flex h-6 items-center gap-1.5 rounded-sm border border-accent/40 px-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/15"
                 >
-                  <Icon name="strategy" brand className="h-5 w-5" />
+                  <Icon name="strategy" brand className="h-4 w-4" />
                   Strategy
                 </button>
               </div>
@@ -536,7 +562,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             </>
           )}
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 px-1.5 py-1 @max-[300px]:px-1">
-          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} labelClass="@max-[350px]:hidden" className="@max-[350px]:min-w-6 @max-[350px]:justify-center @max-[350px]:px-0" />
+          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} inThisChat={inThisChat} labelClass="@max-[350px]:hidden" className="@max-[350px]:min-w-6 @max-[350px]:justify-center @max-[350px]:px-0" />
           <span className="flex-1" />
           <HoverHint
             hint={
@@ -1025,6 +1051,9 @@ interface SystemStats {
   load1: number;
   uptimeSecs: number;
   cores: number;
+  memAvailable: number;
+  /** "normal", "warn" or "critical", as the OS grades it. */
+  pressure: string;
 }
 
 /** Bytes as the largest unit that still reads as a small number. */
@@ -1084,11 +1113,16 @@ function Meter({ label, pct, detail, warn = 75, bad = 90 }: {
 function SystemPane({ height }: { height: number }) {
   const [s, setS] = useState<SystemStats | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let live = true;
+    let sampled = false;
     const tick = () => {
-      if (!document.hasFocus()) return;
+      // Not while the window is away or this column is folded (display:none),
+      // but always once, or opening the tab unfocused says "Sampling…" for good.
+      if (sampled && (!document.hasFocus() || (root.current && !root.current.offsetParent))) return;
+      sampled = true;
       invoke<SystemStats>("system_stats")
         .then((v) => live && (setS(v), setErr(null)))
         .catch((e) => live && setErr(String(e)));
@@ -1104,7 +1138,7 @@ function SystemPane({ height }: { height: number }) {
   const pct = (used: number, total: number) => (total > 0 ? (used / total) * 100 : 0);
 
   return (
-    <div className="overflow-y-auto pr-0.5" style={{ height }}>
+    <div ref={root} className="overflow-y-auto pr-0.5" style={{ height }}>
       {err && <div className="px-1.5 py-2 text-[11px] text-red-300">Couldn't read system stats: {err}</div>}
       {!err && !s && <div className="px-1.5 py-2 text-[11px] text-muted">Sampling…</div>}
       {s && (
@@ -1117,19 +1151,18 @@ function SystemPane({ height }: { height: number }) {
           <Meter
             label="RAM"
             pct={pct(s.memUsed, s.memTotal)}
-            detail={`${fmtBytes(s.memUsed)} / ${fmtBytes(s.memTotal)}`}
+            detail={`${fmtBytes(s.memAvailable)} free of ${fmtBytes(s.memTotal)}`}
           />
-          {s.swapTotal > 0 && (
-            // Swap is the one that actually predicts a stalled machine, so it
-            // turns amber far earlier than memory does.
-            <Meter
-              label="Swap"
-              pct={pct(s.swapUsed, s.swapTotal)}
-              detail={`${fmtBytes(s.swapUsed)} / ${fmtBytes(s.swapTotal)}`}
-              warn={25}
-              bad={60}
-            />
-          )}
+          {/* Swap is the one that actually predicts a stalled machine, so it
+              turns amber far earlier than memory does. macOS sizes it on demand,
+              so a total of 0 means none in use, which is worth seeing too. */}
+          <Meter
+            label="Swap"
+            pct={pct(s.swapUsed, s.swapTotal)}
+            detail={s.swapTotal > 0 ? `${fmtBytes(s.swapUsed)} / ${fmtBytes(s.swapTotal)}` : "none in use"}
+            warn={25}
+            bad={60}
+          />
           <Meter
             label="Disk"
             pct={pct(s.diskUsed, s.diskTotal)}
@@ -1137,10 +1170,13 @@ function SystemPane({ height }: { height: number }) {
             warn={85}
             bad={95}
           />
-          <div className="flex items-center gap-3 px-1.5 pt-1.5 text-[10px] text-muted">
-            <span>up {fmtUptime(s.uptimeSecs)}</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-1.5 pt-1.5 text-[11px] text-muted">
+            <span className={s.pressure === "critical" ? "text-red-300" : s.pressure === "warn" ? "text-amber-300" : ""}>
+              Memory pressure: {s.pressure}
+            </span>
             {/* Windows has no load average; a permanent 0 would only mislead. */}
-            {s.load1 > 0 && <span>load {s.load1.toFixed(2)}</span>}
+            {s.load1 > 0 && <span className="tabular-nums">Load {s.load1.toFixed(1)} on {s.cores} cores</span>}
+            <span>Up {fmtUptime(s.uptimeSecs)}</span>
           </div>
         </>
       )}

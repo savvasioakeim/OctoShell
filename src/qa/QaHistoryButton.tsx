@@ -16,12 +16,18 @@ function ago(ts: number): string {
 }
 
 /** `labelClass` and `className` let a narrow host hide the word and square the icon. */
-export function QaHistoryButton({ onOpen, labelClass = "", className = "" }: {
+export function QaHistoryButton({ onOpen, inThisChat, labelClass = "", className = "" }: {
   onOpen: (s: QaSession) => void;
+  /** Whether a QA came from the chat in front. The badge counts those, and the
+   *  list shows them first, with the other chats' under their own heading. */
+  inThisChat: (s: QaSession) => boolean;
   labelClass?: string;
   className?: string;
 }) {
-  const sessions = useQaHistory();
+  const all = useQaHistory();
+  const mine = all.filter(inThisChat);
+  const others = all.filter((s) => !inThisChat(s));
+  const sessions = [...mine, ...others];
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -29,7 +35,7 @@ export function QaHistoryButton({ onOpen, labelClass = "", className = "" }: {
   useDismiss(pos !== null, list, () => setPos(null), { outside: false });
 
   // Sessions nobody has reviewed yet — what the badge is for.
-  const unreviewed = sessions.filter((s) => s.results === null).length;
+  const unreviewed = mine.filter((s) => s.results === null).length;
 
   const toggle = () => {
     if (pos) return setPos(null);
@@ -43,7 +49,7 @@ export function QaHistoryButton({ onOpen, labelClass = "", className = "" }: {
       <button
         ref={btn}
         onClick={toggle}
-        title="QA — every QA the orchestrator proposed, with your verdicts"
+        title="QA this chat proposed, with your verdicts. Other chats' QA is further down the list."
         aria-label="QA"
         className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border px-1.5 text-[10px] transition-colors ${className} ${
           pos
@@ -73,10 +79,14 @@ export function QaHistoryButton({ onOpen, labelClass = "", className = "" }: {
                 project's right-click menu.
               </p>
             )}
-            {sessions.map((s) => {
+            {sessions.map((s, i) => {
               const t = tally(s);
               return (
-                <div key={s.id} className="group flex items-center gap-2 px-2 py-1.5 hover:bg-edge">
+                <div key={s.id}>
+                {i === mine.length && (
+                  <div className={`px-3 py-1 text-[10px] uppercase tracking-wider text-muted ${i > 0 ? "mt-1 border-t border-edge pt-2" : ""}`}>Other chats</div>
+                )}
+                <div className="group flex items-center gap-2 px-2 py-1.5 hover:bg-edge">
                   <button
                     className="min-w-0 flex-1 text-left"
                     onClick={() => {
@@ -107,6 +117,7 @@ export function QaHistoryButton({ onOpen, labelClass = "", className = "" }: {
                   >
                     <Icon name="trash-2" className="h-3.5 w-3.5" />
                   </button>
+                </div>
                 </div>
               );
             })}
