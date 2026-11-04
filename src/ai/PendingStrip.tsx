@@ -24,6 +24,8 @@ export interface PendingItem {
   batchable?: boolean;
   /** Hover text for the row, when the jump goes somewhere other than a card. */
   title?: string;
+  /** What the tick does, for its tooltip. */
+  confirmLabel?: string;
   onJump: () => void;
   onConfirm?: () => void;
   onDismiss?: () => void;
@@ -47,12 +49,12 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
 
   return (
     <div className="shrink-0 border-t border-edge bg-panel/60 px-2 py-1.5 text-xs">
-      <div className="mb-1 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted">
-        <span>Waiting on you · {items.length}</span>
+      <div className="mb-1 flex items-center gap-2 text-[11px] font-medium text-muted">
+        <span className="tabular-nums">Waiting on you: {items.length}</span>
         {older > 0 && (
           <button
             onClick={() => setExpanded((v) => !v)}
-            className="rounded-sm px-1 py-0.5 normal-case tracking-normal text-muted hover:bg-edge hover:text-gray-200"
+            className="rounded-sm px-1 py-0.5 text-muted hover:bg-edge hover:text-gray-200"
           >
             {expanded ? "show fewer" : `+${older} older`}
           </button>
@@ -61,18 +63,20 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
           <button
             onClick={() => onRunAll(runnable)}
             title={expanded ? "Run every action listed" : `Run the ${runnable.length} shown — older ones stay put`}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-sm bg-accent/20 px-1.5 py-0.5 normal-case tracking-normal text-accent hover:bg-accent/30"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-sm bg-accent/20 px-1.5 py-0.5 text-accent hover:bg-accent/30"
           >
             <Icon name="play" className="h-3 w-3" /> Run all ({runnable.length})
           </button>
         )}
       </div>
-      <ul className={`space-y-1 overflow-y-auto ${expanded ? "max-h-56" : "max-h-28"}`}>
+      {/* The gutter keeps the row's buttons clear of the scrollbar, which on
+          macOS draws over the content unless room is held for it. */}
+      <ul className={`space-y-1 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] ${expanded ? "max-h-56" : "max-h-28"}`}>
         {shown.map((it) => (
           <li key={it.key} className="flex items-center gap-1.5">
             <button
               onClick={it.onJump}
-              title={it.title ?? "Show this in the conversation"}
+              title={it.title ?? `${it.label}. Click to show it in the conversation.`}
               className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1.5 py-1 text-left hover:bg-edge/60 ${
                 it.state === "error" ? "text-red-300" : "text-gray-200"
               }`}
@@ -82,12 +86,12 @@ export function PendingStrip({ items, onRunAll }: { items: PendingItem[]; onRunA
               <Icon name="arrow-up" className="ml-auto h-3 w-3 text-muted" />
             </button>
             {it.state === "pending" && it.onConfirm && (
-              <button onClick={it.onConfirm} className="shrink-0 rounded-sm bg-accentfill px-2 py-1 text-[11px] font-semibold text-onaccent hover:bg-accentfill/80">
+              <button onClick={it.onConfirm} title={it.confirmLabel ?? "Confirm"} aria-label={it.confirmLabel ?? "Confirm"} className="grid h-6 w-6 shrink-0 place-items-center rounded-sm bg-accentfill text-onaccent hover:bg-accentfill/80">
                 <Icon name="check" className="h-3 w-3" />
               </button>
             )}
             {it.onDismiss && (
-              <button onClick={it.onDismiss} title="Dismiss" className="shrink-0 rounded-sm border border-edge px-1.5 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200">
+              <button onClick={it.onDismiss} title="Dismiss" aria-label="Dismiss" className="grid h-6 w-6 shrink-0 place-items-center rounded-sm border border-edge text-muted hover:bg-edge hover:text-gray-200">
                 <Icon name="x" className="h-3 w-3" />
               </button>
             )}

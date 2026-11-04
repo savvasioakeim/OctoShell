@@ -2,12 +2,13 @@ import { AgentVitals } from "./Vitals";
 import { McpChip, McpServersChip } from "./McpChip";
 import { StatusRow, prettyModel } from "./StatusRow";
 import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useDismiss } from "../util/useDismiss";
 import type { McpProblem, Mode, ShellController } from "../shell/ShellController";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
-import { modelLabelFor } from "../agents/modelLabel";
+import { aliasFor, effortPillText, modelPillText } from "../agents/pillLabels";
 import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
 import { accountKindFor, profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
@@ -136,7 +137,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (!agentMcp.length) setPillMenu((m) => (m === "mcp" ? null : m));
   }, [agentMcp.length]);
   const settings = useSettings();
-  const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? "default account";
+  const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? (agentProvider === "claude" ? ".claude" : "home account");
 
 
   // File attachments: their paths ride along with the message (handy for agent
@@ -225,15 +226,28 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     agentProvider === "acp-ollama"
       ? ollamaModelOptions(ollama.models)
       : modelsFor(agentProvider);
-  // What each control in the status row reads: the value in force, never a
-  // bare "Default". With no model picked, the session's own model once a turn
-  // has told us, else the provider's default by name.
+  // What each control in the status row reads: the value in force, never the
+  // word "default". The account's and project's Claude settings say what a tab
+  // with nothing picked runs on; one read when the tab's account changes.
   const liveModel = controller.getSnapshot().agentLiveModel;
   const providerName = prov.label.replace(" (ACP)", "");
-  const modelText = agentModel
-    ? (modelLabelFor(models, agentModel) ?? agentModel)
-    : liveModel ? prettyModel(liveModel) : `${providerName} default`;
-  const effortText = EFFORT_LEVELS.find((e) => e.value === agentEffort && e.value !== null)?.label.toLowerCase() ?? "default effort";
+  const [cli, setCli] = useState<{ model: string | null; effort: string | null } | null>(null);
+  const claudeTab = agent && agentProvider === "claude";
+  useEffect(() => {
+    setCli(null);
+    if (!claudeTab) return;
+    let live = true;
+    invoke<{ model: string | null; effort: string | null }>("claude_compact_settings", { configDir: agentConfigDir, cwd })
+      .then((s) => { if (live) setCli(s); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [claudeTab, agentConfigDir, cwd]);
+  const modelText = modelPillText(models, agentModel, liveModel, cli?.model, providerName, prettyModel);
+  const effortText = effortPillText(EFFORT_LEVELS, agentEffort, cli?.effort);
+  // The rows the menus mark "(default)": Settings' model for new tabs, else what
+  // the CLI's settings pick. With one known, its row stands for "nothing picked".
+  const defaultModel = aliasFor(models, settings.agent.model) ?? aliasFor(models, cli?.model);
+  const defaultEffort = EFFORT_LEVELS.find((e) => e.value !== null && e.value === cli?.effort)?.value ?? null;
   const modeKey = isMac() ? "⌘J" : "Ctrl+J";
 
   // Keep focus in the input as state changes — except while the keyboard belongs
@@ -481,19 +495,22 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 style={{ minWidth: "12rem" }}
               >
                 <div className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted">{providerName}</div>
-                {models.map((m) => (
-                  <button
-                    key={m.label}
-                    role="menuitem"
-                    onClick={() => { controller.setAgentModel(m.value); setPillMenu(null); }}
-                    className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${
-                      m.value === agentModel ? "text-accent" : "text-gray-200"
-                    }`}
-                  >
-                    {m.value === null && liveModel ? `Default (${prettyModel(liveModel)})` : m.label}
-                    {m.value === agentModel && <Icon name="check" className="h-3 w-3" />}
-                  </button>
-                ))}
+                {models.filter((m) => m.value !== null || !defaultModel).map((m) => {
+                  const isDefault = m.value === (defaultModel ?? null);
+                  const on = m.value === agentModel || (!agentModel && isDefault);
+                  return (
+                    <button
+                      key={m.label}
+                      role="menuitem"
+                      // The CLI's own default stays unpicked, so the tab follows it.
+                      onClick={() => { controller.setAgentModel(isDefault && !settings.agent.model ? null : m.value); setPillMenu(null); }}
+                      className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${on ? "text-accent" : "text-gray-200"}`}
+                    >
+                      <span>{m.value === null ? (liveModel ? prettyModel(liveModel) : "Automatic") : m.label}{isDefault && " (default)"}</span>
+                      {on && <Icon name="check" className="h-3 w-3" />}
+                    </button>
+                  );
+                })}
                 {/* The agent CLI behind the tab: native CLIs and ACP adapters. */}
                 {[
                   { header: "Native CLI", items: PROVIDERS.filter((p) => !isAcp(p.value)) },
@@ -537,19 +554,21 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             </button>
             {effortMenu && (
               <div role="menu" className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg" style={{ minWidth: "9rem" }}>
-                {EFFORT_LEVELS.map((e) => (
-                  <button
-                    key={e.label}
-                    role="menuitem"
-                    onClick={() => { controller.setAgentEffort(e.value); setPillMenu(null); }}
-                    className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${
-                      e.value === agentEffort ? "text-accent" : "text-gray-200"
-                    }`}
-                  >
-                    {e.label}
-                    {e.value === agentEffort && <Icon name="check" className="h-3 w-3" />}
-                  </button>
-                ))}
+                {EFFORT_LEVELS.filter((e) => e.value !== null || !defaultEffort).map((e) => {
+                  const isDefault = e.value === defaultEffort;
+                  const on = e.value === agentEffort || (!agentEffort && isDefault);
+                  return (
+                    <button
+                      key={e.label}
+                      role="menuitem"
+                      onClick={() => { controller.setAgentEffort(isDefault ? null : e.value); setPillMenu(null); }}
+                      className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${on ? "text-accent" : "text-gray-200"}`}
+                    >
+                      <span>{e.value === null ? "Automatic" : e.label}{isDefault && " (default)"}</span>
+                      {on && <Icon name="check" className="h-3 w-3" />}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

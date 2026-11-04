@@ -40,9 +40,8 @@ const NEAR_BOTTOM_PX = 60;
  * no longer yank them down; a floating "↓" button (with a new-message count)
  * lets them jump back when ready.
  */
-/** About 100 characters of the feed's text: past this, a line is too long to
- *  read in one sweep. Shared with the input, so the two line up. */
-export const READING_WIDTH = "mx-auto w-full max-w-[48rem]";
+/** How long the Bottom button's scroll takes, however far it has to go. */
+const GLIDE_MS = 220;
 
 export function Feed({ blocks, controller, altScreen, interacting, active }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -123,8 +122,34 @@ export function Feed({ blocks, controller, altScreen, interacting, active }: Pro
     lastTop.current = el.scrollTop;
   }, []);
 
+  // The Bottom button's glide: a fixed, short time rather than the browser's
+  // smooth scroll, whose length grows with the distance. It aims at the live
+  // bottom each frame, and nothing runs once it lands.
+  const glide = useRef<number | null>(null);
+  useEffect(() => () => { if (glide.current !== null) cancelAnimationFrame(glide.current); }, []);
+  const glideToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return scrollToBottom();
+    if (glide.current !== null) cancelAnimationFrame(glide.current);
+    anchor.current = null;
+    const from = el.scrollTop;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / GLIDE_MS);
+      el.scrollTop = from + (el.scrollHeight - el.clientHeight - from) * (1 - (1 - t) ** 3);
+      if (t < 1) {
+        glide.current = requestAnimationFrame(step);
+      } else {
+        glide.current = null;
+        scrollToBottom();
+      }
+    };
+    glide.current = requestAnimationFrame(step);
+  }, [scrollToBottom]);
+
   // The user's own scrolling decides whether we keep following the bottom.
   const onScroll = useCallback(() => {
+    if (glide.current !== null) return;
     if (anchor.current && Date.now() < settlingUntil.current) {
       align();
       return;
@@ -256,14 +281,10 @@ export function Feed({ blocks, controller, altScreen, interacting, active }: Pro
             // The running block hosts the live xterm — it must always stay
             // mounted. Settled blocks are virtualized: unmounted while off-screen
             // (their height preserved) so memory/DOM stay flat with long history.
-            // On a wide window the conversation keeps a reading width, centred;
-            // a terminal block keeps the full width, because its output is laid
-            // out in columns that wrapping would break.
-            const shown = b.kind === "command" ? node : <div className={READING_WIDTH}>{node}</div>;
-            if (running) return <div key={b.id} data-bid={b.id}>{shown}</div>;
+            if (running) return <div key={b.id} data-bid={b.id}>{node}</div>;
             return (
               <VirtualBlock key={b.id} id={b.id} root={scrollRef}>
-                {shown}
+                {node}
               </VirtualBlock>
             );
           })}
@@ -273,8 +294,8 @@ export function Feed({ blocks, controller, altScreen, interacting, active }: Pro
 
       {!atBottom && (
         <button
-          onClick={() => scrollToBottom()}
-          title="Jump to bottom"
+          onClick={glideToBottom}
+          title="Go to the bottom"
           className="absolute bottom-3 right-4 z-10 flex items-center gap-1.5 rounded-full border border-edge bg-panel/90 px-3 py-1.5 text-xs text-muted shadow-lg backdrop-blur hover:bg-accent/30 hover:text-white"
         >
           {newCount > 0 && (

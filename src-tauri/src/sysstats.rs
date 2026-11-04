@@ -34,6 +34,11 @@ pub struct SystemStats {
     pub uptime_secs: u64,
     /// Physical cores, so a load average means something to whoever reads it.
     pub cores: usize,
+    /// Memory the OS can hand out now, which `mem_used` doesn't tell you: it
+    /// counts caches the OS would give back.
+    pub mem_available: u64,
+    /// "normal", "warn" or "critical", the same verdict the agent guard reads.
+    pub pressure: &'static str,
 }
 
 /// Kept between calls purely so CPU percentages have something to diff against.
@@ -65,6 +70,9 @@ pub fn system_stats() -> SystemStats {
         load1: System::load_average().one,
         uptime_secs: System::uptime(),
         cores: System::physical_core_count().unwrap_or(0),
+        mem_available: sys.available_memory(),
+        pressure: os_pressure()
+            .unwrap_or_else(|| pressure_from_available(sys.available_memory() as f64 / sys.total_memory().max(1) as f64 * 100.0)),
     }
 }
 

@@ -41,6 +41,8 @@ pub struct CompactSettings {
     pub window_from_env: bool,
     /// The `model` a settings file picks for a session started without one.
     pub model: Option<String>,
+    /// The `effortLevel` a settings file picks, for the status row.
+    pub effort: Option<String>,
 }
 
 /// Where a profile keeps its config: `CLAUDE_CONFIG_DIR`, or `~/.claude` with
@@ -85,6 +87,7 @@ fn resolve(layers: &[Value], env: impl Fn(&str) -> Option<String>) -> CompactSet
     let mut idle = None;
     let mut window = None;
     let mut model = None;
+    let mut effort = None;
     let mut vars: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
     const VARS: [&str; 4] = ["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"];
     for name in VARS {
@@ -107,6 +110,9 @@ fn resolve(layers: &[Value], env: impl Fn(&str) -> Option<String>) -> CompactSet
         }
         if let Some(m) = layer.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
             model = Some(m.to_string());
+        }
+        if let Some(e) = layer.get("effortLevel").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+            effort = Some(e.to_string());
         }
         for name in VARS {
             match layer.get("env").and_then(|e| e.get(name)) {
@@ -143,6 +149,7 @@ fn resolve(layers: &[Value], env: impl Fn(&str) -> Option<String>) -> CompactSet
         auto_compact_window: env_window.or(window),
         window_from_env: env_window.is_some(),
         model,
+        effort,
     }
 }
 
@@ -255,6 +262,7 @@ mod tests {
                 auto_compact_window: None,
                 window_from_env: false,
                 model: None,
+                effort: None,
             }
         );
     }
