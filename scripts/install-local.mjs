@@ -142,3 +142,15 @@ console.log(report || "(codesign reported nothing)");
 if (/TeamIdentifier=not set/.test(report)) {
   console.warn("\n  TeamIdentifier is not set: permissions will reset on the next build.");
 }
+
+// Every build leaves the previous ones' artefacts in the target (it reached 19 GB
+// on 2026-11-04). Drop what no build has used for 7 days. Needs cargo-sweep
+// (`cargo install cargo-sweep`); without it, say so and carry on.
+const sweep = spawnSync("cargo", ["sweep", "--time", "7", join(root, "src-tauri")], {
+  stdio: "inherit",
+  cwd: root,
+  env: { ...process.env, PATH: pathWithCargo() },
+});
+if (sweep.status !== 0) {
+  console.warn("\n  Skipped pruning src-tauri/target: install cargo-sweep (`cargo install cargo-sweep`).");
+}
