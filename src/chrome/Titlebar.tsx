@@ -18,6 +18,8 @@ const appWindow = getCurrentWindow();
 export interface BarPanel {
   /** Pinned (takes its own space) or floating (opens over the work area). */
   pinned: boolean;
+  /** Showing over the work area right now, pinned or not. */
+  over: boolean;
   /** The switch's hover text: what this state does and what a click does. */
   title: string;
   /** Which side of the work panel it sits on, for its icon. */
@@ -141,9 +143,11 @@ export function Titlebar({
       <Icon name={icon} className="h-4 w-4" />
     </button>
   );
-  // A solid divider takes its own space, a dashed one floats over the work area.
-  const panelIcon = ({ side, pinned }: BarPanel): IconName =>
-    `panel-${side}${pinned ? "" : "-dashed"}` as const;
+  // Lit is the setting, pinned. The divider is what it does now: solid takes its
+  // own space, dashed lies over the work area. So lit and dashed reads as pinned
+  // with no room at this width.
+  const panelIcon = ({ side, pinned, over }: BarPanel): IconName =>
+    `panel-${side}${pinned && !over ? "" : "-dashed"}` as const;
   const { projects, orchestrator, strategy } = panels;
   const full = project ? (project.branch ? `${project.name}, ${project.branch}` : project.name) : "";
 

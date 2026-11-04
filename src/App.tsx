@@ -1967,6 +1967,7 @@ export function App({ initial }: { initial: ShellController }) {
   // The title bar's icons only switch pinned or floating.
   const barPanel = (id: PanelId) => ({
     pinned: panelState[id].pinned,
+    over: panelPlan[id].show === "over",
     title: pinTitle(id === "projects" ? "Projects" : "The orchestrator", panelState[id], panelPlan[id]),
     side: sideOf(id, columns),
   });
@@ -2180,16 +2181,18 @@ export function App({ initial }: { initial: ShellController }) {
             // contents box as hidden, so the test bridge would skip the column.
             docked
               ? "flex min-h-0 shrink-0"
-              : // The shadow is the panel's, not this box's: the box also holds the
-              // clear resize handle, and a box shadow leaves a bare strip around it.
-              `absolute inset-y-[8px] z-30 [&>:first-child]:shadow-2xl ${over ? "flex motion-safe:animate-[octofade_150ms_ease-out]" : "hidden"} ${
-                  side === "left" ? "flex-row" : "flex-row-reverse"
+              : // The accent edge is the one Strategy has: it says this sits over the work.
+                `absolute inset-y-[8px] z-30 rounded-xl shadow-2xl [&>:first-child]:border-accent/40! ${
+                  over ? "flex motion-safe:animate-[octofade_150ms_ease-out]" : "hidden"
                 }`
           }
         >
           {panels[id]}
+          {/* On the panel's inner edge, so it never lies over the work panel's text. */}
           {!docked && (
-            <ResizeHandle onDrag={drag} onReset={() => setLayout((l) => ({ ...l, [id]: DEFAULT_WIDTHS[id] }))} />
+            <div className={`absolute inset-y-0 flex ${side === "left" ? "right-0" : "left-0"}`}>
+              <ResizeHandle onDrag={drag} onReset={() => setLayout((l) => ({ ...l, [id]: DEFAULT_WIDTHS[id] }))} />
+            </div>
           )}
         </div>
       </>

@@ -220,8 +220,8 @@ test("every open, fold and pin order holds the rules at every window size", () =
               assert.equal(p[id].flow, p[id].show === "docked" ? p[id].width : RAIL_PX);
               if (p[id].show === "over") {
                 const offset = overlayOffset(id, COLUMNS, p);
-                assert.equal(p[id].width + HANDLE_PX + OVER_LEAVES_WORK <= p.work, true, `${label}: overlay leaves work to click`);
-                assert.equal(offset + p[id].width + HANDLE_PX < w, true, `${label}: overlay inside the window`);
+                assert.equal(p[id].width + OVER_LEAVES_WORK <= p.work, true, `${label}: overlay leaves work to click`);
+                assert.equal(offset + p[id].width < w, true, `${label}: overlay inside the window`);
               }
               if (was[id].open !== s[id].open && s[id].open) assert.notEqual(p[id].show, "rail", `${label}: open shows`);
             }

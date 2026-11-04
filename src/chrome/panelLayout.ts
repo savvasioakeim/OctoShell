@@ -89,7 +89,7 @@ export function panelLayout(state: PanelState, winW: number, widths: PanelWidths
   const work = winW - CHROME_PX - l - r;
   // Over the work panel, at its saved width, as wide as leaves some of it showing.
   const overWidth = (id: PanelId) =>
-    Math.floor(Math.min(widths[id], Math.max(PANEL_FLOOR[id], work - OVER_LEAVES_WORK - HANDLE_PX)));
+    Math.floor(Math.min(widths[id], Math.max(PANEL_FLOOR[id], work - OVER_LEAVES_WORK)));
   const plan = (id: PanelId, flow: number): PanelPlan =>
     docked(id)
       ? { show: "docked", width: flow, flow }
@@ -164,7 +164,7 @@ export function dragWidths(state: PanelState, winW: number, widths: PanelWidths,
   const [lo, hi] = WIDTH_BOUNDS[id];
   if (me.show === "rail") return widths;
   if (me.show === "over") {
-    const cap = Math.max(PANEL_FLOOR[id], plan.work - OVER_LEAVES_WORK - HANDLE_PX);
+    const cap = Math.max(PANEL_FLOOR[id], plan.work - OVER_LEAVES_WORK);
     return { ...widths, [id]: clamp(me.width + dx, Math.min(lo, me.width), Math.min(hi, cap)) };
   }
   const o = other(id);

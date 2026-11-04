@@ -50,8 +50,10 @@ const ICON_BTN =
   "grid h-7 w-7 place-items-center rounded-lg text-muted transition-colors hover:bg-edge/60 hover:text-gray-200";
 const ICON_BTN_ON = "grid h-7 w-7 place-items-center rounded-lg bg-accent/15 text-accent transition-colors hover:bg-accent/25";
 
-function PanelIcon({ side }: { side: "left" | "right" }) {
-  return <Icon name={side === "left" ? "panel-left" : "panel-right"} />;
+/** Open or fold, the arrow says which: the plain panel glyph is the title bar's
+ *  pinned or floating switch. */
+function PanelIcon({ side, expanded }: { side: "left" | "right"; expanded: boolean }) {
+  return <Icon name={`panel-${side}-${expanded ? "close" : "open"}` as const} />;
 }
 
 export function ProjectsRail({
@@ -98,9 +100,9 @@ export function ProjectsRail({
           );
         })}
       </div>
-      {/* At the bottom, where the open column's fold button sits. */}
-      <button onClick={onOpen} title={expanded ? "Fold Projects" : "Open Projects"} aria-label={expanded ? "Fold Projects" : "Open Projects"} aria-expanded={expanded} className={expanded ? ICON_BTN_ON : ICON_BTN}>
-        <PanelIcon side={side} />
+      {/* At the bottom, the size and height of the open column's fold button. */}
+      <button onClick={onOpen} title={expanded ? "Fold Projects" : "Open Projects"} aria-label={expanded ? "Fold Projects" : "Open Projects"} aria-expanded={expanded} className={(expanded ? ICON_BTN_ON : ICON_BTN).replace("h-7 w-7", "h-8 w-8")}>
+        <PanelIcon side={side} expanded={expanded} />
       </button>
     </nav>
   );
@@ -126,7 +128,7 @@ export function OrchestratorRail({
   return (
     <nav className={RAIL} aria-label="Orchestrator, folded">
       <button onClick={onOpen} title={label} aria-label={label} aria-expanded={expanded} className={expanded ? ICON_BTN_ON : ICON_BTN}>
-        <PanelIcon side={side} />
+        <PanelIcon side={side} expanded={expanded} />
       </button>
       <button onClick={onOpen} title={label} className="grid h-7 w-7 place-items-center rounded-lg hover:bg-edge/60">
         <Icon name="orchestrator" brand />
