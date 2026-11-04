@@ -18,6 +18,24 @@ import { CommandPalette, type PaletteItem } from "./chrome/CommandPalette";
 import { EMPTY_NAV, step, target, visit, type NavHistory } from "./util/navHistory";
 import { BACK_KEYS, FORWARD_KEYS, ORCHESTRATOR_KEYS, PROJECTS_KEYS, shortcutKeys } from "./settings/shortcuts";
 import { OrchestratorRail, ProjectsRail } from "./chrome/Rails";
+import {
+  HANDLE_PX,
+  EDGE_PX,
+  dragWidths,
+  foldOvers,
+  foldPanel,
+  loadPanelState,
+  overlayOffset,
+  panelLayout,
+  pinTitle,
+  sideOf,
+  togglePanel,
+  togglePin,
+  topOverlay,
+  type PanelId,
+  type PanelState,
+  type PanelWidths,
+} from "./chrome/panelLayout";
 import { modalOpen, useDismiss } from "./util/useDismiss";
 import { serviceStore } from "./services/serviceStore";
 import { taskJournal } from "./tasks/taskJournal";
@@ -62,7 +80,7 @@ import {
   useSettings,
   type ColumnId,
 } from "./settings/settingsStore";
-import { KEY, loadJSON, saveJSON } from "./util/persist";
+import { KEY, loadJSON, removeKey, saveJSON } from "./util/persist";
 import { DRAFT, dropDraft, saveDraft } from "./util/drafts";
 import { launchMode, launchPlace, setPlaceTabs } from "./util/place";
 import { agentQueue } from "./agents/agentQueue";
@@ -225,42 +243,9 @@ function useGitStats(tabs: Tab[], activeId: string): Map<string, GitStat> {
   return stats;
 }
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-/** A draggable vertical divider that resizes the panel beside it. */
-/** The two resizable panels' widths in px. The work panel has none: it takes
- *  whatever is left, which is why it is the one that should be widest. */
-interface PanelWidths {
-  projects: number;
-  orchestrator: number;
-}
-
 const DEFAULT_WIDTHS: PanelWidths = { projects: 216, orchestrator: 344 };
 
-/** Drag bounds per panel: narrow enough to get out of the way, and wide enough
- *  that a sidebar can become the main panel. The upper bounds are generous on
- *  purpose: the work panel takes whatever is left, so a sidebar's maximum is
- *  what decides how small the work panel can be made, and its feed is often
- *  the one part the user wants out of the way. CENTER_MIN below is the real
- *  floor and keeps the work panel from vanishing on a narrow window. */
-const WIDTH_BOUNDS: Record<keyof PanelWidths, [number, number]> = {
-  projects: [160, 720],
-  orchestrator: [232, 1200],
-};
-
-/** The gap a ResizeHandle occupies (w-2), and the workspace's own padding (p-2).
- *  Both are needed to place the Strategy overlay against a column edge. */
-const HANDLE_PX = 8;
-const EDGE_PX = 8;
-/** A folded sidebar's rail (w-11), and the work panel's floor before a sidebar
- *  folds to give it room: below about 480px the feed wraps every few words. */
-const RAIL_PX = 44;
-const WORK_MIN = 480;
-/** The outer p-2 padding plus the two resize handles. */
-const CHROME_PX = 40;
-
+/** A draggable vertical divider that resizes the panel beside it. */
 function ResizeHandle({ onDrag, onReset }: { onDrag: (dx: number) => void; onReset: () => void }) {
   // Pointer capture (not document mouse listeners): the move/up events are bound
   // to the handle element and captured to it, so an alt-tab or a mouse-up outside
@@ -298,7 +283,7 @@ function ResizeHandle({ onDrag, onReset }: { onDrag: (dx: number) => void; onRes
       onDoubleClick={onReset}
       style={{ cursor: "col-resize" }}
       title="Drag to resize · double-click to reset"
-      className="group flex w-2 shrink-0 items-center justify-center"
+      className="group flex w-[8px] shrink-0 items-center justify-center"
     >
       <span className="h-10 w-0.5 rounded-full bg-edge transition-colors group-hover:bg-accent" />
     </div>
@@ -395,10 +380,7 @@ export function App({ initial }: { initial: ShellController }) {
   // has (~/.codex-a, ~/.codex-b, …) to Settings → Accounts, once.
   useEffect(() => { void settingsStore.seedCodexAccounts(platform().home); }, []);
 
-  // Keep all three columns shrinking together: when the window gets too narrow
-  // for the saved side widths + a usable center, scale the side columns down
-  // proportionally (display only — the saved layout is untouched, so widening the
-  // window restores them).
+  // The window's width, one of the inputs of the panel layout below.
   const [winW, setWinW] = useState(() => window.innerWidth);
   useEffect(() => {
     const onResize = () => setWinW(window.innerWidth);
@@ -409,54 +391,21 @@ export function App({ initial }: { initial: ShellController }) {
   // two compose without either knowing about the other.
   const columns = useSettings().appearance.columns;
 
-  // Folding a sidebar into a rail: by hand (remembered), or on its own while the
-  // window is too narrow for three columns, orchestrator first. Only the display
-  // changes; widening the window brings a column back at its saved width.
-  const [folded, setFolded] = useState<Record<keyof PanelWidths, boolean>>(() => ({
-    projects: false,
-    orchestrator: false,
-    ...loadJSON<Partial<Record<keyof PanelWidths, boolean>>>(KEY.folded, {}),
-  }));
-  useEffect(() => { saveJSON(KEY.folded, folded); }, [folded]);
-  const fold = useMemo<Record<keyof PanelWidths, boolean>>(() => {
-    const f = { ...folded };
-    const work = () =>
-      winW - CHROME_PX - (f.projects ? RAIL_PX : layout.projects) - (f.orchestrator ? RAIL_PX : layout.orchestrator);
-    if (!f.orchestrator && work() < WORK_MIN) f.orchestrator = true;
-    if (!f.projects && work() < WORK_MIN) f.projects = true;
-    return f;
-  }, [winW, folded, layout.projects, layout.orchestrator]);
-  /** Whether unfolding this sidebar would leave the work panel room. */
-  const canUnfold = (id: keyof PanelWidths) =>
-    winW - CHROME_PX - layout[id] - (id === "projects" ? (fold.orchestrator ? RAIL_PX : layout.orchestrator) : (fold.projects ? RAIL_PX : layout.projects)) >= WORK_MIN;
-  // A folded sidebar opened from its rail, over the work panel.
-  const [peek, setPeek] = useState<keyof PanelWidths | null>(null);
-  const peekRef = useRef<HTMLDivElement>(null);
-  useDismiss(peek !== null, peekRef, () => setPeek(null));
-  useEffect(() => { if (peek && !fold[peek]) setPeek(null); }, [peek, fold]);
-
-  const eff = useMemo<PanelWidths>(() => {
-    // The work panel keeps a readable column of text and nothing more; below
-    // this the sides start giving way instead. It is deliberately small so a
-    // user who wants the feed narrow can drag the sides over it.
-    const CENTER_MIN = 180;
-    const avail = winW - CHROME_PX;
-    let l = fold.projects ? RAIL_PX : layout.projects;
-    let r = fold.orchestrator ? RAIL_PX : layout.orchestrator;
-    const over = l + r + CENTER_MIN - avail;
-    if (over > 0) {
-      const side = l + r;
-      l = Math.max(150, l - (over * l) / side);
-      r = Math.max(220, r - (over * r) / side);
-    }
-    // A folded sidebar opens over the work panel at its saved width, as wide as
-    // the window allows.
-    const opened = (w: number) => Math.min(w, Math.max(160, winW - 120));
-    return {
-      projects: Math.round(fold.projects ? opened(layout.projects) : l),
-      orchestrator: Math.round(fold.orchestrator ? opened(layout.orchestrator) : r),
-    };
-  }, [winW, layout.projects, layout.orchestrator, fold]);
+  // Each side panel's two settings (open or folded, pinned or floating) are the
+  // user's and change only on their own controls. How an open panel shows at this
+  // width is worked out from them (chrome/panelLayout.ts), never stored.
+  const [panelState, setPanelState] = useState<PanelState>(() =>
+    loadPanelState(loadJSON<unknown>(KEY.panels, null), loadJSON<unknown>(KEY.folded, null)),
+  );
+  useEffect(() => { saveJSON(KEY.panels, panelState); }, [panelState]);
+  useEffect(() => { removeKey(KEY.folded); }, []);
+  const panelPlan = useMemo(() => panelLayout(panelState, winW, layout), [panelState, winW, layout]);
+  // Escape and a click on the work panel close what shows over it. Its own button
+  // and the rail close it too, and neither is "outside" any more, so the rail no
+  // longer closes it on pointerdown and opens it again on the click.
+  const overRef = useRef<HTMLDivElement>(null);
+  const overId = topOverlay(panelState, panelPlan);
+  useDismiss(overId !== null, overRef, () => { if (overId) setPanelState((p) => foldPanel(p, overId)); }, { outside: false });
 
   // Drive the preload: turbo the mount budget while the overlay covers the UI,
   // watch the scheduler's queue drain, then reveal the app. A frame cap is a
@@ -1992,17 +1941,12 @@ export function App({ initial }: { initial: ShellController }) {
   }, [hydrated, initial.sessionId]);
 
 
-  // The fold button in a sidebar's header: fold an open column into its rail,
-  // or, when it's open over the work panel from a rail, keep it open again if
-  // the window has room for it.
-  const foldControl = (id: keyof PanelWidths) => {
-    const side = columns.indexOf(id) < columns.indexOf("work") ? ("left" as const) : ("right" as const);
-    return !fold[id]
-      ? { folded: false, side, onClick: () => setFolded((f) => ({ ...f, [id]: true })) }
-      : folded[id] && canUnfold(id)
-      ? { folded: true, side, onClick: () => { setFolded((f) => ({ ...f, [id]: false })); setPeek(null); } }
-      : undefined;
-  };
+  // The panel's own button: there whenever the panel shows, docked or over the
+  // work area, and it always folds.
+  const foldControl = (id: PanelId) => ({
+    side: sideOf(id, columns),
+    onClick: () => setPanelState((p) => foldPanel(p, id)),
+  });
 
   // The title bar (round 11): its layout toggles, the keys the window's
   // shortcut handler hands it, and the command palette's rows, built only
@@ -2015,17 +1959,16 @@ export function App({ initial }: { initial: ShellController }) {
     if (isBuilt(t)) flip(t.controller);
     else void buildTab(t.id).then((b) => { if (b) flip(b.controller); });
   };
-  // Projects and the orchestrator fold or unfold as their header button does;
-  // folded on their own (no room), they open over the work panel instead.
+  // Mod+B, Mod+Alt+B and the palette: open or fold, like the panel's own button.
   const togglePart = (part: BarPart) => {
     if (part === "strategy") setStrategyOpen((o) => !o);
-    else if (peek === part) setPeek(null);
-    else (foldControl(part)?.onClick ?? (() => setPeek(part)))();
+    else setPanelState((p) => togglePanel(p, part));
   };
-  const barPanel = (id: keyof PanelWidths) => ({
-    shown: !fold[id] || peek === id,
-    peeking: peek === id,
-    side: columns.indexOf(id) < columns.indexOf("work") ? ("left" as const) : ("right" as const),
+  // The title bar's icons only switch pinned or floating.
+  const barPanel = (id: PanelId) => ({
+    pinned: panelState[id].pinned,
+    title: pinTitle(id === "projects" ? "Projects" : "The orchestrator", panelState[id], panelPlan[id]),
+    side: sideOf(id, columns),
   });
   const barKey = useRef<(k: BarKey) => void>(() => {});
   barKey.current = (k) =>
@@ -2038,8 +1981,7 @@ export function App({ initial }: { initial: ShellController }) {
     const nameOf = (id: string) => tabs.find((t) => t.id === id)?.name ?? "a project";
     const back = navName(-1);
     const forward = navName(1);
-    const projectsShown = barPanel("projects").shown;
-    const orchestratorShown = barPanel("orchestrator").shown;
+    const pin = (id: PanelId) => pick(() => setPanelState((p) => togglePin(p, id)));
     return {
       // chats join when feat/projects merges
       projects: projects.map((t, i) => ({
@@ -2067,8 +2009,10 @@ export function App({ initial }: { initial: ShellController }) {
           run: openSettings(t.id),
         })),
         { id: "strategy", label: strategyOpen ? "Close Strategy" : "Open Strategy", icon: "strategy", run: pick(() => togglePart("strategy")) },
-        { id: "projects", label: projectsShown ? "Fold Projects" : "Show Projects", icon: "panel-left", keys: PROJECTS_KEYS, run: pick(() => togglePart("projects")) },
-        { id: "orchestrator", label: orchestratorShown ? "Fold the orchestrator" : "Show the orchestrator", icon: "panel-right", keys: ORCHESTRATOR_KEYS, run: pick(() => togglePart("orchestrator")) },
+        { id: "projects", label: panelState.projects.open ? "Fold Projects" : "Open Projects", icon: "panel-left", keys: PROJECTS_KEYS, run: pick(() => togglePart("projects")) },
+        { id: "orchestrator", label: panelState.orchestrator.open ? "Fold the orchestrator" : "Open the orchestrator", icon: "panel-right", keys: ORCHESTRATOR_KEYS, run: pick(() => togglePart("orchestrator")) },
+        { id: "pin-projects", label: panelState.projects.pinned ? "Float Projects over the work area" : "Pin Projects", icon: panelState.projects.pinned ? "panel-left-dashed" : "panel-left", run: pin("projects") },
+        { id: "pin-orchestrator", label: panelState.orchestrator.pinned ? "Float the orchestrator over the work area" : "Pin the orchestrator", icon: panelState.orchestrator.pinned ? "panel-right-dashed" : "panel-right", run: pin("orchestrator") },
         { id: "back", label: "Back", detail: back ? `to ${back}` : "nowhere to go yet", icon: "arrow-left", keys: BACK_KEYS, run: pick(() => goNav(-1)) },
         { id: "forward", label: "Forward", detail: forward ? `to ${forward}` : "nowhere to go yet", icon: "arrow-right", keys: FORWARD_KEYS, run: pick(() => goNav(1)) },
       ],
@@ -2131,7 +2075,7 @@ export function App({ initial }: { initial: ShellController }) {
         onRenameGroup={renameGroup}
         onDeleteGroup={deleteGroup}
         palette={GROUP_COLORS}
-        width={eff.projects}
+        width={panelPlan.projects.width}
         fold={foldControl("projects")}
       />
     ),
@@ -2142,7 +2086,12 @@ export function App({ initial }: { initial: ShellController }) {
     // virtualizes its own feed, so the live laid-out DOM stays ≈ one viewport.
     // A chat that isn't in front renders nothing: its tabs keep running.
     work: (
-      <div className="relative flex-1 overflow-hidden rounded-xl border border-edge bg-panel">
+      <div
+        className="relative flex-1 overflow-hidden rounded-xl border border-edge bg-panel"
+        // Capture: a terminal or a feed control inside mustn't keep the click from
+        // closing what shows over the work panel.
+        onPointerDownCapture={overId ? () => setPanelState((p) => foldOvers(p, panelPlan)) : undefined}
+      >
         {projects.length === 0 ? (
           <EmptyWorkspace onNew={newProject} note={emptyNote} />
         ) : (
@@ -2161,7 +2110,7 @@ export function App({ initial }: { initial: ShellController }) {
         onCreateWorktree={createWorktreeForAgent}
         onCloseProject={requestRemove}
         onOpenStrategy={() => setStrategyOpen(true)}
-        width={eff.orchestrator}
+        width={panelPlan.orchestrator.width}
         fold={foldControl("orchestrator")}
       />
     ),
@@ -2169,7 +2118,7 @@ export function App({ initial }: { initial: ShellController }) {
 
   /** Which panel a handle resizes, and in which direction. `i` is the index of
    *  the column to the handle's right. */
-  const handleTarget = (i: number): { panel: keyof PanelWidths; sign: 1 | -1 } | null => {
+  const handleTarget = (i: number): { panel: PanelId; sign: 1 | -1 } | null => {
     const before = columns[i - 1];
     if (before !== "work") return { panel: before, sign: 1 };
     const after = columns[i];
@@ -2180,8 +2129,7 @@ export function App({ initial }: { initial: ShellController }) {
   const resizeAt = (i: number, dx: number) => {
     const t = handleTarget(i);
     if (!t) return;
-    const [min, max] = WIDTH_BOUNDS[t.panel];
-    setLayout((l) => ({ ...l, [t.panel]: clamp(l[t.panel] + t.sign * dx, min, max) }));
+    setLayout((l) => dragWidths(panelState, winW, l, t.panel, t.sign * dx));
   };
 
   const resetAt = (i: number) => {
@@ -2196,55 +2144,50 @@ export function App({ initial }: { initial: ShellController }) {
   const strategyInset = (() => {
     const orchAt = columns.indexOf("orchestrator");
     const px = (ids: ColumnId[]) =>
-      EDGE_PX + ids.reduce((n, id) => n + (id === "work" ? 0 : fold[id] ? RAIL_PX : eff[id]) + HANDLE_PX, 0);
+      EDGE_PX + ids.reduce((n, id) => n + (id === "work" ? 0 : panelPlan[id].flow) + HANDLE_PX, 0);
     return columns.indexOf("work") < orchAt
       ? { left: EDGE_PX, right: px(columns.slice(orchAt)) }
       : { left: px(columns.slice(0, orchAt + 1)), right: EDGE_PX };
   })();
 
-  // A sidebar column. Folded, it shows its rail, and the column itself opens
-  // from the rail over the work panel on its own side, resizable from its inner
-  // edge. Either way the column sits at the same place in the tree, so folding
-  // never remounts it (the orchestrator's turn lives in it).
-  const renderSide = (id: keyof PanelWidths, side: "left" | "right") => {
+  // A sidebar column. Unless it's docked it shows its rail, and over the work panel
+  // the column itself opens beside the rail, resizable from its inner edge. Either
+  // way the column sits at the same place in the tree, so folding never remounts
+  // it (the orchestrator's turn lives in it).
+  const renderSide = (id: PanelId, side: "left" | "right") => {
     const railTabs = projects.map((t) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller }));
-    // One click puts a column back the way it was: folded by hand with room
-    // for it, it opens in place; folded for lack of room, it opens over the
-    // work panel instead.
-    const open = () => {
-      if (folded[id] && canUnfold(id)) {
-        setFolded((f) => ({ ...f, [id]: false }));
-        setPeek(null);
-      } else setPeek((p) => (p === id ? null : id));
-    };
-    const [min, max] = WIDTH_BOUNDS[id];
-    const isFolded = fold[id];
+    const { show } = panelPlan[id];
+    const docked = show === "docked";
+    const over = show === "over";
+    const toggle = () => setPanelState((p) => togglePanel(p, id));
+    const drag = (dx: number) => setLayout((l) => dragWidths(panelState, winW, l, id, side === "left" ? dx : -dx));
     return (
       <>
-        {isFolded &&
+        {!docked &&
           (id === "projects" ? (
-            <ProjectsRail tabs={railTabs} activeId={shownId} side={side} onSelect={setActiveId} onOpen={open} />
+            <ProjectsRail tabs={railTabs} activeId={shownId} side={side} expanded={over} onSelect={setActiveId} onOpen={toggle} />
           ) : (
-            <OrchestratorRail tabs={railTabs} side={side} onOpen={open} />
+            <OrchestratorRail tabs={railTabs} side={side} expanded={over} onOpen={toggle} />
           ))}
         <div
-          ref={isFolded && peek === id ? peekRef : undefined}
+          ref={overId === id ? overRef : undefined}
+          // It covers the work panel on purpose; the layout checker's overlap rule
+          // is about things that overlap by mistake.
+          data-layout-ignore={over ? "" : undefined}
+          style={over ? { [side]: overlayOffset(id, columns, panelPlan) } : undefined}
           className={
             // A real box, not `display: contents`: checkVisibility() reports a
             // contents box as hidden, so the test bridge would skip the column.
-            !isFolded
+            docked
               ? "flex min-h-0 shrink-0"
-              : `absolute inset-y-2 z-30 rounded-xl shadow-2xl ${peek === id ? "flex" : "hidden"} ${
-                  side === "left" ? "left-2 flex-row" : "right-2 flex-row-reverse"
+              : `absolute inset-y-[8px] z-30 rounded-xl shadow-2xl ${over ? "flex motion-safe:animate-[octofade_150ms_ease-out]" : "hidden"} ${
+                  side === "left" ? "flex-row" : "flex-row-reverse"
                 }`
           }
         >
           {panels[id]}
-          {isFolded && (
-            <ResizeHandle
-              onDrag={(dx) => setLayout((l) => ({ ...l, [id]: clamp(l[id] + (side === "left" ? dx : -dx), min, max) }))}
-              onReset={() => setLayout((l) => ({ ...l, [id]: DEFAULT_WIDTHS[id] }))}
-            />
+          {!docked && (
+            <ResizeHandle onDrag={drag} onReset={() => setLayout((l) => ({ ...l, [id]: DEFAULT_WIDTHS[id] }))} />
           )}
         </div>
       </>
@@ -2265,21 +2208,29 @@ export function App({ initial }: { initial: ShellController }) {
         // Settings rather than act on the page hidden behind it.
         onNav={(d) => { setSettingsOpen(false); goNav(d); }}
         panels={{ projects: barPanel("projects"), orchestrator: barPanel("orchestrator"), strategy: strategyOpen }}
-        onToggle={(p) => { setSettingsOpen(false); togglePart(p); }}
+        onToggle={(p) => {
+          setSettingsOpen(false);
+          if (p === "strategy") togglePart(p);
+          else setPanelState((s) => togglePin(s, p));
+        }}
         paletteOpen={paletteOpen}
         onFind={() => setPaletteOpen((o) => !o)}
         palette={paletteOpen && <CommandPalette {...paletteItems()} onClose={() => setPaletteOpen(false)} />}
       />
       <div className="relative flex flex-1 flex-col overflow-hidden bg-well">
         <AwayCard onOpen={showTab} />
-        <div className="relative flex flex-1 overflow-hidden p-2">
+        {/* ui-lint-ignore: the padding and handles are px because panelLayout.ts counts them */}
+        <div className="relative flex flex-1 overflow-hidden p-[8px]">
           {columns.map((id, i) => (
             <Fragment key={id}>
               {/* A handle sits between two columns and resizes whichever of them is
                   a sidebar: the one on its left grows with the drag, the one on its
                   right shrinks. With two sidebars side by side the left one wins,
                   which keeps the direction of a drag predictable. */}
-              {i > 0 && <ResizeHandle onDrag={(dx) => resizeAt(i, dx)} onReset={() => resetAt(i)} />}
+              {/* Beside a rail there's nothing to resize, so it stays a plain gap. */}
+              {i > 0 && (panelPlan[handleTarget(i)!.panel].show === "docked"
+                ? <ResizeHandle onDrag={(dx) => resizeAt(i, dx)} onReset={() => resetAt(i)} />
+                : <div className="w-[8px] shrink-0" />)}
               {id === "work" ? panels.work : renderSide(id, i < columns.indexOf("work") ? "left" : "right")}
             </Fragment>
           ))}

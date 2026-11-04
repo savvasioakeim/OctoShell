@@ -6,9 +6,9 @@ import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
 import { Icon } from "../ui/icons";
 
 /** A sidebar folded into a 44px rail: what it holds at a glance, and one click
- *  to open it in full. Folding happens when the window is too narrow for three
- *  columns, or by hand; the column itself stays mounted, so nothing in it is
- *  lost while it's folded. */
+ *  to open it in full. The rail stays while the panel shows over the work area,
+ *  so the same place closes it. The column itself stays mounted, so nothing in
+ *  it is lost while it's folded. */
 
 interface RailTab {
   id: string;
@@ -44,9 +44,11 @@ function useStatuses(tabs: RailTab[]): Map<string, AgentStatus> {
   return read();
 }
 
-const RAIL = "flex w-11 shrink-0 flex-col items-center gap-1.5 rounded-xl border border-edge bg-panel py-2";
+// ui-lint-ignore: panelLayout.ts counts these px, so they stay put at every interface size
+const RAIL = "flex w-[44px] shrink-0 flex-col items-center gap-1.5 rounded-xl border border-edge bg-panel py-2";
 const ICON_BTN =
   "grid h-7 w-7 place-items-center rounded-lg text-muted transition-colors hover:bg-edge/60 hover:text-gray-200";
+const ICON_BTN_ON = "grid h-7 w-7 place-items-center rounded-lg bg-accent/15 text-accent transition-colors hover:bg-accent/25";
 
 function PanelIcon({ side }: { side: "left" | "right" }) {
   return <Icon name={side === "left" ? "panel-left" : "panel-right"} />;
@@ -56,12 +58,15 @@ export function ProjectsRail({
   tabs,
   activeId,
   side,
+  expanded,
   onSelect,
   onOpen,
 }: {
   tabs: RailTab[];
   activeId: string;
   side: "left" | "right";
+  /** The panel is showing over the work area, so the button folds it. */
+  expanded: boolean;
   onSelect: (id: string) => void;
   onOpen: () => void;
 }) {
@@ -94,7 +99,7 @@ export function ProjectsRail({
         })}
       </div>
       {/* At the bottom, where the open column's fold button sits. */}
-      <button onClick={onOpen} title="Open Projects" aria-label="Open Projects" className={ICON_BTN}>
+      <button onClick={onOpen} title={expanded ? "Fold Projects" : "Open Projects"} aria-label={expanded ? "Fold Projects" : "Open Projects"} aria-expanded={expanded} className={expanded ? ICON_BTN_ON : ICON_BTN}>
         <PanelIcon side={side} />
       </button>
     </nav>
@@ -104,22 +109,26 @@ export function ProjectsRail({
 export function OrchestratorRail({
   tabs,
   side,
+  expanded,
   onOpen,
 }: {
   tabs: RailTab[];
   side: "left" | "right";
+  /** The panel is showing over the work area, so the buttons fold it. */
+  expanded: boolean;
   onOpen: () => void;
 }) {
   const adapt = useAdapt();
   const statuses = [...useStatuses(tabs).values()];
   const waiting = statuses.filter(needsYou).length;
   const working = statuses.filter(isRunning).length;
+  const label = expanded ? "Fold the orchestrator" : "Open the Orchestrator";
   return (
     <nav className={RAIL} aria-label="Orchestrator, folded">
-      <button onClick={onOpen} title="Open the Orchestrator" aria-label="Open the Orchestrator" className={ICON_BTN}>
+      <button onClick={onOpen} title={label} aria-label={label} aria-expanded={expanded} className={expanded ? ICON_BTN_ON : ICON_BTN}>
         <PanelIcon side={side} />
       </button>
-      <button onClick={onOpen} title="Open the Orchestrator" className="grid h-7 w-7 place-items-center rounded-lg hover:bg-edge/60">
+      <button onClick={onOpen} title={label} className="grid h-7 w-7 place-items-center rounded-lg hover:bg-edge/60">
         <Icon name="orchestrator" brand />
       </button>
       {working > 0 && (
@@ -146,10 +155,9 @@ export function OrchestratorRail({
   );
 }
 
-/** What a sidebar's fold button does: fold the open column into its rail, or,
- *  when it's open over the work panel from its rail, keep it open again. */
+/** A panel's own button, always there while the panel shows, docked or over the
+ *  work area: it folds the panel into its rail. */
 export interface FoldControl {
-  folded: boolean;
   /** Which edge the column sits on, so the icon points the right way. */
   side?: "left" | "right";
   onClick: () => void;
@@ -158,13 +166,13 @@ export interface FoldControl {
 /** `framed` matches a bordered button row (the Settings row) instead of a header. */
 export function FoldButton({ fold, framed = false }: { fold?: FoldControl; framed?: boolean }) {
   if (!fold) return null;
-  const label = fold.folded ? "Keep this column open" : "Fold into a rail";
+  const label = "Fold into a rail";
   const cls = framed
     ? "grid h-8 w-8 shrink-0 place-items-center rounded-md border border-edge text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
     : `${ICON_BTN} h-6 w-6 shrink-0`;
   return (
     <button onClick={fold.onClick} title={label} aria-label={label} className={cls}>
-      <Icon name={`panel-${fold.side ?? "left"}-${fold.folded ? "open" : "close"}` as const} />
+      <Icon name={`panel-${fold.side ?? "left"}-close` as const} />
     </button>
   );
 }

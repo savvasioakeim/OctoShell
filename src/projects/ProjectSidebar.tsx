@@ -74,7 +74,7 @@ interface Props {
   onOpenWorktree?: (w: WorktreeRef) => void | Promise<void>;
   onRemoveWorktree?: (w: WorktreeRef) => void;
   width: number;
-  /** The header's fold button; absent when the column can't fold or unfold. */
+  /** The panel's own fold button. */
   fold?: FoldControl;
   stats: Map<string, GitStat>;
   groups: Group[];

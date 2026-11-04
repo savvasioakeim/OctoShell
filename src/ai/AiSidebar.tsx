@@ -80,7 +80,7 @@ interface Props {
   onOpenStrategy?: () => void;
   /** Width in px (user-resizable). */
   width: number;
-  /** The header's fold button; absent when the column can't fold or unfold. */
+  /** The panel's own fold button. */
   fold?: FoldControl;
 }
 

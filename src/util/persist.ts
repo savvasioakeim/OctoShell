@@ -54,6 +54,9 @@ export const KEY = {
   // Read by nothing: the registry removes it once at launch (older builds stored the live-watch set).
   watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",
+  /** Each side panel\'s open and pinned settings, and which was opened last. */
+  panels: "octoshell.layout.panels",
+  /** The old hand-fold record, read once to fill `panels`, then removed. */
   folded: "octoshell.layout.folded",
   aiModel: "octoshell.ai.model",
   aiProfiles: "octoshell.ai.profiles",

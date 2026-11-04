@@ -98,8 +98,8 @@ export const SHORTCUTS: Shortcut[] = [
   ...notInTerminal("Find a project or command", FIND_KEYS),
   { group: "window", what: "Back to the previous project", keys: BACK_KEYS, isNew: true },
   { group: "window", what: "Forward again", keys: FORWARD_KEYS, isNew: true },
-  ...notInTerminal("Fold or show Projects", PROJECTS_KEYS),
-  ...notInTerminal("Fold or show the orchestrator", ORCHESTRATOR_KEYS),
+  ...notInTerminal("Fold or open Projects", PROJECTS_KEYS),
+  ...notInTerminal("Fold or open the orchestrator", ORCHESTRATOR_KEYS),
 
   // useDismiss.ts, every overlay.
   { group: "overlays", what: "Close the top menu, panel or dialog", keys: "Esc", note: "Focus goes back where it was" },

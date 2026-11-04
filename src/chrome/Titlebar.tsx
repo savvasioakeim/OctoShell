@@ -6,8 +6,6 @@ import {
   BACK_KEYS,
   FIND_KEYS,
   FORWARD_KEYS,
-  ORCHESTRATOR_KEYS,
-  PROJECTS_KEYS,
   keyText,
   specFor,
   type KeySpec,
@@ -18,10 +16,10 @@ const appWindow = getCurrentWindow();
 
 /** A sidebar as the title bar's toggle sees it. */
 export interface BarPanel {
-  /** Open as a column, or open over the work panel from its rail. */
-  shown: boolean;
-  /** Open over the work panel from its rail (round 8's peek). */
-  peeking: boolean;
+  /** Pinned (takes its own space) or floating (opens over the work area). */
+  pinned: boolean;
+  /** The switch's hover text: what this state does and what a click does. */
+  title: string;
   /** Which side of the work panel it sits on, for its icon. */
   side: "left" | "right";
 }
@@ -72,8 +70,10 @@ const keysFor = (keys: KeySpec) => {
  *
  * Round 11 put it to work, left to right: the logo, Back and Forward through
  * the projects you looked at, the project box that opens the command palette
- * (centred in the drag area), and toggles for Projects, Strategy and the
- * orchestrator. Controls are never drag regions; everything around them is.
+ * (centred in the drag area), the Strategy toggle, and each side panel's pinned
+ * or floating switch and indicator (opening and folding live on the panel's own
+ * button and its rail). Controls are never drag regions; everything around them
+ * is.
  */
 export function Titlebar({
   project,
@@ -127,24 +127,23 @@ export function Titlebar({
     );
   };
 
-  // The name stays put while aria-pressed says whether it's shown; the tooltip
-  // names what a click does.
-  const toggle = (part: BarPart, name: string, action: string, icon: IconName, lit: boolean, peeking: boolean, keys?: string) => (
+  // The name stays put while aria-pressed says its state; the tooltip names what
+  // a click does.
+  const toggle = (part: BarPart, name: string, title: string, icon: IconName, lit: boolean) => (
     <button
       type="button"
       aria-pressed={lit}
       aria-label={name}
-      title={keys ? `${action} (${keysFor(keys)})` : action}
-      // Open over the work panel, its own outside-click would close it on
-      // pointerdown and this click would open it again.
-      onPointerDown={(e) => peeking && e.stopPropagation()}
+      title={title}
       onClick={() => onToggle(part)}
       className={`${ICON_BTN} ${lit ? "bg-accent/15 text-accent hover:bg-accent/25" : "text-muted hover:bg-edge/60 hover:text-gray-100"}`}
     >
       <Icon name={icon} className="h-4 w-4" />
     </button>
   );
-  const panelIcon = (side: "left" | "right"): IconName => (side === "left" ? "panel-left" : "panel-right");
+  // A solid divider takes its own space, a dashed one floats over the work area.
+  const panelIcon = ({ side, pinned }: BarPanel): IconName =>
+    `panel-${side}${pinned ? "" : "-dashed"}` as const;
   const { projects, orchestrator, strategy } = panels;
   const full = project ? (project.branch ? `${project.name}, ${project.branch}` : project.name) : "";
 
@@ -207,17 +206,9 @@ export function Titlebar({
 
       <div data-tauri-drag-region className="flex h-full items-center justify-end">
       <div className={`flex shrink-0 items-center gap-0.5 ${mac ? "pr-2" : "pr-1"}`}>
-        {toggle("projects", "Projects", projects.shown ? "Fold Projects" : "Show Projects", panelIcon(projects.side), projects.shown, projects.peeking, PROJECTS_KEYS)}
-        {toggle("strategy", "Strategy", strategy ? "Close Strategy" : "Open Strategy", "strategy", strategy, false)}
-        {toggle(
-          "orchestrator",
-          "Orchestrator",
-          orchestrator.shown ? "Fold the orchestrator" : "Show the orchestrator",
-          panelIcon(orchestrator.side),
-          orchestrator.shown,
-          orchestrator.peeking,
-          ORCHESTRATOR_KEYS,
-        )}
+        {toggle("projects", "Pin Projects", projects.title, panelIcon(projects), projects.pinned)}
+        {toggle("strategy", "Strategy", strategy ? "Close Strategy" : "Open Strategy", "strategy", strategy)}
+        {toggle("orchestrator", "Pin the orchestrator", orchestrator.title, panelIcon(orchestrator), orchestrator.pinned)}
       </div>
 
       {!mac && (
