@@ -563,7 +563,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             </>
           )}
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 px-1.5 py-1 @max-[300px]:px-1">
-          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} inThisChat={inThisChat} labelClass="@max-[350px]:hidden" className="@max-[350px]:min-w-6 @max-[350px]:justify-center @max-[350px]:px-0" />
+          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} inThisChat={inThisChat} labelClass="@max-[350px]:hidden" className="@max-[350px]:min-w-[round(1.5rem,2px)] @max-[350px]:justify-center @max-[350px]:px-0" />
           <span className="flex-1" />
           <HoverHint
             hint={
@@ -577,7 +577,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             <button
               onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : "confirm"))}
               aria-label={autonomy === "auto" ? "Auto" : "Ask"}
-              className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-6 @max-[330px]:justify-center @max-[330px]:px-0 ${
+              className={`inline-flex h-[round(1.5rem,2px)] shrink-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-[round(1.5rem,2px)] @max-[330px]:justify-center @max-[330px]:px-0 ${
                 autonomy === "auto" ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >
@@ -598,7 +598,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             <button
               onClick={() => setLiveWatch((v) => !v)}
               aria-label={watchLabel}
-              className={`inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-6 @max-[330px]:justify-center @max-[330px]:px-0 ${
+              className={`inline-flex h-[round(1.5rem,2px)] max-w-full min-w-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-[round(1.5rem,2px)] @max-[330px]:justify-center @max-[330px]:px-0 ${
                 liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
               }`}
             >

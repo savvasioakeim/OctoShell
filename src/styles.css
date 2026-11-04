@@ -375,3 +375,18 @@ html {
   height: 28px;
   background: linear-gradient(to bottom, var(--cut-in) 50%, var(--cut-out) 50%);
 }
+
+/* An icon centred in a button lands on a half pixel when the two sizes differ by
+   an odd number: at the default 17 px root a 17 px icon sits in a 34 px button, a
+   25.5 px tile rounds its edges on its own, and the glyph shows off centre by up to
+   a pixel. So the icon and the square buttons that hold one take even px sizes,
+   still following the interface size. An unsupported round() leaves the utility's
+   own size. */
+.octo-icon.h-3 { width: round(0.75rem, 2px); height: round(0.75rem, 2px); }
+.octo-icon.h-3\.5 { width: round(0.875rem, 2px); height: round(0.875rem, 2px); }
+.octo-icon.h-4 { width: round(1rem, 2px); height: round(1rem, 2px); }
+.octo-icon.h-5 { width: round(1.25rem, 2px); height: round(1.25rem, 2px); }
+.place-items-center.h-5.w-5, .items-center.justify-center.h-5.w-5 { width: round(1.25rem, 2px); height: round(1.25rem, 2px); }
+.place-items-center.h-6.w-6, .items-center.justify-center.h-6.w-6 { width: round(1.5rem, 2px); height: round(1.5rem, 2px); }
+.place-items-center.h-7.w-7, .items-center.justify-center.h-7.w-7 { width: round(1.75rem, 2px); height: round(1.75rem, 2px); }
+.place-items-center.h-8.w-8, .items-center.justify-center.h-8.w-8 { width: round(2rem, 2px); height: round(2rem, 2px); }

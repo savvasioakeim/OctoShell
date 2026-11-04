@@ -148,7 +148,7 @@ export function Icon({
       strokeWidth={1.75}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={`shrink-0 ${className}`}
+      className={`octo-icon shrink-0 ${className}`}
       style={style}
       role={title ? "img" : undefined}
       aria-label={title}

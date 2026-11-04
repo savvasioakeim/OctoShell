@@ -51,7 +51,7 @@ export function QaHistoryButton({ onOpen, inThisChat, labelClass = "", className
         onClick={toggle}
         title="QA this chat proposed, with your verdicts. Other chats' QA is further down the list."
         aria-label="QA"
-        className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border px-1.5 text-[10px] transition-colors ${className} ${
+        className={`inline-flex h-[round(1.5rem,2px)] shrink-0 items-center gap-1 rounded-sm border px-1.5 text-[10px] transition-colors ${className} ${
           pos
             ? "border-emerald-400/60 bg-emerald-500/15 text-gray-100"
             : "border-emerald-500/40 text-muted hover:bg-emerald-500/15 hover:text-gray-200"
