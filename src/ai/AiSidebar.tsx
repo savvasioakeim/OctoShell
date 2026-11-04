@@ -14,7 +14,7 @@ import { HoverHint, HintRow } from "./HoverHint";
 import { OrchestratorStatus } from "../blocks/StatusRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
 import { Icon, type IconName } from "../ui/icons";
-import { UsagePane } from "./UsagePane";
+import { AGENTS_PANE_MAX, UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
 import type { QaItem } from "../qa/qaTypes";
 import { modelsFor, supportsProfile } from "../agents/providers";
@@ -717,7 +717,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
         ) : pane === "usage" ? (
           <UsagePane height={agentsPanelH} />
         ) : (
-        <div className="flex flex-col" style={{ height: agentsPanelH }}>
+        <div className="flex flex-col" style={{ height: agentsPanelH, maxHeight: AGENTS_PANE_MAX }}>
         {/* Filters. A chip with nothing in it stays readable and clickable: the
             list then says there's nothing there, rather than the chip going
             dead and pale. */}
@@ -1149,7 +1149,7 @@ function SystemPane({ height }: { height: number }) {
   const pct = (used: number, total: number) => (total > 0 ? (used / total) * 100 : 0);
 
   return (
-    <div ref={root} className="overflow-y-auto pr-0.5" style={{ height }}>
+    <div ref={root} className="overflow-y-auto pr-0.5" style={{ height, maxHeight: AGENTS_PANE_MAX }}>
       {err && <div className="px-1.5 py-2 text-[11px] text-red-300">Couldn't read system stats: {err}</div>}
       {!err && !s && <div className="px-1.5 py-2 text-[11px] text-muted">Sampling…</div>}
       {s && (

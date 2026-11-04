@@ -64,6 +64,10 @@ function Bar({ label, w, now, missing }: { label: string; w: UsageWindow | null;
   );
 }
 
+/** The orchestrator's top pane in a short window: the chat keeps its room, about
+ *  20rem with the header. The saved height comes back when the window grows. */
+export const AGENTS_PANE_MAX = "calc(100vh - 20rem)";
+
 export function UsagePane({ height }: { height: number }) {
   const { profiles } = useSettings();
   const entries = useUsage();
@@ -98,7 +102,7 @@ export function UsagePane({ height }: { height: number }) {
   const ordered = [...profiles].sort((a, b) => accountKind(a).localeCompare(accountKind(b)) || a.name.localeCompare(b.name));
 
   return (
-    <div className="space-y-2 overflow-y-auto pr-0.5" style={{ height }}>
+    <div className="space-y-2 overflow-y-auto pr-0.5" style={{ height, maxHeight: AGENTS_PANE_MAX }}>
       {ordered.length === 0 && (
         <div className="px-1.5 py-2 text-[11px] text-muted">
           No accounts yet. Add them in Settings, Accounts &amp; models.
