@@ -36,9 +36,9 @@ use crate::approval::ApprovalBridge;
 use crate::platform;
 
 #[cfg(windows)]
-const CLAUDE_BIN: &str = "claude.exe";
+pub(crate) const CLAUDE_BIN: &str = "claude.exe";
 #[cfg(not(windows))]
-const CLAUDE_BIN: &str = "claude";
+pub(crate) const CLAUDE_BIN: &str = "claude";
 
 /// Fold one of `approval`'s `--settings` JSON constants into the settings map we
 /// hand the CLI. Both halves are objects and the CLI accepts `--settings` only

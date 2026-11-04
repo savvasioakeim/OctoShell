@@ -281,9 +281,20 @@ fn codex_windows(limits: &serde_json::Value) -> (Option<UsageWindow>, Option<Usa
 }
 
 /// Ask `codex app-server` (as the account in `codex_home`) for its rate limits.
+fn codex_rate_limits(codex_home: &str) -> Result<serde_json::Value, String> {
+    codex_request(codex_home, "account/rateLimits/read", None, None)
+}
+
+/// Ask `codex app-server` (as the account in `codex_home`, started in `cwd` when
+/// given) one JSON-RPC `method` with `params`, and return its `result`.
 /// Blocking; runs on a worker thread. The server is killed as soon as it has
 /// answered, and after 15 s if it never does.
-fn codex_rate_limits(codex_home: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn codex_request(
+    codex_home: &str,
+    method: &str,
+    params: Option<serde_json::Value>,
+    cwd: Option<&Path>,
+) -> Result<serde_json::Value, String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
@@ -308,13 +319,20 @@ fn codex_rate_limits(codex_home: &str) -> Result<serde_json::Value, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     crate::platform::hide_console(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("could not start `codex app-server` (is Codex installed?): {e}"))?;
 
-    let requests = concat!(
-        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"octoshell","title":"OctoShell","version":"0.1.0"}}}"#, "\n",
-        r#"{"jsonrpc":"2.0","method":"initialized"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":1,"method":"account/rateLimits/read"}"#, "\n",
+    let mut call = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method });
+    if let Some(p) = params {
+        call["params"] = p;
+    }
+    let requests = format!(
+        "{}\n{}\n{call}\n",
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"octoshell","title":"OctoShell","version":"0.1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"initialized"}"#,
     );
     // Held open until we have the answer (closing stdin ends the server), then
     // dropped after the kill below.

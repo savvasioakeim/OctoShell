@@ -1,6 +1,7 @@
 import { createContext, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { SmartDispatchSection } from "./SmartDispatchSection";
+import { HooksSettingsTab } from "./HooksSettingsTab";
 import { KeyboardSection } from "./KeyboardSection";
 import { MemorySection } from "./MemorySection";
 import { useDismiss } from "../util/useDismiss";
@@ -58,6 +59,7 @@ type TabId =
   | "local"
   | "roles"
   | "skills"
+  | "hooks"
   | "memory"
   | "scripts"
   | "workspace"
@@ -71,6 +73,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "local", label: "Local models" },
   { id: "roles", label: "Strategy roles" },
   { id: "skills", label: "Skills" },
+  { id: "hooks", label: "Hooks & settings" },
   { id: "memory", label: "Memory" },
   { id: "scripts", label: "Project scripts" },
   { id: "workspace", label: "Workspace & git" },
@@ -95,6 +98,7 @@ function tabFrom(id?: string): TabId {
 /** Sections search can't look inside without opening them (they read from disk
  *  or are one long list of their own), so search knows them by these words. */
 const OPAQUE_TABS: Partial<Record<TabId, string>> = {
+  hooks: "hooks guards commit-guard settings.json hooks.json turn off disableAllHooks environment variables auto-compact recaps profile backup",
   keyboard: "keyboard shortcuts keys hotkeys bindings",
   memory: "memory memories claude memories memory.md workspace memory forget",
 };
@@ -381,6 +385,8 @@ export function SettingsPage({
         return <StrategyRolesTab />;
       case "skills":
         return <SkillsTab projects={projects} />;
+      case "hooks":
+        return <HooksSettingsTab />;
       case "memory":
         return <MemorySection />;
       case "scripts":
@@ -3552,7 +3558,7 @@ function ModelSelect({
 
 /** Profile picker; "" = home default (no CLAUDE_CONFIG_DIR override), named by
  *  the folder that is. */
-function ProfileSelect({
+export function ProfileSelect({
   provider,
   profiles,
   value,

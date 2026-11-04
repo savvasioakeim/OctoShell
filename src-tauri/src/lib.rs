@@ -20,6 +20,7 @@ mod mobile;
 mod mods;
 mod ollama;
 mod platform;
+mod profile_settings;
 mod previews;
 mod push;
 mod pty;
@@ -359,6 +360,10 @@ pub fn run() {
             status_row::machine_pressure,
             idle_compact::claude_compact_settings,
             idle_compact::codex_compact_settings,
+            profile_settings::profile_file_read,
+            profile_settings::profile_file_write,
+            profile_settings::claude_hooks_listing,
+            profile_settings::codex_hooks_listing,
             idle_compact::idle_compact_note,
             approval::approval_respond,
             approval::services_respond,
