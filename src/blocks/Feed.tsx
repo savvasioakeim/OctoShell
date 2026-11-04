@@ -383,8 +383,12 @@ function VirtualBlock({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  // A block that arrives while the window is hidden (covered or minimized)
+  // mounts at once: WebKit runs no observer callbacks or frames then, so it would
+  // stay a placeholder, out of the DOM, until the window shows again. Nothing
+  // paints while hidden, and once it's back the observer unmounts what's off-screen.
+  const [visible, setVisible] = useState(() => document.visibilityState === "hidden");
+  const [mounted, setMounted] = useState(() => document.visibilityState === "hidden");
   const heightRef = useRef(heightCache.get(id) ?? EST_HEIGHT);
 
   useLayoutEffect(() => {

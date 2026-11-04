@@ -434,10 +434,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     // input it sends the queue, with text it sends that text. Shift+Enter is
     // always a new line.
     const queued = agent && agentBusy && controller.hasQueued();
-    if (e.key === "Enter" && queued && !value.trim() && (e.metaKey || e.ctrlKey)) {
+    if (e.key === "Enter" && queued && !value.trim() && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
       e.preventDefault();
       sendNow();
-    } else if (e.key === "Enter" && agent && agentBusy && (e.metaKey || e.ctrlKey)) {
+    } else if (e.key === "Enter" && agent && agentBusy && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
       e.preventDefault();
       submit(true);
     } else if (e.key === "Enter" && !e.shiftKey) {
