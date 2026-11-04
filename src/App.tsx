@@ -2180,7 +2180,9 @@ export function App({ initial }: { initial: ShellController }) {
             // contents box as hidden, so the test bridge would skip the column.
             docked
               ? "flex min-h-0 shrink-0"
-              : `absolute inset-y-[8px] z-30 rounded-xl shadow-2xl ${over ? "flex motion-safe:animate-[octofade_150ms_ease-out]" : "hidden"} ${
+              : // The shadow is the panel's, not this box's: the box also holds the
+              // clear resize handle, and a box shadow leaves a bare strip around it.
+              `absolute inset-y-[8px] z-30 [&>:first-child]:shadow-2xl ${over ? "flex motion-safe:animate-[octofade_150ms_ease-out]" : "hidden"} ${
                   side === "left" ? "flex-row" : "flex-row-reverse"
                 }`
           }
