@@ -35,6 +35,8 @@ export interface ChatOpts {
   /** Which CLI backs the orchestrator turn ("claude" | "gemini" | "acp-ollama"). */
   provider?: string;
   model?: string | null;
+  /** The native claude CLI's --effort, null for its own choice. */
+  effort?: string | null;
   configDir?: string | null;
   /** Id this turn is registered under, so it can be cancelled mid-flight. */
   requestId?: string;
@@ -105,6 +107,7 @@ export class AiClient {
       messages,
       system,
       model: opts?.model ?? null,
+      effort: opts?.effort ?? null,
       configDir: opts?.configDir ?? null,
       baseUrl: opts?.baseUrl ?? null,
       numCtx: opts?.numCtx ?? null,

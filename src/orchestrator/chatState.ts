@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../ai/AiClient";
+import type { ChatRun } from "./chatRun.ts";
 import type { SessionCounts, SessionProjects, SessionStatus } from "../sessions/sessionTypes";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
@@ -58,6 +59,8 @@ export interface ChatSession {
   /** Its context size on the last turn, in tokens (the CLI's last request).
    *  Past HANDOFF_TOKENS the next turn starts a fresh conversation. */
   cliContext?: number;
+  /** What this chat picked on its status row; the rest follows Settings. */
+  run?: ChatRun;
   /** The chat's own projects (Lane 4). Missing on rows older than the move. */
   projects?: SessionProjects;
   /** The tab the chat had in front, restored when it comes back. */

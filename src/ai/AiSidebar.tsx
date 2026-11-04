@@ -11,14 +11,12 @@ import { isOpen as isQaOpen, qaHistory, qaKey, tally as qaTally, useQaHistory } 
 import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { usePromptHistory } from "../util/promptHistory";
 import { HoverHint, HintRow } from "./HoverHint";
-import { OrchestratorStatus } from "../blocks/StatusRow";
+import { OrchestratorRunRow } from "./OrchestratorRunRow";
 import { PendingStrip, type PendingItem } from "./PendingStrip";
 import { Icon, type IconName } from "../ui/icons";
 import { AGENTS_PANE_MAX, UsagePane } from "./UsagePane";
 import { notifyEvent } from "../notifications/notify";
 import type { QaItem } from "../qa/qaTypes";
-import { modelsFor, supportsProfile } from "../agents/providers";
-import { modelLabelFor } from "../agents/modelLabel";
 import { useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { memoryStore } from "../memory/memoryStore";
@@ -202,13 +200,10 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
   const setLiveWatch = (f: (v: boolean) => boolean) => front.setLiveWatch(f(liveWatch));
   // The agents pane marks the tabs the chat in front follows.
   const watchRef = { current: { watched: { has: (id: string) => front.isWatching(id) } } };
-  // Orchestrator model + Claude Code profile come from the shared settings store
-  // (so the Settings page and this picker stay in sync).
+  // The provider comes from the shared settings store; each chat picks its own
+  // model, effort and account on its status row (OrchestratorRunRow).
   const settings = useSettings();
-  const profiles = settings.profiles;
   const aiProvider = settings.orchestrator.provider;
-  const aiModel = settings.orchestrator.model;
-  const profileId = settings.orchestrator.profileId;
   // Height of the Agents status panel — drag the divider below it to resize, so a
   // long agent list and the chat can share the column however the user wants.
   const [agentsPanelH, setAgentsPanelH] = useState<number>(() => loadJSON(KEY.agentsPanelH, 180));
@@ -222,7 +217,6 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
   useEffect(() => { saveJSON(KEY.agentsPanelH, agentsPanelH); }, [agentsPanelH]);
   // The orchestrator's account (CLAUDE_CONFIG_DIR) for the claude transport — its
   // provider/model/profile are configured in Settings, not from a header picker.
-  const activeProfile = profiles.find((p) => p.id === profileId) ?? null;
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -539,12 +533,9 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             <span className="tabular-nums">{sessions.length}</span>
             <Icon name="chevron-down" className="h-3 w-3" />
           </button>
-          <OrchestratorStatus
-            provider={aiProvider}
-            profile={supportsProfile(aiProvider) ? activeProfile : null}
-            model={modelLabelFor(modelsFor(aiProvider), aiModel) ?? aiModel ?? "Default"}
-          />
-          <FoldButton fold={fold} />
+          <div className="ml-auto">
+            <FoldButton fold={fold} />
+          </div>
         </div>
         <div className="mt-1 flex items-stretch overflow-hidden rounded-lg border border-edge bg-card">
           {onOpenStrategy && (
@@ -1044,6 +1035,7 @@ export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props
             className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
+        <OrchestratorRunRow session={front} run={frontSnap.run} />
       </div>
       </div>
     </aside>

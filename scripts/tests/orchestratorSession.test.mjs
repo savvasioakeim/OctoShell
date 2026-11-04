@@ -737,3 +737,75 @@ test("4.3b fix 5: the prompt's project list follows the chat's row order, built 
   await flush();
   assert.equal(r.deps.systemInputs.at(-1).names, "api, fe");
 });
+
+test("a chat's own model and effort go out with its next turn and are saved with it", async () => {
+  const { s, client } = session();
+  s.setRun({ model: "opus", effort: "high" });
+  s.send("a", false);
+  await flush();
+  assert.equal(client.calls[0].opts.model, "opus");
+  assert.equal(client.calls[0].opts.effort, "high");
+  assert.deepEqual(s.toRow().run, { model: "opus", effort: "high" });
+  assert.deepEqual(s.getSnapshot().run, { model: "opus", effort: "high" });
+});
+
+test("without a pick a chat follows Settings, and sends no effort", async () => {
+  const { s, client } = session();
+  s.send("a", false);
+  await flush();
+  assert.equal(client.calls[0].opts.configDir, "/cfg/work");
+  assert.equal(client.calls[0].opts.effort, null);
+});
+
+test("a new model keeps the conversation, a new account starts a fresh one", async () => {
+  const { s, client, deps } = session();
+  deps.setSettings({ profiles: [{ id: "p1", name: "work", configDir: "/cfg/work" }, { id: "p2", name: "two", configDir: "/cfg/two" }] });
+  s.send("a", false);
+  client.reply(0, { reply: "b", sessionId: "c1" });
+  await flush();
+  s.setRun({ model: "opus" });
+  assert.equal(s.toRow().cliSessionId, "c1");
+  s.setRun({ profileId: "p2" });
+  assert.equal(s.toRow().cliSessionId, null);
+  s.send("c", false);
+  await flush();
+  assert.equal(client.calls[1].opts.configDir, "/cfg/two");
+  assert.equal(client.calls[1].opts.resume ?? null, null);
+});
+
+test("an account picked mid-turn doesn't keep the old account's conversation", async () => {
+  const { s, client, deps } = session();
+  deps.setSettings({ profiles: [{ id: "p1", name: "work", configDir: "/cfg/work" }, { id: "p2", name: "two", configDir: "/cfg/two" }] });
+  s.send("a", false);
+  await flush();
+  s.setRun({ profileId: "p2" });
+  client.reply(0, { reply: "b", sessionId: "old-account" });
+  await flush();
+  assert.equal(s.toRow().cliSessionId, null);
+});
+
+test("a turn parked on a limit goes out again when this chat picks another account", async () => {
+  const { s, client, deps } = session({ haltKind: () => "limit", reset: 1000, now: () => 500_000 });
+  deps.setSettings({ profiles: [{ id: "p1", name: "work", configDir: "/cfg/work" }, { id: "p2", name: "two", configDir: "/cfg/two" }] });
+  s.send("a", false);
+  await flush();
+  client.fail(0, "limit");
+  await flush();
+  assert.equal(s.getSnapshot().parked.kind, "limit");
+  s.setRun({ profileId: "p2" });
+  await flush();
+  assert.equal(client.calls.length, 2);
+  assert.equal(client.calls[1].opts.configDir, "/cfg/two");
+});
+
+test("on its own account a chat moves alone at a limit; Settings doesn't change", async () => {
+  const r = parkedAuto(moverDeps({ settings: { dispatchTiers: { enabled: true, moveSelfOnLimit: true, preference: "balanced" }, orchestrator: { provider: "claude", model: null, profileId: null }, profiles: [{ id: "p1", name: "one", configDir: "/one" }, { id: "p2", name: "two", configDir: "/two" }] } }), { id: "p2", name: "two" });
+  r.s.setRun({ profileId: "p1" });
+  r.s.send("a", false);
+  await flush();
+  r.client.fail(0, "limit");
+  await flush();
+  assert.deepEqual(r.seen.moved, [], "Settings stays as it was");
+  assert.equal(r.s.toRow().run.profileId, "p2");
+  assert.equal(r.client.calls[1].opts.configDir, "/two");
+});

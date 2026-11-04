@@ -10,6 +10,7 @@ import { HoverHint } from "../ai/HoverHint";
 import { useDismiss } from "../util/useDismiss";
 import { fmtTokens } from "./InputBar";
 import { contextNudge, nudgeWord } from "./contextNudge";
+import { limitReadout } from "../agents/limitReadout";
 import { Icon } from "../ui/icons";
 
 // The status row: one thin line under a tab's input. On the left, the tab's
@@ -165,6 +166,14 @@ const usedPct = (w: UsageWindow) => Math.floor(w.usedPercent);
 /** The Usage pane's lines: amber from 75%, red from 90%. */
 function limitTone(pct: number): string {
   return pct >= 90 ? "text-red-400" : pct >= 75 ? "text-amber-400" : "";
+}
+
+/** The one number: what's left of the window that runs out first, named so it's
+ *  clear which. Tone and word both carry it, the number isn't colour alone. */
+function LimitText({ usage }: { usage: Usage | null | undefined }) {
+  const r = limitReadout(usage, Date.now() / 1000);
+  if (!r) return null;
+  return <span className={`tabular-nums ${limitTone(r.used)}`}>{r.label} {r.left}% left</span>;
 }
 
 const PRESSURE_DOT: Record<Level, string> = {
@@ -419,13 +428,7 @@ function TabStatus({ controller, controls, readouts }: { controller: ShellContro
         <div className="relative flex shrink-0 items-center">
           {ctx && <Sep />}
           <button onClick={() => toggle("limits")} aria-haspopup="menu" aria-expanded={open === "limits"} title="Plan limits" className={SEG}>
-            {limits.session && <span className={limitTone(usedPct(limits.session))}>5h {usedPct(limits.session)}%</span>}
-            {limits.week && (
-              <span className="@max-[44rem]:hidden">
-                {limits.session && <span className="text-muted"> · </span>}
-                <span className={limitTone(usedPct(limits.week))}>wk {usedPct(limits.week)}%</span>
-              </span>
-            )}
+            <LimitText usage={limits} />
           </button>
           {open === "limits" && (
             <LimitsMenu
@@ -522,9 +525,7 @@ function OrchestratorParts({ provider, profile, model }: { provider: AgentProvid
     <span role="group" aria-label="Orchestrator status" className="ml-auto flex shrink-0 items-center gap-1.5 text-[10px] leading-4 text-muted">
       {(session || week) && (
         <Part hint={hint}>
-          {session && <span className={limitTone(usedPct(session))}>5h {usedPct(session)}%</span>}
-          {session && week && <span className="text-muted"> · </span>}
-          {week && <span className={limitTone(usedPct(week))}>wk {usedPct(week)}%</span>}
+          <LimitText usage={usage} />
         </Part>
       )}
       {pressure && <PressurePart p={pressure} compact />}

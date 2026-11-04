@@ -330,6 +330,7 @@ pub async fn ai_chat(
     messages: Vec<ChatMessage>,
     system: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
     config_dir: Option<String>,
     base_url: Option<String>,
     num_ctx: Option<u64>,
@@ -376,7 +377,7 @@ pub async fn ai_chat(
         // child is registered under `request_id` so `ai_cancel` can kill it.
         let manager = manager.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            chat_via_cli(app, manager, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, web)
+            chat_via_cli(app, manager, request_id, provider, messages, system, model, effort, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, web)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -995,6 +996,7 @@ fn chat_via_cli(
     messages: Vec<ChatMessage>,
     system: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
     config_dir: Option<String>,
     allowed_mcp: Option<Vec<String>>,
     cwds: Option<Vec<String>>,
@@ -1069,6 +1071,9 @@ fn chat_via_cli(
     } else {
         if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--model").arg(m);
+        }
+        if let Some(e) = effort.as_deref().filter(|s| !s.is_empty()) {
+            cmd.arg("--effort").arg(e);
         }
         // The result line carries the CLI's session id next to the answer, which
         // is what lets the next turn resume this conversation instead of

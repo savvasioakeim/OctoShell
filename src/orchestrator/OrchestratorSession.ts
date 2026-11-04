@@ -16,6 +16,7 @@ import { parseActions, type OrchestratorAction } from "../ai/actions.ts";
 import { parseQa, stepsOf } from "../qa/parseQa.ts";
 import { briefKey, planAction, sentKey } from "./actionPlan.ts";
 import { chatTitle, landing, settledActionState, unqueued, withStoredProjects } from "./chatState.ts";
+import { resolveRun, withRun, type ChatRun } from "./chatRun.ts";
 import type { ActionState, Autonomy, ChatSession, CliState } from "./chatState.ts";
 import {
   buildUpdate as updateOf,
@@ -169,6 +170,8 @@ export interface SessionSnapshot {
   thinkingSince: number | null;
   nextTurn: string[];
   parked: Parked | null;
+  /** This chat's own picks of model, effort and account. */
+  run: ChatRun;
   autonomy: Autonomy;
   liveWatch: boolean;
   watchingNow: number;
@@ -370,6 +373,7 @@ export class OrchestratorSession {
       thinkingSince: null,
       nextTurn: [],
       parked: null,
+      run: row.run ?? {},
       autonomy: flags.autonomy,
       liveWatch: flags.liveWatch,
       watchingNow: 0,
@@ -456,6 +460,21 @@ export class OrchestratorSession {
   rememberCli(state: CliState): void {
     this.row = { ...this.row, ...state };
     this.queueSave();
+  }
+
+  /** A pick on this chat's status row, applied from the next turn. A CLI
+   *  conversation belongs to its account, so a new account starts a fresh one,
+   *  from a hand-off. A turn paused on the old account goes out again. */
+  setRun(patch: { [K in keyof ChatRun]: string | null | undefined }): void {
+    const defaults = this.deps.settings().orchestrator;
+    const before = resolveRun(this.row.run, defaults).profileId;
+    const run = withRun(this.row.run, patch);
+    this.row = { ...this.row, run };
+    if (resolveRun(run, defaults).profileId !== before) {
+      this.rememberCli({ cliSessionId: null, sentDigests: {}, sentModes: "", sentProjects: [], sentMemory: [] });
+    } else this.queueSave();
+    this.patch({ run });
+    this.settingsChanged();
   }
 
   /** The chat came to the front: stamp it as used now, so a restart lands on it. */
@@ -560,8 +579,9 @@ export class OrchestratorSession {
     const settings = deps.settings();
     const { autonomy, liveWatch } = this.snap;
     const aiProvider = settings.orchestrator.provider;
-    const aiModel = settings.orchestrator.model;
-    const profileId = settings.orchestrator.profileId;
+    const run = resolveRun(this.row.run, settings.orchestrator);
+    const aiModel = run.model;
+    const profileId = run.profileId;
     const activeProfile = settings.profiles.find((p) => p.id === profileId) ?? null;
     const reqId = deps.uuid();
     this.clearResend();
@@ -604,6 +624,8 @@ export class OrchestratorSession {
       const opts = {
         provider: aiProvider,
         model: aiModel,
+        // Only the native CLI takes one.
+        effort: aiProvider === "claude" ? run.effort : null,
         // A profile (config/account dir) applies to any provider that has one
         // (Claude native + Claude/Codex/Cursor/Copilot/OpenCode via ACP).
         configDir: deps.supportsProfile(aiProvider) ? activeProfile?.configDir ?? null : null,
@@ -727,7 +749,9 @@ export class OrchestratorSession {
       this.update((cur) => appendReply(cur, next, out.r.reply, handoffNote));
       this.patch({ lastTurnFailed: false });
       this.triedAccounts.clear();
-      if (resumable) {
+      // A new account picked mid-turn already cleared this: the conversation that
+      // just answered belongs to the old one.
+      if (resumable && resolveRun(this.row.run, this.deps.settings().orchestrator).profileId === profileId) {
         // CLI state goes into this chat's row and nowhere else (H25).
         this.rememberCli({
           cliSessionId: out.r.sessionId ?? null,
@@ -785,8 +809,11 @@ export class OrchestratorSession {
           // Its old conversation belongs to the old account, so the resend opens
           // a fresh one, from a hand-off.
           this.rememberCli({ cliSessionId: null, sentDigests: {}, sentModes: "", sentProjects: [], sentMemory: [] });
+          // A chat on its own account moves alone; the rest follow Settings.
+          const movesAlone = this.row.run?.profileId !== undefined;
           deps.notify("orchestratorFailed", "🔁", `The orchestrator moved to "${target.name}"`, "Its account ran out. It carries on there, with a hand-off.", { project: "Orchestrator" }, { dot: "done" });
-          deps.moveOrchestrator(target.id);
+          if (movesAlone) this.setRun({ profileId: target.id });
+          else deps.moveOrchestrator(target.id);
           this.settingsChanged();
           return;
         }
@@ -1557,7 +1584,7 @@ export class OrchestratorSession {
     const { thinking, parked, nextTurn } = this.snap;
     this.clearResend();
     if (parked && !thinking) {
-      if (parked.profileId !== this.deps.settings().orchestrator.profileId) {
+      if (parked.profileId !== resolveRun(this.row.run, this.deps.settings().orchestrator).profileId) {
         void this.ask(parked.text, { resend: true });
         return;
       }
@@ -1578,7 +1605,7 @@ export class OrchestratorSession {
   }
 
   /** Change the turn state (not stored), then settle. */
-  private patch(p: Partial<Pick<SessionSnapshot, "thinking" | "thinkingSince" | "nextTurn" | "parked" | "lastTurnFailed" | "stops">>): void {
+  private patch(p: Partial<Pick<SessionSnapshot, "thinking" | "thinkingSince" | "nextTurn" | "parked" | "lastTurnFailed" | "stops" | "run">>): void {
     this.snap = { ...this.snap, ...p };
     this.emit();
     this.schedule();
