@@ -794,16 +794,18 @@ export class OrchestratorSession {
         // reset or, with no reset time known, on one timer per pause.
         const self = settings.dispatchTiers;
         const moves = halt === "limit" && autonomy === "auto" && self.enabled && self.moveSelfOnLimit;
-        // It waits for the first reset on any account, not just this one's.
-        const nowSec = deps.now() / 1000;
-        const room = moves ? [reset, deps.orchestratorRoomAt(aiProvider)].filter((t): t is number => !!t && t > nowSec) : [];
-        const until = moves ? (room.length ? Math.min(...room) : nowSec + RETRY_UNKNOWN_RESET_S) : reset;
         let target: { id: string; name: string } | null = null;
         if (moves) {
           this.triedAccounts.add(activeProfile?.configDir ?? null);
           target = await deps.nextOrchestratorAccount(aiProvider, [...this.triedAccounts]);
           if (this.cancelled.has(reqId)) return; // Stop during the read: nothing parks, nothing moves
         }
+        // It waits for the first reset on any account, not just this one's, going
+        // by the readings just taken. A reset already past is no time to wait for.
+        const nowSec = deps.now() / 1000;
+        const own = reset && reset > nowSec ? reset : null;
+        const room = moves ? [own, deps.orchestratorRoomAt(aiProvider)].filter((t): t is number => !!t && t > nowSec) : [];
+        const until = moves ? (room.length ? Math.min(...room) : nowSec + RETRY_UNKNOWN_RESET_S) : own;
         this.setParked({ text: userText, kind: halt, until, profileId, reason: String(err) });
         if (target) {
           // Its old conversation belongs to the old account, so the resend opens

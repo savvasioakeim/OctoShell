@@ -275,14 +275,14 @@ export interface AgentHalt {
 }
 
 /** What a limit-paused agent is told when its turn resumes in the same session. */
-/** The brief for an agent that takes over a task on another account. The last
+/** The brief for an agent that takes over a task in a new session. The last
  *  part of the journal says what was asked and reported; the folder says what
  *  was actually done. */
 function handoffBrief(task: string, journal: string): string {
   const tail = journal.length > 3000 ? `…${journal.slice(-3000)}` : journal;
   return [
     task,
-    "Context: another agent started this task in this folder on a different account and stopped on that account's usage limit. " +
+    "Context: another agent started this task in this folder and stopped on a usage limit. " +
       "Check `git status`, `git diff` and the recent commits to see what it already did, then carry on from there. Don't redo finished steps.",
     ...(tail ? [`Its task journal (oldest first):\n${tail}`] : []),
   ].join("\n\n");
@@ -870,6 +870,11 @@ export class ShellController {
   private revealNext = false;
   /** Stop was pressed on the turn in flight: its interrupted end isn't a failure. */
   private userStopped = false;
+  /** Anyone ended this turn on purpose (Stop, Ctrl+C, Stop everything, the
+   *  orchestrator's cancel): how it ended says nothing about the account. */
+  private turnCancelled = false;
+  /** An ACP session was cancelled while idle and the next one isn't launched yet. */
+  private acpSessionLeaving = false;
   /** The per-turn model/effort of the turn that just ended (a pause re-uses them). */
   private lastTurnModel: string | null = null;
   private lastTurnEffort: string | null = null;
@@ -1143,6 +1148,9 @@ export class ShellController {
       }),
       await listen<{ id: string; code: number; error?: string; background?: number }>("agent://done", (e) => {
         if (e.payload.id !== this.sessionId) return;
+        // The session cancelled while idle reports its own end, with nothing to
+        // say whose it is. This turn hasn't launched anything that could end yet.
+        if (this.acpSessionLeaving && this.agentBusy && isAcp(this.agentProvider)) return;
         this.backgroundAtEnd = e.payload.background ?? 0;
         this.onAgentDone(e.payload.error, e.payload.code);
       }),
@@ -1891,6 +1899,7 @@ export class ShellController {
   /** End any running ACP adapter for this session so the next prompt respawns
    *  with the current provider/model. No-op if none is running. */
   private resetAcpSession(): void {
+    if (!this.agentBusy) this.acpSessionLeaving = true;
     invoke("acp_cancel", { id: this.sessionId }).catch(() => {});
   }
 
@@ -2422,6 +2431,7 @@ export class ShellController {
     this.clearHalt();
     this.clearIdleCompact();
     this.rateRejectedReset = null;
+    this.turnCancelled = false;
     this.notifiedThisTurn.clear();
     this.waiting = null;
     this.blocked = null;
@@ -2554,6 +2564,7 @@ export class ShellController {
       const gen = this.sendGen;
       void Promise.all([prepareOpencodeConfig(this.agentProvider, settingsStore.getSnapshot().ollama), codex]).then(([cfg, codexConfig]) => {
         if (!this.sendStillWanted(gen)) return;
+        this.acpSessionLeaving = false;
         invoke<boolean>("acp_send", {
           id: this.sessionId,
           prompt: full,
@@ -2649,6 +2660,7 @@ export class ShellController {
   /** End the running turn. Codex ends only the turn (`session/cancel`) and keeps
    *  its conversation for the next message; other ACP agents end the session. */
   cancelAgent(): void {
+    this.turnCancelled = true;
     this.sendGen++;
     // Still waiting for room: no process to stop, the turn just ends.
     if (agentQueue.isQueued(this.sessionId)) {
@@ -3092,6 +3104,8 @@ export class ShellController {
     // pressed on them must not carry into a later turn.
     const stopped = this.userStopped;
     this.userStopped = false;
+    const cancelled = this.turnCancelled;
+    this.turnCancelled = false;
     if (this.recapRun) {
       this.endRecap(code === 0 ? this.recapRun.text : null);
       return;
@@ -3227,7 +3241,7 @@ export class ShellController {
     const warnings = this.turnWarnings();
     const endedOnWarning = warnings.length > 0 && this.lastAssistantText()?.startsWith("⚠️");
     const haltText = [error ?? "", ...warnings].join("\n");
-    const halt = failed || endedOnWarning ? haltKind(haltText) : null;
+    const halt = !cancelled && (failed || endedOnWarning) ? haltKind(haltText) : null;
     if (halt) {
       this.lastTurnFailed = true;
       if (record) {
@@ -3245,7 +3259,7 @@ export class ShellController {
     // said DONE and didn't fail.
     const account = accountKindFor(this.agentProvider);
     const moving = settingsStore.getSnapshot().dispatchTiers;
-    if (task && !stopped && !gated && account && moving.enabled && moving.moveOnLimit) {
+    if (task && !cancelled && !gated && account && moving.enabled && moving.moveOnLimit) {
       const text = this.turnText();
       const evidence = limitEvidence({ failed, rejected: this.rateRejectedReset !== null, text, limitWords: haltKind(text) === "limit" });
       if (evidence === "certain") {
@@ -3786,14 +3800,17 @@ export class ShellController {
   }
 
   /** Carry the paused task on: into the same conversation when it still exists,
-   *  otherwise (an account switch starts a new one) by re-sending the task. */
+   *  otherwise (an account switch starts a new one) by re-sending the task. An ACP
+   *  agent has no session id to resume, and the error that stopped it ended its
+   *  session, so after a limit it gets the hand-off too. */
   resumeHalted(): void {
     if (!this.agentHalt || this.agentBusy) return;
     const turn = this.haltTurn;
     const task = this.lastAgentPrompt;
+    const handOff = this.movedAccount || (this.agentHalt.kind === "limit" && isAcp(this.agentProvider));
     const prompt = this.agentSessionId
       ? RESUME_AFTER_LIMIT
-      : this.movedAccount && task
+      : handOff && task
         ? handoffBrief(task, taskJournal.textFor(this.cwd))
         : task;
     this.movedAccount = false;
