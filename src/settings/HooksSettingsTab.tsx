@@ -872,7 +872,7 @@ export function HooksSettingsTab() {
               </p>
             )}
             {rows?.map((r, i) => {
-              const guard = isGuard(r.command);
+              const guard = isGuard(r.command, r.event);
               return (
                 <div key={i} className="flex items-start gap-2 rounded-sm border border-edge px-2 py-1.5 text-sm">
                   <div className="min-w-0 flex-1">

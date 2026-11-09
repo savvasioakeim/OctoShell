@@ -326,10 +326,15 @@ export function flattenHooks(root: ConfigRoot): { event: string; entry: HookEntr
 
 // ───────────────────────────── guards ─────────────────────────────
 
-/** A hook that keeps an agent from doing something: commit-guard, the pressure
- *  hook, and anything else with "guard" in its command. */
-export function isGuard(command: string): boolean {
-  return /guard/i.test(command);
+/** Hook events whose hooks can stop a tool call or answer a permission ask. */
+const GUARD_EVENTS = new Set(["PreToolUse", "PermissionRequest"]);
+
+/** A hook that keeps an agent from doing something: any PreToolUse or
+ *  PermissionRequest hook (they can block or decide a tool call, whatever
+ *  they're called), plus anything else with
+ *  "guard" in its command on another event. */
+export function isGuard(command: string, event?: string): boolean {
+  return (event !== undefined && GUARD_EVENTS.has(event)) || /guard/i.test(command);
 }
 
 /** The script a command runs, without folder or extension ("commit-guard"). The
@@ -366,7 +371,7 @@ export function hookText(config: HookConfig): string {
 export function guardLosses(before: string | null, after: string): { lost: { event: string; entry: HookEntry }[]; allOff: boolean } {
   const was = parseRoot(before);
   const now = parseRoot(after);
-  const lost = flattenHooks(was).filter(({ event, entry }) => isGuard(hookText(entry.config)) && !hasHook(now, event, entry));
+  const lost = flattenHooks(was).filter(({ event, entry }) => isGuard(hookText(entry.config), event) && !hasHook(now, event, entry));
   return { lost, allOff: now.disableAllHooks === true && was.disableAllHooks !== true };
 }
 

@@ -102,7 +102,19 @@ test("what counts as a guard, and its name", () => {
   assert.ok(isGuard(GG));
   assert.ok(isGuard('sh "/x/load-guard.sh"'));
   assert.ok(!isGuard("echo hi"));
+  assert.ok(!isGuard("echo hi", "PostToolUse"), "a hook that can't block isn't a guard");
+  assert.ok(isGuard('bash "/x/file-lock.sh"', "PreToolUse"), "any PreToolUse hook can block, whatever its name");
+  assert.ok(isGuard("node -e 'answer()'", "PermissionRequest"), "an inline PermissionRequest hook decides asks");
   assert.equal(hookName(GG), "commit-guard");
+});
+
+test("turning off a PreToolUse hook without guard in its name still needs the typed word", () => {
+  const claims = 'bash "/x/file-lock.sh"';
+  const before = file({ PreToolUse: [{ matcher: "Edit|Write", hooks: [hook(claims)] }] });
+  const after = file({});
+  assert.equal(guardConfirmation([guardLosses(before, after)]).word, "file-lock");
+  const post = file({ PostToolUse: [{ matcher: "Edit", hooks: [hook("echo done")] }] });
+  assert.equal(guardConfirmation([guardLosses(post, file({}))]), null, "a PostToolUse hook goes without asking");
 });
 
 test("a save that drops or changes a guard needs the typed word, however it was made", () => {
