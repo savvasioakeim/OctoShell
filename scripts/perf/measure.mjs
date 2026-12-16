@@ -1,7 +1,7 @@
 // Perf run against the "OctoShell Test" build and the synthetic store (see budgets.mjs for the numbers).
 //   node scripts/perf/measure.mjs [--blocks N] [--chats N] [--tabs N] [--messages N]
 //        [--label <name>] [--format today|sessions] [--compare <json>] [--enforce] [--out <json>] [--front]
-// Writes ~/Documents/Code/octoshell-run/perf/baseline-<label>.json (run-<label>.json with --compare); label defaults to the buildId.
+// Writes ~/Library/Caches/octoshell-run/perf/baseline-<label>.json (run-<label>.json with --compare); label defaults to the buildId.
 // buildId is read from the built app (CFBundleVersion + Info.plist mtime), not the script's worktree, so A/B arms are labelled by what they ran.
 // --enforce exits 1 when the verdict against --compare fails. IDLE_S (default 300) is the HID idle
 // wait before each phase. Importing this file starts nothing; only run() launches the app.
@@ -18,7 +18,7 @@ import { makeStore } from "./synth.mjs";
 import { writeStore, DEFAULTS, DB_DIR, WEBKIT_DIR } from "./writeStore.mjs";
 
 const HOME = os.homedir();
-const OUT_DIR = path.join(HOME, "Documents/Code/octoshell-run/perf");
+const OUT_DIR = path.join(HOME, "Library/Caches/octoshell-run/perf");
 const APP_BIN_DIR = `${APP}/Contents/MacOS/`;
 const log = (m) => console.error(`${new Date().toISOString()} ${m}`);
 

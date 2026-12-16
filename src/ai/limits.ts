@@ -2,7 +2,7 @@
 //
 // Both look like any other failed turn: a non-zero exit with a line of text. But
 // retrying them is exactly wrong. A limit fails again until its window resets, and
-// in the a large epic every retry re-sent the same brief: one dispatch went out
+// in a large epic every retry re-sent the same brief: one dispatch went out
 // four times, and the orchestrator once replayed its whole 155k-char transcript
 // into a fresh session that hit the same limit at once. A login error fails until
 // someone logs in. So these pause instead, and resume on their own when the reset

@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn config_never_reaches_the_ui() {
         let status = json!({ "mcpServers": [{
-            "name": "partners",
+            "name": "tracker",
             "status": "failed",
             "error": "HTTP 401 for https://x.test/mcp?api_key=q-secret-1 with Bearer abc.def and header-secret-2",
             "config": {

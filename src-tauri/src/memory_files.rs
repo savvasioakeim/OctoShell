@@ -931,7 +931,7 @@ mod tests {
 
     #[test]
     fn encode_matches_claude_code() {
-        assert_eq!(encode("/Users/me/Documents/Code/OctoShell"), "-Users-me-Documents-WebDev-OctoShell");
+        assert_eq!(encode("/Users/me/Documents/Code/OctoShell"), "-Users-me-Documents-Code-OctoShell");
         assert_eq!(encode(".claude-a"), "-claude-a");
         // One dash per UTF-16 unit: a Greek letter is one, an emoji two.
         assert_eq!(encode("αβ"), "--");
@@ -946,17 +946,17 @@ mod tests {
             "/Users/me/.claude-a",
             "/Users/me/Documents",
             "/Users/me/Documents/Code",
-            "/Users/me/Documents/Code/octoshell-run",
-            "/Users/me/Documents/Code/octoshell-run/wt",
-            "/Users/me/Documents/Code/octoshell-run/wt/ui2",
+            "/Users/me/Documents/Code/my-run",
+            "/Users/me/Documents/Code/my-run/wt",
+            "/Users/me/Documents/Code/my-run/wt/ui2",
             "/Users/me/Documents/Code/octoshell",
             "/Users/me/Documents/Work",
             "/Users/me/Documents/Work/shop",
             "/Users/me/Documents/Work/shop/shop-api",
             "/Users/me/Documents/Work/shop/shop-api/.wt",
         ]);
-        let got = d.decode("-Users-me-Documents-WebDev-octoshell-run-wt-ui2");
-        assert_eq!(got.path, "/Users/me/Documents/Code/octoshell-run/wt/ui2");
+        let got = d.decode("-Users-me-Documents-Code-my-run-wt-ui2");
+        assert_eq!(got.path, "/Users/me/Documents/Code/my-run/wt/ui2");
         assert!(got.exact);
         // A dash in a folder name and a dot-folder.
         let got = d.decode("-Users-me--claude-a");

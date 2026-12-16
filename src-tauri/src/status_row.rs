@@ -4,8 +4,8 @@
 //! Context and limits come from the CLI itself (`get_context_usage` and
 //! `get_usage` control requests), so the row counts exactly what `/context` and
 //! `/usage` print in the same session. Pressure comes from the user's own
-//! `pressure.sh` when they have one, the script their terminal status line and
-//! RED-block hook already read; without it the UI judges `system_stats` itself.
+//! machine-pressure script when `OCTOSHELL_PRESSURE_SCRIPT` names one (it must
+//! answer `--json`); without it the UI judges `system_stats` itself.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -85,7 +85,7 @@ pub async fn agent_plan_usage(manager: State<'_, AgentManager>, id: String) -> R
     .await
 }
 
-/// One reading of the user's `pressure.sh --json`.
+/// One reading of the user's pressure script (`--json`).
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Pressure {
@@ -102,13 +102,11 @@ pub struct Pressure {
     pub script: String,
 }
 
-/// Where the script may be: `machine/` today, `old-coord/` before it moved.
+/// The script `OCTOSHELL_PRESSURE_SCRIPT` names, when it exists. Opt-in: no
+/// variable, no script, and the UI uses its own numbers.
 fn pressure_script() -> Option<PathBuf> {
-    let claude = crate::platform::home_dir()?.join(".claude");
-    ["machine/pressure.sh", "old/pressure.sh"]
-        .iter()
-        .map(|p| claude.join(p))
-        .find(|p| p.is_file())
+    let p = PathBuf::from(std::env::var_os("OCTOSHELL_PRESSURE_SCRIPT")?);
+    p.is_file().then_some(p)
 }
 
 /// The script's reading, or `None` when there's no script (or it failed), and

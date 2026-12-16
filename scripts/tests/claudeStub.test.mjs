@@ -99,22 +99,24 @@ test("--expect takes a comma list and defaults to today", () => {
   assert.throws(() => parseArgs(["--expect", "nope"]));
 });
 
-test("the pressure gate fails closed: a missing or silent probe counts as RED", async () => {
+test("the pressure gate is opt-in, and once named fails closed: a missing or silent probe counts as RED", async () => {
   const idle = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../test-bridge/idle.mjs");
-  const probe = async (script) => {
+  const probe = async (script, named = true) => {
     const h = fs.mkdtempSync(path.join(os.tmpdir(), "pressure-"));
-    if (script !== null) {
-      fs.mkdirSync(path.join(h, ".claude/machine"), { recursive: true });
-      fs.writeFileSync(path.join(h, ".claude/machine/pressure.sh"), script);
-    }
+    const file = path.join(h, "pressure.sh");
+    if (script !== null) fs.writeFileSync(file, script);
+    const env = { ...process.env };
+    delete env.OCTOSHELL_PRESSURE_SCRIPT;
+    if (named) env.OCTOSHELL_PRESSURE_SCRIPT = file;
     const code = `import(${JSON.stringify(idle)}).then((m) => process.stdout.write(String(m.pressureRed())))`;
     return new Promise((resolve) => {
-      const c = spawn(process.execPath, ["-e", code], { env: { ...process.env, HOME: h } });
+      const c = spawn(process.execPath, ["-e", code], { env });
       let out = "";
       c.stdout.on("data", (d) => (out += d));
       c.on("exit", () => resolve(out));
     });
   };
+  assert.equal(await probe(null, false), "false");
   assert.equal(await probe(null), "true");
   assert.equal(await probe("exit 0\n"), "true");
   assert.equal(await probe("echo 'RED | swap 95%'\n"), "true");

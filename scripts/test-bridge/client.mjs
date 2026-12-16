@@ -7,7 +7,7 @@ import path from 'node:path'
 import { spawn, execFileSync } from 'node:child_process'
 
 const HOME = os.homedir()
-const RUN = path.join(HOME, 'Documents/Code/octoshell-run')
+const RUN = process.env.OCTO_RUN_DIR || path.join(HOME, 'Library/Caches/octoshell-run')
 const TARGET = process.env.CARGO_TARGET_DIR || path.join(HOME, 'Library/Caches/octoshell-run/target')
 export const APP = path.join(RUN, 'app/OctoShell Test.app')
 export const BUILT = path.join(TARGET, 'debug/bundle/macos/OctoShell Test.app')
@@ -87,7 +87,7 @@ export async function launch({ fresh = true, copy = false, beforeSpawn } = {}) {
   const out = fs.openSync(path.join(RUN, 'app/app-stdout.log'), 'a')
   launchInfo.spawnedAt = Date.now()
   // An explicit env: nothing from process.env (Claude Code vars would stall the agents).
-  spawn(bin, [], { cwd: HOME, detached: true, stdio: ['ignore', out, out], env: { HOME, USER: user, LOGNAME: user, PATH: `${HOME}/Library/Caches/octoshell-run/shim:${CLEAN}`, SHELL: '/bin/zsh', ZDOTDIR: path.join(HOME, 'Library/Caches/octoshell-run/zdot'), CODEX_CONFIG: JSON.stringify({ 'mcp_servers.docs.enabled': false }), LANG: 'en_US.UTF-8', TMPDIR: os.tmpdir() } }).unref()
+  spawn(bin, [], { cwd: HOME, detached: true, stdio: ['ignore', out, out], env: { HOME, USER: user, LOGNAME: user, PATH: `${HOME}/Library/Caches/octoshell-run/shim:${CLEAN}`, SHELL: '/bin/zsh', ZDOTDIR: path.join(HOME, 'Library/Caches/octoshell-run/zdot'), ...(process.env.CODEX_CONFIG ? { CODEX_CONFIG: process.env.CODEX_CONFIG } : {}), LANG: 'en_US.UTF-8', TMPDIR: os.tmpdir() } }).unref()
   await must('state', {})
   if (fresh) {
     await waitText('AI Orchestration Engines', { timeout: 90000 })
@@ -99,7 +99,7 @@ export async function launch({ fresh = true, copy = false, beforeSpawn } = {}) {
 export async function agentTab(name, { provider = 'claude', model = 'claude-haiku-5-5' } = {}) {
   const cwd = path.join(SANDBOX, name); fs.mkdirSync(cwd, { recursive: true })
   if (!fs.existsSync(path.join(cwd, '.git'))) execFileSync('git', ['init', '-q'], { cwd })
-  const r = await must('open_tab', { cwd, name, kind: 'agent', provider, model, approval: false, config_dir: provider === 'claude' ? path.join(HOME, '.claude-a') : path.join(HOME, '.codex-a') })
+  const r = await must('open_tab', { cwd, name, kind: 'agent', provider, model, approval: false, config_dir: provider === 'claude' ? (process.env.OCTO_TEST_CLAUDE_DIR || path.join(HOME, '.claude')) : (process.env.OCTO_TEST_CODEX_DIR || path.join(HOME, '.codex')) })
   await must('select_tab', { tab: name })
   return r
 }

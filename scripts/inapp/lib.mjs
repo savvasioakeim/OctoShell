@@ -20,7 +20,7 @@ import { BIN, STUB } from "../test-bridge/claude-stub.mjs";
 const HOME = os.homedir();
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const SANDBOX = path.join(HOME, "Library/Caches/octoshell-run/sandbox/inapp");
-export const CONFIG_DIR = path.join(HOME, ".claude-a");
+export const CONFIG_DIR = process.env.OCTO_TEST_CLAUDE_DIR || path.join(HOME, ".claude");
 export const MODEL = "claude-haiku-5-5";
 const CAP_MS = Number(process.env.IDLE_CAP_MIN || 60) * 60_000;
 const log = (m) => console.error(`${new Date().toISOString()} ${m}`);
@@ -82,7 +82,7 @@ const sha = () => { try { return execFileSync("git", ["rev-parse", "--short", "H
 
 function dir() {
   if (!evidenceDir) {
-    evidenceDir = process.env.OCTO_INAPP_EVIDENCE || path.join(HOME, "Documents/Code/octoshell-run/evidence/inapp", sha(), scriptName);
+    evidenceDir = process.env.OCTO_INAPP_EVIDENCE || path.join(HOME, "Library/Caches/octoshell-run/evidence/inapp", sha(), scriptName);
     fs.mkdirSync(evidenceDir, { recursive: true });
   }
   return evidenceDir;

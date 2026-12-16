@@ -23,7 +23,7 @@ export interface ServerTab {
 /** Start each one again. A shell command goes back to its tab (by id, else by
  *  folder) when that tab is built and its shell is free. A tab not built yet
  *  (lazy tabs build on first view) gets it as a managed service instead, so
- *  nothing is built just to run it . A busy shell or a
+ *  nothing is built just to run it. A busy shell or a
  *  tab that's gone skips it. */
 function restart(list: WasRunning[], tabs: ServerTab[]): void {
   for (const w of list) {

@@ -1,11 +1,9 @@
 // The idle guard every script that opens the test build's window uses (perf/measure.mjs,
 // inapp/*.mjs). Ported from octoshell-run/perf/perf.mjs. The test build's windows and its
-// synthetic input must never land in front of the user while he works, so a run waits
-// for IDLE_S seconds of HID idle before each launch, and stops (Back) as soon as he
-// touches the machine. Importing this file starts nothing.
+// synthetic input must never land in front of the user while they work, so a run waits
+// for IDLE_S seconds of HID idle before each launch, and stops (Back) as soon as they
+// touch the machine. Importing this file starts nothing.
 import { execFileSync } from "node:child_process";
-import os from "node:os";
-import path from "node:path";
 import { kill, sleep } from "./client.mjs";
 
 export const IDLE_S = Number(process.env.IDLE_S || 300);
@@ -22,11 +20,14 @@ export class Back extends Error {}
 /** The waits for idle added up past the cap the caller set. */
 export class WaitCap extends Error {}
 
-/** True when the machine-pressure probe's last line starts with RED. It fails closed: a probe
- *  that errors or prints nothing counts as RED, so nothing launches on an unknown machine state. */
+/** True when the machine-pressure probe's last line starts with RED. The probe is opt-in:
+ *  OCTOSHELL_PRESSURE_SCRIPT names it, and without it nothing is gated on pressure. Once named,
+ *  it fails closed: a probe that is missing, errors or prints nothing counts as RED. */
 export function pressureRed() {
+  const script = process.env.OCTOSHELL_PRESSURE_SCRIPT;
+  if (!script) return false;
   try {
-    const out = execFileSync("sh", [path.join(os.homedir(), ".claude/machine/pressure.sh")], { timeout: 20000 }).toString().trim().split("\n");
+    const out = execFileSync("sh", [script], { timeout: 20000 }).toString().trim().split("\n");
     const last = out[out.length - 1] ?? "";
     return !last || last.startsWith("RED");
   } catch { return true; }

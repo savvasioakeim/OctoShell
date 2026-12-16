@@ -239,8 +239,8 @@ function PressurePart({ p, compact }: { p: PressureReading; compact?: boolean })
           <HintLine>{nums.join(", ")}</HintLine>
           <HintNote>
             {p.script
-              ? `From ${p.script.replace(/^\/(Users|home)\/[^/]+/, "~")}, the script your terminal status line reads.`
-              : "From OctoShell's System pane. No pressure.sh in ~/.claude/machine."}
+              ? `From ${p.script.replace(/^\/(Users|home)\/[^/]+/, "~")} (OCTOSHELL_PRESSURE_SCRIPT).`
+              : "From OctoShell's System pane. Set OCTOSHELL_PRESSURE_SCRIPT to use your own script."}
           </HintNote>
         </>
       }

@@ -6,7 +6,7 @@
 //!   OAuth token Claude Code stored at login. On macOS that token lives in the
 //!   login keychain under `Claude Code-credentials`, suffixed for a non-default
 //!   `CLAUDE_CONFIG_DIR` with the first 8 hex chars of the dir's SHA-256
-//!   (`~/.claude-a` → `Claude Code-credentials-fdbac6f9`). Elsewhere it is
+//!   (`/Users/me/.claude-a` → `Claude Code-credentials-fdbac6f9`). Elsewhere it is
 //!   `<config dir>/.credentials.json`. The token never leaves this process: the
 //!   webview only ever sees percentages and reset times.
 //! - **Codex** answers `account/rateLimits/read` on `codex app-server`, the

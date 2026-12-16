@@ -143,7 +143,7 @@ Gives an element real keyboard focus, which a synthetic click doesn't. Focusing 
 
 ### run_script `{source, window?}`
 
-Evaluates one JS expression in the page through the webview's native eval (`WebviewWindow::eval`, answered in `src-tauri/src/testbridge.rs`). The page's CSP (`script-src 'self'`) blocks `eval` and `new Function`, but not this. It answers `{started: true}` as soon as the script is handed over; the page keeps the value, as JSON, in `window.__octotest_result`, or `{"error": ...}` if it threw. Collect it with `script_result`. It exists only where the bridge does (test builds, token-checked). Made for a layout checker: `a layout script` sends a layout checker's script this way and prints the findings.
+Evaluates one JS expression in the page through the webview's native eval (`WebviewWindow::eval`, answered in `src-tauri/src/testbridge.rs`). The page's CSP (`script-src 'self'`) blocks `eval` and `new Function`, but not this. It answers `{started: true}` as soon as the script is handed over; the page keeps the value, as JSON, in `window.__octotest_result`, or `{"error": ...}` if it threw. Collect it with `script_result`. It exists only where the bridge does (test builds, token-checked). Made for running an external layout checker inside the page.
 
 ### script_result `{window?}`
 
@@ -266,8 +266,8 @@ Returns the errors and warnings the page logged since the bridge started, newest
 Opens a folder as a project tab and focuses it inside the app. A folder that's already open returns its existing tab. `kind` is `shell` (default) or `agent`. `provider` is `claude`, `codex` (`acp-codex`), `gemini`, or any provider id. `profile` is an account profile id or name from settings. `config_dir` is an account folder (CLAUDE_CONFIG_DIR or CODEX_HOME) to use without a profile.
 
 ```json
-{ "cwd": "/tmp", "name": "t2-agent", "kind": "agent", "provider": "claude", "model": "claude-haiku-5-5", "config_dir": "/Users/me/.claude-a" }
-{ "cwd": "/tmp/codex-test", "name": "codex", "kind": "agent", "provider": "codex", "model": "gpt-6-luna", "config_dir": "/Users/me/.codex-a" }
+{ "cwd": "/tmp", "name": "t2-agent", "kind": "agent", "provider": "claude", "model": "claude-haiku-5-5", "config_dir": "/Users/me/.claude" }
+{ "cwd": "/tmp/codex-test", "name": "codex", "kind": "agent", "provider": "codex", "model": "gpt-6-luna", "config_dir": "/Users/me/.codex" }
 ```
 
 ### select_tab `{tab}`
@@ -316,7 +316,7 @@ Changes settings through the app's own store, the same code path the Settings pa
 
 ```json
 { "section": "agent", "value": { "model": "claude-haiku-5-5" } }
-{ "section": "profiles", "value": { "name": "test", "configDir": "/Users/me/.claude-a" } }
+{ "section": "profiles", "value": { "name": "test", "configDir": "/Users/me/.claude" } }
 ```
 
 ### notify_log `{since_seq?}`
@@ -379,7 +379,7 @@ env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bi
 env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin node scripts/inapp/tabs.mjs [--expect today|closeKeeps] [--only T4]
 ```
 
-`--expect` takes a comma list (`fixed,closeKeeps`) and defaults to `today`. Before each scenario they wait for `IDLE_S` seconds of HID idle (default 300) and for machine pressure to leave RED, then launch the test build fresh. Input during a scenario kills the app, and the scenario runs again after the next idle stretch. Waits that add up past `IDLE_CAP_MIN` minutes (default 60) end the run with exit code 3. Evidence goes to `~/Documents/Code/octoshell-run/evidence/inapp/<HEAD>/<script>/`, one JSON per scenario plus `summary.json`. Any FAIL exits 1. Test folders live in `~/Library/Caches/octoshell-run/sandbox/inapp`.
+`--expect` takes a comma list (`fixed,closeKeeps`) and defaults to `today`. Before each scenario they wait for `IDLE_S` seconds of HID idle (default 300) and, when `OCTOSHELL_PRESSURE_SCRIPT` names a pressure script, for it to leave RED, then launch the test build fresh. Input during a scenario kills the app, and the scenario runs again after the next idle stretch. Waits that add up past `IDLE_CAP_MIN` minutes (default 60) end the run with exit code 3. Evidence goes to `~/Library/Caches/octoshell-run/evidence/inapp/<HEAD>/<script>/`, one JSON per scenario plus `summary.json`. Any FAIL exits 1. Test folders live in `~/Library/Caches/octoshell-run/sandbox/inapp`.
 
 ## MCP stubs
 
@@ -401,7 +401,7 @@ strings "$CARGO_TARGET_DIR/release/octoshell" | grep -cE 'testbridge|test-bridge
 To confirm the check can find the strings, run the same `strings` command on the test build's binary. It prints 1 or more:
 
 ```
-strings ~/Documents/Code/octoshell-run/app/"OctoShell Test.app"/Contents/MacOS/* | grep -cE 'testbridge|test-bridge\.json'
+strings ~/Library/Caches/octoshell-run/app/"OctoShell Test.app"/Contents/MacOS/* | grep -cE 'testbridge|test-bridge\.json'
 ```
 
 The release profile strips symbols, so `nm` has nothing to search there. `strings` is the check that matters. The release `.js.map` files still hold App.tsx's source text, including the gated import line, but no bridge code.

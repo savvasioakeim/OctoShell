@@ -20,8 +20,7 @@
 //! `run_script` is answered here too: it hands a page expression to the
 //! webview's native eval, which the page's CSP (`script-src 'self'`) doesn't
 //! govern, and the page keeps the result for `script_result` to collect. It is
-//! how a layout checker (a layout checker's script) runs inside
-//! the app.
+//! how an external layout checker can run a script inside the app.
 //!
 //! None of this is offered to agents inside the app: it isn't in `octo_services`.
 
