@@ -188,6 +188,13 @@ export const PROVIDER_DEFS = {
     configDirEnv: "COPILOT_HOME",
     acp: { command: "copilot --acp --stdio", modelEnv: null, dockerImage: null, dockerCommand: null, loginCommand: null },
   },
+  "acp-kit": {
+    label: "Kit (ACP)",
+    transport: "acp",
+    models: DEFAULT_ONLY,
+    configDirEnv: null,
+    acp: { command: "kit acp", modelEnv: null, dockerImage: null, dockerCommand: null, loginCommand: null },
+  },
   "acp-kiro": {
     label: "Kiro (ACP)",
     transport: "acp",
