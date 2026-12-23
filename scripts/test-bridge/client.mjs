@@ -110,14 +110,15 @@ export function kill() {
   child = null;
 }
 
-/** Forget the test build's profile. Its embedding model stays: it is a download. */
+/** Forget the test build's profile. Its embedding model stays: it is a
+ *  download. So does the stub, which `installStub` has just put there. */
 function wipeProfile() {
   for (const dir of PROFILE) {
     if (!path.basename(dir).endsWith(TEST_ID)) throw new Error(`refusing to delete ${dir}`);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
   for (const f of fs.existsSync(CACHE) ? fs.readdirSync(CACHE) : []) {
-    if (f !== "models") fs.rmSync(path.join(CACHE, f), { recursive: true, force: true });
+    if (f !== "models" && f !== "bin") fs.rmSync(path.join(CACHE, f), { recursive: true, force: true });
   }
 }
 
@@ -173,6 +174,23 @@ export async function launch({ fresh = true } = {}) {
     }
     await call("click", { role: "button", name: "Get started", exact: true });
   }
+}
+
+/** Put a stand-in `claude` where only the test build looks (claude-stub.rs).
+ *  Call it before `launch`, and check the first answer: were the stub missing,
+ *  the app would find the real CLI. */
+export function installStub() {
+  const dir = path.join(CACHE, "bin");
+  const src = path.join(REPO, "scripts/test-bridge/claude-stub.rs");
+  const exe = path.join(dir, WIN ? "claude.exe" : "claude");
+  if (fs.existsSync(exe) && fs.statSync(exe).mtimeMs > fs.statSync(src).mtimeMs) return;
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("rustc", ["-O", "--edition", "2021", "-o", exe, src], { cwd: dir, stdio: "pipe", windowsHide: true });
+}
+
+/** Take it away again, so other scenarios see the machine's own CLIs. */
+export function removeStub() {
+  fs.rmSync(path.join(CACHE, "bin"), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 }
 
 /** An empty folder for a scenario to work in. */

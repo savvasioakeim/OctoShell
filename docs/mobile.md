@@ -201,10 +201,9 @@ you are reading rather than an instruction typed blind.
 
 Three things constrain it:
 
-- **It refuses a busy agent** instead of interrupting it. On the desktop, typing
-  while an agent works cancels the turn and queues your message — reasonable when
-  you can see what you just cut short, and not something to do blind from a
-  phone.
+- **It refuses a busy agent.** On the desktop, a message sent while an agent works
+  waits in a queue where you can edit or drop it. The phone does not show that
+  queue yet, so it does not add to it.
 - **The switch is enforced on the machine, not on the phone.** The phone hides the
   box when it is off, but a modified client still gets refused.
 - **Tasks that arrive this way are marked 📱** in the desktop feed and in the

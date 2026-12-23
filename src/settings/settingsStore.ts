@@ -110,6 +110,9 @@ export interface WorkspaceSettings {
    *  permission prompt with OctoShell's name on it, once per folder. Off: the
    *  agent may go anywhere and you answer the prompts. */
   guardProtectedFolders: boolean;
+  /** What Enter does with a message while the agent is working: let it wait for
+   *  the turn to end, or end the turn and send it. Ctrl+Enter does the other. */
+  whileAgentWorks: "queue" | "interrupt";
 }
 export interface AppearanceSettings {
   /** Monospace font family for the terminal/feed ("" = theme default). */
@@ -245,6 +248,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   trackedPorts: [3000, 5173, 1420, 8080, 4000],
   defaultShell: "powershell",
   guardProtectedFolders: true,
+  whileAgentWorks: "queue",
 };
 /** Root font size bounds. The low end still fits the sidebar labels; the high
  *  end is where a 1280px window stops holding three columns. */

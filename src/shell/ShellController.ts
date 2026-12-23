@@ -10,6 +10,7 @@ import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
 import { settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
@@ -171,6 +172,11 @@ export interface ShellSnapshot {
   /** The in-flight agent turn was dispatched by the orchestrator (not the user),
    *  so the board lights up the whole tentacle route to this agent. */
   agentOrchestrated: boolean;
+  /** Messages waiting for the turn in flight, in the order they will run. */
+  agentQueue: readonly QueuedPrompt[];
+  /** How many turns have ended here since the app started. A queued message
+   *  starts the moment a turn ends, so `agentBusy` alone can hide the end. */
+  agentTurns: number;
   /** Selected agent model (null = CLI default), applied from the next turn. */
   agentModel: string | null;
   /** How hard the agent is asked to think. null = leave the CLI's own default
@@ -282,10 +288,17 @@ export class ShellController {
   private agentBusy = false;
   /** Set when the current turn was started by the orchestrator. */
   private agentOrchestrated = false;
-  /** A user prompt typed while a turn was in flight: we cancel the running turn
-   *  and run this one once it ends (so the user can always take over the agent,
-   *  without two concurrent turns racing the backend). */
-  private pendingUserPrompt: string | null = null;
+  /** Messages sent while a turn was in flight. They run one at a time as turns
+   *  end, so two turns never race the backend. */
+  private agentQueue: QueuedPrompt[] = [];
+  private agentTurns = 0;
+  /** The turn in flight was told to end early. */
+  private turnCancelled = false;
+  /** ...and it was a queued message that asked for it, so the queue goes on. */
+  private takeOver = false;
+  /** The dispatched task whose review is still owed. Messages queued behind it
+   *  run first and join it: the reviewer reads the work as they left it. */
+  private reviewTask: string | null = null;
   /** Worktrees this task is tied to (from the orchestrator's dispatch). */
   private peers: PeerLink[] = [];
   /** The newest contract change already shown to this session. */
@@ -376,6 +389,8 @@ export class ShellController {
     mode: "shell",
     agentBusy: false,
     agentOrchestrated: false,
+    agentQueue: [],
+    agentTurns: 0,
     agentModel: null,
     agentEffort: null,
     agentThought: "",
@@ -517,6 +532,8 @@ export class ShellController {
       mode: this.mode,
       agentBusy: this.agentBusy,
       agentOrchestrated: this.agentOrchestrated,
+      agentQueue: this.agentQueue,
+      agentTurns: this.agentTurns,
       agentModel: this.agentModel,
       agentEffort: this.agentEffort,
       agentThought: this.agentThought,
@@ -1103,6 +1120,8 @@ export class ShellController {
     removeKey(KEY.provider(this.sessionId));
     removeKey(KEY.agentCfgDir(this.sessionId));
     removeKey(KEY.approval(this.sessionId));
+    removeKey(KEY.history(this.sessionId, "shell"));
+    removeKey(KEY.history(this.sessionId, "agent"));
   }
 
   /** Start the agent's next turn from an EMPTY context window.
@@ -1406,23 +1425,62 @@ export class ShellController {
     this.emit();
   }
 
-  runAgent(prompt: string, opts?: { orchestrated?: boolean; via?: "phone" }): boolean {
+  runAgent(prompt: string, opts?: { orchestrated?: boolean; via?: "phone"; now?: boolean }): boolean {
     const text = prompt.trim();
     if (!text) return false;
     if (this.agentBusy) {
       // A turn is in flight. The orchestrator never preempts (it dispatches to
       // idle agents) — refused, and the CALLER must handle the false (silently
-      // dropping a dispatch here is how QA fixes went missing). A USER
-      // message takes over: cancel the running turn and queue this prompt to
-      // fire from onAgentDone — never two turns at once.
+      // dropping a dispatch here is how QA fixes went missing). Anything else
+      // waits in the queue and fires from onAgentDone; `now` also ends the
+      // running turn. Never two turns at once.
       if (opts?.orchestrated) return false;
-      this.pendingUserPrompt = text;
-      this.inputValue = "";
-      this.cancelAgent();
+      this.agentQueue = enqueue(this.agentQueue, { id: crypto.randomUUID(), text, via: opts?.via, now: opts?.now });
+      if (opts?.now) this.endTurnForQueue();
       this.emit();
       return true;
     }
+    this.reviewTask = opts?.orchestrated ? text : null;
+    this.startTurn(text, opts);
+    return true;
+  }
+
+  /** Run a waiting message now: at once when the agent is idle, else by ending
+   *  the turn in flight. */
+  sendQueued(id: string): void {
+    this.agentQueue = promote(this.agentQueue, id);
+    if (this.agentBusy) this.endTurnForQueue();
+    else this.runNextQueued();
+    this.emit();
+  }
+
+  /** Take a waiting message out, to edit or drop it. Null when it already ran. */
+  unqueue(id: string): string | null {
+    const p = this.agentQueue.find((x) => x.id === id);
+    if (!p) return null;
+    this.agentQueue = this.agentQueue.filter((x) => x !== p);
+    this.emit();
+    return p.text;
+  }
+
+  private endTurnForQueue(): void {
+    this.cancelAgent();
+    this.takeOver = true;
+  }
+
+  private runNextQueued(): boolean {
+    const { next, rest } = takeNext(this.agentQueue);
+    if (!next) return false;
+    this.agentQueue = rest;
+    if (this.reviewTask) this.reviewTask += `\n\nThen the user added:\n${next.text}`;
+    this.startTurn(next.text, { via: next.via });
+    return true;
+  }
+
+  private startTurn(text: string, opts?: { orchestrated?: boolean; via?: "phone" }): void {
     this.touched = true;
+    this.turnCancelled = false;
+    this.takeOver = false;
 
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -1439,7 +1497,6 @@ export class ShellController {
     // A new turn starts with no reasoning of its own.
     this.agentThought = "";
     this.agentOrchestrated = !!opts?.orchestrated;
-    this.inputValue = "";
     this.lastAgentPrompt = text;
     this.resumeRetried = false;
     // Each turn is a fresh task: clear the step counters so the trace bar tracks
@@ -1450,7 +1507,6 @@ export class ShellController {
     this.emit();
 
     this.sendToAgent(text, this.agentSessionId);
-    return true;
   }
 
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
@@ -1538,16 +1594,17 @@ export class ShellController {
   }
 
   cancelAgent(): void {
+    this.turnCancelled = true;
+    this.takeOver = false;
     const cmd = isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
     invoke(cmd, { id: this.sessionId }).catch(() => {});
   }
 
   /** User pressed Stop in the agent bar: abort the in-flight turn AND unlock the
    *  orchestrator's live-watch hold on this agent, so stopping means stopped — no
-   *  auto-continuation kicks it off again. Also drops any queued take-over prompt. */
+   *  auto-continuation kicks it off again. Queued messages stay, but wait for you. */
   stop(): void {
     if (!this.agentBusy) return;
-    this.pendingUserPrompt = null;
     this.onUserStopped();
     this.cancelAgent();
   }
@@ -1698,10 +1755,8 @@ export class ShellController {
       return;
     }
 
-    // Capture before the reset below: was the turn we just finished an orchestrated
-    // dispatch? (Only those get an automated review pass.)
-    const wasOrchestrated = this.agentOrchestrated;
     this.agentBusy = false;
+    this.agentTurns++;
     this.agentOrchestrated = false;
     this.streamingTextId = null;
     // Any tool still "running" — or approval still pending — means the turn ended
@@ -1724,21 +1779,22 @@ export class ShellController {
         provider: this.agentProvider,
       });
     }
+    // Only a whole piece of work is reviewed.
+    if (failed || this.turnCancelled) this.reviewTask = null;
+    // A message that waited for this turn was written expecting it to finish. If
+    // it didn't, sending it anyway could build on work that isn't there, or burn
+    // the whole queue against a usage limit.
+    if ((failed || this.turnCancelled) && !this.takeOver) this.agentQueue = hold(this.agentQueue);
     this.emit();
 
-    // A user message typed during the turn we just ended — run it now (the agent
-    // is idle, so this starts cleanly with no concurrent turn).
-    if (this.pendingUserPrompt) {
-      const p = this.pendingUserPrompt;
-      this.pendingUserPrompt = null;
-      this.runAgent(p);
-      return;
-    }
+    if (this.runNextQueued()) return;
 
     // A dispatched task just finished cleanly — kick off the automated review pass
     // (when enabled). The review agent vets the diff before QA is ever offered.
-    if (!failed && wasOrchestrated && this.cwd && settingsStore.getSnapshot().reviewAgent.enabled) {
-      void this.startReviewPass();
+    const reviewTask = this.reviewTask;
+    this.reviewTask = null;
+    if (reviewTask && this.cwd && settingsStore.getSnapshot().reviewAgent.enabled) {
+      void this.startReviewPass(reviewTask);
     }
 
     // Ping the user if they've tabbed away — "fan out & walk away".
@@ -1766,8 +1822,7 @@ export class ShellController {
   /** Assemble and launch a review pass for the work just completed: the
    *  orchestrator's task prompt as context + a compact git orientation. Best-effort;
    *  an orientation-fetch failure still starts the review (the agent inspects git). */
-  private async startReviewPass(): Promise<void> {
-    const context = this.lastAgentPrompt ?? "";
+  private async startReviewPass(context: string): Promise<void> {
     const overview = await fetchReviewOverview(this.cwd);
     const prompt = buildReviewPrompt(context, overview);
     await this.review.start({ contextPrompt: context, prompt, cwd: this.cwd });
@@ -1778,7 +1833,7 @@ export class ShellController {
    *  Same pass as the automatic one; no-op without a cwd (nothing to inspect). */
   async requestReview(): Promise<void> {
     if (!this.cwd) return;
-    await this.startReviewPass();
+    await this.startReviewPass(this.lastAgentPrompt ?? "");
   }
 
   getBlocks(): Block[] {
@@ -1798,6 +1853,7 @@ export class ShellController {
 
   dispose(): void {
     this.disposed = true;
+    this.agentQueue = [];
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());
     invoke("close_tab", { id: this.sessionId }).catch(() => {});

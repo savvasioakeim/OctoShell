@@ -2,13 +2,9 @@
 // it were broken. Start clean, open a project, run a command that works and one
 // that fails, restart, and find it all still there. Needs `npm run test:build`.
 import fs from "node:fs";
-import { appPid, call, kill, launch, quit, sandbox, screenshot, until } from "../test-bridge/client.mjs";
+import { appPid, call, launch, quit, sandbox, screenshot, until } from "../test-bridge/client.mjs";
+import { check, scenario } from "./lib.mjs";
 
-const results = [];
-function check(name, pass, detail) {
-  results.push(!!pass);
-  console.log(`${pass ? "PASS" : "FAIL"}  ${name}${pass || detail === undefined ? "" : `\n      ${JSON.stringify(detail)}`}`);
-}
 const same = (a, b) => a.replaceAll("\\", "/").toLowerCase() === b.replaceAll("\\", "/").toLowerCase();
 
 /** Type `command` into the active tab, and wait for its block to finish. */
@@ -20,7 +16,7 @@ async function run(command) {
   });
 }
 
-try {
+await scenario(async () => {
   const cwd = fs.realpathSync.native(sandbox("smoke"));
   await launch();
   const { tab } = await call("open_tab", { cwd });
@@ -46,11 +42,4 @@ try {
   const uncaught = entries.filter((l) => l.level.startsWith("un"));
   check("nothing threw", uncaught.length === 0, uncaught);
   await quit();
-} catch (e) {
-  check(`ran to the end (${e.message})`, false);
-} finally {
-  kill();
-}
-const bad = results.filter((r) => !r).length;
-console.log(`\n${results.length - bad} passed, ${bad} failed`);
-process.exit(bad ? 1 : 0);
+});

@@ -79,6 +79,7 @@ export const KEY = {
   provider: (id: string) => `octoshell.provider.${id}`,
   approval: (id: string) => `octoshell.approval.${id}`,
   pr: (id: string) => `octoshell.pr.${id}`,
+  history: (id: string, mode: "shell" | "agent") => `octoshell.history.${mode}.${id}`,
   peers: (id: string) => `octoshell.peers.${id}`,
   declSeen: (id: string) => `octoshell.declseen.${id}`,
 };

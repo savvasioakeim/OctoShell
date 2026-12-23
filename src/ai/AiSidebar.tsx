@@ -22,7 +22,7 @@ import { supportsProfile } from "../agents/providers";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
 import { useSettings } from "../settings/settingsStore";
-import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
+import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
 import { platform, shellLabel } from "../platform/platform";
 import { setTaskbarDot } from "../util/taskbarDot";
@@ -271,7 +271,15 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (!dragHasFiles(e.dataTransfer)) return;
     e.preventDefault();
     setDropping(false);
-    const files = filesFromDrop(e.dataTransfer);
+    await attachFiles(filesFromDrop(e.dataTransfer));
+  };
+  const onPasteFiles = (e: React.ClipboardEvent) => {
+    const files = filesFromPaste(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    void attachFiles(files);
+  };
+  const attachFiles = async (files: File[]) => {
     if (!files.length) return;
     setDropErr(null);
     try {
@@ -279,7 +287,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       setDrops((d) => [...d, ...paths.filter((p) => p && !d.includes(p))]);
       inputRef.current?.focus();
     } catch (err) {
-      setDropErr(`Couldn't attach the dropped file: ${err}`);
+      setDropErr(`Couldn't attach the file: ${err}`);
     }
   };
   /** Append the dropped paths to the outgoing text (quoted if they have spaces). */
@@ -1572,17 +1580,18 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // Record every finished agent turn into workspace memory. Separate from live
   // watch on purpose: that only tracks agents the orchestrator dispatched, while
   // memory should capture ALL work — including tasks the user ran by hand, which
-  // are exactly the ones nothing else in the app remembers.
-  const memBusyRef = useRef(new Map<string, boolean>());
+  // are exactly the ones nothing else in the app remembers. It counts ended turns
+  // rather than watching for idle: with a message queued the agent never is.
+  const memTurnsRef = useRef(new Map<string, number>());
   const memSeenRef = useRef(new Set<string>());
   useEffect(() => {
     if (!settings.memory.enabled) return;
     for (const p of tabs) {
       const snap = snaps.get(p.id);
-      const busy = !!snap?.agentBusy;
-      const prev = memBusyRef.current.get(p.id) ?? false;
-      memBusyRef.current.set(p.id, busy);
-      if (!(prev && !busy) || !snap) continue;
+      if (!snap) continue;
+      const prev = memTurnsRef.current.get(p.id) ?? snap.agentTurns;
+      memTurnsRef.current.set(p.id, snap.agentTurns);
+      if (snap.agentTurns === prev) continue;
       const report = lastAgentReport(snap.blocks, 4000);
       if (!report) continue;
       // A turn that ends without producing a new report (cancelled, or a no-op)
@@ -2077,6 +2086,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           setDropping(false);
         }}
         onDrop={(e) => void onDropFiles(e)}
+        onPaste={onPasteFiles}
       >
         {dropErr && (
           <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
