@@ -34,6 +34,8 @@ in a release; it becomes the next version's heading when that release is cut.
   which answered that it could not run it. After a compaction, the next message
   brings your global rules along again.
 - Escape, or a click elsewhere, closes the menus above the input.
+- A line under each agent turn says when it finished, stopped or failed, how long
+  it took and how many tools it used.
 
 ## 0.4.1 (2026-11-03)
 

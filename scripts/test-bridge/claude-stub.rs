@@ -6,7 +6,7 @@
 //! how: `[wait 1500]` answers after 1500 ms, `[fail]` ends the turn with an error.
 //! `[context 260000]` reports that many tokens of a 1M window, `[limits 40 12]`
 //! the 5-hour and weekly percent used, and `[rules?]` answers whether the global
-//! rules came with the prompt. A prompt that is exactly `/compact` compacts, as
+//! rules came with the prompt. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts, as
 //! in the real CLI, whose events (2.1.357) these copy.
 use std::{env, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
 
@@ -39,6 +39,10 @@ fn main() {
         println!(r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"manual","pre_tokens":260000,"post_tokens":8000}}}}"#);
         println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
         return;
+    }
+    if last.contains("[tool]") {
+        println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#);
+        println!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}}]}}}}"#);
     }
     if let Some(ms) = mark(last, "wait").and_then(|n| n.parse().ok()) {
         sleep(Duration::from_millis(ms));

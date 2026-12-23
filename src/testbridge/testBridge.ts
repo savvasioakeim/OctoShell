@@ -53,6 +53,10 @@ function findTab(host: BridgeHost, ref: unknown): BridgeTab {
 }
 
 function wireBlock(b: Block): Reply {
+  return { ...wireKind(b), ...(b.turn && { turn: b.turn }) };
+}
+
+function wireKind(b: Block): Reply {
   switch (b.kind) {
     case "command":
       return { kind: b.kind, command: b.command, status: b.status, exitCode: b.exitCode ?? null, output: cap(b.outputText, 2000) };
