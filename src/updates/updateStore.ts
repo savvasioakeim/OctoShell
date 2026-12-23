@@ -14,6 +14,7 @@ import { useSyncExternalStore } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
+import { isTestBuild } from "../platform/platform";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 
 export type UpdatePhase =
@@ -141,6 +142,8 @@ class UpdateStore {
    *  stops the timer rather than leaving it ticking behind a disabled switch. */
   startAutoChecks(): () => void {
     this.stopAutoChecks();
+    // What it would find is the installed app, which is not an update to this.
+    if (isTestBuild()) return () => {};
     const due = () => Date.now() - this.state.lastCheck >= DAY_MS;
     // A launch always looks, unless one already happened today.
     if (due()) void this.check();

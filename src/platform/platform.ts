@@ -110,6 +110,11 @@ export function modKeyLabel(): string {
   return isMac() ? "⌘" : "Ctrl";
 }
 
+/** A build made for another bundle id than the installed app's. */
+export function isTestBuild(): boolean {
+  return info.appId !== WINDOWS_FALLBACK.appId;
+}
+
 /** Where the SQLite database lives, for the workspace-transfer explainer. */
 export function dbLocationHint(): string {
   switch (info.os) {

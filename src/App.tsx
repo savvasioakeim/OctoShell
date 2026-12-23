@@ -28,7 +28,8 @@ import { KEY, loadJSON, saveJSON } from "./util/persist";
 import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
-import { hasModKey } from "./platform/platform";
+import { hasModKey, isTestBuild } from "./platform/platform";
+import type { BridgeHost } from "./testbridge/testBridge";
 import {
   copyDependencyDirsScript,
   copyEnvFilesScript,
@@ -462,7 +463,10 @@ export function App({ initial }: { initial: ShellController }) {
 
   const newProject = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
-    if (typeof folder !== "string") return;
+    if (typeof folder === "string") await openProject(folder);
+  };
+
+  const openProject = async (folder: string) => {
     // Already open? Just focus it instead of spawning a duplicate.
     const existing = tabs.find((t) => t.cwd === folder);
     if (existing) { setActiveId(existing.id); return; }
@@ -739,6 +743,23 @@ export function App({ initial }: { initial: ShellController }) {
   // every five minutes would be the opposite of what they asked for.
   const closeProjectRef = useRef(closeProjectNow);
   closeProjectRef.current = closeProjectNow;
+
+  // The test driver, only in a test build (see src/testbridge). It starts once
+  // the saved projects are back, so it never opens a folder restore is about to.
+  const bridgeHost = useRef<BridgeHost>(null!);
+  bridgeHost.current = { tabs, activeId, select: setActiveId, open: openProject, close: closeProject };
+  useEffect(() => {
+    if (!__TEST_BRIDGE__ || !hydrated || !isTestBuild()) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void import("./testbridge/testBridge").then((m) => {
+      if (!gone) stop = m.startTestBridge(() => bridgeHost.current);
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, [hydrated]);
   useEffect(() => {
     const tick = async () => {
       if (settingsStore.getSnapshot().workspace.autoClean !== "onMerge") return;
