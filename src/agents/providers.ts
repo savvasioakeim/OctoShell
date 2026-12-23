@@ -458,6 +458,8 @@ export interface NormEvent {
   compacted?: { before?: number };
   /** The CLI's own answer to a slash command such as /context. */
   command?: { name: string; text: string; context?: ContextUsage };
+  /** With `text`: the account is not signed in, or its login has expired. */
+  signedOut?: boolean;
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -636,7 +638,7 @@ function parseClaude(ev: any): NormEvent[] {
       if (limits) out.push({ limits });
       const name = ev.local_command_run?.command;
       if (typeof name === "string") out.push({ command: { name, text, context: parseContextUsage(ev.context_usage) } });
-      else if (text) out.push({ text: `⚠️ ${text}` });
+      else if (text) out.push({ text: `⚠️ ${text}`, signedOut: ev.error === "authentication_failed" });
       return out;
     }
     for (const c of ev.message?.content ?? []) {

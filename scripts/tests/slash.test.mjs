@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseUsageReport } from "../../src/agents/planLimits.ts";
-import { isCommand, isReport, isUpkeep, parseContextUsage, pickModel } from "../../src/agents/slash.ts";
+import { isCommand, isReport, isUpkeep, loginCommand, parseContextUsage, pickModel } from "../../src/agents/slash.ts";
 
 test("a command starts the message, and a path is not one", () => {
   for (const yes of ["/review", " /plugin:skill-1 now", "/context"]) assert.ok(isCommand(yes), yes);
@@ -32,4 +32,11 @@ test("/context and /usage data, copied from CLI 2.1.357", () => {
   const limits = [{ kind: "session", percent: 3, resets_at: "2026-12-24T01:20:00+00:00" }, { kind: "weekly_all", percent: 5, resets_at: null }];
   assert.deepEqual(parseUsageReport({ rate_limits: { limits } }), { session: { used: 3, resetsAt: Date.UTC(2026, 11, 24, 1, 20) / 1000 }, week: { used: 5, resetsAt: null } });
   assert.equal(parseUsageReport(undefined), null);
+});
+
+test("the login command names the agent's account, and only for itself", () => {
+  assert.equal(loginCommand("powershell", true, "C:\\Users\\O'Neil x\\.claude-2"), "cmd /c 'set CLAUDE_CONFIG_DIR=C:\\Users\\O''Neil x\\.claude-2&&claude auth login'");
+  assert.equal(loginCommand("cmd", true, null), 'cmd /c "set CLAUDE_CONFIG_DIR=&&claude auth login"');
+  assert.equal(loginCommand("zsh", false, "/Users/o'n/.c"), "env CLAUDE_CONFIG_DIR='/Users/o'\\''n/.c' claude auth login");
+  assert.equal(loginCommand("zsh", false, null), "env -u CLAUDE_CONFIG_DIR claude auth login");
 });

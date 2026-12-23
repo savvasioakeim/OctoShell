@@ -22,6 +22,18 @@ export function isUpkeep(prompt: string): boolean {
   return isCompact(prompt) || isReport(prompt);
 }
 
+/** Sign in to the account an agent uses. Typed by hand in the terminal,
+ *  `claude auth login` goes to whatever account that terminal has, which can be
+ *  another one: the login succeeds and the agent still says it expired. The
+ *  variable is set for this one command, so the terminal keeps its own. */
+export function loginCommand(shell: string, windows: boolean, configDir: string | null): string {
+  const login = "claude auth login";
+  if (!windows) return configDir ? `env CLAUDE_CONFIG_DIR='${configDir.replace(/'/g, `'\\''`)}' ${login}` : `env -u CLAUDE_CONFIG_DIR ${login}`;
+  const line = `set CLAUDE_CONFIG_DIR=${configDir ?? ""}&&${login}`;
+  if (shell === "powershell") return `cmd /c '${line.replace(/'/g, "''")}'`;
+  return `${shell === "wsl" ? "cmd.exe" : "cmd"} /c "${line}"`;
+}
+
 export interface ContextUsage {
   used: number;
   window: number;

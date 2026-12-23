@@ -905,7 +905,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     ? `Add to the queue…  (Enter = send when the agent finishes, ${modKeyLabel()}+Enter = interrupt and send now)`
                     : `Send to take over…  (Enter = interrupt and send now, ${modKeyLabel()}+Enter = send when the agent finishes)`
                   : "Ask or delegate to the agent…  (Enter = send, Tab = path complete)"
-                : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"
+                : busy
+                  ? "Answer the running command…  (Enter = send it, empty too, Ctrl+C = interrupt)"
+                  : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"
             }
             className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
             autoFocus
