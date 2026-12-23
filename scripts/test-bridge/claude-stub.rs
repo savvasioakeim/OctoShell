@@ -4,7 +4,15 @@
 //!
 //! It answers "stub: <last line of the prompt>". Two marks in that line change
 //! how: `[wait 1500]` answers after 1500 ms, `[fail]` ends the turn with an error.
-use std::{env, process::exit, thread::sleep, time::Duration};
+//! `[context 260000]` reports that many tokens of a 1M window, `[limits 40 12]`
+//! the 5-hour and weekly percent used, and `[rules?]` answers whether the global
+//! rules came with the prompt. A prompt that is exactly `/compact` compacts, as
+//! in the real CLI, whose events (2.1.357) these copy.
+use std::{env, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
+
+fn mark<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    s.split(&format!("[{name} ")).nth(1)?.split(']').next()
+}
 
 fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
@@ -27,14 +35,37 @@ fn main() {
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
     let last = prompt.lines().last().unwrap_or("");
     println!(r#"{{"type":"system","subtype":"init","apiKeySource":"none","session_id":"stub"}}"#);
-    if let Some(ms) = last.split("[wait ").nth(1).and_then(|r| r.split(']').next()).and_then(|n| n.parse().ok()) {
+    if prompt == "/compact" {
+        println!(r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"manual","pre_tokens":260000,"post_tokens":8000}}}}"#);
+        println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
+        return;
+    }
+    if let Some(ms) = mark(last, "wait").and_then(|n| n.parse().ok()) {
         sleep(Duration::from_millis(ms));
     }
     if last.contains("[fail]") {
         eprintln!("stub: told to fail");
         exit(1);
     }
-    let text = quoted(&format!("stub: {last}"));
+    let context = mark(last, "context");
+    if let Some(n) = context {
+        println!(r#"{{"type":"stream_event","event":{{"type":"message_start","message":{{"usage":{{"input_tokens":{n}}}}}}}}}"#);
+    }
+    if let Some((five, week)) = mark(last, "limits").and_then(|l| l.split_once(' ')) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let window = |pct: &str, resets: u64| format!(r#"{{"utilization":{},"resetsAt":{resets},"status":"allowed"}}"#, pct.parse::<f64>().unwrap() / 100.0);
+        println!(
+            r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","unifiedWindows":{{"five_hour":{},"seven_day":{}}}}}}}"#,
+            window(five, now + 7200),
+            window(week, now + 300_000)
+        );
+    }
+    let text = quoted(&if last.contains("[rules?]") {
+        format!("stub: rules {}", if prompt.contains("<<GLOBAL RULES") { "given" } else { "not given" })
+    } else {
+        format!("stub: {last}")
+    });
     println!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":{text}}}}}}}"#);
-    println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
+    let window = if context.is_some() { r#","usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"stub":{"contextWindow":1000000}}"# } else { "" };
+    println!(r#"{{"type":"result","subtype":"success","is_error":false{window}}}"#);
 }

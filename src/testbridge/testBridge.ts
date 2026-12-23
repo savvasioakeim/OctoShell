@@ -9,6 +9,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import type { Block, ShellController } from "../shell/ShellController";
 import { statusOf } from "../shell/agentStatus";
 import { settingsStore } from "../settings/settingsStore";
+import { accountKey, limitsOf } from "../agents/planLimits";
 import { orchestratorView } from "../strategy/orchestratorBridge";
 import {
   BridgeError, cap, click, describe, flags, idOf, press, promptOf, query, reachable, roleOf, scrollerOf, setValue,
@@ -86,6 +87,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       queue: s.agentQueue.map((q) => cap(q.text, 400)),
       sessionId: s.agentSessionId,
       context: s.agentContext,
+      limits: limitsOf(accountKey(s.agentConfigDir, settingsStore.getSnapshot().system.sandboxAgentCommands)),
       progress: s.agentProgress,
     },
     blockCount: s.blocks.length,
@@ -126,6 +128,7 @@ const SETTERS: Record<string, (v: never) => unknown> = {
   system: (v: Patch<typeof settingsStore.setSystem>) => settingsStore.setSystem(v),
   reviewAgent: (v: Patch<typeof settingsStore.setReviewAgent>) => settingsStore.setReviewAgent(v),
   memory: (v: Patch<typeof settingsStore.setMemory>) => settingsStore.setMemory(v),
+  globalRules: (v: string) => settingsStore.setGlobalRules(v),
 };
 
 /** The element a `type` or `key` call means, else the tab's prompt box. For

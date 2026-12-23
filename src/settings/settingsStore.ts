@@ -113,6 +113,9 @@ export interface WorkspaceSettings {
   /** What Enter does with a message while the agent is working: let it wait for
    *  the turn to end, or end the turn and send it. Ctrl+Enter does the other. */
   whileAgentWorks: "queue" | "interrupt";
+  /** Say so beside the context reading once a conversation passes 250k, 400k
+   *  and 600k tokens. */
+  contextWarnings: boolean;
 }
 export interface AppearanceSettings {
   /** Monospace font family for the terminal/feed ("" = theme default). */
@@ -249,6 +252,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   defaultShell: "powershell",
   guardProtectedFolders: true,
   whileAgentWorks: "queue",
+  contextWarnings: true,
 };
 /** Root font size bounds. The low end still fits the sidebar labels; the high
  *  end is where a 1280px window stops holding three columns. */
