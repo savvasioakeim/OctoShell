@@ -8,6 +8,12 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
+## Unreleased
+
+- A command that fails in PowerShell now shows as failed, with its exit code. It
+  used to come up green whatever happened, so a broken build looked like a clean
+  one to you and to the orchestrator.
+
 ## 0.4.1 (2026-11-03)
 
 - Dictation in QA notes, and a point-and-capture button beside it: drag a box

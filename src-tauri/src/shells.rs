@@ -51,6 +51,8 @@ pub struct ShellInfo {
 /// lazily because PSReadLine is only loaded once the interactive prompt begins.
 const POWERSHELL_INTEGRATION: &str = r#"
 function global:prompt {
+  # First, before anything else runs: almost every statement resets $?.
+  $ok = $?
   if (-not $global:__octoInit) {
     try {
       Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
@@ -62,7 +64,7 @@ function global:prompt {
     $global:__octoInit = $true
   }
   $e = [char]27; $b = [char]7
-  $c = if ($?) { 0 } else { if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 } }
+  $c = if ($ok) { 0 } else { if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 } }
   $p = (Get-Location).ProviderPath -replace '\\','/'
   "$e]133;D;$c$b$e]7;file://$env:COMPUTERNAME/$p$b$e]133;A$b$e]133;B$b"
 }
@@ -362,6 +364,24 @@ fi"#
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs the real prompt after commands that fail and succeed: `$?` is reset
+    /// by almost any statement, so reading it late reports every failure as 0.
+    #[cfg(windows)]
+    #[test]
+    fn the_powershell_prompt_reports_a_failed_command() {
+        let shell = if platform::which_cmd("pwsh") { "pwsh" } else { "powershell" };
+        for (command, code) in [("cmd /c exit 3", 3), ("cmd /c exit 0", 0), ("Get-Item Z:\\nope -ErrorAction SilentlyContinue", 1)] {
+            // Two prompts first: the very first one also sets PSReadLine up.
+            let script = format!("{POWERSHELL_INTEGRATION}\nprompt | Out-Null\n$LASTEXITCODE = 0\n{command}\nprompt");
+            let out = std::process::Command::new(shell)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .output()
+                .expect("PowerShell runs");
+            let out = String::from_utf8_lossy(&out.stdout);
+            assert!(out.contains(&format!("133;D;{code}\x07")), "{command}: {out:?}");
+        }
+    }
 
     #[test]
     fn the_default_shell_is_one_we_can_launch() {
