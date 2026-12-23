@@ -1,0 +1,69 @@
+# Driving a test build
+
+A test build is OctoShell under its own bundle id, `com.octoshell.test`. It runs
+beside the installed app with its own database, settings, cache, scratch folder,
+phone port and Docker label, and a script can drive it. Windows and macOS.
+
+```
+npm run test:build    # build it (a debug build, a few minutes)
+npm run test:app      # walk through the app and check it works
+```
+
+`test:app` wipes the test profile first. A window opens while it runs.
+
+## How it works
+
+The test build listens on a random localhost port and writes the port and a
+random token to `test-bridge.json` in its cache folder. `client.mjs` reads that
+file, sends one JSON line per request and gets one back. Clicks and keys are
+dispatched inside the page: the cursor does not move. A synthetic click is
+refused when something covers the element or it is disabled, as it would be for
+a person. Pass `"force": true` to do it anyway.
+
+The Rust half (`src-tauri/src/testbridge.rs`) compiles only into a debug build
+made for another bundle id. The page half (`src/testbridge/`) is dropped from a
+release bundle.
+
+## By hand
+
+With a test build running:
+
+```
+node scripts/test-bridge/cli.mjs snapshot
+node scripts/test-bridge/cli.mjs click '{"role":"button","name":"Settings"}'
+node scripts/test-bridge/cli.mjs screenshot settings
+```
+
+In PowerShell 5.1, escape the inner quotes: `'{\"name\":\"Settings\"}'`.
+
+## Requests
+
+An element is named by `id` (from `snapshot` or `find`) or by any of `role`,
+`name` and `text`, with `nth` when several match and `exact` for the whole text.
+
+| Request | Arguments | What it does |
+|---|---|---|
+| `state` | `tab`, `blocks` | Tabs with their last blocks and agent status, the orchestrator's last messages |
+| `snapshot` | `id`, `max_chars` | The visible page as indented text |
+| `find` | an element | Up to 50 matches, with flags such as `disabled` and `covered` |
+| `click` | an element, `button: "right"` | |
+| `type` | `text`, a field or `tab`, `submit`, `replace: false` | Without a field: the tab's prompt box. Also chooses in a dropdown |
+| `key` | `key` like `Ctrl+Enter`, a field or `tab` | |
+| `scroll` | an element, `to: "top"` or `"bottom"` | Into view, or its container to an end |
+| `open_tab` | `cwd` | Opens the folder as a project, without the folder dialog |
+| `select_tab`, `close_tab` | `tab` (id or name) | `close_tab` refuses a worktree, whose dialog can delete its folder |
+| `settings_get` | `path` like `agent.model` | Secrets come back blanked |
+| `settings_set` | `section`, `value` | |
+| `logs` | `since_seq` | Warnings, errors and uncaught exceptions from the page |
+| `quit` | | The normal way out |
+
+A request that serves one feature belongs in the change that adds the feature.
+
+## Writing a scenario
+
+Import from `client.mjs`: `launch`, `call`, `until`, `sandbox`, `screenshot`,
+`quit`, `kill`. `scripts/inapp/smoke.mjs` is the example. Work only in folders
+from `sandbox()`, and end with `kill()` in a `finally`.
+
+Screenshots, the app's log and the sandbox live in `octoshell-test-run` under
+`%LOCALAPPDATA%` or `~/Library/Caches`. Set `OCTO_RUN_DIR` to move them.

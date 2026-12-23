@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "install:local": "node scripts/install-local.mjs",
+    "test:build": "node scripts/test-bridge/build.mjs",
+    "test:app": "node scripts/inapp/smoke.mjs",
     "check:models": "node scripts/check-local-models.mjs"
   },
   "dependencies": {
