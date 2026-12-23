@@ -1,0 +1,112 @@
+name: CLA Notify
+
+# Asks an unsigned contributor to sign the CLA. The signing itself happens in
+# cla.yml, on the comment they post in reply.
+#
+# WHY workflow_run: a greeting has to comment on the pull request, which needs a
+# write token, and a `pull_request` run from a fork gets a read-only token and no
+# secrets. `pull_request_target` used to solve that and is now blocked by default
+# on public repositories. `workflow_run` is GitHub's documented replacement: it
+# fires after another workflow on the same commit and runs in the BASE
+# repository's context, so the token here can write.
+#
+# SAFETY: like the old trigger, this one runs with base-repo permissions over a
+# fork's pull request, so it must never execute the fork's code. There is no
+# actions/checkout in this job on purpose — it only calls the API. Adding a
+# checkout of the pull request's ref here would hand a fork write access to this
+# repository. Don't.
+#
+# NOTE: `workflow_run` only fires for the copy of this file on the DEFAULT
+# branch, so changes to it do nothing until they are merged to main. It cannot
+# be tested from a pull request.
+
+on:
+  workflow_run:
+    workflows: ["Build"]
+    types: [requested, completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    # Forks only. A branch in this repository belongs to someone who can already
+    # push here, and the allowlist below would skip them anyway.
+    if: github.event.workflow_run.head_repository.full_name != github.repository
+    steps:
+      - name: Ask for a signature if there is none
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          # Kept in step with the allowlist in cla.yml.
+          ALLOWLIST: 'savvasioakeim,dependabot[bot]'
+          # Hidden marker, so a re-run does not comment twice.
+          MARKER: '<!-- cla-notify -->'
+        run: |
+          set -euo pipefail
+
+          # The event carries a commit, not a pull request number. This endpoint
+          # maps one to the other, and it does find pull requests from forks.
+          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "No pull request for $HEAD_SHA; nothing to do."
+            exit 0
+          fi
+
+          author=$(gh api "repos/$REPO/pulls/$pr" --jq '.user.login')
+          echo "Pull request #$pr by $author"
+
+          case ",$ALLOWLIST," in
+            *",$author,"*) echo "$author is allowlisted."; exit 0 ;;
+          esac
+
+          # An absent file means nobody has signed yet, which is not an error.
+          #
+          # Ask for the file RAW. The base64 representation was wrong twice over:
+          # `base64 -d` can print the right bytes and still exit non-zero, and
+          # under `pipefail` the trailing `|| echo no` then appended to a correct
+          # answer, giving "yes\nno" — so a contributor who HAD signed read as
+          # unsigned, and got asked to sign again.
+          #
+          # Note also what this does not do: pipe into `grep -q`. That closes the
+          # pipe on the first match, and `pipefail` reports the writer's SIGPIPE
+          # (141) rather than grep's success, inverting the answer the same way.
+          cla=$(gh api -H 'Accept: application/vnd.github.raw' \
+                  "repos/$REPO/contents/signatures/cla.json?ref=cla-signatures" \
+                2>/dev/null || true)
+          signed=no
+          if [ -n "$cla" ]; then
+            signed=$(jq -r --arg a "$author" \
+                       'if ([.signedContributors[].name] | index($a)) == null
+                        then "no" else "yes" end' <<< "$cla" 2>/dev/null || echo no)
+          fi
+          if [ "$signed" = "yes" ]; then
+            echo "$author has already signed."
+            exit 0
+          fi
+
+          # Read the comments into a variable and match in the shell, for the
+          # SIGPIPE reason above; here getting it wrong means commenting twice.
+          comments=$(gh api "repos/$REPO/issues/$pr/comments" --paginate --jq '.[].body')
+          case "$comments" in
+            *"$MARKER"*)
+              echo "Already asked on #$pr."
+              ;;
+            *)
+              gh api "repos/$REPO/issues/$pr/comments" -f body="$MARKER
+          Thanks for your pull request! Before we can merge it, please read our [Contributor License Agreement](https://github.com/$REPO/blob/main/CLA.md) and sign it by posting this exact comment:
+
+          \`\`\`
+          I have read the CLA Document and I hereby sign the CLA
+          \`\`\`"
+              echo "Asked $author on #$pr."
+              ;;
+          esac
+
+          # Fail so a missing signature is visible beside the build, the way the
+          # old single workflow reported it.
+          echo "::error::$author has not signed the CLA."
+          exit 1
