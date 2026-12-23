@@ -166,15 +166,16 @@ pub async fn ollama_library() -> Result<Vec<String>, String> {
 /// env prefix on the ACP launch command, which is whitespace-tokenised — a space
 /// in the path would split the token. `C:\Users\Public` is fixed and world-
 /// writable on Windows (no username, so never any spaces); `~/.config` elsewhere.
+/// Scoped to this build; a bundle id has no spaces either.
 fn config_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        PathBuf::from(r"C:\Users\Public\.octoshell")
+        PathBuf::from(r"C:\Users\Public").join(crate::platform::scoped(".octoshell"))
     }
     #[cfg(not(windows))]
     {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".config").join("octoshell")
+        PathBuf::from(home).join(".config").join(crate::platform::scoped("octoshell"))
     }
 }
 

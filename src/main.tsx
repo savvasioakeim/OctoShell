@@ -25,7 +25,8 @@ async function bootstrap() {
 
   // Which OS, which shells: everything platform-specific reads this synchronously
   // later, so it must be in place before the first render or the first PTY.
-  await initPlatform();
+  const platform = await initPlatform();
+  settingsStore.adoptPhonePort(platform.phonePort);
 
   // The floating QA window loads the same bundle; render its UI instead of
   // the full app (no shell/PTY) when we're in that webview.

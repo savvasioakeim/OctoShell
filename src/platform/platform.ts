@@ -32,6 +32,10 @@ export interface PlatformInfo {
   shells: ShellInfo[];
   /** The user's home directory (for display; never for path maths). */
   home: string;
+  /** This build's bundle id; anything but the main app's is a test build. */
+  appId: string;
+  /** The phone companion's default port, which differs in a test build. */
+  phonePort: number;
 }
 
 const WINDOWS_FALLBACK: PlatformInfo = {
@@ -43,6 +47,8 @@ const WINDOWS_FALLBACK: PlatformInfo = {
     { id: "wsl", label: "WSL / Ubuntu", semantic: false, available: true },
   ],
   home: "",
+  appId: "com.octoshell.app",
+  phonePort: 8787,
 };
 
 let info: PlatformInfo = WINDOWS_FALLBACK;
@@ -108,10 +114,10 @@ export function modKeyLabel(): string {
 export function dbLocationHint(): string {
   switch (info.os) {
     case "macos":
-      return "~/Library/Application Support/com.octoshell.app/octoshell.db";
+      return `~/Library/Application Support/${info.appId}/octoshell.db`;
     case "linux":
-      return "~/.local/share/com.octoshell.app/octoshell.db";
+      return `~/.local/share/${info.appId}/octoshell.db`;
     default:
-      return "%APPDATA%\\com.octoshell.app\\octoshell.db";
+      return `%APPDATA%\\${info.appId}\\octoshell.db`;
   }
 }

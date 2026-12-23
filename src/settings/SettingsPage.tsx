@@ -2234,7 +2234,7 @@ function MobileSharingSection() {
               <input
                 type="number"
                 value={mobileCfg.port}
-                onChange={(e) => settingsStore.setMobile({ port: Number(e.target.value) || 8787 })}
+                onChange={(e) => settingsStore.setMobile({ port: Number(e.target.value) || platform().phonePort })}
                 className="w-32 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm"
               />
             </Field>

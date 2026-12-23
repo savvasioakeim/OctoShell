@@ -419,6 +419,13 @@ class SettingsStore {
     this.commit({ ...this.state, notifications: { ...this.state.notifications, scope } });
   }
 
+  /** Take this build's default phone port, unless one was saved. A test build has
+   *  its own, so it can never sit on the installed app's (see platform.rs). */
+  adoptPhonePort(port: number): void {
+    if (loadJSON<Partial<MobileSettings>>(KEY.mobileSettings, {}).port !== undefined) return;
+    this.state = { ...this.state, mobile: { ...this.state.mobile, port } };
+  }
+
   setMobile(patch: Partial<MobileSettings>): void {
     this.commit({ ...this.state, mobile: { ...this.state.mobile, ...patch } });
   }

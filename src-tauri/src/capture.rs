@@ -131,7 +131,7 @@ fn draw_ring(img: &mut RgbaImage, cx: i32, cy: i32, radius: i32) {
 /// A fresh path in the scratch dir shared with dropped files, so QA screenshots
 /// are cleaned up by whatever cleans those.
 fn shot_path(suffix: &str) -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join("octoshell-drops");
+    let dir = crate::platform::drops_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
