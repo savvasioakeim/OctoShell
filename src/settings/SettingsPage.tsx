@@ -1237,6 +1237,15 @@ function WorkspaceTab() {
         </Field>
       </Section>
 
+      <Section title="Long conversations" desc="An agent reads its whole conversation again with every step.">
+        <ToggleRow
+          label="Warn when a conversation gets long"
+          desc="Adds a word beside the context reading at 250k, 400k and 600k tokens, whatever share of the window that is."
+          checked={workspace.contextWarnings}
+          onChange={(v) => set({ contextWarnings: v })}
+        />
+      </Section>
+
       <Section title="Terminal" desc="Which shell the native PTY spawns.">
         <Field label="Default shell">
           <Select

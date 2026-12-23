@@ -12,6 +12,8 @@ import { hasModKey, modKeyLabel } from "../platform/platform";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { KEY } from "../util/persist";
 import { NOT_BROWSING, historyItems, remember, step } from "../util/promptHistory";
+import { useDismiss } from "../util/useDismiss";
+import { ContextMeter, LimitsMeter, fmtTokens } from "./StatusMeters";
 import { useDictation } from "../voice/useDictation";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
@@ -51,28 +53,8 @@ interface Props {
   agentSessionId: string | null;
   /** True when billing per-token (API key) — then cost ($) is shown. */
   agentApiKey: boolean;
-  /** Epoch seconds of the next subscription rate-limit reset, or null. */
-  agentRateReset: number | null;
   /** Per-tool approval mode (Claude only). */
   agentApproval: boolean;
-}
-
-/** "3h 59m" until the given epoch-seconds reset (or "" if past/unknown). */
-function fmtReset(epoch: number | null): string {
-  if (!epoch) return "";
-  const secs = epoch - Math.floor(Date.now() / 1000);
-  if (secs <= 0) return "";
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
-/** Compact token count, e.g. 1234 → "1.2k", 45000 → "45k". */
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1) + "M";
-  if (n >= 10_000) return Math.round(n / 1000) + "k";
-  if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-  return String(n);
 }
 
 
@@ -99,7 +81,7 @@ const INPUT_MAX_PX = 308;
  * Enter queues the message and Ctrl/⌘+Enter interrupts, or the other way round
  * (Settings → Workspace & Git).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -113,10 +95,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     browse.current = NOT_BROWSING;
   };
   const [menu, setMenu] = useState<MenuState | null>(null);
-  // The agent pickers share ONE open slot: opening any of them closes whichever
-  // was open, instead of stacking four menus on top of each other. The setters
+  // The agent menus share ONE open slot: opening any of them closes whichever
+  // was open, instead of stacking the menus on top of each other. The setters
   // keep the useState shape (a boolean or an updater) so every call site stays.
-  type PickerMenu = "model" | "effort" | "provider" | "profile";
+  type PickerMenu = "model" | "effort" | "provider" | "profile" | "context" | "limits";
   const [openMenu, setOpenMenu] = useState<PickerMenu | null>(null);
   const pickerSetter = (name: PickerMenu) => (v: boolean | ((open: boolean) => boolean)) =>
     setOpenMenu((cur) => {
@@ -136,6 +118,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? "Default";
 
   const barRef = useRef<HTMLDivElement>(null);
+  useDismiss(openMenu !== null, barRef, () => setOpenMenu(null));
+  const meter = (name: PickerMenu) => ({ open: openMenu === name, onToggle: () => pickerSetter(name)((o) => !o) });
   const [copied, setCopied] = useState(false);
   const copyPath = () => {
     if (!cwd) return;
@@ -450,7 +434,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </div>
       )}
 
-      <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+      <div className="relative mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted">
         {/* Shell ⇄ Agent switch — tinted to the active mode (blue / purple). */}
         <div
           className={`inline-flex h-6 shrink-0 items-center rounded-full border p-0.5 text-[11px] font-medium transition-colors ${
@@ -499,7 +483,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
 
         {agent && (
-          <div className="relative">
+          <div data-menu className="relative">
             <button
               onClick={() => setProviderMenu((o) => !o)}
               title="Agent provider (CLI)"
@@ -547,7 +531,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         )}
 
         {agent && (
-          <div className="relative">
+          <div data-menu className="relative">
             <button
               onClick={() => setModelMenu((o) => !o)}
               title="Agent model (applies from the next turn)"
@@ -579,7 +563,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         )}
 
         {agent && supportsEffort(agentProvider) && (
-          <div className="relative">
+          <div data-menu className="relative">
             <button
               onClick={() => setEffortMenu((o) => !o)}
               title="How hard the agent thinks (applies from the next turn)"
@@ -611,7 +595,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         )}
 
         {agent && supportsProfile(agentProvider) && (
-          <div className="relative">
+          <div data-menu className="relative">
             <button
               onClick={() => setProfileMenu((o) => !o)}
               title="Profile (account/config dir) — applies from the next turn"
@@ -694,19 +678,19 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             )}
           </span>
         )}
-        {agent && agentContext && agentContext.window > 0 && (() => {
-          const pct = Math.min(100, Math.round((agentContext.used / agentContext.window) * 100));
-          const col = pct >= 80 ? "text-red-400" : pct >= 50 ? "text-amber-400" : "text-sky-300/80";
-          return (
-            <span
-              className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
-              title={`Context window: ${agentContext.used.toLocaleString()} / ${agentContext.window.toLocaleString()} tokens`}
-            >
-              🧠 {fmtTokens(agentContext.used)}/{fmtTokens(agentContext.window)}
-              <span className={col}>· {pct}%</span>
-            </span>
-          );
-        })()}
+        {agent && agentContext && agentContext.used > 0 && agentContext.window > 0 && (
+          <ContextMeter
+            {...meter("context")}
+            context={agentContext}
+            canCompact={agentProvider === "claude"}
+            idle={!!agentSessionId && !agentBusy}
+            onCompact={() => {
+              setOpenMenu(null);
+              controller.runAgent("/compact");
+              ref.current?.focus();
+            }}
+          />
+        )}
         {/* Sits next to the occupancy meter on purpose: this button is what the
             meter makes you want when it climbs. Hidden until there IS a session
             to reset, so it can't imply an action that would do nothing. */}
@@ -719,13 +703,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             ⟲ New session
           </button>
         )}
-        {agent && !agentApiKey && fmtReset(agentRateReset) && (
-          <span
-            className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
-            title="When the subscription's 5-hour limit resets"
-          >
-            ↻ {fmtReset(agentRateReset)}
-          </span>
+        {agent && agentProvider === "claude" && !agentApiKey && (
+          <LimitsMeter {...meter("limits")} configDir={agentConfigDir} />
         )}
         <span className="flex-1" />
         {agent ? (

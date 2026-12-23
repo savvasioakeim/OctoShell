@@ -1,0 +1,171 @@
+import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { contextNudge } from "../agents/contextNudge";
+import { accountKey, current, limitsOf, subscribeLimits, tightest, type LimitWindow } from "../agents/planLimits";
+import { useSettings } from "../settings/settingsStore";
+
+// The two readings beside the agent's pickers: how full its conversation is, and
+// how much of the plan is left. Each opens a menu with the detail.
+
+/** Compact token count, e.g. 1234 → "1.2k", 45000 → "45k". */
+export function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1) + "M";
+  if (n >= 10_000) return Math.round(n / 1000) + "k";
+  if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+  return String(n);
+}
+
+/** "3h 59m" or "2d 4h" until the given epoch seconds. */
+function until(epoch: number): string {
+  const mins = Math.max(0, Math.floor((epoch - Date.now() / 1000) / 60));
+  const d = Math.floor(mins / 1440);
+  const h = Math.floor((mins % 1440) / 60);
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${mins % 60}m` : `${mins}m`;
+}
+
+function when(epoch: number): string {
+  const at = new Date(epoch * 1000);
+  const today = at.toDateString() === new Date().toDateString();
+  return at.toLocaleString([], { weekday: today ? undefined : "short", hour: "2-digit", minute: "2-digit" });
+}
+
+const TONE = { amber: "text-amber-400", red: "text-red-400" };
+
+interface MenuProps {
+  open: boolean;
+  onToggle: () => void;
+}
+
+/** A reading that opens upward. The menu hangs off the ROW (its nearest
+ *  positioned ancestor) and is held inside it, because the row wraps and a menu
+ *  tied to the last chip would run off a narrow column. */
+function Meter({ open, onToggle, name, label, children }: MenuProps & { name: string; label: ReactNode; children: ReactNode }) {
+  const [left, setLeft] = useState(0);
+  return (
+    <div data-menu className="shrink-0">
+      <button
+        onClick={(e) => {
+          setLeft(e.currentTarget.offsetLeft);
+          onToggle();
+        }}
+        title={name}
+        aria-expanded={open}
+        className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
+      >
+        {label}
+      </button>
+      {open && (
+        <div
+          role="group"
+          aria-label={name}
+          className="absolute bottom-full z-30 mb-1 w-64 max-w-full rounded-lg border border-edge bg-panel p-2.5 text-xs text-gray-200 shadow-lg"
+          style={{ left: `max(0px, min(${left}px, 100% - 16rem))` }}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Bar({ pct, tone }: { pct: number; tone: string }) {
+  return (
+    <div className="mt-1 h-1 overflow-hidden rounded-full bg-edge">
+      <div className={`h-full rounded-full bg-current ${tone || "text-accent"}`} style={{ width: `${Math.min(100, pct)}%` }} />
+    </div>
+  );
+}
+
+export function ContextMeter({ context, canCompact, idle, onCompact, ...menu }: MenuProps & {
+  context: { used: number; window: number };
+  canCompact: boolean;
+  /** There is a session, and no turn is running on it. */
+  idle: boolean;
+  onCompact: () => void;
+}) {
+  const warn = useSettings().workspace.contextWarnings;
+  const pct = Math.min(100, Math.round((context.used / context.window) * 100));
+  const nudge = warn ? contextNudge(context.used, canCompact) : null;
+  const tone = pct >= 80 || nudge?.tone === "red" ? TONE.red : pct >= 50 || nudge ? TONE.amber : "";
+  return (
+    <Meter
+      {...menu}
+      name="Context window"
+      label={
+        <>
+          🧠 {fmtTokens(context.used)}/{fmtTokens(context.window)}
+          <span className={tone || "text-sky-300/80"}>· {pct}%{nudge && ` · ${nudge.word}`}</span>
+        </>
+      }
+    >
+      <div>
+        {context.used.toLocaleString()} of {context.window.toLocaleString()} tokens
+      </div>
+      <Bar pct={pct} tone={tone} />
+      <p className="mt-2 text-muted">
+        The agent reads the whole conversation again with every step, so a long one is slower and uses up more of your plan.
+      </p>
+      {canCompact && (
+        <>
+          <button
+            onClick={onCompact}
+            disabled={!idle}
+            className="mt-2 w-full rounded-sm border border-edge px-2 py-1 text-left hover:bg-edge disabled:cursor-default disabled:text-muted disabled:hover:bg-transparent"
+          >
+            Compact now
+          </button>
+          <p className="mt-1 text-muted">
+            {idle ? "Replaces the conversation with a summary of it. What you see here stays." : "You can compact when this turn ends."}
+          </p>
+        </>
+      )}
+    </Meter>
+  );
+}
+
+function LimitRow({ title, w }: { title: string; w: LimitWindow | null }) {
+  if (!w) return null;
+  return (
+    <div className="mb-2 last:mb-0">
+      <div className="flex justify-between gap-2">
+        <span>{title}</span>
+        {w.used !== null && <span className={`tabular-nums ${limitTone(w.used)}`}>{w.used}% used</span>}
+      </div>
+      {w.used !== null && <Bar pct={w.used} tone={limitTone(w.used)} />}
+      {w.resetsAt !== null && (
+        <div className="mt-1 text-muted">
+          Resets {when(w.resetsAt)}, in {until(w.resetsAt)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const limitTone = (used: number) => (used >= 90 ? TONE.red : used >= 75 ? TONE.amber : "");
+
+/** What is left of the subscription. Absent until the account's first turn. */
+export function LimitsMeter({ configDir, ...menu }: MenuProps & { configDir: string | null }) {
+  const account = accountKey(configDir, useSettings().system.sandboxAgentCommands);
+  const reading = useSyncExternalStore(subscribeLimits, () => limitsOf(account));
+  const limits = current(reading, Date.now() / 1000);
+  if (!limits) return null;
+  const { label, window: w } = tightest(limits);
+  return (
+    <Meter
+      {...menu}
+      name="Plan limits"
+      label={
+        w.used !== null ? (
+          <span className={limitTone(w.used)}>
+            {label} {Math.max(0, 100 - w.used)}% left
+          </span>
+        ) : (
+          <>↻ {until(w.resetsAt!)}</>
+        )
+      }
+    >
+      <LimitRow title="5 hours" w={limits.session} />
+      <LimitRow title="Week, all models" w={limits.week} />
+      <p className="mt-2 text-muted">As of this account's last turn in OctoShell.</p>
+    </Meter>
+  );
+}

@@ -86,7 +86,10 @@ always ends the app.
 An agent turn costs money and needs an account, so a scenario uses a stand-in.
 `installStub()` compiles `claude-stub.rs` into the test build's own cache folder,
 which is first on that build's PATH and on nobody else's. Check its first answer
-before going on, and pass `removeStub` to `scenario()`.
+before going on, and pass `removeStub` to `scenario()`. The top of that file lists
+the marks a prompt can carry to make it wait, fail, or report a context size or
+plan limits. Its events are copied from the real CLI: when you add one, run the
+real thing first and copy what it sends.
 
 What needs no app at all goes in `scripts/tests` and runs with `npm run test:unit`
 (Node 22.18+).

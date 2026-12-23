@@ -16,6 +16,7 @@
 // compile error, and a new provider is one object.
 
 import { hostCommand } from "../platform/platform";
+import { parseLimits, type PlanLimits } from "./planLimits";
 
 /** One entry in a provider's model picker. `value: null` = let the CLI decide. */
 export interface ModelOption {
@@ -447,10 +448,13 @@ export interface NormEvent {
   /** True when billing is per-token (API key) — then cost ($) is meaningful.
    *  On a subscription this is false and cost is hidden. */
   apiKey?: boolean;
-  /** Epoch seconds when the subscription rate-limit window resets (from the
-   *  rate_limit_event). The headless stream exposes the reset time but not a
-   *  used-percentage. */
-  rateReset?: number;
+  /** What the plan's windows stand at (the CLI's rate_limit_event). */
+  limits?: PlanLimits;
+  /** The CLI replaced the conversation with a summary, on /compact or by itself
+   *  when the window filled up. `before` is its size until then. The size after
+   *  is left out: the CLI's figure omits its own tools and instructions, so it
+   *  reads far lower than what the next request reports. */
+  compacted?: { before?: number };
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -592,8 +596,10 @@ function parseClaude(ev: any): NormEvent[] {
     // apiKeySource "none" = a Claude subscription (no per-token billing).
     out.push({ apiKey: typeof ev.apiKeySource === "string" && ev.apiKeySource !== "none" });
   } else if (ev?.type === "rate_limit_event") {
-    const r = ev.rate_limit_info?.resetsAt;
-    if (typeof r === "number") out.push({ rateReset: r });
+    const limits = parseLimits(ev.rate_limit_info);
+    if (limits) out.push({ limits });
+  } else if (ev?.type === "system" && ev.subtype === "compact_boundary") {
+    out.push({ compacted: { before: ev.compact_metadata?.pre_tokens } });
   } else if (ev?.type === "stream_event") {
     const se = ev.event;
     if (se?.type === "content_block_delta" && se.delta?.type === "text_delta" && se.delta.text) {

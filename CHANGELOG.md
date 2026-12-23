@@ -24,6 +24,16 @@ in a release; it becomes the next version's heading when that release is cut.
 - Paste a screenshot straight into the input, for an agent or the orchestrator.
 - A task the orchestrator sends to a project no longer erases what you were
   typing there.
+- With a Claude subscription, the row above the input shows how much of your plan
+  is left, for whichever of the 5-hour and weekly limits is closer. Click it for
+  both and when they reset. It used to show only the time to the next reset.
+- The context reading warns at 250k, 400k and 600k tokens, because every step
+  reads the whole conversation again. Settings, Workspace and Git, turns that
+  off. Click the reading for the details and a Compact now button.
+- `/compact` works for a Claude agent. It reached the agent as plain text before,
+  which answered that it could not run it. After a compaction, the next message
+  brings your global rules along again.
+- Escape, or a click elsewhere, closes the menus above the input.
 
 ## 0.4.1 (2026-11-03)
 

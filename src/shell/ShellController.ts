@@ -11,6 +11,8 @@ import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
+import { isCompact } from "../agents/contextNudge";
+import { accountKey, noteLimits } from "../agents/planLimits";
 import { settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
@@ -210,8 +212,6 @@ export interface ShellSnapshot {
   /** True when the agent bills per-token (API key) → cost is shown. On a
    *  subscription it's false and cost is hidden. */
   agentApiKey: boolean;
-  /** Epoch seconds when the subscription rate-limit (5h) window resets, or null. */
-  agentRateReset: number | null;
   /** True while the running command is in the terminal's alternate screen
    *  buffer (vim, htop, less, a REPL, `git rebase -i`…). The running block then
    *  becomes a full interactive terminal. */
@@ -307,6 +307,10 @@ export class ShellController {
   private agentSessionId: string | null = null;
   /** The last prompt sent to the agent — replayed if a `--resume` turns out stale. */
   private lastAgentPrompt: string | null = null;
+  /** The turn in flight is a /compact: upkeep, not work with a report. */
+  private compactTurn = false;
+  /** The account that turn runs on, which the tab may have left since. */
+  private turnAccount = "";
   /** Guards the one-shot fresh-session retry so a real failure can't loop. */
   private resumeRetried = false;
   /** Selected model for this project's agent (null = CLI default). Applies from
@@ -342,8 +346,9 @@ export class ShellController {
   private agentTaskStatus = new Map<string, AgentStep["status"]>();
   /** Whether the agent bills per-token (API key) vs. a subscription. */
   private agentApiKey = false;
-  /** Epoch seconds of the next subscription rate-limit reset (account-wide). */
-  private agentRateReset: number | null = null;
+  /** The conversation was summarized: the rules given at its start may be gone,
+   *  so the next turn gives them again. */
+  private agentCompacted = false;
   /** Maps a tool_use id to the AgentToolBlock id, so its result can update it. */
   private agentTools = new Map<string, string>();
   /** The currently-open assistant text block id, so streaming deltas (gemini)
@@ -403,7 +408,6 @@ export class ShellController {
     agentSessionId: null,
     agentProgress: null,
     agentApiKey: false,
-    agentRateReset: null,
   };
 
   /** This session's automated review agent (own conversation; see option β). Idle
@@ -546,7 +550,6 @@ export class ShellController {
       agentSessionId: this.agentSessionId,
       agentProgress: this.agentProgress,
       agentApiKey: this.agentApiKey,
-      agentRateReset: this.agentRateReset,
     };
     this.listeners.forEach((l) => l());
     this.scheduleSave();
@@ -1079,6 +1082,8 @@ export class ShellController {
     this.agentConfigDir = configDir;
     // Switching accounts invalidates the old session — start fresh next turn.
     this.agentSessionId = null;
+    this.agentTokens = null;
+    this.agentContext = null;
     saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
     saveJSON(KEY.agent(this.sessionId), null);
     this.emit();
@@ -1144,6 +1149,7 @@ export class ShellController {
     this.agentTokens = null;
     this.agentContext = null;
     this.resumeRetried = false;
+    this.agentCompacted = false;
     saveJSON(KEY.agent(this.sessionId), null);
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -1440,6 +1446,15 @@ export class ShellController {
       this.emit();
       return true;
     }
+    // Sent to the CLI, it would open a session without the rules a first turn gives.
+    if (this.isCompactTurn(text) && !this.agentSessionId) {
+      const say = (role: "user" | "assistant", said: string) =>
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role, text: said, startedAt: Date.now() });
+      say("user", text);
+      say("assistant", "Nothing to compact yet: this agent has no conversation.");
+      this.emit();
+      return true;
+    }
     this.reviewTask = opts?.orchestrated ? text : null;
     this.startTurn(text, opts);
     return true;
@@ -1492,12 +1507,13 @@ export class ShellController {
     });
     // Every prompt this agent runs goes in the project's task journal: it is what
     // "QA this worktree" hands the orchestrator as "what was this work".
-    taskJournal.addPrompt(this.cwd, text, opts?.orchestrated ? "orchestrator" : opts?.via ?? "user");
+    if (!this.isCompactTurn(text)) taskJournal.addPrompt(this.cwd, text, opts?.orchestrated ? "orchestrator" : opts?.via ?? "user");
     this.agentBusy = true;
     // A new turn starts with no reasoning of its own.
     this.agentThought = "";
     this.agentOrchestrated = !!opts?.orchestrated;
-    this.lastAgentPrompt = text;
+    this.compactTurn = this.isCompactTurn(text);
+    if (!this.compactTurn) this.lastAgentPrompt = text;
     this.resumeRetried = false;
     // Each turn is a fresh task: clear the step counters so the trace bar tracks
     // THIS prompt's plan (the agent re-plans per dispatch), not stale ones.
@@ -1509,14 +1525,24 @@ export class ShellController {
     this.sendToAgent(text, this.agentSessionId);
   }
 
+  private isCompactTurn(prompt: string): boolean {
+    return this.agentProvider === "claude" && isCompact(prompt);
+  }
+
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
    *  fresh session without re-pushing the user's message. */
   private sendToAgent(prompt: string, resume: string | null): void {
     this.streamingTextId = null;
+    this.turnAccount = accountKey(this.agentConfigDir, settingsStore.getSnapshot().system.sandboxAgentCommands);
     const rules = settingsStore.getSnapshot().globalRules.trim();
-    // Global rules are injected once, at the START of a session (resume === null):
-    // on continuation turns they're already in the agent's context.
-    const rulesBlock = resume === null && rules ? `<<GLOBAL RULES (always follow these)>>\n${rules}\n<</GLOBAL RULES>>` : "";
+    // The CLI only takes a command that starts the prompt: behind our preamble the
+    // agent just reads the word and answers that it can't run it.
+    const bare = this.isCompactTurn(prompt);
+    // Global rules are injected once, at the START of a session: on continuation
+    // turns they're already in the agent's context, unless it was compacted.
+    const opening = resume === null || this.agentCompacted;
+    if (!bare) this.agentCompacted = false;
+    const rulesBlock = opening && rules ? `<<GLOBAL RULES (always follow these)>>\n${rules}\n<</GLOBAL RULES>>` : "";
     // The step protocol drives the trace progress bar, so reliability matters more
     // than token thrift: re-inject it on EVERY turn that can drive it. The native
     // claude path uses TaskCreate/TaskUpdate; ACP agents use their own plan/todo
@@ -1531,14 +1557,14 @@ export class ShellController {
           : "";
     // The dev-server rule only reaches agents that actually get the tools (native
     // claude and ACP), and only once per session like the global rules.
-    const devRule = resume === null && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";
+    const devRule = opening && (this.agentProvider === "claude" || isAcp(this.agentProvider)) ? DEV_SERVER_RULE : "";
     // Who else is working on this, and what they changed since our last turn. The
     // roster goes in once per session; the changes go in on EVERY turn, because a
     // change that lands mid-task is exactly the one that breaks an assumption.
-    const peerBlock = resume === null && this.peers.length ? this.peerRoster() : "";
-    const newsBlock = this.contractNews();
+    const peerBlock = opening && this.peers.length ? this.peerRoster() : "";
+    const newsBlock = bare ? "" : this.contractNews(); // reading it marks it as told
     const preamble = [rulesBlock, stepRule, devRule, peerBlock, newsBlock].filter(Boolean).join("\n\n");
-    const full = preamble ? `${preamble}\n\n${prompt}` : prompt;
+    const full = preamble && !bare ? `${preamble}\n\n${prompt}` : prompt;
 
     // ACP path: one long-lived session drives the chosen ACP agent over the
     // protocol. The selected model is baked into the launch command (env prefix
@@ -1681,8 +1707,22 @@ export class ShellController {
         };
       } else if (e.apiKey !== undefined) {
         this.agentApiKey = e.apiKey;
-      } else if (e.rateReset !== undefined) {
-        this.agentRateReset = e.rateReset;
+      } else if (e.limits) {
+        noteLimits(this.turnAccount, e.limits);
+      } else if (e.compacted) {
+        this.streamingTextId = null;
+        this.agentCompacted = true;
+        // Unknown until the next request reports it; the window stays the same.
+        if (this.agentContext) this.agentContext = { ...this.agentContext, used: 0 };
+        const before = e.compacted.before;
+        this.blocks.push({
+          id: crypto.randomUUID(),
+          kind: "agentText",
+          role: "assistant",
+          text: `🗜 Conversation compacted${before ? ` (it was ${before.toLocaleString()} tokens)` : ""}. The agent goes on from a summary of it, and its next turn shows the new size.`,
+          startedAt: now,
+          provider: this.agentProvider,
+        });
       }
     }
     this.emit();
@@ -1744,6 +1784,7 @@ export class ShellController {
       /no conversation found/i.test(error) &&
       this.agentSessionId &&
       this.lastAgentPrompt &&
+      !this.compactTurn && // nothing to replay it on
       !this.resumeRetried
     ) {
       this.resumeRetried = true;
@@ -1756,7 +1797,7 @@ export class ShellController {
     }
 
     this.agentBusy = false;
-    this.agentTurns++;
+    if (!this.compactTurn) this.agentTurns++;
     this.agentOrchestrated = false;
     this.streamingTextId = null;
     // Any tool still "running" — or approval still pending — means the turn ended
