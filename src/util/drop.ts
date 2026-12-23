@@ -19,6 +19,13 @@ export function filesFromDrop(dt: DataTransfer | null): File[] {
     .filter((f): f is File => !!f);
 }
 
+/** Files on a paste, such as a screenshot. Empty when the clipboard also holds
+ *  text: a copy from Excel or Word carries a picture of itself next to the text,
+ *  and the text is what was meant. */
+export function filesFromPaste(dt: DataTransfer | null): File[] {
+  return dt?.getData("text/plain") ? [] : filesFromDrop(dt);
+}
+
 /** True when the drag is carrying files (so we only claim those drops and let
  *  the sidebar's own item drags pass through untouched). */
 export function dragHasFiles(dt: DataTransfer | null): boolean {
@@ -37,11 +44,13 @@ export async function fileToBase64(file: File): Promise<string> {
   return btoa(bin);
 }
 
-/** Write a dropped file to the scratch dir; resolves to its real path. */
-export async function saveDroppedFile(file: File): Promise<string> {
+/** Write a dropped or pasted file to the scratch dir; resolves to its real path.
+ *  `index` keeps files that share a name apart: every pasted picture is called
+ *  image.png, and the backend only adds the millisecond. */
+export async function saveDroppedFile(file: File, index = 0): Promise<string> {
   const data = await fileToBase64(file);
   return await invoke<string>("save_dropped_file", {
-    name: file.name || "drop",
+    name: (index ? `${index}-` : "") + (file.name || "drop"),
     data,
   });
 }

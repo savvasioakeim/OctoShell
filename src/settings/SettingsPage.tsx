@@ -29,7 +29,7 @@ import type { StrategyRole } from "../strategy/roles";
 import { vacuumDb, type VacuumResult } from "../util/db";
 import { memoryStore, useMemoryStats } from "../memory/memoryStore";
 import { projectConfigStore, useProjectScripts } from "../projects/projectConfig";
-import { effectiveShell, isWindows, platform } from "../platform/platform";
+import { effectiveShell, isWindows, modKeyLabel, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
@@ -1222,6 +1222,19 @@ function WorkspaceTab() {
             />
           </Field>
         </div>
+      </Section>
+
+      <Section title="Messages to a working agent" desc="What happens when you send one before its turn has ended.">
+        <Field label={`Enter (${modKeyLabel()}+Enter does the other)`}>
+          <Select
+            value={workspace.whileAgentWorks}
+            onChange={(v) => set({ whileAgentWorks: v as typeof workspace.whileAgentWorks })}
+            options={[
+              { label: "Queue it: it runs when the turn ends", value: "queue" },
+              { label: "Interrupt: stop the turn and send it now", value: "interrupt" },
+            ]}
+          />
+        </Field>
       </Section>
 
       <Section title="Terminal" desc="Which shell the native PTY spawns.">

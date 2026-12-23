@@ -49,6 +49,7 @@ An element is named by `id` (from `snapshot` or `find`) or by any of `role`,
 | `click` | an element, `button: "right"` | |
 | `type` | `text`, a field or `tab`, `submit`, `replace: false` | Without a field: the tab's prompt box. Also chooses in a dropdown |
 | `key` | `key` like `Ctrl+Enter`, a field or `tab` | |
+| `paste` | `image: true` and/or `text`, a field or `tab` | A small PNG as if copied from the screen. `handled` is false when the page left it to the text box |
 | `scroll` | an element, `to: "top"` or `"bottom"` | Into view, or its container to an end |
 | `open_tab` | `cwd` | Opens the folder as a project, without the folder dialog |
 | `select_tab`, `close_tab` | `tab` (id or name) | `close_tab` refuses a worktree, whose dialog can delete its folder |
@@ -79,7 +80,16 @@ build), so read it as an order of magnitude.
 
 Import from `client.mjs`: `launch`, `call`, `until`, `sandbox`, `screenshot`,
 `quit`, `kill`. `scripts/inapp/smoke.mjs` is the example. Work only in folders
-from `sandbox()`, and end with `kill()` in a `finally`.
+from `sandbox()`, and wrap it in `scenario()` from `scripts/inapp/lib.mjs`, which
+always ends the app.
+
+An agent turn costs money and needs an account, so a scenario uses a stand-in.
+`installStub()` compiles `claude-stub.rs` into the test build's own cache folder,
+which is first on that build's PATH and on nobody else's. Check its first answer
+before going on, and pass `removeStub` to `scenario()`.
+
+What needs no app at all goes in `scripts/tests` and runs with `npm run test:unit`
+(Node 22.18+).
 
 Screenshots, the app's log and the sandbox live in `octoshell-test-run` under
 `%LOCALAPPDATA%` or `~/Library/Caches`. Set `OCTO_RUN_DIR` to move them.

@@ -7,7 +7,11 @@ import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
 import { settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
-import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
+import type { QueuedPrompt } from "../agents/promptQueue";
+import { hasModKey, modKeyLabel } from "../platform/platform";
+import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
+import { KEY } from "../util/persist";
+import { NOT_BROWSING, historyItems, remember, step } from "../util/promptHistory";
 import { useDictation } from "../voice/useDictation";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
@@ -30,6 +34,8 @@ interface Props {
   agentBusy: boolean;
   /** The in-flight turn was dispatched by the orchestrator (not the user typing). */
   agentOrchestrated: boolean;
+  /** Messages waiting for that turn to end. */
+  agentQueue: readonly QueuedPrompt[];
   /** Selected agent model (null = CLI default). */
   agentModel: string | null;
   agentEffort: string | null;
@@ -89,14 +95,23 @@ const INPUT_MAX_PX = 308;
  * `claude` agent. **Tab** asks the backend's completion engine (PowerShell's on
  * Windows; commands + paths natively elsewhere): a unique/common-prefix match is
  * inserted inline, otherwise a candidate menu opens. Shift+Enter inserts a newline, Ctrl+C interrupts, ↑/↓
- * navigate history (or the completion menu when open).
+ * navigate history (or the completion menu when open). While the agent works,
+ * Enter queues the message and Ctrl/⌘+Enter interrupts, or the other way round
+ * (Settings → Workspace & Git).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
-  const [history, setHistory] = useState<string[]>([]);
-  const [histIdx, setHistIdx] = useState<number>(-1);
+  const historyKey = KEY.history(controller.sessionId, mode);
+  const browse = useRef(NOT_BROWSING);
+  useEffect(() => {
+    browse.current = NOT_BROWSING;
+  }, [historyKey]);
+  const record = (text: string) => {
+    remember(historyKey, text);
+    browse.current = NOT_BROWSING;
+  };
   const [menu, setMenu] = useState<MenuState | null>(null);
   // The agent pickers share ONE open slot: opening any of them closes whichever
   // was open, instead of stacking four menus on top of each other. The setters
@@ -159,15 +174,29 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (!dragHasFiles(e.dataTransfer)) return; // a sidebar item drag — not ours
     e.preventDefault();
     setDropping(false);
-    const files = filesFromDrop(e.dataTransfer);
+    await attachFiles(filesFromDrop(e.dataTransfer));
+  };
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = filesFromPaste(e.clipboardData);
+    if (!files.length) return; // text: the input takes it as usual
+    e.preventDefault();
+    void attachFiles(files);
+  };
+  // How many batches are still being written. Sending waits for them: the
+  // message would go without the picture it is about.
+  const [attaching, setAttaching] = useState(0);
+  const attachFiles = async (files: File[]) => {
     if (!files.length) return;
     setDropErr(null);
+    setAttaching((n) => n + 1);
     try {
       const paths = await Promise.all(files.map(saveDroppedFile));
       addAttachments(paths);
       ref.current?.focus();
     } catch (err) {
-      setDropErr(`Couldn't attach the dropped file: ${err}`);
+      setDropErr(`Couldn't attach the file: ${err}`);
+    } finally {
+      setAttaching((n) => n - 1);
     }
   };
 
@@ -184,9 +213,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const [serverOffer, setServerOffer] = useState<string | null>(null);
 
   const agent = mode === "agent";
-  // The agent chat is never locked: you can always type. Sending while a turn is
-  // in flight takes over — it cancels the running turn (orchestrated or not) and
-  // runs your message instead (see ShellController.runAgent).
+  // The agent chat is never locked: you can always type. A message sent while a
+  // turn is in flight waits for it, or ends it (see ShellController.runAgent).
+  const enterQueues = settings.workspace.whileAgentWorks !== "interrupt";
+  const waiting = agentQueue.filter((q) => !q.held).length;
   const prov = PROVIDERS.find((p) => p.value === agentProvider) ?? PROVIDERS[0];
   // Local (Ollama) models are the user's ACTUALLY installed ones (live), not a
   // hardcoded list; every other provider uses its curated set.
@@ -277,8 +307,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
   /** Run `v` as a normal blocking shell command. */
   const runShell = (v: string) => {
-    setHistory((h) => [...h, v]);
-    setHistIdx(-1);
+    record(v);
     setServerOffer(null);
     controller.submit(v);
   };
@@ -286,23 +315,38 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   /** Run `v` as an OctoShell-managed service: own port, own logs, non-blocking —
    *  so a dev server never wedges the shell (or, when an agent does it, the turn). */
   const runManaged = (v: string) => {
-    setHistory((h) => [...h, v]);
-    setHistIdx(-1);
+    record(v);
     setServerOffer(null);
     controller.setInput("");
     const name = controller.displayName || cwd.split(/[\\/]/).filter(Boolean).pop() || "service";
     void serviceStore.start({ name, cwd, command: v });
   };
 
-  const submit = () => {
+  /** Put a waiting message back in the input, before whatever is typed there. */
+  const editQueued = (id: string) => {
+    const text = controller.unqueue(id);
+    if (text === null) return;
+    controller.setInput(value.trim() ? `${text}\n\n${value}` : text);
+    ref.current?.focus();
+  };
+
+  /** `other`: the modifier was held, which does what plain Enter doesn't. */
+  const submit = (other = false) => {
+    if (attaching) return;
     // Attachment paths ride along after the typed text (quoted if they contain
     // spaces), then the chips are cleared.
     const atts = attachments.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(" ");
     const compose = (base: string) => (atts ? (base ? `${base} ${atts}` : atts) : base);
     if (agent) {
       const composed = compose(value);
-      if (!composed.trim()) return;
-      controller.runAgent(composed);
+      if (!composed.trim()) {
+        // Nothing typed: the modifier sends the first waiting message.
+        if (other && agentQueue.length) controller.sendQueued(agentQueue[0].id);
+        return;
+      }
+      record(composed.trim());
+      controller.runAgent(composed, { now: enterQueues === other });
+      controller.setInput("");
       setAttachments([]);
       return;
     }
@@ -362,20 +406,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      submit(hasModKey(e));
     } else if (e.key === "c" && e.ctrlKey && !window.getSelection()?.toString()) {
       e.preventDefault();
       controller.interrupt();
-    } else if (e.key === "ArrowUp" && history.length) {
+    } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const dir = e.key === "ArrowUp" ? "up" : "down";
+      const to = step(dir, historyItems(historyKey), browse.current, value, e.currentTarget.selectionStart);
+      if (!to) return;
       e.preventDefault();
-      const i = histIdx < 0 ? history.length - 1 : Math.max(0, histIdx - 1);
-      setHistIdx(i);
-      controller.setInput(history[i]);
-    } else if (e.key === "ArrowDown" && histIdx >= 0) {
-      e.preventDefault();
-      const i = histIdx + 1;
-      if (i >= history.length) { setHistIdx(-1); controller.setInput(""); }
-      else { setHistIdx(i); controller.setInput(history[i]); }
+      browse.current = to.browse;
+      setValueWithCaret(to.value, to.value.length);
     }
   };
 
@@ -394,6 +435,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         setDropping(false);
       }}
       onDrop={(e) => void onDrop(e)}
+      onPaste={onPaste}
       className={`border-t bg-transparent px-3 py-2 transition-colors ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}
@@ -775,8 +817,49 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </div>
       )}
 
-      {attachments.length > 0 && (
+      {agent && agentQueue.length > 0 && (
+        <div className="mb-1.5 rounded-sm border border-edge bg-card px-2 py-1 text-[11px]">
+          <div className={waiting ? "text-muted" : "text-amber-300"} role="status">
+            {waiting
+              ? `Waiting for the agent to finish (${waiting})`
+              : "The turn did not finish, so this was not sent"}
+          </div>
+          <ul aria-label="Queued messages" className="max-h-32 overflow-y-auto">
+            {agentQueue.map((q) => (
+              <li key={q.id} className="flex items-center gap-2 py-0.5">
+                {q.held && waiting > 0 && <span className="shrink-0 text-amber-300">not sent</span>}
+                <span className="min-w-0 flex-1 truncate text-gray-200" title={q.text}>{q.text}</span>
+                <button
+                  onClick={() => controller.sendQueued(q.id)}
+                  title={agentBusy ? "Stop the current turn and send this now" : "Send this now"}
+                  className="shrink-0 rounded-sm border border-edge px-1.5 text-gray-200 hover:bg-edge"
+                >
+                  Send now
+                </button>
+                <button
+                  onClick={() => editQueued(q.id)}
+                  title="Take it back into the input"
+                  className="shrink-0 rounded-sm border border-edge px-1.5 text-gray-200 hover:bg-edge"
+                >
+                  Edit
+                </button>
+                <button
+                  onClick={() => controller.unqueue(q.id)}
+                  aria-label="Remove from the queue"
+                  title="Remove from the queue"
+                  className="shrink-0 px-1 text-gray-300 hover:text-red-300"
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {(attachments.length > 0 || attaching > 0) && (
         <div className="mb-1.5 flex flex-wrap gap-1.5">
+          {attaching > 0 && <span className="px-1.5 py-0.5 text-[11px] text-muted">📎 attaching…</span>}
           {attachments.map((p, i) => (
             <span
               key={`${p}-${i}`}
@@ -829,13 +912,19 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             ref={ref}
             rows={5}
             value={value}
-            onChange={(e) => { setMenu(null); controller.setInput(e.target.value); }}
+            onChange={(e) => {
+              setMenu(null);
+              browse.current = NOT_BROWSING; // an edited entry is a new message
+              controller.setInput(e.target.value);
+            }}
             onKeyDown={onKeyDown}
             spellCheck={false}
             placeholder={
               agent
                 ? agentBusy
-                  ? "Send to take over (interrupts the current turn)…"
+                  ? enterQueues
+                    ? `Add to the queue…  (Enter = send when the agent finishes, ${modKeyLabel()}+Enter = interrupt and send now)`
+                    : `Send to take over…  (Enter = interrupt and send now, ${modKeyLabel()}+Enter = send when the agent finishes)`
                   : "Ask or delegate to the agent…  (Enter = send, Tab = path complete)"
                 : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"
             }

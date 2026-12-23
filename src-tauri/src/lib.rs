@@ -206,6 +206,8 @@ pub fn run() {
             if let Some(tz) = timezone::apply_with_cache(tz_dir) {
                 eprintln!("[octoshell] TZ={tz} (so children never shell out to tzutil)");
             }
+            #[cfg(all(debug_assertions, test_bridge))]
+            testbridge::prefer_stubs();
             // Pre-warm the Tab-completion engine so the first Tab is instant.
             let engine = app.state::<CompletionEngine>().inner().clone();
             std::thread::spawn(move || engine.warm());

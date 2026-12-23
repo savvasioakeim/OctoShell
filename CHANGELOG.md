@@ -13,6 +13,17 @@ in a release; it becomes the next version's heading when that release is cut.
 - A command that fails in PowerShell now shows as failed, with its exit code. It
   used to come up green whatever happened, so a broken build looked like a clean
   one to you and to the orchestrator.
+- A message you send while an agent is working now waits for its turn to end,
+  instead of cutting it short. You can queue several, and edit, drop or send any
+  of them now. Ctrl+Enter interrupts as Enter used to, and Settings, Workspace
+  and Git, swaps the two. If the turn fails or you stop it, the queue waits.
+- Up and Down in the input remember what you sent after a restart, for each
+  project, and Down gives back the text you had not sent yet. Inside a message of
+  several lines they move the caret. A message that looks like it holds a
+  password or a key is not written to disk.
+- Paste a screenshot straight into the input, for an agent or the orchestrator.
+- A task the orchestrator sends to a project no longer erases what you were
+  typing there.
 
 ## 0.4.1 (2026-11-03)
 

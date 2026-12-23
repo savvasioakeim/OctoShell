@@ -83,6 +83,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       model: s.agentModel,
       effort: s.agentEffort,
       approval: s.agentApproval,
+      queue: s.agentQueue.map((q) => cap(q.text, 400)),
       sessionId: s.agentSessionId,
       context: s.agentContext,
       progress: s.agentProgress,
@@ -196,6 +197,22 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
       const el = fieldFor(host, a, true);
       reachable(el, a, "press a key on");
       const handled = press(el, key);
+      await tick();
+      return { field: describe(el), handled };
+    }
+    case "paste": {
+      const el = fieldFor(host, a, false);
+      reachable(el, a, "paste into");
+      const data = new DataTransfer();
+      if (str(a.text)) data.setData("text/plain", str(a.text)!);
+      if (a.image === true) {
+        const canvas = Object.assign(document.createElement("canvas"), { width: 8, height: 8 });
+        const png = await new Promise<Blob | null>((r) => canvas.toBlob(r));
+        data.items.add(new File([png!], "image.png", { type: "image/png" }));
+      }
+      // False when the page left it to the text box, which a synthetic paste
+      // does not reach: the text itself is not inserted.
+      const handled = !el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
       await tick();
       return { field: describe(el), handled };
     }

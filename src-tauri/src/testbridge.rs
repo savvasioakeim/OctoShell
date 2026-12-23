@@ -35,6 +35,19 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: u64 = 16 * 1024 * 1024;
 
+/// Let `<cache dir>/bin` win over PATH, so a scenario can put a stand-in for an
+/// agent CLI there. Once at startup, before any child exists.
+pub fn prefer_stubs() {
+    let bin = crate::platform::cache_dir().join("bin");
+    if crate::platform::app_id() == crate::platform::MAIN_APP_ID || !bin.is_dir() {
+        return;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(joined) = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))) {
+        std::env::set_var("PATH", joined);
+    }
+}
+
 struct Bridge {
     token: String,
     seq: AtomicU64,

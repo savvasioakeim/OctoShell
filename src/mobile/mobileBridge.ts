@@ -224,9 +224,8 @@ export function startMobileBridge(getProjects: () => BridgeProject[]): () => voi
           answer(e.id, { error: "that project is no longer open" });
           return;
         }
-        // Refuse rather than interrupt. On the desktop a typed message cancels a
-        // running turn and queues itself, which is fine when you can see what you
-        // just cut short; from a phone it would silently kill work you can't see.
+        // Refuse rather than queue. On the desktop a waiting message is on screen,
+        // to edit or drop; the phone has no way to show or take one back yet.
         if (target.controller.getSnapshot().agentBusy) {
           answer(e.id, { error: "that agent is busy — wait for it to finish" });
           return;
