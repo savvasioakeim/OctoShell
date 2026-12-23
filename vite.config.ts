@@ -18,6 +18,8 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // Rust's own files, tens of thousands of them once built.
+    watch: { ignored: ["**/src-tauri/**"] },
   },
   build: {
     target: "es2021",
