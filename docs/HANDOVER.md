@@ -4,6 +4,17 @@ This branch carries about 265 commits of work on top of `main` 0.4.1, which is f
 
 Nothing here has to stay. If a feature doesn't fit OctoShell, drop it. Most features are in their own commits or merges, which makes them easier to revert one at a time.
 
+## Goal
+
+All of this aims at one thing: OctoShell good enough to replace an editor-plus-terminal setup (VS Code with agent CLIs in its terminal) for daily agent work. That sets the bar:
+
+- **Better than the setup it replaces.** Running many agents, projects and worktrees has to be easier here than in editor terminals.
+- **Nothing missing.** What the CLIs give natively keeps working: hooks, MCP servers, plugins, skills, full configurability, and picking up where you left off after a restart.
+- **Easy to tune.** Settings are few and clear, and each one earns its place.
+- **Self-improving.** Agents can change OctoShell's settings with the user's approval, and OctoShell recommends better settings from its own usage log. It only recommends, never changes things silently. The quality of those recommendations matters most.
+
+Judge what to keep, polish or drop against this bar.
+
 ## Branches
 
 - `handover/workflow`: everything that's done or nearly done, merged into one line.
