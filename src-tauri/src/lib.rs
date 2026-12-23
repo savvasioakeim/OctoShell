@@ -21,6 +21,8 @@ mod service;
 mod shells;
 mod skills;
 mod sysstats;
+#[cfg(all(debug_assertions, test_bridge))]
+mod testbridge;
 mod timezone;
 mod tunnel;
 
@@ -213,6 +215,8 @@ pub fn run() {
             // crashed or hot-reloaded before `sandbox_stop` could run. Best-effort
             // and off-thread — a missing Docker daemon is a no-op.
             tauri::async_runtime::spawn(docker::cleanup_orphans());
+            #[cfg(all(debug_assertions, test_bridge))]
+            testbridge::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

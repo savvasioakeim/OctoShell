@@ -14,8 +14,15 @@ rust-version = "1.88"
 name = "octoshell_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Forces the test bridge (testbridge.rs) into a debug build, for
+# `cargo test --features test-bridge`. A test build gets it by itself: see build.rs.
+[features]
+test-bridge = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# build.rs reads the bundle id the Tauri CLI passes in TAURI_CONFIG.
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }

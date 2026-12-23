@@ -9,6 +9,12 @@ export default defineConfig({
   // from @fontsource passes through untouched.
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  // The test bridge (src/testbridge) goes only into a debug build. The Tauri CLI
+  // sets TAURI_ENV_DEBUG=true for `tauri dev` and `tauri build --debug`; without
+  // it `__TEST_BRIDGE__` compiles to false and the module is dropped.
+  define: {
+    __TEST_BRIDGE__: JSON.stringify(process.env.TAURI_ENV_DEBUG === "true"),
+  },
   server: {
     port: 1420,
     strictPort: true,

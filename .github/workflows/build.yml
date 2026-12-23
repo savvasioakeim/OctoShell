@@ -83,4 +83,4 @@ jobs:
 
       - name: Test the Rust side
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --features test-bridge

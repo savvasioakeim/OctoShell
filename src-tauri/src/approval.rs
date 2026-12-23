@@ -140,7 +140,7 @@ process.stdin.on("data", (d) => {
 "#;
 
 /// Length-aware constant-time byte comparison (no early-exit timing leak).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -225,7 +225,7 @@ impl ApprovalBridge {
 /// on a machine where agents may run with `--dangerously-skip-permissions`, so it
 /// should not rest on "probably hard to guess". `getrandom` is already a
 /// dependency (the mobile server's access code uses it), so this costs nothing.
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut buf = [0u8; 16];
     getrandom::fill(&mut buf).expect("OS entropy unavailable");
     buf.iter().map(|b| format!("{b:02x}")).collect()
