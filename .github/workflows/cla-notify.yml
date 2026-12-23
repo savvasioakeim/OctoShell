@@ -48,9 +48,24 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The event carries a commit, not a pull request number. This endpoint
-          # maps one to the other, and it does find pull requests from forks.
-          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '.[0].number // empty')
+          # The event carries a commit, not a pull request number, so look the
+          # number up by head SHA.
+          #
+          # NOT `commits/$HEAD_SHA/pulls`, which is the obvious call and is wrong
+          # here: a fork pull request's head commit does not live in this
+          # repository, so that endpoint returns an empty list and the job
+          # quietly decides there is nothing to do. It did exactly that on #42
+          # (see run 51260710612) while the commit and the pull request were both
+          # perfectly real. Scanning open pull requests reads head.sha from this
+          # repository's own view, which does carry fork heads.
+          # One more pipe that must not be `| head -1`: head closes the pipe,
+          # gh takes SIGPIPE, and under pipefail the assignment fails and the
+          # job dies with no message. Take the first line in the shell instead.
+          prs=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$HEAD_SHA\") | .number")
+          # The numbers are plain digits, so word splitting is enough to take
+          # the first one. No pipe, no escapes.
+          set -- $prs
+          pr=${1:-}
           if [ -z "$pr" ]; then
             echo "No pull request for $HEAD_SHA; nothing to do."
             exit 0
