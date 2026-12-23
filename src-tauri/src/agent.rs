@@ -92,6 +92,10 @@ impl AgentManager {
         skills_off: Vec<String>,
         services_script: Option<String>,
         guard_protected_folders: bool,
+        // The turn reads the session and leaves nothing in it. `/context` would
+        // otherwise add its whole report to the conversation (57k tokens with many
+        // MCP tools), to be read again on every later step.
+        keep_out: bool,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         if let Some(mut old) = self.runs.lock().unwrap().remove(&id) {
@@ -219,6 +223,7 @@ impl AgentManager {
                 args.push("--settings".into());
                 args.push(serde_json::Value::Object(settings).to_string());
             }
+            if keep_out { args.push("--no-session-persistence".into()); }
             if let Some(r) = &resume { args.push("--resume".into()); args.push(r.clone()); }
             if let Some(m) = &model { args.push("--model".into()); args.push(m.clone()); }
             // How hard the model is asked to think. The CLI ignores an unknown
@@ -382,6 +387,7 @@ pub fn agent_send(
     effort: Option<String>,
     skills_off: Option<Vec<String>>,
     guard_protected_folders: Option<bool>,
+    keep_out: Option<bool>,
 ) -> Result<(), String> {
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
@@ -389,7 +395,7 @@ pub fn agent_send(
         effort, skills_off.unwrap_or_default(), bridge.services_script_path(),
         // Default ON: a new client that does not send the flag still gets the
         // protection, which is the safe way round for a permission guard.
-        guard_protected_folders.unwrap_or(true),
+        guard_protected_folders.unwrap_or(true), keep_out.unwrap_or(false),
     )
 }
 

@@ -32,6 +32,21 @@ export function parseLimits(info: any): PlanLimits | null {
   return session || week ? { session, week } : null;
 }
 
+/** The same two windows, as `/usage` gives them. */
+export function parseUsageReport(report: any): PlanLimits | null {
+  const all = report?.rate_limits?.limits;
+  if (!Array.isArray(all)) return null;
+  const of = (kind: string): LimitWindow | null => {
+    const w = all.find((x: any) => x?.kind === kind);
+    if (typeof w?.percent !== "number") return null;
+    const at = Date.parse(w.resets_at);
+    return { used: Math.round(w.percent), resetsAt: Number.isNaN(at) ? null : at / 1000 };
+  };
+  const session = of("session");
+  const week = of("weekly_all");
+  return session || week ? { session, week } : null;
+}
+
 /** A window that has reset since the reading says nothing about now. */
 export function current(l: PlanLimits | null, nowSec: number): PlanLimits | null {
   const live = (w: LimitWindow | null) => (w && (w.resetsAt === null || w.resetsAt > nowSec) ? w : null);

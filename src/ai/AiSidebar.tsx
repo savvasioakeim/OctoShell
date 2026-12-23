@@ -19,6 +19,7 @@ import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentCont
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
 import { supportsProfile } from "../agents/providers";
+import { isUpkeep } from "../agents/slash";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
 import { useSettings } from "../settings/settingsStore";
@@ -181,7 +182,7 @@ function summarizeBlocks(blocks: Block[], max = 8): string {
 function lastAgentReport(blocks: Block[], max = 1500): { text: string; at: number } | null {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "assistant") return { text: truncate(b.text, max), at: b.startedAt };
+    if (b.kind === "agentText" && b.role === "assistant" && !b.command) return { text: truncate(b.text, max), at: b.startedAt };
   }
   return null;
 }
@@ -192,7 +193,7 @@ function lastAgentReport(blocks: Block[], max = 1500): { text: string; at: numbe
 function lastDispatchAt(blocks: Block[]): number {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "user") return b.startedAt;
+    if (b.kind === "agentText" && b.role === "user" && !isUpkeep(b.text)) return b.startedAt;
   }
   return 0;
 }

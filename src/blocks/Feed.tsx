@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { Block, ShellController } from "../shell/ShellController";
 import { TerminalBlock } from "./TerminalBlock";
+import { CommandBlockView } from "./CommandBlock";
 import { TurnFooter } from "./TurnFooter";
 import { AgentApprovalBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
 
@@ -104,7 +105,9 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
               ((b.kind === "command" || b.kind === "agentTool") && b.status === "running") ||
               (b.kind === "agentApproval" && b.status === "pending");
             const node =
-              b.kind === "agentText" ? (
+              b.kind === "agentText" && b.command ? (
+                <CommandBlockView block={b} command={b.command} />
+              ) : b.kind === "agentText" ? (
                 <AgentTextBlockView block={b} />
               ) : b.kind === "agentApproval" ? (
                 <AgentApprovalBlockView block={b} onRespond={(rid, allow) => controller.respondApproval(rid, allow)} />

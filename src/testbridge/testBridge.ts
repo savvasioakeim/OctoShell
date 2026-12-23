@@ -61,7 +61,7 @@ function wireKind(b: Block): Reply {
     case "command":
       return { kind: b.kind, command: b.command, status: b.status, exitCode: b.exitCode ?? null, output: cap(b.outputText, 2000) };
     case "agentText":
-      return { kind: b.kind, role: b.role, text: cap(b.text, 2000) };
+      return { kind: b.kind, role: b.role, text: cap(b.text, 2000), ...(b.command && { command: b.command.name }) };
     case "agentTool":
       return { kind: b.kind, tool: b.toolName, input: cap(b.toolInput, 400), status: b.status, isError: !!b.isError };
     case "agentApproval":

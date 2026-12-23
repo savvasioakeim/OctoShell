@@ -9,9 +9,9 @@ import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
-import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
-import { isCompact } from "../agents/contextNudge";
+import { isCommand, isCompact, isReport, isUpkeep, pickModel, type ContextUsage } from "../agents/slash";
 import { accountKey, noteLimits } from "../agents/planLimits";
 import { settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
@@ -144,6 +144,8 @@ export interface AgentTextBlock extends BaseBlock {
    *  task that arrived over the network is never indistinguishable from one the
    *  person at the keyboard typed. */
   via?: "phone";
+  /** The CLI answered this itself, to a slash command: not a reply of the agent. */
+  command?: { name: string; context?: ContextUsage };
 }
 
 /** One tool the agent invoked (e.g. a Bash command) and its result. */
@@ -318,8 +320,8 @@ export class ShellController {
   private agentSessionId: string | null = null;
   /** The last prompt sent to the agent — replayed if a `--resume` turns out stale. */
   private lastAgentPrompt: string | null = null;
-  /** The turn in flight is a /compact: upkeep, not work with a report. */
-  private compactTurn = false;
+  /** The turn in flight is upkeep (/compact, /context), not work with a report. */
+  private upkeepTurn = false;
   private turnStartedAt = 0;
   /** The account that turn runs on, which the tab may have left since. */
   private turnAccount = "";
@@ -358,9 +360,9 @@ export class ShellController {
   private agentTaskStatus = new Map<string, AgentStep["status"]>();
   /** Whether the agent bills per-token (API key) vs. a subscription. */
   private agentApiKey = false;
-  /** The conversation was summarized: the rules given at its start may be gone,
-   *  so the next turn gives them again. */
-  private agentCompacted = false;
+  /** This session is missing the rules a first turn gives, because it began with
+   *  a slash command or was summarized: the next plain message brings them. */
+  private rulesOwed = false;
   /** Maps a tool_use id to the AgentToolBlock id, so its result can update it. */
   private agentTools = new Map<string, string>();
   /** The currently-open assistant text block id, so streaming deltas (gemini)
@@ -721,6 +723,7 @@ export class ShellController {
     this.peers = loadJSON<PeerLink[]>(KEY.peers(this.sessionId), []);
     this.declSeen = loadJSON<number>(KEY.declSeen(this.sessionId), 0);
     this.agentSessionId = loadJSON<string | null>(KEY.agent(this.sessionId), null);
+    this.rulesOwed = loadJSON<boolean>(KEY.rulesOwed(this.sessionId), false);
     this.agentModel = loadJSON<string | null>(KEY.model(this.sessionId), d.model);
     this.agentEffort = loadJSON<string | null>(KEY.effort(this.sessionId), null);
     // normalizeProvider migrates the legacy "acp" id and guards against any
@@ -1133,6 +1136,7 @@ export class ShellController {
     void deleteBlocksDb(this.sessionId);
     removeKey(KEY.blocks(this.sessionId)); // legacy localStorage history, if any
     removeKey(KEY.agent(this.sessionId));
+    removeKey(KEY.rulesOwed(this.sessionId));
     removeKey(KEY.model(this.sessionId));
     removeKey(KEY.provider(this.sessionId));
     removeKey(KEY.agentCfgDir(this.sessionId));
@@ -1161,7 +1165,7 @@ export class ShellController {
     this.agentTokens = null;
     this.agentContext = null;
     this.resumeRetried = false;
-    this.agentCompacted = false;
+    this.rulesOwed = false;
     saveJSON(KEY.agent(this.sessionId), null);
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -1458,17 +1462,28 @@ export class ShellController {
       this.emit();
       return true;
     }
-    // Sent to the CLI, it would open a session without the rules a first turn gives.
-    if (this.isCompactTurn(text) && !this.agentSessionId) {
-      const say = (role: "user" | "assistant", said: string) =>
-        this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role, text: said, startedAt: Date.now() });
-      say("user", text);
-      say("assistant", "Nothing to compact yet: this agent has no conversation.");
-      this.emit();
-      return true;
-    }
+    if (this.answerHere(text, opts?.via)) return true;
     this.reviewTask = opts?.orchestrated ? text : null;
     this.startTurn(text, opts);
+    return true;
+  }
+
+  /** Commands that are OctoShell's to answer: the CLI's process ends with the
+   *  turn, so it has no model to switch and no conversation of its own to clear. */
+  private answerHere(text: string, via?: "phone"): boolean {
+    if (this.agentProvider !== "claude") return false;
+    const picked = pickModel(text, PROVIDER_DEFS.claude.models);
+    const clear = text === "/clear";
+    const nothing = isCompact(text) && !this.agentSessionId;
+    if (!picked && !clear && !nothing) return false;
+    const say = (role: "user" | "assistant", said: string) =>
+      this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role, text: said, startedAt: Date.now(), ...(role === "user" && { via }) });
+    say("user", text);
+    if (picked) say("assistant", picked.said);
+    if (picked && "model" in picked) this.setAgentModel(picked.model);
+    if (nothing) say("assistant", "Nothing to compact yet: this agent has no conversation.");
+    if (clear) this.newAgentSession();
+    this.emit();
     return true;
   }
 
@@ -1499,7 +1514,8 @@ export class ShellController {
     const { next, rest } = takeNext(this.agentQueue);
     if (!next) return false;
     this.agentQueue = rest;
-    if (this.reviewTask) this.reviewTask += `\n\nThen the user added:\n${next.text}`;
+    if (this.answerHere(next.text, next.via)) return this.runNextQueued();
+    if (this.reviewTask && !isUpkeep(next.text)) this.reviewTask += `\n\nThen the user added:\n${next.text}`;
     this.startTurn(next.text, { via: next.via });
     return true;
   }
@@ -1520,26 +1536,24 @@ export class ShellController {
     });
     // Every prompt this agent runs goes in the project's task journal: it is what
     // "QA this worktree" hands the orchestrator as "what was this work".
-    if (!this.isCompactTurn(text)) taskJournal.addPrompt(this.cwd, text, opts?.orchestrated ? "orchestrator" : opts?.via ?? "user");
+    this.upkeepTurn = this.agentProvider === "claude" && isUpkeep(text);
+    if (!this.upkeepTurn) taskJournal.addPrompt(this.cwd, text, opts?.orchestrated ? "orchestrator" : opts?.via ?? "user");
     this.agentBusy = true;
     // A new turn starts with no reasoning of its own.
     this.agentThought = "";
     this.agentOrchestrated = !!opts?.orchestrated;
-    this.compactTurn = this.isCompactTurn(text);
-    if (!this.compactTurn) this.lastAgentPrompt = text;
+    if (!this.upkeepTurn) this.lastAgentPrompt = text;
     this.resumeRetried = false;
     // Each turn is a fresh task: clear the step counters so the trace bar tracks
     // THIS prompt's plan (the agent re-plans per dispatch), not stale ones.
-    this.agentTaskTexts = [];
-    this.agentTaskStatus.clear();
-    this.agentProgress = null;
+    if (!this.upkeepTurn) {
+      this.agentTaskTexts = [];
+      this.agentTaskStatus.clear();
+      this.agentProgress = null;
+    }
     this.emit();
 
     this.sendToAgent(text, this.agentSessionId);
-  }
-
-  private isCompactTurn(prompt: string): boolean {
-    return this.agentProvider === "claude" && isCompact(prompt);
   }
 
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
@@ -1550,11 +1564,12 @@ export class ShellController {
     const rules = settingsStore.getSnapshot().globalRules.trim();
     // The CLI only takes a command that starts the prompt: behind our preamble the
     // agent just reads the word and answers that it can't run it.
-    const bare = this.isCompactTurn(prompt);
+    const bare = this.agentProvider === "claude" && isCommand(prompt);
     // Global rules are injected once, at the START of a session: on continuation
-    // turns they're already in the agent's context, unless it was compacted.
-    const opening = resume === null || this.agentCompacted;
-    if (!bare) this.agentCompacted = false;
+    // turns they're already in the agent's context, unless they are owed.
+    const opening = resume === null || this.rulesOwed;
+    this.rulesOwed = bare && opening;
+    saveJSON(KEY.rulesOwed(this.sessionId), this.rulesOwed);
     const rulesBlock = opening && rules ? `<<GLOBAL RULES (always follow these)>>\n${rules}\n<</GLOBAL RULES>>` : "";
     // The step protocol drives the trace progress bar, so reliability matters more
     // than token thrift: re-inject it on EVERY turn that can drive it. The native
@@ -1625,6 +1640,7 @@ export class ShellController {
       // apply to the next turn without restarting anything.
       skillsOff: settingsStore.getSnapshot().skillsOff,
       guardProtectedFolders: settingsStore.getSnapshot().workspace.guardProtectedFolders,
+      keepOut: this.agentProvider === "claude" && isReport(prompt),
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
       // with a non-zero code so the error block actually renders.
@@ -1658,7 +1674,15 @@ export class ShellController {
 
     for (const e of events) {
       if (e.session) {
-        this.agentSessionId = e.session;
+        // A report is not saved, so it leaves no session to go on from.
+        if (!this.upkeepTurn || this.agentSessionId) this.agentSessionId = e.session;
+      } else if (e.command) {
+        this.streamingTextId = null;
+        const { text, ...command } = e.command;
+        this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role: "assistant", text, startedAt: now, provider: this.agentProvider, command });
+        // Its window can differ from the one turns report (400k against 1M), so
+        // taking it would make the reading jump back and forth.
+        if (command.context && this.agentContext) this.agentContext = { ...this.agentContext, used: command.context.used };
       } else if (e.thought !== undefined) {
         // Reasoning never becomes a feed block: it is not something the agent
         // said, and a wrong turn in its working-out should not sit in the
@@ -1724,7 +1748,8 @@ export class ShellController {
         noteLimits(this.turnAccount, e.limits);
       } else if (e.compacted) {
         this.streamingTextId = null;
-        this.agentCompacted = true;
+        this.rulesOwed = true;
+        saveJSON(KEY.rulesOwed(this.sessionId), true);
         // Unknown until the next request reports it; the window stays the same.
         if (this.agentContext) this.agentContext = { ...this.agentContext, used: 0 };
         const before = e.compacted.before;
@@ -1797,7 +1822,7 @@ export class ShellController {
       /no conversation found/i.test(error) &&
       this.agentSessionId &&
       this.lastAgentPrompt &&
-      !this.compactTurn && // nothing to replay it on
+      !this.upkeepTurn && // nothing to replay it on
       !this.resumeRetried
     ) {
       this.resumeRetried = true;
@@ -1810,7 +1835,7 @@ export class ShellController {
     }
 
     this.agentBusy = false;
-    if (!this.compactTurn) this.agentTurns++;
+    if (!this.upkeepTurn) this.agentTurns++;
     this.agentOrchestrated = false;
     this.streamingTextId = null;
     // Any tool still "running" — or approval still pending — means the turn ended
@@ -1833,7 +1858,7 @@ export class ShellController {
         provider: this.agentProvider,
       });
     }
-    if (!this.compactTurn) this.markTurnEnd(failed);
+    if (!this.upkeepTurn) this.markTurnEnd(failed);
     // Only a whole piece of work is reviewed.
     if (failed || this.turnCancelled) this.reviewTask = null;
     // A message that waited for this turn was written expecting it to finish. If

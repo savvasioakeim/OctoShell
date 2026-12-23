@@ -1,7 +1,8 @@
 // npm run test:unit (Node 22.18+ loads the .ts module as it is).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contextNudge, isCompact } from "../../src/agents/contextNudge.ts";
+import { contextNudge } from "../../src/agents/contextNudge.ts";
+import { isCompact } from "../../src/agents/slash.ts";
 
 test("a long conversation is named earlier than a full window", () => {
   const word = (n) => contextNudge(n, true)?.word ?? null;

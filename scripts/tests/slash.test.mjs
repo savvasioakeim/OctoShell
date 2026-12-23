@@ -1,0 +1,35 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseUsageReport } from "../../src/agents/planLimits.ts";
+import { isCommand, isReport, isUpkeep, parseContextUsage, pickModel } from "../../src/agents/slash.ts";
+
+test("a command starts the message, and a path is not one", () => {
+  for (const yes of ["/review", " /plugin:skill-1 now", "/context"]) assert.ok(isCommand(yes), yes);
+  for (const no of ["/home/me/file", "run /review", "/ hi", "//x", "/1", ""]) assert.ok(!isCommand(no), no);
+});
+
+test("reports are upkeep, work is not", () => {
+  for (const yes of ["/context", "/usage ", "/cost", "/recap", "/model"]) assert.ok(isReport(yes) && isUpkeep(yes), yes);
+  assert.ok(isUpkeep("/compact keep the API") && !isReport("/compact"));
+  for (const no of ["/review", "/contexts", "/model opus", "/recap this file"]) assert.ok(!isReport(no) && !isUpkeep(no), no);
+});
+
+test("/model takes a name from the menu", () => {
+  const models = [{ label: "Default", value: null }, { label: "Opus", value: "opus" }];
+  assert.equal(pickModel("/model OPUS", models).model, "opus");
+  assert.equal(pickModel("/model default", models).model, null);
+  const unknown = pickModel("/model gpt", models);
+  assert.ok(!("model" in unknown) && unknown.said.includes("Default, Opus"));
+  assert.equal(pickModel("/model", models), null);
+  assert.equal(pickModel("/models x", models), null);
+});
+
+test("/context and /usage data, copied from CLI 2.1.357", () => {
+  const c = parseContextUsage({ total_tokens: 61698, raw_max_tokens: 400000, categories: [{ id: "skills", name: "Skills", tokens: 6291, kind: "used" }, { name: 1 }] });
+  assert.deepEqual(c, { used: 61698, window: 400000, parts: [{ name: "Skills", tokens: 6291, kind: "used" }] });
+  assert.equal(parseContextUsage(undefined), undefined);
+  assert.equal(parseContextUsage({ total_tokens: 5, raw_max_tokens: 0 }), undefined);
+  const limits = [{ kind: "session", percent: 3, resets_at: "2026-12-24T01:20:00+00:00" }, { kind: "weekly_all", percent: 5, resets_at: null }];
+  assert.deepEqual(parseUsageReport({ rate_limits: { limits } }), { session: { used: 3, resetsAt: Date.UTC(2026, 11, 24, 1, 20) / 1000 }, week: { used: 5, resetsAt: null } });
+  assert.equal(parseUsageReport(undefined), null);
+});
