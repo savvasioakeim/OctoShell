@@ -67,7 +67,7 @@ function Meter({ open, onToggle, name, label, children }: MenuProps & { name: st
   );
 }
 
-function Bar({ pct, tone }: { pct: number; tone: string }) {
+export function Bar({ pct, tone }: { pct: number; tone: string }) {
   return (
     <div className="mt-1 h-1 overflow-hidden rounded-full bg-edge">
       <div className={`h-full rounded-full bg-current ${tone || "text-accent"}`} style={{ width: `${Math.min(100, pct)}%` }} />

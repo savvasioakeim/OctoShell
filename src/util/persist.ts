@@ -70,6 +70,7 @@ export const KEY = {
   strategyPlans: "octoshell.strategy.plans",
   strategyRoles: "octoshell.strategy.roles",
   onboardingDone: "octoshell.onboardingDone",
+  rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
   agentCfgDir: (id: string) => `octoshell.cfgdir.${id}`,
   collapsed: "octoshell.collapsed",
   blocks: (id: string) => `octoshell.blocks.${id}`,

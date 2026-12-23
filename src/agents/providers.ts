@@ -16,7 +16,8 @@
 // compile error, and a new provider is one object.
 
 import { hostCommand } from "../platform/platform";
-import { parseLimits, type PlanLimits } from "./planLimits";
+import { parseLimits, parseUsageReport, type PlanLimits } from "./planLimits";
+import { parseContextUsage, type ContextUsage } from "./slash";
 
 /** One entry in a provider's model picker. `value: null` = let the CLI decide. */
 export interface ModelOption {
@@ -455,6 +456,8 @@ export interface NormEvent {
    *  is left out: the CLI's figure omits its own tools and instructions, so it
    *  reads far lower than what the next request reports. */
   compacted?: { before?: number };
+  /** The CLI's own answer to a slash command such as /context. */
+  command?: { name: string; text: string; context?: ContextUsage };
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -629,7 +632,11 @@ function parseClaude(ev: any): NormEvent[] {
         .map((c: any) => (c?.type === "text" ? c.text : ""))
         .join("")
         .trim();
-      if (text) out.push({ text: `⚠️ ${text}` });
+      const limits = parseUsageReport(ev.usage_report);
+      if (limits) out.push({ limits });
+      const name = ev.local_command_run?.command;
+      if (typeof name === "string") out.push({ command: { name, text, context: parseContextUsage(ev.context_usage) } });
+      else if (text) out.push({ text: `⚠️ ${text}` });
       return out;
     }
     for (const c of ev.message?.content ?? []) {
@@ -650,7 +657,7 @@ function parseClaude(ev: any): NormEvent[] {
         });
       }
     }
-  } else if (ev?.type === "result" && ev.usage) {
+  } else if (ev?.type === "result" && ev.usage && !ev.local_command) {
     out.push({
       usage: {
         input: (ev.usage.input_tokens ?? 0) + (ev.usage.cache_read_input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0),

@@ -13,7 +13,7 @@ const RESULT_CHARS_CAP = 4000;
  *  message doesn't build thousands of React nodes the instant it scrolls in. */
 const TEXT_LINES_CAP = 160;
 
-function fmtTime(ts: number): string {
+export function fmtTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 

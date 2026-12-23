@@ -36,6 +36,10 @@ in a release; it becomes the next version's heading when that release is cut.
 - Escape, or a click elsewhere, closes the menus above the input.
 - A line under each agent turn says when it finished, stopped or failed, how long
   it took and how many tools it used.
+- Slash commands work for a Claude agent, your own commands and skills included.
+  `/context`, `/usage` and `/recap` answer in a card and add nothing to the
+  conversation. `/model opus` sets the model menu, and `/clear` starts a new
+  session.
 
 ## 0.4.1 (2026-11-03)
 

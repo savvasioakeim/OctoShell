@@ -16,8 +16,3 @@ export function contextNudge(used: number, canCompact: boolean): Nudge | null {
   if (used >= 250_000) return { word: "large", tone: "amber" };
   return null;
 }
-
-/** `/compact`, with or without instructions for the summary. */
-export function isCompact(prompt: string): boolean {
-  return /^\/compact(\s|$)/.test(prompt.trim());
-}

@@ -1,7 +1,7 @@
 // The line under each agent turn: how it ended, when, how long it took. The
 // agent is a stub, so no account is used. Needs `npm run test:build`.
 import { call, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
-import { check, scenario } from "./lib.mjs";
+import { appears, check, scenario } from "./lib.mjs";
 
 const active = (s) => s.tabs.find((t) => t.active);
 const idle = (what) => until(what, (s) => !active(s).agent.busy && active(s));
@@ -41,7 +41,7 @@ await scenario(async () => {
   await quit();
   await launch({ fresh: false });
   await until("the project to come back", (s) => ends(active(s) ?? { blocks: [] }).length === 3);
-  check("the lines survive a restart", (await see("Finished")) || (await see("Stopped")));
+  check("the lines survive a restart", await appears("Stopped"));
 
   const { entries } = await call("logs");
   const uncaught = entries.filter((l) => l.level.startsWith("un"));

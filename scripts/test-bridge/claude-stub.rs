@@ -6,8 +6,9 @@
 //! how: `[wait 1500]` answers after 1500 ms, `[fail]` ends the turn with an error.
 //! `[context 260000]` reports that many tokens of a 1M window, `[limits 40 12]`
 //! the 5-hour and weekly percent used, and `[rules?]` answers whether the global
-//! rules came with the prompt. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts, as
-//! in the real CLI, whose events (2.1.357) these copy.
+//! rules came with the prompt. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts,
+//! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
+//! (2.1.357) these copy. A report also says whether it was kept out of the session.
 use std::{env, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 fn mark<'a>(s: &'a str, name: &str) -> Option<&'a str> {
@@ -39,6 +40,17 @@ fn main() {
         println!(r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"manual","pre_tokens":260000,"post_tokens":8000}}}}"#);
         println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
         return;
+    }
+    let report = |name: &str, extra: &str| {
+        let text = quoted(&format!("stub: {name}, kept out: {}", args.iter().any(|a| a == "--no-session-persistence")));
+        println!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":{text}}}]}},{extra}"local_command_run":{{"command":"{name}","args":""}}}}"#);
+        println!(r#"{{"type":"result","subtype":"success","is_error":false,"local_command":"{name}","usage":{{"input_tokens":0,"output_tokens":0}},"modelUsage":{{}}}}"#);
+    };
+    match prompt {
+        "/context" => return report("context", r#""context_usage":{"total_tokens":61698,"raw_max_tokens":400000,"categories":[{"name":"System prompt","tokens":3612,"kind":"used"},{"name":"Messages","tokens":58086,"kind":"used"},{"name":"MCP tools (deferred)","tokens":779009,"kind":"deferred"},{"name":"Autocompact buffer","tokens":33000,"kind":"buffer"},{"name":"Free space","tokens":305302,"kind":"free"}]},"#),
+        "/usage" => return report("usage", r#""usage_report":{"rate_limits":{"limits":[{"kind":"session","percent":3,"resets_at":"2099-12-24T01:20:00+00:00"},{"kind":"weekly_all","percent":45,"resets_at":"2099-12-27T08:00:00+00:00"}]}},"#),
+        "/recap" => return report("recap", ""),
+        _ => {}
     }
     if last.contains("[tool]") {
         println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#);
