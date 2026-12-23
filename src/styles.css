@@ -1,5 +1,9 @@
 @import "@xterm/xterm/css/xterm.css";
-@import "tailwindcss";
+/* Only these are searched for class names. Left to itself Tailwind walks the
+   whole repo on every CSS update, src-tauri/target included: 18 s in which the
+   dev server answers nothing and the window stays white. */
+@import "tailwindcss" source("./");
+@source "../index.html";
 
 /* The palette and fonts live here now rather than in tailwind.config.js, which
    Tailwind 4 no longer reads. Every key under @theme becomes both a CSS custom

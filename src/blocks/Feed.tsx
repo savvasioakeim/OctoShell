@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { Block, ShellController } from "../shell/ShellController";
 import { TerminalBlock } from "./TerminalBlock";
+import { TurnFooter } from "./TurnFooter";
 import { AgentApprovalBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
 
 interface Props {
@@ -126,6 +127,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
             return (
               <VirtualBlock key={b.id} id={b.id} root={scrollRef}>
                 {node}
+                {b.turn && <TurnFooter turn={b.turn} />}
               </VirtualBlock>
             );
           })}

@@ -104,9 +104,20 @@ type PtyControl =
   | { t: "cwd"; cwd: string }
   | { t: "ready" };
 
+/** How an agent's turn ended. */
+export interface TurnEnd {
+  how: "finished" | "stopped" | "failed";
+  at: number;
+  /** From the prompt to the end, waits for your approval included. */
+  ms: number;
+  tools: number;
+}
+
 interface BaseBlock {
   id: string;
   startedAt: number;
+  /** Set on the last block of an agent's turn. */
+  turn?: TurnEnd;
 }
 
 /** A shell command and its output, delimited by OSC 133 markers. */
@@ -309,6 +320,7 @@ export class ShellController {
   private lastAgentPrompt: string | null = null;
   /** The turn in flight is a /compact: upkeep, not work with a report. */
   private compactTurn = false;
+  private turnStartedAt = 0;
   /** The account that turn runs on, which the tab may have left since. */
   private turnAccount = "";
   /** Guards the one-shot fresh-session retry so a real failure can't loop. */
@@ -1496,6 +1508,7 @@ export class ShellController {
     this.touched = true;
     this.turnCancelled = false;
     this.takeOver = false;
+    this.turnStartedAt = Date.now();
 
     this.blocks.push({
       id: crypto.randomUUID(),
@@ -1820,6 +1833,7 @@ export class ShellController {
         provider: this.agentProvider,
       });
     }
+    if (!this.compactTurn) this.markTurnEnd(failed);
     // Only a whole piece of work is reviewed.
     if (failed || this.turnCancelled) this.reviewTask = null;
     // A message that waited for this turn was written expecting it to finish. If
@@ -1858,6 +1872,21 @@ export class ShellController {
       });
     }
     playSfx(failed ? "error" : "done");
+  }
+
+  /** Shell commands may have run meanwhile, so the turn's last block is not
+   *  always the feed's. */
+  private markTurnEnd(failed: boolean): void {
+    const at = Date.now();
+    const mine = this.blocks.filter((b) => b.kind !== "command" && b.startedAt >= this.turnStartedAt);
+    const last = mine[mine.length - 1];
+    if (!last) return;
+    last.turn = {
+      how: this.turnCancelled ? "stopped" : failed ? "failed" : "finished",
+      at,
+      ms: at - this.turnStartedAt,
+      tools: mine.filter((b) => b.kind === "agentTool").length,
+    };
   }
 
   /** Assemble and launch a review pass for the work just completed: the
