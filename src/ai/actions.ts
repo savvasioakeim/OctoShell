@@ -3,6 +3,10 @@
 // JSON block in its reply; we parse that out, hide it from the rendered text, and
 // surface each action as a confirmation card. Only the user's click runs them.
 
+/** How much model the task deserves; OctoShell maps it to a model + effort from
+ *  Settings → Smart dispatch. Explicit `model` / `effort` override the tier. */
+export type DispatchTier = "cheap" | "standard" | "capable";
+
 /** A worktree (or base checkout) whose work this task depends on, or which
  *  depends on it. Several, because one backend can feed many frontends. */
 export interface PeerRef {
@@ -12,7 +16,23 @@ export interface PeerRef {
 }
 
 export type OrchestratorAction =
-  | { kind: "dispatch"; project: string; prompt: string; branch?: string; peers?: PeerRef[] }
+  | {
+      kind: "dispatch";
+      project: string;
+      prompt: string;
+      branch?: string;
+      peers?: PeerRef[];
+      tier?: DispatchTier;
+      /** Smart dispatch, for a new agent only: "claude" | "codex" | "gemini". */
+      provider?: string;
+      /** Smart dispatch: the account's name as listed to the orchestrator. */
+      account?: string;
+      /** Move an agent already in a conversation to `account`, for a limit
+       *  OctoShell couldn't see. It starts a fresh session there. */
+      moveAccount?: boolean;
+      model?: string;
+      effort?: string;
+    }
   // `branch` disambiguates: one ticket can have same-named worktrees in several
   // repos, so project alone can't say which agent to hit.
   | { kind: "cancel"; project: string; branch?: string }
@@ -85,11 +105,19 @@ function normalize(item: any): OrchestratorAction | null {
   if (verb === "dispatch" || verb === "send" || verb === "run") {
     const prompt = typeof item.prompt === "string" ? item.prompt.trim() : "";
     if (!prompt) return null;
+    const out: OrchestratorAction = { kind: "dispatch", project, prompt };
+    if (branch) out.branch = branch;
     const peers = normalizePeers(item.peers ?? item.related);
-    const base = branch
-      ? { kind: "dispatch" as const, project, prompt, branch }
-      : { kind: "dispatch" as const, project, prompt };
-    return peers.length ? { ...base, peers } : base;
+    if (peers.length) out.peers = peers;
+    const tier = typeof item.tier === "string" ? item.tier.trim().toLowerCase() : "";
+    if (tier === "cheap" || tier === "standard" || tier === "capable") out.tier = tier;
+    if (typeof item.model === "string" && item.model.trim()) out.model = item.model.trim();
+    if (typeof item.provider === "string" && item.provider.trim()) out.provider = item.provider.trim().toLowerCase();
+    if (typeof item.account === "string" && item.account.trim()) out.account = item.account.trim();
+    if (item.moveAccount === true) out.moveAccount = true;
+    const effort = typeof item.effort === "string" ? item.effort.trim().toLowerCase() : "";
+    if (["low", "medium", "high", "xhigh", "max"].includes(effort)) out.effort = effort;
+    return out;
   }
   if (verb === "cancel" || verb === "stop") {
     return branch ? { kind: "cancel", project, branch } : { kind: "cancel", project };

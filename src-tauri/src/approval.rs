@@ -1,14 +1,22 @@
-//! Per-tool approval bridge.
+//! Per-tool approval bridge — and the agent's way to ask the user a question.
 //!
-//! When approval is enabled for an agent run, Claude is launched with
-//! `--permission-prompt-tool mcp__octo__approve` pointing at a tiny stdio MCP
-//! server (the *sidecar*, written to disk at startup) plus a `--settings` block
-//! that routes sensitive tools to "ask". Whenever the agent wants to run such a
-//! tool, the sidecar opens a localhost TCP line to this bridge, which surfaces
-//! the request to the UI (`approval://request`) and BLOCKS until the user
-//! approves or denies (`approval_respond`). The decision is written back and the
-//! sidecar returns it to Claude. The sidecar auto-allows nothing — any failure
-//! defaults to deny.
+//! Claude is launched with `--permission-prompt-tool mcp__octo__approve`
+//! pointing at a tiny stdio MCP server (the *sidecar*, written to disk at
+//! startup) plus a `--settings` block that routes some tools to "ask". Whenever
+//! the agent wants to run such a tool, the sidecar opens a localhost TCP line to
+//! this bridge, which surfaces the request to the UI (`approval://request`) and
+//! BLOCKS until the user decides (`approval_respond`). The decision is written
+//! back and the sidecar returns it to Claude. The sidecar auto-allows nothing —
+//! any failure defaults to deny.
+//!
+//! The same wire carries `AskUserQuestion`: in print mode the CLI has no UI for
+//! it, so without a prompt tool the question tool is simply absent and the agent
+//! guesses instead of asking. Routing it through the sidecar in BOTH modes
+//! (Auto keeps `--dangerously-skip-permissions` for everything else) lets the UI
+//! render the questions and hand the answers back as `updatedInput.answers` —
+//! exactly what the Agent SDK's `canUseTool` does. Verified live against Claude
+//! Code 2.1.263: the answers reach the model and `--dangerously-skip-permissions`
+//! does not bypass the prompt tool for a tool listed under `permissions.ask`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -22,10 +30,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
-/// Tools that require approval when approval mode is on (mutating / executing).
-/// Read-only tools (Read/Glob/Grep) stay auto-allowed so review isn't spammed.
+/// Tools that require approval when approval mode is on (mutating / executing),
+/// plus the question tool so the agent can ask instead of guess. Read-only tools
+/// (Read/Glob/Grep) stay auto-allowed so review isn't spammed.
 pub const ASK_TOOLS: &str =
-    r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit","MultiEdit"]}}"#;
+    r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit","MultiEdit","AskUserQuestion"]}}"#;
+
+/// Auto mode: nothing needs approval, but a question still has to reach the user.
+pub const ASK_QUESTIONS_ONLY: &str = r#"{"permissions":{"ask":["AskUserQuestion"]}}"#;
 
 /// The sidecar MCP server (Node, stdio). Forwards every request to the user via
 /// the bridge and defaults to deny on any error — never an auto-allow.
@@ -108,11 +120,13 @@ const TOOLS = [
   { name: "stop_dev_server", description: "Stop a dev server this project owns, by id from list_dev_servers.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
   { name: "dev_server_logs", description: "Recent output of a managed dev server, by id from list_dev_servers. Use it to see why a server failed or which URL it printed.", inputSchema: { type: "object", properties: { id: { type: "string" }, lines: { type: "number", description: "How many trailing lines (default 60, max 300)." } }, required: ["id"] } },
   { name: "update_task_progress", description: "Record progress on the task you were given, in OctoShell's task journal for this project. Call it when you finish a meaningful step, when you are blocked, and ONCE AT THE END. The user's QA for this work is built from this journal, so the final call must say concretely what changed and how a person can verify it.", inputSchema: { type: "object", properties: { summary: { type: "string", description: "What you just did or found, in a sentence or two." }, status: { type: "string", enum: ["in_progress", "blocked", "done"] }, changed: { type: "string", description: "What changed: features, behaviour, files (on the final call)." }, how_to_verify: { type: "string", description: "Concrete steps a person can follow to check it works: where to click, what to expect (on the final call)." } }, required: ["summary"] } },
-  { name: "set_task_steps", description: "Show the user your plan for this task as a live progress bar in OctoShell. Call this FIRST, before any other work, with the ordered steps. Call it again every time you move on to the next step, with the SAME steps and `current` updated. Call it once more with current past the last step when everything is finished.", inputSchema: { type: "object", properties: { steps: { type: "array", items: { type: "string" }, description: "3-7 ordered steps, each a short user-meaningful outcome (\"Create the migration\", \"Write the tests\") -- not internal chatter." }, current: { type: "number", description: "1-based index of the step you are working on NOW. Pass steps.length + 1 when all of them are done." } }, required: ["steps"] } },
+  { name: "set_task_steps", description: "Show the user your plan for this task as a live progress bar in OctoShell. Use it when your instructions ask for task steps, and then call it FIRST, before any other work, with the ordered steps. Call it again every time you move on to the next step, with the SAME steps and `current` updated. Call it once more with current past the last step when everything is finished.", inputSchema: { type: "object", properties: { steps: { type: "array", items: { type: "string" }, description: "3-7 ordered steps, each a short user-meaningful outcome (\"Create the migration\", \"Write the tests\") -- not internal chatter." }, current: { type: "number", description: "1-based index of the step you are working on NOW. Pass steps.length + 1 when all of them are done." } }, required: ["steps"] } },
   { name: "declare_contract_change", description: "Tell the agents working on related worktrees that you changed something they depend on -- an API route or response, a GraphQL field, a shared type, a database column, a config key. Call it the moment you make the change, not at the end: they are told at the start of their next turn, so an early declaration is the difference between them adapting and them building on the old shape.", inputSchema: { type: "object", properties: { summary: { type: "string", description: "One sentence: what changed, old shape -> new shape." }, surface: { type: "string", description: "Where exactly: the route, field, type or column by name." }, breaking: { type: "boolean", description: "True when code written against the old shape stops working." }, migration: { type: "string", description: "What the other side should do about it." } }, required: ["summary"] } },
+  { name: "list_mcp_servers", description: "The MCP servers configured for this project: which run in this session and which are available but not started (each one costs memory, so a session starts with only what it needs). Call it when a task needs a tool you don't have, such as Blender or Slack.", inputSchema: { type: "object", properties: {} } },
+  { name: "request_mcp_server", description: "Start an available MCP server in this session, by name from list_mcp_servers, when your task needs it. The user may be asked first. On success its tools are there from your next step. Only ask for what the task needs now.", inputSchema: { type: "object", properties: { name: { type: "string" }, reason: { type: "string", description: "One sentence the user reads: what you need it for." } }, required: ["name", "reason"] } },
   { name: "list_related_work", description: "The worktrees your task is tied to: where they are on disk, what their agents have been doing, and what they have declared changed. Use it before assuming how another side behaves -- and you may READ their files, but never edit them.", inputSchema: { type: "object", properties: {} } },
 ];
-const OPS = { list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related" };
+const OPS = { list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related", list_mcp_servers: "mcp_list", request_mcp_server: "mcp_load" };
 function handle(m) {
   if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: (m.params && m.params.protocolVersion) || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "octo_services", version: "1.0.0" } } });
   else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: TOOLS } });
@@ -426,13 +440,15 @@ fn answer_services(
     let request_id = next_id();
     let (tx, rx) = channel::<Value>();
     services_pending.lock().unwrap().insert(request_id.clone(), tx);
+    // A request for an MCP server may wait on the user, like an approval: no
+    // timeout. Closing the tab answers it no.
+    let waits_on_user = op == "mcp_load";
     let _ = app.emit(
         "services://request",
         ServicesEvent { id: session, request_id: request_id.clone(), op, args },
     );
-    let reply = rx
-        .recv_timeout(std::time::Duration::from_secs(90))
-        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "OctoShell did not answer (is this project still open?)" }));
+    let got = if waits_on_user { rx.recv().map_err(|_| ()) } else { rx.recv_timeout(std::time::Duration::from_secs(90)).map_err(|_| ()) };
+    let reply = got.unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "OctoShell did not answer (is this project still open?)" }));
     services_pending.lock().unwrap().remove(&request_id);
     let mut w = stream;
     let _ = writeln!(w, "{reply}");

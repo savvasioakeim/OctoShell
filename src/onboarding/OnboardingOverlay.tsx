@@ -5,10 +5,13 @@
 // deep inside a run. Shown once; still dismissible (Continue anyway) so a user
 // who knows what they're doing isn't hard-blocked.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useDismiss } from "../util/useDismiss";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, saveJSON } from "../util/persist";
 import { platform, type OS } from "../platform/platform";
+import { CopyButton } from "../blocks/CopyButton";
+import { Icon } from "../ui/icons";
 
 interface HealthCheck {
   claude: boolean;
@@ -108,45 +111,6 @@ const GUIDES: Record<DepKey, () => InstallGuide> = {
   }),
 };
 
-const CopyIcon = () => (
-  <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="4.5" y="4.5" width="7.5" height="7.5" rx="1.4" />
-    <path d="M9.5 4.5V3A1.5 1.5 0 0 0 8 1.5H3A1.5 1.5 0 0 0 1.5 3v5A1.5 1.5 0 0 0 3 9.5h1.5" />
-  </svg>
-);
-const CheckIcon = () => (
-  <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M2.5 7.5 6 11l5.5-8" />
-  </svg>
-);
-const ExternalIcon = () => (
-  <svg viewBox="0 0 14 14" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M8 2h4v4M12 2 6.5 7.5M11 8.5V11a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 2 11V5a1.5 1.5 0 0 1 1.5-1.5H6" />
-  </svg>
-);
-
-/** A copyable command block: click the button → clipboard, swap to a checkmark
- *  for 2s. Layout is fixed-width so the swap never reflows the row. */
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-  return (
-    <button
-      onClick={copy}
-      title="Copy to clipboard"
-      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm transition-colors ${
-        copied ? "text-emerald-400" : "text-muted hover:bg-edge/60 hover:text-gray-100"
-      }`}
-    >
-      {copied ? <CheckIcon /> : <CopyIcon />}
-    </button>
-  );
-}
-
 /** The failed-node "Quick Action & Installation Guide": command → repo → home,
  *  in muted amber tones so it never competes with the primary CTA. */
 function InstallGuide({ k }: { k: DepKey }) {
@@ -170,7 +134,7 @@ function InstallGuide({ k }: { k: DepKey }) {
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-amber-200/70 underline-offset-2 hover:text-amber-100 hover:underline"
           >
-            <ExternalIcon /> {g.repo.label}
+            <Icon name="external-link" className="h-3 w-3" /> {g.repo.label}
           </a>
         )}
         {g.home && (
@@ -180,7 +144,7 @@ function InstallGuide({ k }: { k: DepKey }) {
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-gray-200 hover:underline"
           >
-            <ExternalIcon /> {g.home.label}
+            <Icon name="external-link" className="h-3 w-3" /> {g.home.label}
           </a>
         )}
       </div>
@@ -261,6 +225,9 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
     saveJSON(KEY.onboardingDone, true);
     onDone();
   };
+  // Escape skips it, like its own button; Settings can show it again.
+  const screen = useRef<HTMLDivElement>(null);
+  useDismiss(true, screen, dismiss, { outside: false });
 
   const hasAnyEngine = !!health && ENGINES.some((e) => health[e.key as keyof HealthCheck]);
   // The platform's core shell: PowerShell 7 on Windows, zsh/bash elsewhere.
@@ -274,7 +241,7 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
   const engineState = (present: boolean): NodeState => (present ? "pass" : hasAnyEngine ? "neutral" : "fail");
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-7 bg-ink px-6">
+    <div ref={screen} className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-7 bg-ink px-6">
       <div className="text-center">
         <div className="bg-linear-to-r from-purple-400 to-cyan-400 bg-clip-text text-2xl font-semibold tracking-tight text-transparent">
           Welcome to OctoShell
@@ -287,7 +254,7 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-edge bg-panel">
         {health === null ? (
           <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted">
-            <span className="octo-spinner">🐙</span> Scanning your environment…
+            <Icon name="orchestrator" brand className="h-4 w-4 animate-spin [animation-duration:2.4s] motion-reduce:animate-none" /> Scanning your environment…
           </div>
         ) : (
           <div className="py-2 pl-4 pr-4">
@@ -301,17 +268,10 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
                 <span className="rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent">
                   Required · choose 1
                 </span>
-                <svg
-                  viewBox="0 0 12 12"
+                <Icon
+                  name="chevron-right"
                   className={`ml-auto h-3 w-3 text-muted transition-transform duration-300 ${drawer ? "rotate-90" : ""}`}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M4 2.5 8 6l-4 3.5" />
-                </svg>
+                />
               </button>
               <div className="mt-0.5 text-xs text-muted">
                 {hasAnyEngine ? "At least one engine is ready." : "No agent engine found — install one below."}

@@ -1,0 +1,1 @@
+{"label":"base","idle":{"coreWebkitMB":300,"footprintMB":500,"byKindFootprint":{"octoshell":55,"webview":415,"webkit-other":30,"zsh":67},"pressure":{"perZshRssMB":1.6,"perZshFootprintMB":2.2,"level":"normal"}}}

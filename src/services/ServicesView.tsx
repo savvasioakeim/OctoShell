@@ -4,6 +4,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { serviceStore, useServices, type ServiceEntry } from "./serviceStore";
+import { httpOnly } from "../ports/browserUrl";
+import { OpenInBrowserButton } from "../ui/OpenInBrowser";
+import { Icon } from "../ui/icons";
 
 function StatusDot({ status }: { status: ServiceEntry["status"] }) {
   const cls =
@@ -43,6 +46,13 @@ export function ServicesView() {
 }
 
 function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onToggle: () => void }) {
+  const services = useServices();
+  const [switching, setSwitching] = useState(false);
+  // Refused because another folder's server holds the port, and that one still runs.
+  const holder =
+    s.status === "exited" && s.blockedBy
+      ? services.find((x) => x.id === s.blockedBy && x.status !== "exited")
+      : undefined;
   return (
     <div className={`rounded-md border ${open ? "border-accent/50 bg-accent/[0.06]" : "border-edge bg-card"}`}>
       <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs">
@@ -68,15 +78,15 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
           title="Restart"
           className="shrink-0 text-muted hover:text-accent"
         >
-          ↻
+          <Icon name="rotate-cw" className="h-3.5 w-3.5" />
         </button>
         {s.status === "exited" ? (
           <button onClick={() => serviceStore.remove(s.id)} title="Clear" className="shrink-0 text-muted hover:text-gray-200">
-            ✕
+            <Icon name="x" className="h-3.5 w-3.5" />
           </button>
         ) : (
           <button onClick={() => void serviceStore.stop(s.id)} title="Stop" className="shrink-0 text-red-300 hover:text-red-200">
-            ◼
+            <Icon name="square" className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
@@ -89,13 +99,14 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
             <button
               onClick={() => void navigator.clipboard?.writeText(s.url!)}
               title="Copy URL"
-              className="min-w-0 flex-1 truncate text-left text-sky-300/80 hover:text-sky-200"
+              className="flex min-w-0 flex-1 items-center gap-1 text-left text-sky-300 hover:text-sky-200"
             >
-              {s.url} ⧉
+              <span className="truncate">{s.url}</span> <Icon name="copy" className="h-3 w-3" />
             </button>
           ) : (
             <span className="flex-1" />
           )}
+          {s.status === "running" && httpOnly(s.url) && <OpenInBrowserButton url={httpOnly(s.url)!} className="-my-1" />}
           {/* The outer guard already excludes "exited"; TS narrows it here. */}
           {s.pid && (
             <span
@@ -105,6 +116,28 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
               PID: {s.pid}
             </span>
           )}
+        </div>
+      )}
+      {holder && (
+        <div className="flex items-center gap-2 px-2 pb-1.5 text-[10px]">
+          <span className="min-w-0 flex-1 truncate text-amber-300/90" title={holder.cwd}>
+            {holder.name}
+            {holder.port ? ` has port ${holder.port}` : " has its port"}.
+          </span>
+          <button
+            disabled={switching}
+            onClick={() => {
+              setSwitching(true);
+              void serviceStore
+                .stop(holder.id)
+                .then(() => serviceStore.restart(s.id))
+                .finally(() => setSwitching(false));
+            }}
+            title={`Stop the server in ${holder.cwd}, then start this one`}
+            className="shrink-0 rounded-sm border border-edge px-1.5 py-px text-gray-200 hover:border-accent hover:text-accent disabled:opacity-50"
+          >
+            Stop it and start this
+          </button>
         </div>
       )}
       {open && <LogPanel service={s} />}

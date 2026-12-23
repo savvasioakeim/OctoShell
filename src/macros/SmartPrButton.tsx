@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import {
@@ -9,13 +10,17 @@ import {
   pushBranchScript,
 } from "../platform/shellScripts";
 import { captureOut } from "../util/capture";
+import { Icon, type IconName } from "../ui/icons";
+import { settingsStore } from "../settings/settingsStore";
 
 /**
  * One stateful button that walks a branch through its PR lifecycle:
  *
  *   Create → Check → Resolve → Update → Check → … → Done
  *
- * - **Create**: push the branch + `gh pr create --fill`.
+ * - **Create**: on a Claude tab whose project has a `create-pr` skill, run it in
+ *   the tab's session, told to stop once the PR is ready for review. Otherwise
+ *   push the branch + `gh pr create --fill`.
  * - **Check**: `gh pr view` → merged/closed ⇒ Done · new review feedback ⇒ Resolve.
  * - **Resolve**: feed the review comments to the agent to fix + commit (NO push),
  *   so you can review the agent's changes before they go up.
@@ -41,6 +46,38 @@ async function cap(cwd: string, command: string): Promise<string> {
   return await captureOut(cwd, command);
 }
 
+/** The skill Create runs instead of `gh pr create --fill` when the project has it. */
+const CREATE_PR_SKILL = "create-pr";
+
+/** What Create sends the agent: the skill, plus where to stop. Typed as a slash
+ *  command, so it reaches Claude as is and the text after it is the skill's
+ *  arguments. */
+const CREATE_PR_PROMPT =
+  `/${CREATE_PR_SKILL} Stop as soon as the PR is open and ready for review. Don't merge it, and don't wait for reviews.`;
+
+/** Whether Create should hand over to the project's `create-pr` skill: a native
+ *  Claude tab (slash commands only pass through there, so Codex keeps `gh`), a
+ *  project skill by that name, and not turned off in Settings. */
+async function hasCreatePrSkill(controller: ShellController, cwd: string): Promise<boolean> {
+  const snap = controller.getSnapshot();
+  if (snap.agentProvider !== "claude") return false;
+  if (settingsStore.getSnapshot().skillsOff.includes(CREATE_PR_SKILL)) return false;
+  try {
+    const skills = await invoke<{ name: string; source: string }[]>("list_skills", {
+      configDir: snap.agentConfigDir,
+      cwd,
+    });
+    return skills.some((s) => s.source === "project" && s.name === CREATE_PR_SKILL);
+  } catch {
+    return false;
+  }
+}
+
+/** The last thing a command printed, to say why it failed. */
+function lastLine(out: string): string {
+  return out.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+}
+
 async function queryPr(cwd: string): Promise<GhPr | null> {
   try {
     const out = await cap(cwd, prViewJsonScript());
@@ -57,18 +94,26 @@ async function queryPr(cwd: string): Promise<GhPr | null> {
   }
 }
 
+const TITLE =
+  "Smart PR takes this branch's PR through Create (the project's create-pr skill, or push and gh pr create), " +
+  "Check, Resolve (the agent fixes and commits) and Update (push), until it's merged.";
+
 export function SmartPrButton({
   controller,
   active = true,
   asMenuItem = false,
+  onAgent,
 }: {
   controller: ShellController;
   /** Only the visible project should poll git/GitHub. With every project's panel
    *  kept mounted, an unguarded window-focus listener here would fire one git +
    *  `gh` probe PER PROJECT on every focus/alt-tab — an N-way freeze. */
   active?: boolean;
-  /** Render as a full-width row inside the macros "⋯" menu instead of a button. */
+  /** Render as a full-width row of a menu (the project's tab menu) instead of a button. */
   asMenuItem?: boolean;
+  /** Called after a step hands work to the tab's agent, so the menu can show
+   *  that tab. */
+  onAgent?: () => void;
 }) {
   const cwd = controller.getCwd();
   const id = controller.sessionId;
@@ -137,24 +182,50 @@ export function SmartPrButton({
   };
 
   const doCreate = run(async () => {
-    await cap(cwd, pushBranchScript(branch, true));
     let pr = await queryPr(cwd);
-    if (!pr) { await cap(cwd, prCreateScript()); pr = await queryPr(cwd); }
+    // The project's own way first. The skill pushes and opens the PR itself, in
+    // the agent's turn, so the PR number is picked up by the next Check.
+    if (!pr && (await hasCreatePrSkill(controller, cwd))) {
+      // A busy agent would get the skill pushed into its running turn.
+      if (controller.getSnapshot().agentBusy) { flash("The agent is busy. Try again when its turn ends."); return; }
+      controller.setMode("agent");
+      controller.runAgent(CREATE_PR_PROMPT);
+      setEntry("check", 0, 0);
+      flash(`Sent /${CREATE_PR_SKILL} to the agent. Press Check once it has opened the PR.`);
+      onAgent?.();
+      return;
+    }
+    await cap(cwd, pushBranchScript(branch, true));
+    let out = "";
+    if (!pr) { out = await cap(cwd, prCreateScript()); pr = await queryPr(cwd); }
     // seen=0 so any feedback already on the PR (e.g. when adopting an existing
     // one) shows up as actionable on the next Check.
     if (pr) { setEntry("check", pr.number, 0); flash(`PR #${pr.number} ready`); }
-    else flash("No PR was created — check the terminal");
+    else flash(lastLine(out) ? `No PR was created. gh said: ${lastLine(out)}` : "No PR was created.");
   });
 
   const doCheck = run(async () => {
     const pr = await queryPr(cwd);
-    if (!pr) { setEntry("create"); flash("No PR for this branch"); return; }
+    if (!pr) {
+      // The create-pr skill may still be opening it: no number yet, agent at work.
+      if (entry && !entry.pr && controller.getSnapshot().agentBusy) {
+        flash("No PR yet. The agent is still working on it.");
+        return;
+      }
+      setEntry("create");
+      flash("No PR for this branch");
+      return;
+    }
     if (pr.state === "MERGED" || pr.state === "CLOSED") { setEntry("done", pr.number); flash(pr.state); return; }
     // New feedback (formal CHANGES_REQUESTED, or any review/comment we haven't
     // handled yet — needed since you can't request-changes on your own PR).
     const hasNew = pr.reviewDecision === "CHANGES_REQUESTED" || pr.feedback > (entry?.seen ?? 0);
-    if (hasNew) { setEntry("resolve", pr.number); flash("New comments — press Resolve"); }
-    else flash(pr.reviewDecision === "APPROVED" ? "Approved ✓ — ready to merge" : "No new comments");
+    if (hasNew) { setEntry("resolve", pr.number); flash("New comments. Press Resolve."); }
+    else {
+      // After the create-pr skill, this is where the PR's number is learned.
+      if (pr.number !== entry?.pr) setEntry("check", pr.number);
+      flash(pr.reviewDecision === "APPROVED" ? "Approved, ready to merge" : "No new comments");
+    }
   });
 
   // Resolve: the agent reads the review comments and fixes the code + commits,
@@ -170,7 +241,8 @@ export function SmartPrButton({
     );
     // Mark this feedback as handled so the loop converges after the push.
     setEntry("update", n, pr?.feedback ?? entry?.seen ?? 0);
-    flash("Sent to the agent → review the changes, then Update");
+    flash("Sent to the agent. Review its changes, then press Update.");
+    onAgent?.();
   });
 
   // Update: push the agent's (reviewed) fixes, then back to Check.
@@ -178,20 +250,21 @@ export function SmartPrButton({
     const n = entry!.pr;
     await cap(cwd, pushBranchScript(branch, false));
     setEntry("check", n);
-    flash("Pushed → press Check");
+    flash("Pushed. Press Check.");
   });
 
   const doDone = () => setMap((m) => { const c = { ...m }; delete c[branch]; return c; });
 
-  const n = entry?.pr ?? "";
+  // 0 until Check learns the number of a PR the create-pr skill opened.
+  const n = entry?.pr ? ` #${entry.pr}` : "";
   const highlight = "border border-accent/60 bg-accent/25 hover:bg-accent/30 text-gray-100";
   const plain = "bg-edge/70 hover:bg-accent/30";
-  const cfg: Record<Phase, { label: string; onClick: () => void; cls: string }> = {
-    create: { label: "🚀 Create PR", onClick: doCreate, cls: plain },
-    check: { label: `🔍 Check PR #${n}`, onClick: doCheck, cls: plain },
-    resolve: { label: `🤖 Resolve changes #${n}`, onClick: doResolve, cls: highlight },
-    update: { label: `⬆️ Update PR #${n}`, onClick: doUpdate, cls: highlight },
-    done: { label: `✅ Merged #${n}`, onClick: doDone, cls: plain },
+  const cfg: Record<Phase, { label: string; icon: IconName; brand?: boolean; onClick: () => void; cls: string }> = {
+    create: { label: "Create PR", icon: "git-pull-request-create", onClick: doCreate, cls: plain },
+    check: { label: `Check PR${n}`, icon: "git-pull-request", onClick: doCheck, cls: plain },
+    resolve: { label: `Resolve changes${n}`, icon: "agent", brand: true, onClick: doResolve, cls: highlight },
+    update: { label: `Update PR${n}`, icon: "git-pull-request", onClick: doUpdate, cls: highlight },
+    done: { label: `Merged${n}`, icon: "circle-check", onClick: doDone, cls: plain },
   };
   const c = cfg[phase];
   // Resolve/Update need the user's attention — flag them even inside the menu.
@@ -199,26 +272,25 @@ export function SmartPrButton({
 
   if (asMenuItem) {
     return (
-      <li>
+      <div>
         <button
           onClick={c.onClick}
           disabled={busy}
-          title="Smart PR: Create → Check → Resolve (the agent fixes + commits) → Update (push) → loop until merge"
+          title={TITLE}
           className={`block w-full whitespace-nowrap px-3 py-1.5 text-left text-xs hover:bg-edge disabled:opacity-70 ${
             actionable ? "text-accent" : "text-gray-200"
           }`}
         >
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-2">
             {busy && <span className="octo-spinner" aria-hidden />}
+            <Icon name={c.icon} brand={c.brand} className="h-3.5 w-3.5" />
             {c.label}
           </span>
         </button>
         {msg && (
-          <div className="truncate px-3 pb-1 text-[10px] text-muted" title={msg}>
-            {msg}
-          </div>
+          <div className="px-3 pb-1 text-[10px] text-muted">{msg}</div>
         )}
-      </li>
+      </div>
     );
   }
 
@@ -232,11 +304,12 @@ export function SmartPrButton({
       <button
         onClick={c.onClick}
         disabled={busy}
-        title="Smart PR: Create → Check → Resolve (the agent fixes + commits) → Update (push) → loop until merge"
+        title={TITLE}
         className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs disabled:opacity-70 ${c.cls}`}
       >
         <span className="inline-flex items-center gap-1.5">
           {busy && <span className="octo-spinner" aria-hidden />}
+          <Icon name={c.icon} brand={c.brand} className="h-3.5 w-3.5" />
           {c.label}
         </span>
       </button>

@@ -16,6 +16,7 @@
 // compile error, and a new provider is one object.
 
 import { hostCommand } from "../platform/platform";
+import { toolImages, type ToolImage } from "./toolImages";
 
 /** One entry in a provider's model picker. `value: null` = let the CLI decide. */
 export interface ModelOption {
@@ -53,8 +54,8 @@ export const OLLAMA_MODELS: ModelOption[] = [
   { label: "Gemma 3 4B", value: "ollama/gemma3:4b" },
 ];
 
-/** Models offered for Codex, set on the ACP session as its `model` option
- *  (the ones a ChatGPT login accepts as of 2026-09-27). */
+/** Models offered for Codex, set on the ACP session as its `model` option.
+ *  Researched 2026-09-27 (see the model guide in Settings → Smart dispatch). */
 export const CODEX_MODELS: ModelOption[] = [
   { label: "Default", value: null },
   { label: "GPT-6 Sol", value: "gpt-6-sol" },
@@ -336,6 +337,12 @@ export function acpCommandFor(
     cmd = `${cfgEnv}=${opts.configDir.replace(/\\/g, "/")} ${cmd}`;
   }
   if (opts?.opencodeConfig) cmd = `OPENCODE_CONFIG=${opts.opencodeConfig} ${cmd}`;
+  // Mark the adapter as OctoShell's, the same way platform::scrub_nested_session_env
+  // marks a native run: an adapter that wraps Claude Code loads the user's config
+  // dir and its hooks, and a notifier hook there would banner events OctoShell
+  // already reports. A leading assignment is how the ACP tokeniser takes env vars,
+  // and the sandbox path turns the same prefix into `docker -e`.
+  cmd = `OCTOSHELL_AGENT=1 CLAUDE_NOTIFICATIONS_SKIP=1 ${cmd}`;
   return cmd;
 }
 
@@ -425,25 +432,39 @@ export interface NormEvent {
    *  complete message (claude). */
   text?: string;
   delta?: boolean;
+  /** A new model message starts (claude `message_start`): streamed text after
+   *  it is a new block, not more of the last one. */
+  messageStart?: boolean;
   /** The model's own reasoning, when the provider streams it. Kept separate from
    *  `text` because it is NOT the answer: it is working-out, it can be wrong or
    *  contradict the final reply, and showing it inline would read as if the agent
    *  had said it. Always a streaming chunk to append. */
   thought?: string;
-  /** A tool invocation. */
-  tool?: { id: string; name: string; input: string };
+  /** A tool invocation. `files` names what it writes, for an edit tool only:
+   *  Claude's Edit, Write, MultiEdit and NotebookEdit, or an ACP call of kind
+   *  edit, delete or move. Smart Commit stages from these. */
+  tool?: { id: string; name: string; input: string; files?: string[] };
   /** The agent's full plan (ACP `plan` update): the ordered steps with status,
    *  replacing the current progress wholesale. Drives the trace bar for ACP
    *  agents (the equivalent of the native path's TaskCreate/TaskUpdate). */
   steps?: AgentStep[];
-  /** A tool's result, keyed back to the tool's id. */
-  result?: { id: string; content: string; isError: boolean };
+  /** A tool's result, keyed back to the tool's id. `files` adds paths an ACP
+   *  update's diffs name that the call didn't report when it started. `images`
+   *  are the image parts Rust left in place of base64 (set only when any). */
+  result?: { id: string; content: string; isError: boolean; files?: string[]; images?: ToolImage[] };
   /** Token usage for the turn (from the provider's final result event). */
   usage?: { input: number; output: number; costUsd?: number };
   /** Current context-window occupancy. Both halves arrive from DIFFERENT events
    *  (occupancy per request, window size only in the final result), so each is
    *  optional and the controller merges them — never treat a missing half as 0. */
   context?: { used?: number; window?: number };
+  /** How long the prompt cache keeps what this request wrote, from its
+   *  `cache_creation` split. Absent when the request wrote nothing new. */
+  cacheTtl?: "1h" | "5m";
+  /** A slash command the CLI ran itself, with what it printed. */
+  local?: { command: string; args: string; text: string; uuid?: string; context?: ContextUsage };
+  /** The CLI compacted the conversation: token counts before and after. */
+  compact?: { trigger: string; before: number; after: number; durationMs?: number };
   /** True when billing is per-token (API key) — then cost ($) is meaningful.
    *  On a subscription this is false and cost is hidden. */
   apiKey?: boolean;
@@ -451,6 +472,26 @@ export interface NormEvent {
    *  rate_limit_event). The headless stream exposes the reset time but not a
    *  used-percentage. */
   rateReset?: number;
+  /** Which window `rateReset` belongs to (`rate_limit_info.rateLimitType`):
+   *  "five_hour", "seven_day", "seven_day_opus"…; absent on older CLIs. A plan
+   *  without a 5-hour window reports its weekly one here. */
+  rateWindow?: string;
+  /** Set with `rateReset` when that window turned this request away
+   *  (`rate_limit_info.status == "rejected"`): then `rateReset` is when the
+   *  paused turn can go again. */
+  rateRejected?: boolean;
+  /** The rate_limit_event's `status`: "allowed", "allowed_warning" or "rejected". */
+  rateStatus?: string;
+  /** Each MCP server's status as the turn starts (Claude's init event). Only a
+   *  hint: the details, errors included, come from `agent_mcp_status`. */
+  mcp?: { name: string; status: string }[];
+}
+
+/** What `/context` reports: the window, what fills it, by category. */
+export interface ContextUsage {
+  used: number;
+  window: number;
+  categories: { name: string; tokens: number; kind: string }[];
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -499,11 +540,13 @@ function parseAcp(ev: any): NormEvent[] {
     // from rawInput (shape is agent-specific).
     const input =
       ev.rawInput != null ? stringifyInput(ev.rawInput) : acpToolContent(ev.content);
+    const files = ACP_EDIT_KINDS.has(ev.kind) ? acpFiles(ev.locations, ev.content) : [];
     out.push({
       tool: {
         id: String(ev.toolCallId ?? out.length),
         name: String(ev.title ?? ev.kind ?? "tool"),
         input,
+        ...(files.length ? { files } : {}),
       },
     });
   } else if (kind === "tool_call_update") {
@@ -511,11 +554,16 @@ function parseAcp(ev: any): NormEvent[] {
     // the call reaches a terminal status.
     const status = ev.fields?.status ?? ev.status;
     if (status === "completed" || status === "failed") {
+      // A diff in the update is a file the call changed, whatever its kind.
+      const files = acpFiles([], ev.fields?.content ?? ev.content);
+      const images = toolImages(ev.fields?.content ?? ev.content);
       out.push({
         result: {
           id: String(ev.toolCallId ?? ""),
           content: acpToolContent(ev.fields?.content ?? ev.content),
           isError: status === "failed",
+          ...(files.length ? { files } : {}),
+          ...(images.length ? { images } : {}),
         },
       });
     }
@@ -539,6 +587,20 @@ function parseAcp(ev: any): NormEvent[] {
   // usage_update / mode / config updates → ACP v1 has no standardised token
   // usage update, so the meters stay driven by the native path only.
   return out;
+}
+
+/** ACP tool kinds that change files. A `read` or `search` call has locations
+ *  too, but only looks at them. */
+const ACP_EDIT_KINDS = new Set(["edit", "delete", "move"]);
+
+/** The paths an ACP tool call names: its `locations`, plus the `path` of every
+ *  diff in its content. */
+function acpFiles(locations: any, content: any): string[] {
+  const paths = [
+    ...(Array.isArray(locations) ? locations.map((l: any) => l?.path) : []),
+    ...(Array.isArray(content) ? content.filter((c: any) => c?.type === "diff").map((c: any) => c.path) : []),
+  ];
+  return [...new Set(paths.filter((p): p is string => typeof p === "string" && p !== ""))];
 }
 
 /** Extract plain text from an ACP ContentBlock (`{type:"text",text}`), else "". */
@@ -580,6 +642,10 @@ function stringifyInput(raw: any): string {
   return JSON.stringify(raw, null, 2);
 }
 
+/** Claude Code's tools that write a file, each naming it in `file_path`
+ *  (`notebook_path` for NotebookEdit). */
+const CLAUDE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
 // --- Claude Code (claude --output-format stream-json --include-partial-messages) ---
 // Assistant TEXT arrives token-by-token via `stream_event` text deltas, so the
 // consolidated `assistant` event is used only for tool_use (its text would
@@ -591,16 +657,34 @@ function parseClaude(ev: any): NormEvent[] {
   if (ev?.type === "system" && ev.subtype === "init") {
     // apiKeySource "none" = a Claude subscription (no per-token billing).
     out.push({ apiKey: typeof ev.apiKeySource === "string" && ev.apiKeySource !== "none" });
+    if (Array.isArray(ev.mcp_servers)) out.push({ mcp: ev.mcp_servers });
+  } else if (ev?.type === "system" && ev.subtype === "compact_boundary") {
+    const m = ev.compact_metadata ?? {};
+    if (typeof m.pre_tokens === "number" && typeof m.post_tokens === "number") {
+      out.push({
+        compact: {
+          trigger: m.trigger === "auto" ? "auto" : "manual",
+          before: m.pre_tokens,
+          after: m.post_tokens,
+          durationMs: typeof m.duration_ms === "number" ? m.duration_ms : undefined,
+        },
+      });
+    }
   } else if (ev?.type === "rate_limit_event") {
     const r = ev.rate_limit_info?.resetsAt;
-    if (typeof r === "number") out.push({ rateReset: r });
+    const status = ev.rate_limit_info?.status;
+    const kind = ev.rate_limit_info?.rateLimitType;
+    if (typeof r === "number") out.push({ rateReset: r, rateWindow: typeof kind === "string" ? kind : undefined, rateRejected: status === "rejected" });
+    if (typeof status === "string") out.push({ rateStatus: status });
   } else if (ev?.type === "stream_event") {
     const se = ev.event;
     if (se?.type === "content_block_delta" && se.delta?.type === "text_delta" && se.delta.text) {
       out.push({ text: se.delta.text, delta: true });
     } else if (se?.type === "content_block_delta" && se.delta?.type === "thinking_delta" && se.delta.thinking) {
       out.push({ thought: se.delta.thinking });
-    } else if (se?.type === "message_start" && se.message?.usage) {
+    } else if (se?.type === "message_start") {
+      out.push({ messageStart: true });
+      if (!se.message?.usage) return out;
       // THE context reading. Each message_start carries the prompt size of THAT
       // single API request, so the last one in a turn is the live occupancy.
       // The `result` event's usage is the turn's SUM across every request, which
@@ -610,7 +694,7 @@ function parseClaude(ev: any): NormEvent[] {
       const u = se.message.usage;
       const used =
         (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
-      if (used > 0) out.push({ context: { used } });
+      if (used > 0) out.push({ context: { used }, cacheTtl: cacheTtlOf(u) });
     }
     // message_stop and content_block_start/stop → ignore.
   } else if (ev?.type === "assistant") {
@@ -623,7 +707,20 @@ function parseClaude(ev: any): NormEvent[] {
         .map((c: any) => (c?.type === "text" ? c.text : ""))
         .join("")
         .trim();
-      if (text) out.push({ text: `⚠️ ${text}` });
+      // A slash command the CLI ran itself (/context, /usage, /model, /recap)
+      // comes the same way, marked with the command it ran.
+      const run = ev.local_command_run;
+      if (typeof run?.command === "string") {
+        out.push({
+          local: {
+            command: run.command,
+            args: typeof run.args === "string" ? run.args : "",
+            text,
+            uuid: typeof ev.uuid === "string" ? ev.uuid : undefined,
+            context: contextUsage(ev.context_usage),
+          },
+        });
+      } else if (text) out.push({ text: `⚠️ ${text}` });
       return out;
     }
     for (const c of ev.message?.content ?? []) {
@@ -632,15 +729,24 @@ function parseClaude(ev: any): NormEvent[] {
           c.name === "Bash" && typeof c.input?.command === "string"
             ? c.input.command
             : JSON.stringify(c.input ?? {}, null, 2);
-        out.push({ tool: { id: c.id, name: c.name ?? "tool", input } });
+        const file = CLAUDE_EDIT_TOOLS.has(c.name) ? c.input?.file_path ?? c.input?.notebook_path : undefined;
+        out.push({
+          tool: { id: c.id, name: c.name ?? "tool", input, ...(typeof file === "string" && file ? { files: [file] } : {}) },
+        });
       }
       // text is skipped here — it already streamed via stream_event deltas.
     }
   } else if (ev?.type === "user") {
     for (const c of ev.message?.content ?? []) {
       if (c.type === "tool_result") {
+        const images = toolImages(c.content);
         out.push({
-          result: { id: c.tool_use_id, content: normalizeToolContent(c.content), isError: !!c.is_error },
+          result: {
+            id: c.tool_use_id,
+            content: normalizeToolContent(c.content),
+            isError: !!c.is_error,
+            ...(images.length ? { images } : {}),
+          },
         });
       }
     }
@@ -662,6 +768,26 @@ function parseClaude(ev: any): NormEvent[] {
     if (window > 0) out.push({ context: { window } });
   }
   return out;
+}
+
+/** Which cache a request wrote to. The 1 h cache is what a subscription gets;
+ *  a request that only read from the cache says nothing either way. */
+function cacheTtlOf(u: any): "1h" | "5m" | undefined {
+  const c = u?.cache_creation;
+  if ((c?.ephemeral_1h_input_tokens ?? 0) > 0) return "1h";
+  if ((c?.ephemeral_5m_input_tokens ?? 0) > 0) return "5m";
+  return undefined;
+}
+
+/** `/context`'s `context_usage`, checked just enough to render. */
+function contextUsage(c: any): ContextUsage | undefined {
+  if (typeof c?.total_tokens !== "number" || typeof c?.raw_max_tokens !== "number") return undefined;
+  const categories = Array.isArray(c.categories)
+    ? c.categories
+        .filter((x: any) => typeof x?.name === "string" && typeof x?.tokens === "number")
+        .map((x: any) => ({ name: x.name, tokens: x.tokens, kind: typeof x.kind === "string" ? x.kind : "used" }))
+    : [];
+  return { used: c.total_tokens, window: c.raw_max_tokens, categories };
 }
 
 // --- Gemini CLI (gemini -o stream-json) ---
@@ -695,11 +821,13 @@ function parseGemini(ev: any): NormEvent[] {
       },
     });
   } else if (ev?.type === "tool_result") {
+    const images = toolImages(ev.output ?? ev.content);
     out.push({
       result: {
         id: String(ev.tool_id ?? ev.id ?? ""),
         content: normalizeToolContent(ev.output ?? ev.content),
         isError: ev.status === "error" || !!ev.is_error,
+        ...(images.length ? { images } : {}),
       },
     });
   } else if (ev?.type === "result") {

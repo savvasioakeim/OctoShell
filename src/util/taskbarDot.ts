@@ -9,7 +9,8 @@ let current: TaskbarDot = "none";
 
 /**
  * Put the orchestrator's state on the app's taskbar button: pulsing blue while
- * it thinks, a green dot when the turn lands, red when it failed.
+ * it thinks, a green dot when the turn lands, red when it failed or is parked
+ * on a usage limit or a lost login.
  *
  * A settled dot is only worth painting when the user is somewhere else, which
  * is the same rule `notify()` follows: a green dot on a window you are already

@@ -8,6 +8,11 @@
   nothing to say, and every tool it runs in there fails with an unexplained
   "Operation not permitted" from getcwd. Projects live in Documents and on the
   Desktop for most people, so those are the two that matter.
+
+  The microphone and speech recognition strings cover dictation: Whisper reads
+  the mic natively (mic.rs, through cpal) and the Web dictation engine uses the
+  webview's speech recognition. Without its string macOS refuses the request
+  or kills the app outright, so they have to be here before anyone presses the mic.
 -->
 <plist version="1.0">
 <dict>
@@ -17,5 +22,9 @@
   <string>OctoShell runs your shells and coding agents inside your projects, so it needs access to the folders you open in it.</string>
   <key>NSDownloadsFolderUsageDescription</key>
   <string>OctoShell runs your shells and coding agents inside your projects, so it needs access to the folders you open in it.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>OctoShell uses the microphone when you dictate a prompt or a QA note.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>OctoShell turns your speech into text when you dictate a prompt or a QA note.</string>
 </dict>
 </plist>

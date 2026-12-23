@@ -91,9 +91,74 @@ fn cursor_pos() -> Result<(i32, i32), String> {
     Ok((p.x, p.y))
 }
 
-#[cfg(not(windows))]
+/// Pointer position in global display **points**: origin at the top left of
+/// the main display, y growing down, displays left of or above it negative.
+///
+/// That is the space `CGDisplayBounds` reports in, and xcap's monitor
+/// x/y/width/height are exactly those bounds, so `Monitor::from_point` and the
+/// subtraction in `capture_pointer` line up. The captured image is in pixels (2x
+/// points on Retina); the ratio in `pointer_in_image` covers that.
+#[cfg(target_os = "macos")]
 fn cursor_pos() -> Result<(i32, i32), String> {
-    Err("pointer capture is Windows-only for now".into())
+    use objc2_core_graphics::CGEvent;
+
+    // CGEventCreate(NULL): an empty event whose location is the pointer now.
+    let ev = CGEvent::new(None).ok_or("couldn't read the pointer position")?;
+    let p = CGEvent::location(Some(&ev));
+    Ok(point_to_i32(p.x, p.y))
+}
+
+/// Points are fractional; floor rather than truncate, so a pointer at x = -0.5
+/// on a display left of the main one stays on that display instead of landing
+/// on the main one at 0.
+#[cfg(any(target_os = "macos", test))]
+fn point_to_i32(x: f64, y: f64) -> (i32, i32) {
+    (x.floor() as i32, y.floor() as i32)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn cursor_pos() -> Result<(i32, i32), String> {
+    Err("pointer capture isn't available on this platform yet".into())
+}
+
+/// Without Screen Recording, macOS doesn't fail the capture: it hands back the
+/// wallpaper with every other app's windows missing, a silent blank shot. So
+/// ask first. Preflight only reads the current grant and never shows a prompt;
+/// the grant is added by hand in System Settings, and macOS applies it to a
+/// running app only after a relaunch.
+#[cfg(target_os = "macos")]
+fn check_capture_access() -> Result<(), String> {
+    if objc2_core_graphics::CGPreflightScreenCaptureAccess() {
+        Ok(())
+    } else {
+        Err("OctoShell doesn't have Screen Recording permission, so the shot would be blank. \
+             Turn OctoShell on in System Settings > Privacy & Security > Screen & System Audio Recording, \
+             then quit and reopen OctoShell."
+            .into())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_capture_access() -> Result<(), String> {
+    Ok(())
+}
+
+/// Where the pointer falls in the captured image, and the image-per-monitor
+/// scale. `(cx, cy)` and the monitor rect `(mx, my, mw, mh)` share one space
+/// (physical pixels on Windows, points on macOS); `(iw, ih)` is the image's real
+/// size. Computing in ratios rather than trusting either number keeps the ring
+/// on target whatever the backend returns: 1:1 on Windows, 2:1 on a Retina
+/// display, or a scaled or clamped capture. The point is clamped into the image.
+fn pointer_in_image(
+    (cx, cy): (i32, i32),
+    (mx, my, mw, mh): (i32, i32, u32, u32),
+    (iw, ih): (u32, u32),
+) -> (u32, u32, f64, f64) {
+    let sx = iw as f64 / mw.max(1) as f64;
+    let sy = ih as f64 / mh.max(1) as f64;
+    let px = (((cx as i64 - mx as i64) as f64 * sx).round() as i64).clamp(0, iw as i64 - 1) as u32;
+    let py = (((cy as i64 - my as i64) as f64 * sy).round() as i64).clamp(0, ih as i64 - 1) as u32;
+    (px, py, sx, sy)
 }
 
 /// Draw a ring centred on (cx, cy): a dark outline, a bright core, a dark inner
@@ -149,6 +214,7 @@ pub fn capture_pointer(detail_w: Option<u32>, detail_h: Option<u32>) -> Result<P
     use xcap::Monitor;
 
     let (cx, cy) = cursor_pos()?;
+    check_capture_access()?;
     let monitor = Monitor::from_point(cx, cy).map_err(|e| format!("no monitor under the pointer: {e}"))?;
 
     let mut img = monitor.capture_image().map_err(|e| format!("screen capture failed: {e}"))?;
@@ -157,21 +223,14 @@ pub fn capture_pointer(detail_w: Option<u32>, detail_h: Option<u32>) -> Result<P
         return Err("the capture came back empty".into());
     }
 
-    // Monitor geometry and the pointer are both in physical pixels, so the
-    // pointer's offset inside the monitor is a plain subtraction. The ratio
-    // guards the one case that would silently misplace the ring: a backend
-    // handing back an image whose size isn't the monitor's (scaled or clamped
-    // capture). Computing in ratios rather than trusting either number keeps
-    // the ring on target even then.
+    // Monitor geometry and the pointer share one space (physical pixels on
+    // Windows, points on macOS), so the pointer's offset inside the monitor is
+    // a plain subtraction; `pointer_in_image` scales it to the image's pixels.
     let mx = monitor.x().map_err(|e| e.to_string())?;
     let my = monitor.y().map_err(|e| e.to_string())?;
-    let mw = monitor.width().map_err(|e| e.to_string())?.max(1);
-    let mh = monitor.height().map_err(|e| e.to_string())?.max(1);
-
-    let sx = iw as f64 / mw as f64;
-    let sy = ih as f64 / mh as f64;
-    let px = (((cx - mx) as f64 * sx).round() as i64).clamp(0, iw as i64 - 1) as u32;
-    let py = (((cy - my) as f64 * sy).round() as i64).clamp(0, ih as i64 - 1) as u32;
+    let mw = monitor.width().map_err(|e| e.to_string())?;
+    let mh = monitor.height().map_err(|e| e.to_string())?;
+    let (px, py, sx, sy) = pointer_in_image((cx, cy), (mx, my, mw, mh), (iw, ih));
 
     // Scale the ring with the display so it stays the same apparent size.
     let radius = ((18.0 * sx.max(sy)).round() as i32).clamp(12, 60);
@@ -202,6 +261,51 @@ pub fn capture_pointer(detail_w: Option<u32>, detail_h: Option<u32>) -> Result<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_one_to_one_when_the_image_matches_the_monitor() {
+        // Windows: pointer and monitor in physical pixels, image the same size.
+        let (px, py, sx, sy) = pointer_in_image((100, 50), (0, 0, 1920, 1080), (1920, 1080));
+        assert_eq!((px, py), (100, 50));
+        assert_eq!((sx, sy), (1.0, 1.0));
+    }
+
+    #[test]
+    fn maps_points_to_retina_pixels() {
+        // macOS main display: 1512x982 points captured as 3024x1964 pixels.
+        let (px, py, sx, sy) = pointer_in_image((756, 491), (0, 0, 1512, 982), (3024, 1964));
+        assert_eq!((px, py), (1512, 982));
+        assert_eq!((sx, sy), (2.0, 2.0));
+    }
+
+    #[test]
+    fn maps_a_display_left_of_and_above_the_main_one() {
+        // A 1x external at (-1920, -200), pointer 20 points into it.
+        let (px, py, _, _) = pointer_in_image((-1900, -180), (-1920, -200, 1920, 1080), (1920, 1080));
+        assert_eq!((px, py), (20, 20));
+        // A Retina external to the right, at x = 1512.
+        let (px, py, _, _) = pointer_in_image((1600, 10), (1512, 0, 1728, 1117), (3456, 2234));
+        assert_eq!((px, py), (176, 20));
+    }
+
+    #[test]
+    fn clamps_the_pointer_into_the_image() {
+        // The far edge of the monitor is one past the last pixel.
+        let (px, py, _, _) = pointer_in_image((1512, 982), (0, 0, 1512, 982), (3024, 1964));
+        assert_eq!((px, py), (3023, 1963));
+        let (px, py, _, _) = pointer_in_image((-5, -5), (0, 0, 100, 100), (100, 100));
+        assert_eq!((px, py), (0, 0));
+        // A zero-sized monitor rect doesn't divide by zero.
+        let (px, py, _, _) = pointer_in_image((0, 0), (0, 0, 0, 0), (10, 10));
+        assert_eq!((px, py), (0, 0));
+    }
+
+    #[test]
+    fn floors_fractional_points() {
+        assert_eq!(point_to_i32(10.7, 3.2), (10, 3));
+        // Truncation would put this on x = 0, the main display's first column.
+        assert_eq!(point_to_i32(-0.5, -0.25), (-1, -1));
+    }
 
     // Needs a real desktop session (and on Windows, a compositor WGC can read),
     // so it can't run on CI. Kept because it is the only way to catch the silent

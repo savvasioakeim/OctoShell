@@ -1,104 +1,59 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AiClient, type ChatMessage } from "./AiClient";
-import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
-import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
-import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
+import type { ShellController, ShellSnapshot } from "../shell/ShellController";
+import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
-import strategyIcon from "../assets/strategy.png";
+import { AgentVitals, useNow } from "../blocks/Vitals";
 import { parseActions, type OrchestratorAction } from "./actions";
-import type { PeerLink } from "../shell/ShellController";
-import { normCwd } from "../agents/contracts";
-import { parseQa, stepsOf } from "../qa/parseQa";
-import { qaHistory, qaKey } from "../qa/qaHistory";
+import { parseQa } from "../qa/parseQa";
+import { isOpen as isQaOpen, qaHistory, qaKey, tally as qaTally, useQaHistory } from "../qa/qaHistory";
 import { QaHistoryButton } from "../qa/QaHistoryButton";
-import { openQaWindow } from "../qa/qaHost";
-import type { QaItem, QaResult } from "../qa/qaTypes";
-import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
-import { serviceStore } from "../services/serviceStore";
-import { projectConfigStore } from "../projects/projectConfig";
-import { supportsProfile } from "../agents/providers";
-import { modStore } from "../mods/modStore";
-import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
+import { usePromptHistory } from "../util/promptHistory";
+import { HoverHint, HintRow } from "./HoverHint";
+import { OrchestratorRunRow } from "./OrchestratorRunRow";
+import { PendingStrip, type PendingItem } from "./PendingStrip";
+import { Icon, type IconName } from "../ui/icons";
+import { AGENTS_PANE_MAX, UsagePane } from "./UsagePane";
+import { notifyEvent } from "../notifications/notify";
+import type { QaItem } from "../qa/qaTypes";
 import { useSettings } from "../settings/settingsStore";
-import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
-import { memoryStore, type Recalled } from "../memory/memoryStore";
-import { platform, shellLabel } from "../platform/platform";
+import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
+import { memoryStore } from "../memory/memoryStore";
+import { fmtResume } from "./limits";
 import { setTaskbarDot } from "../util/taskbarDot";
-import { notify } from "../util/notify";
 import {
   statusOf,
   STATUS_COLOR,
   STATUS_SHORT,
+  STATUS_LABEL,
   STATUS_ORDER,
+  isRunning,
+  needsYou,
   type AgentStatus,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { NEON_TILE, ORCHESTRATOR_HEX } from "../blocks/InputBar";
+import { platform } from "../platform/platform";
+import { DRAFT } from "../util/drafts";
+import { launchPlace } from "../util/place";
+import { usePlacePart } from "../util/usePlacePart";
+import { useDraft } from "../util/useDraft";
+import type { ActionState, Autonomy } from "../orchestrator/chatState";
+import { sessionRegistry } from "../orchestrator/engineDeps";
+import { useSessions } from "../sessions/sessionHooks";
+import { FoldButton, type FoldControl } from "../chrome/Rails";
+import { MARK_CONTRAST, TEXT_CONTRAST } from "../util/theme";
+import { SEND_NOW_KEYS, keyText } from "../settings/shortcuts";
 
-/** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
-/** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
- *  plus a dependency copy — seconds, and far longer on a loaded machine. Without a
- *  state to occupy that window the card kept offering Confirm and "Run all" kept
- *  counting the action as pending, so every impatient re-click started ANOTHER
- *  dispatch. It is deliberately NOT persisted (see the session-sync effect): a
- *  reload must never resurrect a card stuck mid-flight. */
-type ActionState = "running" | "done" | "dismissed" | "error";
-
-/** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
-/** One saved assistant conversation. The active session's content is the live
- *  `messages`/`actionState`; the rest sit in storage until switched to. */
-interface ChatSession {
-  id: string;
-  title: string;
-  updatedAt: number;
-  messages: ChatMessage[];
-  actionState: Record<string, ActionState>;
+/** What the orchestrator asked for, for the card ("codex · work · gpt-6-sol ·
+ *  medium"); OctoShell may adjust it when it runs, and the tab's pills show the
+ *  result. "" when the dispatch carries no choice. */
+function turnLabel(a: OrchestratorAction): string {
+  if (a.kind !== "dispatch") return "";
+  const parts = [a.provider, a.account, a.model ?? a.tier, a.effort].filter(Boolean);
+  return parts.join(" · ");
 }
-
-/** The OS, as the orchestrator's system prompt names it. */
-function osName(): string {
-  return { windows: "Windows", macos: "macOS", linux: "Linux" }[platform().os];
-}
-
-/** First real user line → a short title (skips internal live-watch breadcrumbs). */
-function chatTitle(messages: ChatMessage[]): string {
-  const first = messages.find((m) => m.role === "user" && !m.content.startsWith("👁"));
-  return first ? first.content.replace(/\s+/g, " ").slice(0, 40) : "New chat";
-}
-
-/** Load chat sessions, migrating the legacy single-chat storage on first run. */
-function loadSessions(): ChatSession[] {
-  const saved = loadJSON<ChatSession[]>(KEY.assistantSessions, []);
-  if (saved.length) return saved;
-  const messages = loadJSON<ChatMessage[]>(KEY.assistant, []);
-  const actionState = loadJSON<Record<string, ActionState>>(KEY.actions, {});
-  return [{ id: crypto.randomUUID(), title: chatTitle(messages), updatedAt: Date.now(), messages, actionState }];
-}
-
-const client = new AiClient();
-
-/** Max consecutive auto-continuations in live watch before pausing — a backstop
- *  against an agent/assistant ping-pong that never settles. Reset by any manual
- *  message. */
-const MAX_AUTO_STEPS = 15;
-
-/** Per-project digest cap (chars) so one busy project can't eat the whole budget. */
-const PROJECT_DIGEST_CAP = 12000;
-/** Hard ceiling on the assembled `system` string (~22K tokens).
- *
- *  These caps were originally sized against Windows' ~32 KB command-line limit,
- *  back when the context rode on argv and overflowing it killed claude.exe with
- *  os error 206. That constraint is GONE: ai.rs sends the whole context over
- *  stdin, which has no length limit. What's left is a cost/attention budget, so
- *  it's set from what the model can actually use well rather than from an OS
- *  limit that no longer applies. Still far below the smallest window (200K). */
-const SYSTEM_CHAR_CAP = 90000;
-/** Budget for recalled memories. Taken OUT of SYSTEM_CHAR_CAP, never added on
- *  top of it, so enabling memory can never grow the total context. */
-const MEMORY_CHAR_CAP = 12000;
-/** Per-memory slice, so six memories fit the budget with room for their stamps. */
-const MEMORY_ITEM_CAP = 1500;
 
 export interface ProjectRef {
   id: string;
@@ -124,86 +79,8 @@ interface Props {
   onOpenStrategy?: () => void;
   /** Width in px (user-resizable). */
   width: number;
-}
-
-function truncate(s: string, n = 400): string {
-  return s.length > n ? s.slice(0, n) + "\n…(truncated)…" : s;
-}
-
-/** Canonical form for matching a branch against a worktree tab name: lowercased,
- *  trimmed, and slashes folded to dashes — the same transform App.createWorktree
- *  applies to name a worktree tab. Without this, "fix/x" never matches "fix-x". */
-function norm(s: string): string {
-  return s.toLowerCase().trim().replace(/\//g, "-");
-}
-
-/** Is this cwd an OctoShell worktree checkout (vs. the repo's base/dev checkout)?
- *  Used to warn LOUDLY when QA resolves to a base checkout instead of the feature
- *  worktree — the silent version of that fallback made QA test stale code. */
-function isWorktreeCwd(cwd: string): boolean {
-  return /\.octoshell[\\/]worktrees[\\/]/i.test(cwd);
-}
-
-/** Is this tab the worktree of `project` on `branch`? Worktree tabs are named
- *  after the sanitized branch, and never the base checkout. */
-function isWorktreeOf(p: ProjectRef, project: string, branch: string): boolean {
-  const proj = project.toLowerCase().trim();
-  const b = norm(branch);
-  if (!proj || !b) return false;
-  const cwd = p.controller.getCwd().toLowerCase();
-  const n = norm(p.name);
-  return (n === b || n.includes(b)) && isWorktreeCwd(cwd) && cwd.includes(proj);
-}
-
-/** A compact, model-readable digest of a project's recent activity. */
-function summarizeBlocks(blocks: Block[], max = 8): string {
-  const recent = blocks.slice(-max).map((b) => {
-    if (b.kind === "command") {
-      return `$ ${b.command}  [${b.status}${b.exitCode ? ` ${b.exitCode}` : ""}]\n${truncate(b.outputText, 300)}`;
-    }
-    if (b.kind === "agentText") {
-      const who = b.role === "user" ? "🧑 user" : `🤖 ${b.provider ?? "agent"}`;
-      return `${who}: ${truncate(b.text, 500)}`;
-    }
-    if (b.kind === "agentApproval") {
-      return `🛡 approval (${b.status}) ${b.toolName}: ${truncate(b.toolInput, 160)}`;
-    }
-    return `🔧 ${b.toolName}: ${truncate(b.toolInput, 160)}${b.result ? `\n→ ${truncate(b.result, 300)}` : ""}`;
-  });
-  return recent.join("\n");
-}
-
-/** The agent's last written reply in a project — its own report of what it just
- *  did (PR URLs, commit hashes, "done" claims) — plus WHEN it was produced. The
- *  timestamp lets the caller tell a fresh result from one left over from a
- *  PREVIOUS task (the report is "the last assistant message", which stays the old
- *  one until a freshly-dispatched turn writes its own). */
-function lastAgentReport(blocks: Block[], max = 1500): { text: string; at: number } | null {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "assistant") return { text: truncate(b.text, max), at: b.startedAt };
-  }
-  return null;
-}
-
-/** When the agent was last handed a prompt (user/orchestrator dispatch). If this
- *  is newer than {@link lastAgentReport}, the report predates the in-flight task
- *  and must NOT be read as that task's result. */
-function lastDispatchAt(blocks: Block[]): number {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "user") return b.startedAt;
-  }
-  return 0;
-}
-
-/** Compact relative age ("12s ago" / "3m ago" / "1h ago") for context labels. */
-function fmtAge(ts: number): string {
-  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (s < 60) return `${s}s ago`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
-  return `${Math.round(m / 60)}h ago`;
+  /** The panel's own fold button. */
+  fold?: FoldControl;
 }
 
 /** Subscribe to every project's store and re-render on any change. */
@@ -220,58 +97,76 @@ function useAllSnapshots(projects: ProjectRef[]): Map<string, ShellSnapshot> {
   return map;
 }
 
-/** Subscribe to every project's REVIEW-agent store and re-render on any change —
- *  so the QA-handoff watcher sees verdicts land in real time. */
-function useAllReviews(projects: ProjectRef[]): Map<string, ReviewSnapshot> {
-  const [, force] = useReducer((x) => x + 1, 0);
-  const ids = projects.map((p) => p.id).join(",");
-  useEffect(() => {
-    const unsubs = projects.map((p) => p.controller.review.subscribe(force));
-    return () => unsubs.forEach((u) => u());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ids]);
-  const map = new Map<string, ReviewSnapshot>();
-  for (const p of projects) map.set(p.id, p.controller.review.getSnapshot());
-  return map;
-}
-
 /**
  * Workspace-wide AI assistant. It has live context of EVERY open project — the
  * terminal blocks and the agent's messages/tool-calls — so the user can ask
  * about and coordinate work across all of them from one place. The "Agents"
  * overview lets the user jump to a project or cancel a running agent.
  */
-export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
+
+/** What the agent list says when the picked filter has nobody in it. */
+const EMPTY_FILTER: Record<AgentStatus | "all", string> = {
+  all: "No agents yet.",
+  active: "No agents working.",
+  quiet: "No agents working.",
+  stuck: "No agents working.",
+  waiting: "No agents waiting on you.",
+  blocked: "No agents waiting on you.",
+  error: "No agents with an error.",
+  done: "No finished agents.",
+  idle: "No idle agents.",
+};
+export function AiSidebar({ tabs, onSelect, onOpenStrategy, width, fold }: Props) {
   // The status colours are drawn through inline styles, so they are adapted
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
   const snaps = useAllSnapshots(tabs);
-  const reviews = useAllReviews(tabs);
-  // Chat sessions: the active session's content IS the live messages/actionState,
-  // so "New chat" clears the view without losing history.
-  const [sessions, setSessions] = useState<ChatSession[]>(loadSessions);
-  // Chats are stored in SQLite (see loadChatsDb). Until that read comes back we
-  // show whatever localStorage still has, and we do NOT write: an empty first
-  // render must never overwrite a richer stored chat.
-  const hydrated = useRef(false);
-  const [chatId, setChatId] = useState<string>(() => sessions[0].id);
+  // Chat sessions live in the registry (loaded, merged and stored there), and
+  // their rows in the session store, which only changes when something the
+  // Chats list shows does. The chat in front is what this panel shows.
+  const { rows: sessions, foregroundId: chatId } = useSessions();
+  const front = sessionRegistry.foreground();
+  const frontSnap = useSyncExternalStore(front.subscribe, front.getSnapshot);
   const [sessionMenu, setSessionMenu] = useState(false);
+  // A switch from anywhere (the phone too) closes the Chats popover.
+  useEffect(() => setSessionMenu(false), [chatId]);
   const [chatSearch, setChatSearch] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>(() => sessions[0].messages);
-  const [input, setInput] = useState("");
-  const [thinking, setThinking] = useState(false);
+  /** The chat whose Delete was clicked once; a second click deletes it. */
+  const [armedDelete, setArmedDelete] = useState<string | null>(null);
+  const messages = frontSnap.messages;
+  // One draft per chat: it follows the chat in front, and is written when
+  // the chat is left, on blur and on quit.
+  // Before the chats load there is no chat yet: that text stays in memory.
+  const [input, setInput, clearInput] = useDraft(chatId ? DRAFT.chat(chatId) : "chat.none", chatId ? "disk" : "session");
+  // The chat in front's turn: whether one runs, since when (vitals clock; the
+  // CLI answers in one piece, so "last output" is the start until the reply
+  // lands), and a turn parked on a usage limit or a lost login. The turns
+  // themselves run in the session (OrchestratorSession.ask).
+  const thinking = frontSnap.thinking;
+  const thinkingSince = frontSnap.thinkingSince;
+  const parked = frontSnap.parked;
   // Files dropped onto the composer. Every orchestrator transport is text-only
   // (the claude/gemini CLIs and the ACP one-shot all take a single prompt
   // string), so an attachment rides along as its scratch-file PATH — which those
   // CLIs can actually open — rather than as inline image data.
   const [drops, setDrops] = useState<string[]>([]);
+  const history = usePromptHistory("octoshell.history.orchestrator");
   const [dropping, setDropping] = useState(false);
   const [dropErr, setDropErr] = useState<string | null>(null);
   const onDropFiles = async (e: React.DragEvent) => {
     if (!dragHasFiles(e.dataTransfer)) return;
     e.preventDefault();
     setDropping(false);
-    const files = filesFromDrop(e.dataTransfer);
+    await attachFiles(filesFromDrop(e.dataTransfer));
+  };
+  // A pasted screenshot attaches the same way; a text paste is left alone.
+  const onPasteFiles = (e: React.ClipboardEvent) => {
+    const files = filesFromPaste(e);
+    if (!files.length) return;
+    e.preventDefault();
+    void attachFiles(files);
+  };
+  const attachFiles = async (files: File[]) => {
     if (!files.length) return;
     setDropErr(null);
     try {
@@ -279,7 +174,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       setDrops((d) => [...d, ...paths.filter((p) => p && !d.includes(p))]);
       inputRef.current?.focus();
     } catch (err) {
-      setDropErr(`Couldn't attach the dropped file: ${err}`);
+      setDropErr(`Couldn't attach the file: ${err}`);
     }
   };
   /** Append the dropped paths to the outgoing text (quoted if they have spaces). */
@@ -288,129 +183,43 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     const atts = drops.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(" ");
     return text ? `${text}\n\n${atts}` : atts;
   };
-  // A plan handed over from Strategy Mode, queued to be asked once (see effects
-  // below). Kept in state so the newChat-clear lands before ask() runs.
-  const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   // Which proposed actions the user already confirmed/dismissed — persisted so a
   // restart never re-shows a handled action as pending (and risks re-dispatch).
-  const [actionState, setActionState] = useState<Record<string, ActionState>>(() => sessions[0].actionState);
-  // Why an action failed, keyed like actionState. Session-local (not persisted):
-  // a reason is only meaningful next to the run that produced it.
-  const [actionErr, setActionErr] = useState<Record<string, string>>({});
-  // Autonomy toggles (persisted). `autoRun`: proposed actions run without a click.
-  // `liveWatch`: after a dispatch, keep driving the plan — each time a watched
-  // agent finishes a turn, the assistant is auto-pinged to take the next step.
-  const flags0 = loadJSON<{ autoRun?: boolean; liveWatch?: boolean }>(KEY.orchestrator, {});
-  const [autoRun, setAutoRun] = useState(!!flags0.autoRun);
-  const [liveWatch, setLiveWatch] = useState(!!flags0.liveWatch);
-  // Orchestrator model + Claude Code profile come from the shared settings store
-  // (so the Settings page and this picker stay in sync).
+  const actionState = frontSnap.actionState;
+  // Why an action failed, keyed like actionState. Kept by the session, not
+  // stored: a reason is only meaningful next to the run that produced it.
+  const actionErr = frontSnap.actionErr;
+  // Autonomy and live watch (the chat in front's own pair, Task 4.3). `confirm`:
+  // every proposed action waits for a click. `auto`: proposed actions run on
+  // their own, and the orchestrator decides for itself when to start, stop or
+  // re-dispatch agents instead of asking. `liveWatch`: after a dispatch, keep
+  // driving the plan — each time a watched agent finishes a turn, the chat that
+  // dispatched it is auto-pinged to take the next step.
+  const { autonomy, liveWatch, watchingNow, watchStep } = frontSnap;
+  const setAutonomy = (f: (v: Autonomy) => Autonomy) => front.setAutonomy(f(autonomy));
+  const setLiveWatch = (f: (v: boolean) => boolean) => front.setLiveWatch(f(liveWatch));
+  // The agents pane marks the tabs the chat in front follows.
+  const watchRef = { current: { watched: { has: (id: string) => front.isWatching(id) } } };
+  // The provider comes from the shared settings store; each chat picks its own
+  // model, effort and account on its status row (OrchestratorRunRow).
   const settings = useSettings();
-  const profiles = settings.profiles;
   const aiProvider = settings.orchestrator.provider;
-  const aiModel = settings.orchestrator.model;
-  const profileId = settings.orchestrator.profileId;
   // Height of the Agents status panel — drag the divider below it to resize, so a
   // long agent list and the chat can share the column however the user wants.
   const [agentsPanelH, setAgentsPanelH] = useState<number>(() => loadJSON(KEY.agentsPanelH, 180));
   // The agents pane doubles as a machine monitor: same box, two views. Agents
   // are heavy neighbours, and the question "why is everything crawling?" is
   // answered a few pixels from the list of what is running.
-  const [pane, setPane] = useState<"agents" | "system">("agents");
+  const [pane, setPane] = useState<"agents" | "system" | "usage">(() => launchPlace().pane ?? "agents");
+  usePlacePart({ pane });
   // Status filter for the Agents panel ("all" = no filter).
   const [agentFilter, setAgentFilter] = useState<AgentStatus | "all">("all");
   useEffect(() => { saveJSON(KEY.agentsPanelH, agentsPanelH); }, [agentsPanelH]);
   // The orchestrator's account (CLAUDE_CONFIG_DIR) for the claude transport — its
   // provider/model/profile are configured in Settings, not from a header picker.
-  const activeProfile = profiles.find((p) => p.id === profileId) ?? null;
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // Project ids the orchestrator dispatched to and is now watching.
-  const watchedRef = useRef<Set<string>>(new Set());
-  // Last-seen agentBusy per project, to detect a busy→idle (turn finished) edge.
-  const prevBusyRef = useRef<Map<string, boolean>>(new Map());
-  // Action keys already auto-run, so the auto-run effect fires each once.
-  const autoRanRef = useRef<Set<string>>(new Set());
-  // Action keys currently executing. This ref, not the `running` state, is the
-  // real double-fire guard: setState only lands on the next render, so two clicks
-  // inside one tick (a double-click, or "Run all" pressed twice) both read the
-  // stale map and both pass. A ref is written and read synchronously, so the
-  // second caller sees the first immediately.
-  const inFlightRef = useRef<Set<string>>(new Set());
-  // Auto-continuation steps since the last manual message — a runaway backstop.
-  const autoStepsRef = useRef(0);
-  // True between firing a watch continuation and consuming its reply (so a reply
-  // with no actions can end the watch — "plan complete").
-  const consumedContinuationRef = useRef(false);
-  // Latest liveWatch, read inside the stable runAction callback.
-  const liveWatchRef = useRef(liveWatch);
-  liveWatchRef.current = liveWatch;
-  // Guards the one-shot reconcile so it runs once per mount, after tabs exist.
-  const reconciledRef = useRef(false);
-  // The in-flight orchestrator turn's id (so Stop can cancel it), and the set of
-  // ids the user cancelled (so their late-arriving result/error is discarded).
-  const currentReqRef = useRef<string | null>(null);
-  const cancelledReqRef = useRef<Set<string>>(new Set());
-  // Latest "over the spend limit" flag, read inside the stable runAction to block
-  // new dispatches once the brake has tripped.
-  const overSpendRef = useRef(false);
-  // One-shot guard so the spend brake fires stopAll once (re-arms when back under).
-  const spendTrippedRef = useRef(false);
-
-  // Persist the live-watch set + step counter so a dev-server reload or crash
-  // doesn't silently drop the agents we're following (the refs themselves are
-  // ephemeral). Call after every mutation of watchedRef/autoStepsRef.
-  const saveWatch = useCallback(() => {
-    saveJSON(KEY.watch, { ids: [...watchedRef.current], steps: autoStepsRef.current });
-  }, []);
-
-  useEffect(() => {
-    saveJSON(KEY.orchestrator, { autoRun, liveWatch });
-    if (!liveWatch) {
-      watchedRef.current.clear();
-      prevBusyRef.current.clear();
-      autoStepsRef.current = 0;
-    } else {
-      // Turning watch on mid-flight: adopt any agent that's already running, so a
-      // task dispatched before flipping the toggle still gets followed.
-      for (const p of tabs) {
-        if (p.controller.getSnapshot().agentBusy) {
-          watchedRef.current.add(p.id);
-          prevBusyRef.current.set(p.id, true);
-        }
-      }
-    }
-    saveWatch();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRun, liveWatch]);
-
-  // Reconcile after a reload/crash: the busy→idle edge the watcher relies on can
-  // be lost if the component remounts while a watched agent runs (or finishes
-  // while we're gone). Restore the persisted watch set, re-seed prevBusy from the
-  // agents' REAL current state, and if a watched agent already went idle while we
-  // were away, resume the plan now instead of stalling silently.
-  useEffect(() => {
-    if (reconciledRef.current || !tabs.length) return;
-    reconciledRef.current = true;
-    if (!liveWatch) return;
-    const saved = loadJSON<{ ids: string[]; steps: number }>(KEY.watch, { ids: [], steps: 0 });
-    if (!saved.ids.length) return;
-    autoStepsRef.current = saved.steps;
-    let finished: ProjectRef | undefined;
-    for (const p of tabs) {
-      if (!saved.ids.includes(p.id)) continue;
-      const busy = !!p.controller.getSnapshot().agentBusy;
-      watchedRef.current.add(p.id);
-      prevBusyRef.current.set(p.id, busy);
-      // Idle + still in the watch set = its completion was never consumed.
-      if (!busy && !finished) finished = p;
-    }
-    saveWatch();
-    if (finished && !thinking) continueAfterAgent(finished.name);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, liveWatch]);
-
   // Keep the newest orchestrator message in view. Markdown/code highlighting can
   // grow the content a frame or two AFTER this runs, so scroll now and again on
   // the next frame + a short delay, otherwise we land short of the real bottom.
@@ -428,109 +237,32 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   }, [messages, thinking]);
 
   // Auto-grow the input like the main InputBar (chat-style, capped then scrolls).
+  // A folded column stays mounted with display:none, where scrollHeight reads 0:
+  // measuring there left the box 0 px tall and impossible to type in once the
+  // column came back. So it skips while hidden and measures when shown.
+  const sizeInput = useCallback(() => {
+    const el = inputRef.current;
+    if (!el || !el.offsetParent) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, []);
+  // The placeholder changes with the turn (and the chat in front), and a long
+  // one wraps, so it sizes the empty box too.
+  useEffect(sizeInput, [input, thinking, chatId, sizeInput]);
+  // A new width re-wraps the text, and being shown is a new width. Only the
+  // width: the height is ours, and reacting to it would loop.
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [input]);
-
-  // Load the chats from SQLite once, and move any localStorage copy into it.
-  // Merging per id and keeping the longer conversation means a half-written
-  // localStorage copy can never truncate what the database already holds.
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      const rows = await loadChatsDb();
-      if (!live) return;
-      if (rows === null) {
-        hydrated.current = true; // database unavailable — carry on with what we have
-        return;
-      }
-      const stored: ChatSession[] = [];
-      for (const r of rows) {
-        try {
-          const s = JSON.parse(r.data) as ChatSession;
-          if (s && typeof s.id === "string") stored.push(s);
-        } catch {
-          /* a corrupt row is skipped, not fatal */
-        }
-      }
-      if (stored.length) {
-        const byId = new Map(stored.map((s) => [s.id, s]));
-        for (const local of sessionsRef.current) {
-          const db = byId.get(local.id);
-          // Skip the placeholder `loadSessions` mounts us with: it has no messages
-          // and no row, and adopting it is what used to open a blank chat on every
-          // launch. Its `updatedAt` is now, so it sorted first, became the active
-          // chat, and got written back -- one dead "New chat" row per start.
-          if (!db && !local.messages.length) continue;
-          if (!db || local.messages.length > db.messages.length) byId.set(local.id, local);
-        }
-        const merged = [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-        // Clear out the empty chats earlier versions left behind. An empty chat
-        // holds nothing to lose, and leaving them means the chat list is mostly
-        // "New chat". Keep one if that is all there is, so the list is never bare.
-        const empty = merged.filter((s) => !s.messages.length);
-        const kept = merged.length > empty.length ? merged.filter((s) => s.messages.length) : merged;
-        for (const dead of merged.filter((s) => !kept.includes(s))) void deleteChatDb(dead.id);
-        setSessions(kept);
-        // Write every chat back, then drop the localStorage copy. Without this the
-        // old copy stays behind for good once the database has rows -- and since it
-        // is what filled localStorage to its cap, leaving it there means every
-        // OTHER setItem in the app keeps failing silently.
-        void (async () => {
-          const ok = await Promise.all(kept.map((s) => saveChatDb(s)));
-          if (ok.every(Boolean)) {
-            removeKey(KEY.assistantSessions);
-            removeKey(KEY.assistant); // the pre-sessions single chat, if any
-          }
-        })();
-        // The chat that was open, or else the one used last: a restart lands back
-        // where the work was left rather than on an empty composer.
-        const active = kept.find((s) => s.id === chatIdRef.current) ?? kept[0];
-        if (active) {
-          setChatId(active.id);
-          // Only adopt the stored messages when this chat is still untouched, so a
-          // message typed during the read is never thrown away.
-          if (messagesRef.current.length < active.messages.length) {
-            setMessages(active.messages);
-            setActionState(active.actionState ?? {});
-          }
-        }
-      } else {
-        // First run on the database: carry the localStorage chats over, and only
-        // drop the old copy once every row is confirmed written.
-        const ok = await Promise.all(sessionsRef.current.map((s) => saveChatDb(s)));
-        if (ok.every(Boolean)) removeKey(KEY.assistantSessions);
-      }
-      hydrated.current = true;
-    })();
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Sync the live messages/actionState into the active session and store that one
-  // chat. Only the active row is written, so a long conversation costs one small
-  // upsert per message instead of rewriting every chat.
-  useEffect(() => {
-    if (!hydrated.current) return;
-    // Drop in-flight marks on the way to storage: a dispatch cannot survive a
-    // reload, so a persisted "running" would be a card frozen forever.
-    const settled = Object.fromEntries(Object.entries(actionState).filter(([, v]) => v !== "running"));
-    setSessions((prev) => {
-      const next = prev.map((s) =>
-        s.id === chatId
-          ? { ...s, messages, actionState: settled, updatedAt: Date.now(), title: chatTitle(messages) }
-          : s,
-      );
-      const active = next.find((s) => s.id === chatId);
-      if (active) void saveChatDb(active);
-      return next;
+    let width = el.offsetWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.offsetWidth === width) return;
+      width = el.offsetWidth;
+      sizeInput();
     });
-  }, [messages, actionState, chatId]);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [sizeInput]);
 
   // Keep the memory store in step with settings. It owns the resident index, so
   // switching the toggle off frees the RAM rather than merely stopping writes.
@@ -543,1277 +275,329 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   /** Start a fresh conversation (the current one stays saved in the list). */
   const newChat = useCallback(() => {
-    const s: ChatSession = { id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} };
-    void saveChatDb(s);
-    setSessions((prev) => [s, ...prev]);
-    setChatId(s.id);
-    setMessages([]);
-    setActionState({});
+    sessionRegistry.newSession();
     setSessionMenu(false);
-    // Reset orchestration runtime state so the fresh chat starts clean.
-    autoStepsRef.current = 0;
-    watchedRef.current.clear();
-    prevBusyRef.current.clear();
-    consumedContinuationRef.current = false;
-    saveWatch();
-  }, [saveWatch]);
+  }, []);
 
-  /** Switch to an existing session (the current one is already synced to storage). */
-  const switchChat = useCallback(
-    (id: string) => {
-      setSessionMenu(false);
-      if (id === chatId) return;
-      const target = sessions.find((s) => s.id === id);
-      if (!target) return;
-      setChatId(id);
-      setMessages(target.messages);
-      setActionState(target.actionState);
-    },
-    [chatId, sessions],
-  );
+  /** Switch to an existing session (each chat stores itself as it changes). */
+  const switchChat = useCallback((id: string) => {
+    setSessionMenu(false);
+    sessionRegistry.setForeground(id);
+  }, []);
 
   /** Delete a session; if it was active, fall back to the newest remaining one. */
-  const deleteChat = useCallback(
-    (id: string) => {
-      void deleteChatDb(id);
-      setSessions((prev) => {
-        let next = prev.filter((s) => s.id !== id);
-        if (next.length === 0) {
-          next = [{ id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} }];
-          void saveChatDb(next[0]);
-        }
-        if (id === chatId) {
-          const f = next[0];
-          setChatId(f.id);
-          setMessages(f.messages);
-          setActionState(f.actionState);
-        }
-        return next;
-      });
-      setSessionMenu(false);
-    },
-    [chatId],
-  );
-
-  /** Render recalled memories as a prompt section.
-   *
-   *  Every entry is stamped with its age and origin. That is not decoration: the
-   *  orchestrator already has to distinguish current state from stale reports
-   *  (see the STALE handling below), and an unstamped memory reads as present
-   *  tense — which is how a two-week-old fix becomes a claim that something is
-   *  already done. */
-  const memorySection = useCallback((items: Recalled[]): string => {
-    if (!items.length) return "";
-    const degraded = items.some((m) => m.keywordOnly);
-    const head = [
-      "# Recalled from earlier work (PAST, not current state)",
-      "These are records of what happened before — possibly weeks ago. Treat them as",
-      "history: useful for context and precedent, NEVER as evidence that something is",
-      "currently true or already done. Verify against the live project digests below.",
-      degraded ? "⚠️ Semantic recall unavailable — keyword matches only, so this may be incomplete." : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    let used = head.length;
-    const lines: string[] = [];
-    for (const m of items) {
-      const where = m.branch ? `${m.project} · ${m.branch}` : m.project;
-      const body = truncate(m.text.trim(), MEMORY_ITEM_CAP);
-      const entry = `\n\n[${where} · ${m.kind} · ${fmtAge(m.createdAt)}]\n${body}`;
-      if (used + entry.length > MEMORY_CHAR_CAP) break;
-      used += entry.length;
-      lines.push(entry);
-    }
-    return lines.length ? head + lines.join("") : "";
+  const deleteChat = useCallback((id: string) => {
+    sessionRegistry.deleteSession(id);
+    setSessionMenu(false);
   }, []);
 
-  const buildSystem = useCallback((recalled: Recalled[] = []): string => {
-    // Only digest projects worth the bytes: the ones the user actually touched this
-    // session (ran a command/agent in) plus the active tab. This began as a fix for
-    // Windows' ~32 KB argv limit (since removed — the context goes over stdin now),
-    // but it stands on its own merit: digesting all 15 open projects is mostly
-    // noise, and noise costs attention as well as tokens.
-    const relevant = tabs.filter((p) => {
-      const snap = snaps.get(p.id);
-      return p.id === activeId || !!snap?.touched;
-    });
-    const sections = relevant
-      .map((p) => {
-        const snap = snaps.get(p.id);
-        const status = `agent: ${snap?.agentBusy ? "running" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
-        const activeMark = p.id === activeId ? " (active)" : "";
-        const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
-        // The agent's last written report in full — the authoritative outcome the
-        // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
-        // actually from the latest turn. Stamp it with its age and flag it when a
-        // newer task was dispatched after it (then the report is from the PREVIOUS
-        // task, not the running one) so the orchestrator never reads a stale report
-        // as the current result and re-dispatches or "completes" wrongly.
-        const report = snap?.blocks.length ? lastAgentReport(snap.blocks, 1000) : null;
-        let reportLine = "";
-        if (report) {
-          const stale = report.at < lastDispatchAt(snap!.blocks);
-          const flag = stale
-            ? snap?.agentBusy
-              ? " ⚠️ STALE — agent is RUNNING a newer task; this is from BEFORE it, NOT the current result. Wait for the new report; don't treat the task as done."
-              : " ⚠️ STALE — a newer task was dispatched after this report; it may not reflect the latest state."
-            : snap?.agentBusy
-              ? " (turn still in progress — may be partial)"
-              : "";
-          reportLine = `\n📋 agent's last report (${fmtAge(report.at)})${flag}: ${report.text}`;
-        }
-        // The independent review agent's verdict — so the orchestrator TRUSTS it
-        // instead of re-inspecting the diff itself (its report doesn't otherwise
-        // reach here). PASS/BLOCKED gates whether QA should be offered.
-        let reviewLine = "";
-        const rev = p.controller.review.getSnapshot();
-        if (rev.active) {
-          const state = rev.busy
-            ? "running…"
-            : rev.verdict
-              ? rev.verdict.blocking
-                ? "❌ BLOCKED"
-                : "✅ PASS"
-              : "pending";
-          reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
-        }
-        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}\n${body}${reportLine}${reviewLine}`;
-        // Cap each project's digest so one chatty project can't dominate the budget.
-        return truncate(digest, PROJECT_DIGEST_CAP);
-      })
-      .join("\n\n");
-    // Names list still covers EVERY open project so the orchestrator can dispatch to
-    // any of them by exact name, even ones we didn't digest.
-    const names = tabs.map((p) => p.name).join(", ") || "(none)";
-    const system = [
-      `You are OctoShell's workspace assistant for a ${osName()} ${shellLabel()} dev environment.`,
-      "You can see every open project and what its terminal and its coding agent are doing.",
-      `Help the user understand, compare and coordinate work across all projects. When suggesting shell commands, target ${shellLabel()}.`,
-      // --- Orchestration protocol ---
-      [
-        "# Orchestration",
-        "You can act as an orchestrator: propose tasks for the projects' coding agents to carry out, or cancel a running agent. You DO NOT run anything yourself — every action you propose is shown to the user as a confirmation card and only runs if they click it. So always also explain in prose what you're proposing and why.",
-        "When (and only when) the user wants you to make an agent do work, or to coordinate/dispatch tasks, append ONE fenced block to your reply, exactly like:",
-        "```octo-actions",
-        '[{"action":"dispatch","project":"<exact project name>","prompt":"<clear, self-contained task for that project\'s agent>"}]',
-        "```",
-        "Rules:",
-        "- Use the EXACT project names from the list below. Available projects: " + names + ".",
-        '- "dispatch" sends a fresh prompt to that project\'s agent. Write the prompt as a complete instruction (the agent only sees that text, not this chat).',
-        '- RELATED WORK: add "peers" to a dispatch — the OTHER worktrees this task is tied to: [{"project":"<repo>","branch":"<its branch>"}, …]. Omit "branch" when that side has no worktree and runs from its base checkout. You already work this out for QA (a frontend feature and the backend that serves it); state it here too, and list ALL of them — one backend can feed several frontends. OctoShell then tells that agent where the others live (read-only), and when one of them declares a change to a shared contract (an endpoint, a field, a type, a column) the others are told at the start of their next turn. State the link once, on either dispatch: it works both ways.',
-        ...(settings.workspace.orchestratorWorktrees
-          ? ['- ISOLATED WORK → add a "branch": {"action":"dispatch","project":"<repo>","branch":"<branch-name>","prompt":"…"}. OctoShell then creates a git worktree off that repo as its OWN project (visible in the sidebar) with its OWN dedicated agent, and runs the prompt there. Use this for any task that should be isolated or run in parallel (e.g. a PR/feature per branch). Then DO NOT instruct the agent to run `git worktree add` itself — that makes an invisible folder handled by the wrong agent; let the "branch" field do it. Fan out parallel work as several branch-dispatches off the same repo, one per branch.']
-          : ['- WORKTREES ARE DISABLED in settings: do NOT use the "branch" field. Dispatch every task directly to the named project\'s own agent. If two tasks target the same project, run them sequentially (don\'t interrupt a busy agent).']),
-        '- "cancel" stops a running agent: {"action":"cancel","project":"<name>"}.',
-        '- ALWAYS add "branch" to a "cancel" or "review" whose target is a worktree: {"action":"cancel","project":"<repo>","branch":"<branch-name>"}. The same branch name can exist as a worktree in several repos (a ticket spanning fe+be), and project alone can then hit the wrong agent. With "branch" the target is exact.',
-        "- Prefer dispatching to idle agents; don't interrupt a busy one unless the user asks.",
-        "- NEVER instruct an agent to start a long-running server (`npm run dev`, `next dev`, `vite`, etc.) — a blocking server never returns, so the agent's turn hangs forever. Agents should only build/commit/test-with-exit. Running servers is OctoShell's job: the user (or QA mode) starts them as managed services with their own port. If a task needs a live server, say so in prose and let OctoShell run it — don't put it in a dispatch prompt.",
-        "- Propose multiple actions (one array, multiple objects) to fan work across projects in parallel.",
-        "- Emit the block ONLY when proposing real work. For plain questions, just answer — no block.",
-        "- TRUST the agents' reported results in the context. Never dispatch a task whose only purpose is to re-verify or re-confirm something an agent already reported done (e.g. don't ask 'did the PR get created?' if the agent said it created it). Read the context, believe it, and only dispatch a genuinely NEW next step.",
-        "- You are talking to the USER, not to the agents. Your prose is shown to the user; the agents only ever receive the exact `prompt` text inside a dispatch. So write your replies as updates to the user, and make dispatch prompts fully self-contained.",
-        // --- Output style (your replies render as Markdown) ---
-        "- FORMAT plans and multi-task status as a clean Markdown list — never a wall of prose. When you present steps or report progress across several tasks, use a numbered list (for an ordered plan) or bullets (for parallel work), ONE item per step/task. Start each item with a bold label and a status emoji, e.g. `1. **tracking-config-admin** (ridebly-fe) — ✅ done`, `2. **tracking-config-be** — 🔄 in progress`, `3. **client-injection** — ⏳ queued`. Add at most a short half-line of detail after the dash. Use ✅ done · 🔄 in progress · ⏳ pending/queued · ❌ failed.",
-        "- Keep the surrounding prose tight: a one-line intro before the list and a one-line next-step after it. Use `**bold**` for project/branch names and short `code` spans for commands, files and ports so they stand out.",
-        "- QA MODE: when the tasks you dispatched are DONE and there's something the user should manually verify, ask in prose if they want to QA, and append a separate ```octo-qa fenced block — a JSON array, one object per feature: {\"title\":\"…\",\"branch\":\"<worktree branch>\",\"project\":\"<repo>\",\"startCommand\":\"<command that starts its dev server, e.g. npm run dev>\",\"whatToCheck\":\"<one sentence: what this feature should now do>\",\"steps\":[\"<step 1>\",\"<step 2>\",\"…\"]}. OctoShell shows an \"Open QA Mode\" button that walks the user feature-by-feature (approve/decline + notes) and can start each server for them. You learned the ticket and what changed — put the checks in \"steps\": an ARRAY of strings, one step per element, in the order the user does them. Each step is ONE concrete action and what they should see, e.g. \"Open http://localhost:3000/login\", \"Enter a wrong password 5 times → the 6th attempt shows 'Too many attempts'\". Name the exact page/URL, button or field, the input to use, and the expected result. Never put several steps in one string, never number them yourself, and never write the checks as a paragraph — whatToCheck is only a one-line summary. Emit this block ONLY when there's real, finished work to QA.",
-        "- QA BACKEND: if a feature can't be tested without a backend running (e.g. a frontend feature that calls an API), add a \"backend\" field to that item: {\"backend\":{\"project\":\"<backend repo name>\",\"command\":\"<command that starts the backend, e.g. npm run dev>\"}}. The QA window then shows a second \"backend\" start button. OctoShell runs it from the worktree on the SAME branch if one exists, otherwise from the backend repo's base branch — so you only need to name the backend repo and its start command, not a path.",
-        "- QA BACKEND BRANCH: CRITICAL when one ticket spans repos on DIFFERENT branch names (e.g. a fe_be ticket where the BE branch is `feat/rental-booking-notes` but the FE branch is `feat/rental-notes`). The backend must run from ITS OWN worktree, not the feature's. Add the backend's real branch: {\"backend\":{\"project\":\"<repo>\",\"command\":\"…\",\"branch\":\"<the BACKEND's branch>\"}}. Without it, OctoShell matches the feature branch, finds no backend worktree, and silently runs the backend from base (dev) — which LACKS the new API, so the QA tests stale code. Always set backend.branch when the backend's branch name differs from the item's branch.",
-        ...(autoRun
-          ? ["- AUTONOMOUS MODE: your actions run automatically (no user click). Don't ask for confirmation — just propose them and they execute."]
-          : []),
-        ...(settings.orchestratorReadonly
-          ? [
-              "- READ-ONLY TOOLS: you have inspection tools — Read/Grep/Glob for files, and read-only shell commands (git status/log/diff/show/branch/worktree list, gh pr view/list/checks, ls/cat/rg/find). USE them to VERIFY reality before you claim or plan anything — e.g. run `git -C <repo> worktree list` to check a worktree exists, `git log --oneline dev..HEAD` to confirm a fix landed on a branch, `gh pr view <n>` for PR state. Never guess when you can check. You CANNOT write files or run any other command: you have NO Edit/Write and no general Bash — so NEVER try to implement, edit, or commit code yourself; always dispatch that to an agent. If a tool call is denied, it's outside your read-only set — adjust, don't retry.",
-            ]
-          : []),
-        ...(liveWatch
-          ? [
-              "- LIVE WATCH is on: after an agent finishes a turn you'll automatically be pinged to continue. Drive the whole task to completion across turns — each ping, evaluate the latest result and dispatch the NEXT concrete step (e.g. for a PR flow: make the change & open the PR, then on the next turn review/fix, then verify). When everything is truly complete, say so plainly and emit NO actions block — that ends the loop.",
-            ]
-          : []),
-        ...(settings.reviewAgent.enabled
-          ? [
-              "- REVIEW AGENT is enabled: after a coding agent finishes a dispatched task, OctoShell automatically runs an independent review agent over its diff BEFORE any QA. Therefore do NOT emit an ```octo-qa block on your own initiative. When every review has passed with no blocking issues, OctoShell pings you with `👁 (review agents)` — ONLY then offer QA. If a review finds a blocking problem, the user resolves it with the review agent first; just keep driving the plan and don't offer QA.",
-              '- You can ALSO trigger that review agent yourself when the automatic pass didn\'t run (e.g. a finished task whose review never started): {"action":"review","project":"<name>"}. It launches the SAME independent reviewer (its own fresh agent, not the coding agent) on that project\'s current diff. Use it sparingly — normally the automatic pass covers it.',
-            ]
-          : []),
-      ].join("\n"),
-      // User's global rules apply to the orchestrator too (the agents get them
-      // via the dispatch prompt — see ShellController).
-      ...(settings.globalRules.trim()
-        ? [`# Global rules (from the user — always honour these)\n${settings.globalRules.trim()}`]
-        : []),
-      // Memory goes ABOVE the project digests: the cap below trims from the end,
-      // and digests are the cheaper thing to lose (they describe live state the
-      // orchestrator can re-inspect; recalled history it cannot).
-      ...(recalled.length ? [memorySection(recalled)] : []),
-      `# Open projects\n${sections}`,
-    ].join("\n\n");
-    // Final safeguard: never let the context blow past the cap, no matter how many
-    // projects got touched. Trim from the end (project digests live there) with a
-    // visible note rather than risk overflowing downstream.
-    return system.length > SYSTEM_CHAR_CAP
-      ? system.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
-      : system;
-  }, [tabs, snaps, activeId, autoRun, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly]);
-
+  /** Ask the chat in front. The turn runs in that chat's session and lands
+   *  there even if another chat is in front by then. */
   const ask = useCallback(
-    async (userText: string) => {
-      const next = [...messages, { role: "user" as const, content: userText }];
-      setMessages(next);
-      setThinking(true);
-      const reqId = crypto.randomUUID();
-      currentReqRef.current = reqId;
-      // Recall BEFORE the turn: every orchestrator transport takes one flattened
-      // prompt string (see AiClient), so there is no tool the model could call
-      // mid-turn to look something up. Pre-retrieval is what makes memory work
-      // on all four transports instead of only the Claude CLI.
-      // Internal live-watch continuations are skipped — they're machine pings,
-      // not questions, and recalling against them would be noise.
-      let recalled: Recalled[] = [];
-      if (settings.memory.enabled && !userText.startsWith("👁")) {
-        const active = tabs.find((p) => p.id === activeId)?.name;
-        recalled = await memoryStore.recall(userText, active, settings.memory.topK);
-      }
-      try {
-        const reply = await client.chat(next, buildSystem(recalled), {
-          provider: aiProvider,
-          model: aiModel,
-          // A profile (config/account dir) applies to any provider that has one
-          // (Claude native + Claude/Codex/Cursor/Copilot/OpenCode via ACP).
-          configDir: supportsProfile(aiProvider) ? activeProfile?.configDir ?? null : null,
-          requestId: reqId,
-          // Local orchestrator (acp-ollama): talk straight to Ollama's HTTP API.
-          baseUrl: aiProvider === "acp-ollama" ? settings.ollama.baseUrl : null,
-          numCtx: aiProvider === "acp-ollama" ? settings.ollama.contextWindow : null,
-          temperature: aiProvider === "acp-ollama" ? settings.ollama.temperature : null,
-          // MCP servers the user allowed the orchestrator to use (Settings → MCP).
-          allowedMcp: settings.orchestratorMcp,
-          // Where those servers get resolved from. The authenticated definition
-          // of a server (auth header, tokens in `env`) normally sits in the
-          // project-scoped part of the Claude config rather than the user-level
-          // one, so the backend needs the open projects' dirs to find it.
-          cwds: tabs.map((p) => p.controller.getSnapshot().cwd).filter(Boolean),
-          modMcp: modStore.mcpServers(),
-          // Read-only inspection tools (verify instead of guess; never write code).
-          readonly: settings.orchestratorReadonly,
-        });
-        if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
-        setMessages([...next, { role: "assistant", content: reply }]);
-      } catch (err) {
-        if (cancelledReqRef.current.has(reqId)) return;
-        setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
-      } finally {
-        cancelledReqRef.current.delete(reqId);
-        if (currentReqRef.current === reqId) {
-          currentReqRef.current = null;
-          setThinking(false);
-        }
-      }
-    },
-    [messages, buildSystem, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
+    (text: string, o?: { resend?: boolean }) => sessionRegistry.foreground().ask(text, o),
+    [],
   );
-
-  // Strategy Mode → orchestrator handoff. Register a receiver; when a plan
-  // arrives, optionally start a fresh chat, then queue the plan text. The queued
-  // ask runs in a follow-up effect so it sees the cleared messages if newChat
-  // fired (both state updates batch into the same render).
-  useEffect(
-    () =>
-      registerOrchestrator(({ text, newChat: fresh }) => {
-        if (fresh) newChat();
-        setPendingPlan(text);
-      }),
-    [newChat],
-  );
-
-  /** Cancel just the orchestrator's in-flight turn, leaving every agent alone.
-   *
-   *  Split out from the emergency stop so the phone has something safe to
-   *  press: stopping a turn you started is undoing your own action, while
-   *  stopping every agent in the workspace is not, and the two should not share
-   *  a button on a small screen. */
-  const stopTurn = useCallback(() => {
-    const id = currentReqRef.current;
-    if (id) {
-      cancelledReqRef.current.add(id);
-      void client.cancel(id);
-      currentReqRef.current = null;
-    }
-    turnCancelledRef.current = true;
-    setThinking(false);
-  }, []);
-
-  // Let outside drivers (the phone) read and steer this conversation. Refs, not
-  // the state values: the control object is registered once, so closing over
-  // `messages` would publish the empty array this component mounted with,
-  // forever. Same for the callbacks, which are rebuilt on most renders.
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  const thinkingRef = useRef(thinking);
-  thinkingRef.current = thinking;
 
   // The taskbar dot. The agents finishing one by one is not the event worth
   // leaving the window for; the orchestrator landing is, so that is what the
   // app icon reports: pulsing blue while it thinks, a green dot when the turn
-  // lands, red when it failed. Stopping a turn yourself is not a result, so it
-  // clears instead (the flag is a ref because `stopTurn` runs before the
-  // effect below sees `thinking` go false, and would otherwise be overwritten).
-  const turnCancelledRef = useRef(false);
+  // lands, red when it failed or parked. The settled colours are painted by
+  // the session's `ask` through `notifyEvent`, in the same call as the banner
+  // for that turn, so the two can't disagree or fire twice. Here: the pulse
+  // while any chat's turn runs, and stopping a turn yourself, which is not a
+  // result, so it clears instead (a Stop counts in `stopCount` before the
+  // effect below sees the turn end).
+  const anyThinking = useSyncExternalStore(sessionRegistry.subscribeThinking, sessionRegistry.anyThinking);
+  const stopCount = sessionRegistry.stopCount();
+  const stopsSeenRef = useRef(stopCount);
   const wasThinkingRef = useRef(false);
   useEffect(() => {
-    if (thinking) {
+    if (anyThinking) {
       setTaskbarDot("working");
-    } else if (wasThinkingRef.current) {
-      const last = messages[messages.length - 1];
-      // The turn reports its own failure as an assistant message (see `ask`).
-      const failed = last?.role === "assistant" && last.content.startsWith("⚠️");
-      setTaskbarDot(turnCancelledRef.current ? "none" : failed ? "error" : "done");
-      // On a fanned-out run this is the one event worth coming back for, so it
-      // gets a notification of its own rather than only the dot. Stopping the
-      // turn yourself is not news. `notify` keeps quiet when the window is in
-      // front, and when the setting says the orchestrator may not interrupt.
-      if (!turnCancelledRef.current) {
-        void notify(
-          failed ? "🐙 OctoShell: the orchestrator stopped" : "🐙 OctoShell: the orchestrator is done",
-          failed ? "The turn ended early — open OctoShell to see why." : "Open OctoShell to read the answer.",
-          "orchestrator",
-        );
-      }
+    } else if (wasThinkingRef.current && stopsSeenRef.current !== stopCount) {
+      setTaskbarDot("none");
     }
-    turnCancelledRef.current = false;
-    wasThinkingRef.current = thinking;
-  }, [thinking, messages]);
-  const sessionsRef = useRef(sessions);
-  sessionsRef.current = sessions;
-  const chatIdRef = useRef(chatId);
-  chatIdRef.current = chatId;
-  const switchChatRef = useRef(switchChat);
-  switchChatRef.current = switchChat;
-  const newChatRef = useRef(newChat);
-  newChatRef.current = newChat;
-  const stopTurnRef = useRef(stopTurn);
-  stopTurnRef.current = stopTurn;
-  useEffect(
-    () =>
-      registerOrchestratorControl({
-        view: () => ({
-          messages: messagesRef.current.map((m) => ({ role: m.role, content: m.content })),
-          thinking: thinkingRef.current,
-          chats: sessionsRef.current.map((c) => ({
-            id: c.id,
-            title: c.title,
-            updatedAt: c.updatedAt,
-            active: c.id === chatIdRef.current,
-          })),
-        }),
-        switchChat: (id) => {
-          if (!sessionsRef.current.some((c) => c.id === id)) return false;
-          switchChatRef.current(id);
-          return true;
-        },
-        newChat: () => newChatRef.current(),
-        stop: () => stopTurnRef.current(),
-      }),
-    [],
-  );
-  useEffect(() => {
-    if (pendingPlan == null) return;
-    const text = pendingPlan;
-    setPendingPlan(null);
-    autoStepsRef.current = 0;
-    saveWatch();
-    void ask(text);
-  }, [pendingPlan, ask, saveWatch]);
+    stopsSeenRef.current = stopCount;
+    wasThinkingRef.current = anyThinking;
+  }, [anyThinking, stopCount]);
+  // Send now on a queued message: end the turn's current step so it reads it.
+  const sendNow = () => front.sendNow();
 
   /** Emergency stop — like hitting Escape on the whole workspace. Cancels the
    *  orchestrator's in-flight turn AND every running agent, and stops the live-
    *  watch loop so nothing auto-continues. */
-  const stopAll = useCallback(() => {
-    const id = currentReqRef.current;
-    if (id) {
-      cancelledReqRef.current.add(id);
-      void client.cancel(id);
-      currentReqRef.current = null;
-    }
-    turnCancelledRef.current = true;
-    setThinking(false);
-    // Halt the autonomy loop so a finished agent can't re-ping the orchestrator.
-    watchedRef.current.clear();
-    autoStepsRef.current = 0;
-    consumedContinuationRef.current = false;
-    saveWatch();
-    // Stop every agent that's currently working.
-    for (const p of tabs) {
-      if (p.controller.getSnapshot().agentBusy) p.controller.cancelAgent();
-    }
-  }, [tabs, saveWatch]);
+  const stopAll = useCallback(() => sessionRegistry.stopAll(), []);
 
+  // The cards and QA run in the chat in front's session.
+  const runAction = useCallback((key: string, a: OrchestratorAction) => void front.runAction(key, a), [front]);
+  const dismissAction = useCallback((key: string) => front.dismissAction(key), [front]);
+  const startQa = useCallback((items: QaItem[], qaId?: string) => front.startQa(items, qaId), [front]);
 
-  /** Resolve a project the model named. Exact (case-insensitive) name first, then
-   *  a substring match; among ties, prefer the one in the state the action needs
-   *  (a running agent to cancel, an idle one to dispatch to). */
-  const resolveProject = useCallback(
-    (name: string, want: "idle" | "running"): ProjectRef | undefined => {
-      const lc = name.toLowerCase().trim();
-      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === lc);
-      const pool = exact.length ? exact : tabs.filter((p) => p.name.toLowerCase().includes(lc));
-      if (!pool.length) return undefined;
-      const byState = pool.find((p) => {
-        const busy = !!snaps.get(p.id)?.agentBusy;
-        return want === "running" ? busy : !busy;
-      });
-      return byState ?? pool[0];
-    },
-    [tabs, snaps],
+  const qaSessions = useQaHistory();
+  // Each message's QA fingerprint: a QA belongs to the chats whose messages fed
+  // it. Nothing is stored for it, so QA from before this works the same way.
+  const msgAt = useMemo(() => new Map(messages.map((m, i) => [qaKey(m.content), i])), [messages]);
+  const inThisChat = useCallback(
+    (s: { key?: string; keys?: string[] }) => [s.key, ...(s.keys ?? [])].some((k) => !!k && msgAt.has(k)),
+    [msgAt],
   );
-
-  /** Find an ALREADY-OPEN worktree tab for this repo + branch. Strict: it must be a
-   *  worktree checkout of THIS repo sitting on THIS branch — never the base tab, so
-   *  a branch dispatch can't silently land on dev. Worktree tabs are named after the
-   *  sanitized branch (slashes → dashes), hence norm(). */
-  const findWorktreeTab = useCallback(
-    (project: string, branch: string): ProjectRef | undefined => tabs.find((p) => isWorktreeOf(p, project, branch)),
-    [tabs],
-  );
-
-  // Peer links need the tabs as they are NOW, not as this render saw them: "Run
-  // all" fires every dispatch from one closure, so a worktree created by the
-  // first is invisible to the second through `tabs` until React re-renders.
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
-  const createdRef = useRef<ProjectRef[]>([]);
-  createdRef.current = createdRef.current.filter((c) => !tabs.some((t) => t.id === c.id));
-  const openTabs = (): ProjectRef[] => [...tabsRef.current, ...createdRef.current];
-
-  /** EVERY open tab an action could mean, in the same match order as the single
-   *  resolvers above. A cancel has to reach all of them: when several tabs sat on
-   *  one worktree, `.find()` stopped exactly one agent of many and the card still
-   *  reported success, so "stop the duplicates" looked like it did nothing. */
-  const findAllTabs = useCallback(
-    (project: string, branch?: string | null): ProjectRef[] => {
-      const proj = project.toLowerCase().trim();
-      const b = branch ? norm(branch) : "";
-      if (b) {
-        return tabs.filter((p) => {
-          const cwd = p.controller.getCwd().toLowerCase();
-          const n = norm(p.name);
-          return (n === b || n.includes(b)) && isWorktreeCwd(cwd) && cwd.includes(proj);
-        });
-      }
-      const exact = tabs.filter((p) => p.name.toLowerCase().trim() === proj);
-      return exact.length ? exact : tabs.filter((p) => p.name.toLowerCase().includes(proj));
-    },
-    [tabs],
-  );
-
-  /** Start watching a freshly-dispatched agent in live watch (follow to finish). */
-  const watchDispatched = useCallback(
-    (id: string) => {
-      if (!liveWatchRef.current) return;
-      watchedRef.current.add(id);
-      prevBusyRef.current.set(id, true); // it's about to be busy
-      saveWatch();
-    },
-    [saveWatch],
-  );
-
-  /** Execute a confirmed action against the resolved project's controller. Never
-   *  call this directly — `runAction` wraps it with the in-flight guard. */
-  const execAction = useCallback(
-    async (key: string, a: OrchestratorAction) => {
-      // Spend brake: refuse NEW agent work once the session cost limit is hit
-      // (cancels still go through).
-      // Every failure path records WHY (rendered on the card) — a dispatch that
-      // doesn't land must never look like a no-op.
-      const fail = (reason: string) => {
-        setActionErr((e) => ({ ...e, [key]: reason }));
-        setActionState((s) => ({ ...s, [key]: "error" }));
-      };
-      /** Record what was asked for. The agent's own report (stored separately when
-       *  its turn ends) says what happened; this says what the intent was — which
-       *  is what "why did we do this?" questions are actually asking about. */
-      /** Resolve the orchestrator's peer list to real worktrees, so the agent gets
-       *  paths it can actually read. A peer that isn't open stays listed by name. */
-      const resolvePeers = (): PeerLink[] => {
-        if (a.kind !== "dispatch" || !a.peers?.length) return [];
-        return a.peers.map((p) => {
-          // A peer is looked up by name only; whether its agent is busy is irrelevant here.
-          const tab = p.branch
-            ? openTabs().find((t) => isWorktreeOf(t, p.project, p.branch!))
-            : resolveProject(p.project, "idle");
-          return {
-            name: tab?.name ?? (p.branch ? `${p.project} (${p.branch})` : p.project),
-            cwd: tab?.controller.getCwd(),
-            branch: p.branch,
-            project: p.project,
-          };
-        });
-      };
-      /** Give `target` its peers, then make every link run both ways. An open
-       *  peer named here learns about `target`, and a tab dispatched earlier that
-       *  named `target` before its worktree existed (what "Run all" does when it
-       *  creates both sides) gets the path now. Without that, a declared contract
-       *  change reached nobody. */
-      const linkPeers = (target: ProjectRef) => {
-        if (a.kind !== "dispatch") return;
-        const mine = resolvePeers();
-        target.controller.setPeers(mine);
-        const cwd = target.controller.getCwd();
-        if (!cwd) return;
-        const self: PeerLink = { name: target.name, cwd, branch: a.branch, project: a.project };
-        const isTarget = (l: PeerLink) =>
-          !!l.project &&
-          (l.branch && a.branch
-            ? isWorktreeOf(target, l.project, l.branch)
-            : !l.branch && !a.branch && l.project.toLowerCase().trim() === target.name.toLowerCase().trim());
-        for (const t of openTabs()) {
-          if (t.id === target.id) continue;
-          const theirs = t.controller.getCwd();
-          if (!theirs) continue;
-          const namedByMe = mine.some((l) => l.cwd && normCwd(l.cwd) === normCwd(theirs));
-          const namesMe = t.controller
-            .getPeers()
-            .some((l) => (l.cwd ? normCwd(l.cwd) === normCwd(cwd) : isTarget(l)));
-          if (!namedByMe && !namesMe) continue;
-          t.controller.addPeer(self, isTarget);
-          target.controller.addPeer({ name: t.name, cwd: theirs });
-        }
-      };
-      const rememberDispatch = (target: string, cwd: string) => {
-        if (a.kind !== "dispatch") return;
-        memoryStore.remember({
-          kind: "dispatch",
-          project: a.project,
-          branch: a.branch ?? null,
-          cwd,
-          text: `Task dispatched to ${target}:\n${a.prompt}`,
-        });
-      };
-      if (a.kind === "dispatch" && overSpendRef.current) {
-        fail("session cost limit reached — raise it in Settings, then retry.");
-        return;
-      }
-      // Worktree dispatch: branch a fresh, isolated session off the named project
-      // and run the agent THERE — so it shows in the bar and gets its OWN agent,
-      // instead of the named project's single agent doing work across worktrees.
-      if (a.kind === "dispatch" && a.branch) {
-        // RE-DISPATCH FIRST: if a worktree for this repo+branch is already open, run
-        // the task THERE. Creating is only for the first dispatch — `git worktree add`
-        // fails once the worktree exists, which used to sink every follow-up task
-        // (post-review fixes landed nowhere and the card lied about the reason).
-        const open = findWorktreeTab(a.project, a.branch);
-        if (open) {
-          open.controller.setMode("agent");
-          linkPeers(open);
-          if (!open.controller.runAgent(a.prompt, { orchestrated: true })) {
-            fail(`the agent in worktree "${open.name}" is still busy — stop it, then retry.`);
-            return;
-          }
-          watchDispatched(open.id);
-          onSelect(open.id);
-          rememberDispatch(open.name, open.controller.getCwd());
-          setActionState((s) => ({ ...s, [key]: "done" }));
-          return;
-        }
-        const src = resolveProject(a.project, "idle");
-        if (!src) {
-          fail(`no open project matches "${a.project}" — open the repo, then retry.`);
-          return;
-        }
-        if (!onCreateWorktree) {
-          fail("worktree creation is unavailable in this window.");
-          return;
-        }
-        const wt = await onCreateWorktree(src.id, a.branch);
-        if (!wt || "error" in wt) {
-          fail(`couldn't create worktree "${a.branch}" in ${src.name}: ${wt ? wt.error : "unknown error"}`);
-          return;
-        }
-        createdRef.current = [...createdRef.current, wt];
-        wt.controller.setMode("agent");
-        linkPeers(wt);
-        wt.controller.runAgent(a.prompt, { orchestrated: true });
-        watchDispatched(wt.id);
-        onSelect(wt.id);
-        rememberDispatch(wt.name, wt.controller.getCwd());
-        setActionState((s) => ({ ...s, [key]: "done" }));
-        return;
-      }
-
-      // cancel/review may carry a branch to pin down WHICH worktree they mean —
-      // "feat-x" can exist in both the fe and be repo, and by name alone the target
-      // was a coin flip. With a branch the match is exact; without one, fall back to
-      // name resolution as before.
-      const byBranch = a.kind !== "dispatch" && a.branch ? findWorktreeTab(a.project, a.branch) : undefined;
-      if (a.kind !== "dispatch" && a.branch && !byBranch) {
-        fail(`no open worktree for "${a.project}" on branch "${a.branch}" — open it, then retry.`);
-        return;
-      }
-      const p = byBranch ?? resolveProject(a.project, a.kind === "cancel" ? "running" : "idle");
-      if (!p) {
-        fail(`no open project matches "${a.project}" — open it, then retry.`);
-        return;
-      }
-      if (a.kind === "dispatch") {
-        p.controller.setMode("agent");
-        linkPeers(p);
-        // runAgent refuses (returns false) when that agent is already busy — an
-        // orchestrated dispatch never preempts. Surface it instead of dropping it
-        // silently (that's how QA fixes went missing before).
-        const ok = p.controller.runAgent(a.prompt, { orchestrated: true });
-        if (!ok) {
-          fail(`the agent in "${p.name}" is still busy — stop it, then retry.`);
-          return;
-        }
-        watchDispatched(p.id);
-        rememberDispatch(p.name, p.controller.getCwd());
-      } else if (a.kind === "review") {
-        // Fire the independent built-in review agent on this project's diff.
-        void p.controller.requestReview();
-      } else {
-        // Stop every agent the action names. Cancelling is idempotent, so hitting
-        // an already-idle tab costs nothing, and a partial stop is the worse
-        // failure by far: it reads as "cancelled" while the work keeps running.
-        const targets = findAllTabs(a.project, a.branch);
-        for (const t of targets.length ? targets : [p]) t.controller.cancelAgent();
-      }
-      onSelect(p.id);
-      setActionState((s) => ({ ...s, [key]: "done" }));
-    },
-    [resolveProject, findWorktreeTab, findAllTabs, onSelect, onCreateWorktree, watchDispatched],
-  );
-
-  /** Run a confirmed action exactly once. The guard is the whole point: worktree
-   *  dispatch is async, so between the click and the result there is a window in
-   *  which the card still looks unconfirmed. Re-clicking it (or "Run all") used to
-   *  start a second, third, … dispatch of the same task — each one adopting the
-   *  same worktree as a fresh tab with its own agent, so eight agents ended up
-   *  editing one directory. */
-  const runAction = useCallback(
-    async (key: string, a: OrchestratorAction) => {
-      if (inFlightRef.current.has(key)) return;
-      inFlightRef.current.add(key);
-      setActionState((s) => ({ ...s, [key]: "running" }));
-      try {
-        await execAction(key, a);
-      } catch (e) {
-        setActionErr((prev) => ({ ...prev, [key]: String(e) }));
-        setActionState((s) => ({ ...s, [key]: "error" }));
-      } finally {
-        inFlightRef.current.delete(key);
-        // Belt and braces: an exec path that returned without settling would
-        // otherwise leave the card spinning with no way back.
-        setActionState((s) => (s[key] === "running" ? { ...s, [key]: "error" } : s));
-      }
-    },
-    [execAction],
-  );
-
-  const dismissAction = useCallback((key: string) => {
-    setActionState((s) => ({ ...s, [key]: "dismissed" }));
+  const jumpTo = useCallback((i: number) => {
+    const el = logRef.current?.querySelector<HTMLElement>(`[data-msg="${i}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("octo-flash");
+    void el.offsetWidth; // restart the animation
+    el.classList.add("octo-flash");
   }, []);
 
-  /** Resolve the open worktree/project a QA item refers to (by branch, then
-   *  project name). Worktree tabs are named after the sanitized branch. */
-  const resolveByBranch = useCallback(
-    (item: QaItem): ProjectRef | undefined => {
-      // Worktree tabs are named after the SANITIZED branch (slashes → dashes, see
-      // App.createWorktree), so compare on that canonical form — "fix/x" must match
-      // its "fix-x" tab. But the branch alone isn't unique across repos: a branch
-      // worktree may exist in a DIFFERENT repo (e.g. a backend-only fix has a BE
-      // worktree but no FE one). So scope the branch match to THIS item's project
-      // repo (via cwd), and only then fall back to the project's base checkout.
-      const proj = item.project?.toLowerCase().trim();
-      const branch = item.branch ? norm(item.branch) : "";
-      // 1. A worktree of THIS project, on the branch.
-      if (branch && proj) {
-        const wt = tabs.find((p) => {
-          const n = norm(p.name);
-          return (n === branch || n.includes(branch)) && p.controller.getCwd().toLowerCase().includes(proj);
-        });
-        if (wt) return wt;
-      }
-      // 2. The project's base checkout (its own tab).
-      if (proj) {
-        const base =
-          tabs.find((p) => p.name.toLowerCase().trim() === proj) ??
-          tabs.find((p) => p.name.toLowerCase().includes(proj));
-        if (base) return base;
-      }
-      // 3. Last resort: any tab on the branch (branch given but project absent).
-      if (branch) {
-        return tabs.find((p) => norm(p.name) === branch) ?? tabs.find((p) => norm(p.name).includes(branch));
-      }
-      return undefined;
-    },
-    [tabs],
-  );
+  /** What this chat is waiting on you for, so it isn't lost as the conversation
+   *  scrolls on: unanswered action cards, actions that failed, its QA not yet
+   *  finished, and the agents it follows that the watchdog flagged. Recomputed
+   *  from the chat and the tabs. Dismissals live in the chat's action state, so
+   *  they survive a restart. */
+  // What the strip showed last render, so a newly-arrived item announces itself
+  // once. Keyed, not counted: dismissing one and gaining another is not "new".
+  const announcedRef = useRef<Set<string>>(new Set());
 
-  /** Reviewer finished: batch the outcomes into fresh dispatches — declines (and
-   *  approvals that carry a note) become a fix task on that feature's branch agent;
-   *  clean approvals and skips do nothing. Then post a summary to the chat. */
-  const finishQa = useCallback(
-    (results: QaResult[], items: QaItem[]) => {
-      const byId = new Map(items.map((i) => [i.id, i]));
-      const cleaned: string[] = [];
-      const failed: string[] = [];
-      const autoClean = settings.workspace.autoClean;
-      // Several QA items usually live on the SAME worktree (one branch, many
-      // tickets). Dispatching them one-by-one only landed the FIRST — the agent
-      // was then busy and every later orchestrated runAgent was refused. So
-      // group all fix prompts per tab and send ONE combined dispatch.
-      const perTab = new Map<string, { tab: ProjectRef; prompts: string[]; titles: string[] }>();
-      for (const r of results) {
-        const item = byId.get(r.id);
-        if (!item) continue;
-        const notes = r.notes?.trim();
-        let prompt: string | null = null;
-        // Screenshots the reviewer dropped in, as paths the agent can open.
-        const shots = r.images?.length
-          ? ` Screenshots from QA (open these image files to see exactly what the reviewer saw): ${r.images.join(", ")}.`
-          : "";
-        // What was being checked: the steps when the QA has them. An item written
-        // with steps may carry no whatToCheck at all, and the agent needs the checks.
-        const steps = stepsOf(item);
-        const checked = steps.length ? steps.map((s, n) => `${n + 1}) ${s}`).join(" ") : item.whatToCheck;
-        if (r.verdict === "decline") {
-          prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}`;
-        } else if (r.verdict === "approve" && (notes || r.images?.length)) {
-          prompt = `The feature "${item.title}" passed QA with one note: ${notes || "see the screenshots"}.${shots} Apply that tweak and nothing else.`;
-        }
-        if (prompt) {
-          const tab = resolveByBranch(item);
-          if (!tab) {
-            failed.push(`${item.title} (no worktree found)`);
-            continue;
-          }
-          const g = perTab.get(tab.id) ?? { tab, prompts: [], titles: [] };
-          g.prompts.push(prompt);
-          g.titles.push(item.title);
-          perTab.set(tab.id, g);
-          continue;
-        }
-        // CLEAN approve (no fix follow-up) → optionally auto-remove its worktree.
-        if (r.verdict === "approve" && autoClean === "onApprove" && onCloseProject) {
-          const tab = resolveByBranch(item);
-          if (tab && item.branch) {
-            onCloseProject(tab.id);
-            cleaned.push(item.title);
-          }
-        }
-      }
-      const dispatched: string[] = [];
-      for (const { tab, prompts, titles } of perTab.values()) {
-        const prompt =
-          prompts.length === 1
-            ? prompts[0]
-            : `QA produced ${prompts.length} fixes — do ALL of them:\n\n` +
-              prompts.map((p, i) => `${i + 1}. ${p}`).join("\n\n");
-        tab.controller.setMode("agent");
-        if (tab.controller.runAgent(prompt, { orchestrated: true })) {
-          watchDispatched(tab.id);
-          dispatched.push(...titles);
-        } else {
-          failed.push(...titles.map((t) => `${t} (the agent in "${tab.name}" was busy)`));
-        }
-      }
-      // The summary doubles as the orchestrator's ONLY record of the QA: it
-      // reads the chat history, so verdicts AND the reviewer's notes must be in
-      // it (they used to vanish — the orchestrator never saw the notes).
-      const lines = results
-        .map((r) => {
-          const item = byId.get(r.id);
-          if (!item) return null;
-          const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "— no verdict";
-          const notes = r.notes?.trim();
-          return `- **${item.title}** — ${v}${notes ? ` · note: ${notes}` : ""}`;
-        })
-        .filter(Boolean)
-        .join("\n");
-      const summary =
-        `🔍 _(automated system note — not an orchestrator reply)_ QA finished:\n${lines || "- (no results)"}` +
-        (dispatched.length ? `\n\n🚀 Dispatched fixes: ${dispatched.join(", ")}.` : "") +
-        (failed.length ? `\n\n⚠️ NOT dispatched: ${failed.join(", ")}.` : "") +
-        (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "");
-      setMessages((m) => [...m, { role: "assistant", content: summary }]);
-    },
-    [resolveByBranch, watchDispatched, settings.workspace.autoClean, onCloseProject],
-  );
-
-  /** Resolve which open project a feature's BACKEND should run from: prefer a
-   *  worktree on the SAME branch that belongs to the backend repo (matched via its
-   *  working dir), else fall back to the backend repo's base project. */
-  const resolveBackend = useCallback(
-    (item: QaItem): ProjectRef | undefined => {
-      const be = item.backend?.project?.toLowerCase().trim();
-      if (!be) return undefined;
-      // Match on the SANITIZED branch (slashes → dashes) so the backend worktree is
-      // actually found; the raw "fix/x" never equalled its "fix-x" tab name, which
-      // silently ran the backend from its base (dev) branch instead. Prefer the
-      // backend's OWN branch when the ticket spans repos with different branch names
-      // (e.g. BE feat/rental-booking-… vs FE feat/rental-notes-…).
-      const branch = norm(item.backend?.branch || item.branch || "");
-      if (branch) {
-        const wt = tabs.find((p) => {
-          const n = norm(p.name);
-          const cwd = p.controller.getCwd().toLowerCase();
-          return (n === branch || n.includes(branch)) && cwd.includes(be);
-        });
-        if (wt) return wt;
-      }
-      return (
-        tabs.find((p) => p.name.toLowerCase().trim() === be) ??
-        tabs.find((p) => p.name.toLowerCase().includes(be))
-      );
-    },
-    [tabs],
-  );
-
-  /** Open the floating QA window for these items, wiring server-start (both the
-   *  feature's own server and any backend it needs) and the finish handler. */
-  const startQa = useCallback(
-    (passed: QaItem[], sessionId?: string) => {
-      // Every QA runs as a history session. Reopening one uses the items it was
-      // saved with (ids included), so the verdicts restored below still line up.
-      const sid = sessionId ?? qaHistory.add({ items: passed });
-      const session = qaHistory.get(sid);
-      const items = session?.items ?? passed;
-      void openQaWindow(items, {
-        onStartServer: async (item, role) => {
-          if (role === "backend") {
-            if (!item.backend) throw new Error("This item has no backend configured.");
-            const tab = resolveBackend(item);
-            const wantBranch = item.backend.branch || item.branch;
-            if (!tab) {
-              throw new Error(
-                `No open project/worktree for backend "${item.backend.project}"` +
-                  (wantBranch ? ` (branch "${wantBranch}")` : "") +
-                  ". Open it in OctoShell, then retry.",
-              );
-            }
-            const cwd = tab.controller.getCwd();
-            // A user-pinned dev command wins over the orchestrator's guess.
-            const command = projectConfigStore.get(cwd).dev || item.backend.command;
-            const { url } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command });
-            // LOUD fallback: a branch was expected but we resolved to a base checkout.
-            const warning =
-              wantBranch && !isWorktreeCwd(cwd)
-                ? `⚠️ Backend started from the BASE checkout (${tab.name}), not a worktree for "${wantBranch}". If that branch isn't merged into base yet, its new API is MISSING and the QA will test stale code. Open the backend worktree (or set backend.branch), then restart this server.`
-                : undefined;
-            return { url, warning };
-          }
-          const tab = resolveByBranch(item);
-          if (!tab) {
-            throw new Error(
-              `No open project/worktree for "${item.project}"` +
-                (item.branch ? ` (branch "${item.branch}")` : "") +
-                ". Open it in OctoShell, then retry.",
-            );
-          }
-          const cwd = tab.controller.getCwd();
-          const command = projectConfigStore.get(cwd).dev || item.startCommand;
-          if (!command) {
-            throw new Error(
-              `No start command for "${item.title}". Set a dev script (right-click the project → Project scripts) or add startCommand to the QA block.`,
-            );
-          }
-          const { url } = await serviceStore.start({ name: tab.name, cwd, command });
-          const warning =
-            item.branch && !isWorktreeCwd(cwd)
-              ? `⚠️ Started from the BASE checkout (${tab.name}), not a worktree for "${item.branch}". You may be testing stale code — open the feature's worktree, then restart this server.`
-              : undefined;
-          return { url, warning };
-        },
-        onClosed: (results) => {
-          qaHistory.setResults(sid, results);
-          finishQa(results, items);
-        },
-      }, session?.results ?? undefined);
-    },
-    [resolveByBranch, resolveBackend, finishQa],
-  );
-
-  /** A watched agent finished a turn — ping the assistant to continue the plan. */
-  const continueAfterAgent = useCallback(
-    (name: string) => {
-      if (autoStepsRef.current >= MAX_AUTO_STEPS) {
-        watchedRef.current.clear();
-        saveWatch();
-        setMessages((m) => [
-          ...m,
-          {
-            role: "assistant",
-            content: `⏹️ Stopped live watch (limit of ${MAX_AUTO_STEPS} automatic steps). Say "continue" if you want more.`,
-          },
-        ]);
-        return;
-      }
-      autoStepsRef.current += 1;
-      saveWatch();
-      consumedContinuationRef.current = true;
-      // Keep this message SHORT — the agent's actual report lives in the freshly
-      // rebuilt system digest below (which never accumulates), so embedding it
-      // here would bloat the thread every turn (and overflow the CLI prompt).
-      void ask(
-        `👁 (live watch) The agent in "${name}" finished a turn. Read its latest report in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
-      );
-    },
-    [ask, saveWatch],
-  );
-
-  // "QA this worktree" from a project's right-click menu. The orchestrator gets the
-  // worktree's task journal and answers with a one-item octo-qa block, which lands
-  // in QA history like any other.
-  useEffect(
-    () =>
-      registerQaRequester((r) => {
-        const journal =
-          r.journal.trim() ||
-          "(No task journal was recorded for this worktree. Work out what it does from its branch name, commits and diff before writing the checks.)";
-        const where = r.branch ? `worktree "${r.project}" (branch "${r.branch}")` : `project "${r.project}"`;
-        void ask(
-          [
-            `🔍 QA request for ONE ${where}, at ${r.cwd}.`,
-            "",
-            "Its task journal (what its agent was asked, and what it reported):",
-            journal,
-            "",
-            "Write QA for THIS work only. Reply in one or two sentences, then append a ```octo-qa block with exactly ONE item for it:",
-            "title, project, branch, startCommand, whatToCheck (ONE sentence: what this work should now do), and steps.",
-            "steps is a JSON ARRAY of strings, one step per element, in order: each is ONE concrete action and what the person should see",
-            "(exact page/URL, button or field, the input to use, the expected result). Never several steps in one string, never numbered by you, never a paragraph.",
-            "Base the steps on what the journal says changed and how to verify it. Do NOT dispatch anything.",
-          ].join("\n"),
-        );
-      }),
-    [ask],
-  );
-
-  // Every QA block the orchestrator writes goes into QA history as it arrives, so
-  // it stays reachable from the header after the chat scrolls on or is replaced.
-  // Keyed by the message text: re-rendering, or switching back to this chat, finds
-  // the session it already made.
-  useEffect(() => {
-    for (const msg of messages) {
-      if (msg.role !== "assistant") continue;
-      const { items } = parseQa(parseActions(msg.content).clean);
-      if (items.length) qaHistory.add({ items, key: qaKey(msg.content) });
-    }
-  }, [messages]);
-
-  // Auto-run proposed actions (when enabled) and detect plan completion. Runs on
-  // every new assistant message; each action fires at most once (autoRanRef).
-  useEffect(() => {
-    const i = messages.length - 1;
-    const m = messages[i];
-    if (!m || m.role !== "assistant") return;
-    const { actions } = parseActions(m.content);
-
-    if (autoRun) {
-      actions.forEach((a, j) => {
+  const chatItems = useMemo<PendingItem[]>(() => {
+    const out: PendingItem[] = [];
+    messages.forEach((m, i) => {
+      if (m.role !== "assistant") return;
+      const parsed = parseActions(m.content);
+      parsed.actions.forEach((a, j) => {
         const key = `${i}:${j}`;
-        if (!actionState[key] && !autoRanRef.current.has(key)) {
-          autoRanRef.current.add(key);
-          runAction(key, a);
-        }
+        const st = actionState[key];
+        if (st && st !== "error") return;
+        const verb = a.kind === "dispatch" ? "dispatch" : a.kind === "review" ? "review" : "stop";
+        const target = a.branch ? `${a.project} (${a.branch})` : a.project;
+        out.push({
+          key,
+          icon: st === "error" ? "circle-x" : a.kind === "dispatch" ? "send" : a.kind === "review" ? "list-checks" : "square",
+          label: st === "error" ? `${verb} ${target} failed${actionErr[key] ? `: ${actionErr[key]}` : ""}` : `${verb} ${target}`,
+          state: st === "error" ? "error" : "pending",
+          batchable: true,
+          onJump: () => jumpTo(i),
+          onConfirm: st === "error" ? undefined : () => runAction(key, a),
+          onDismiss: () => dismissAction(key),
+        });
+      });
+    });
+    // QA comes from history, not from messages: history already stacks every
+    // proposal for the same projects into one session, so this is one row per
+    // project group with something left to decide, and the row stays until every
+    // feature in it has a verdict. Jumping goes to the newest message that fed it.
+    for (const sess of qaSessions) {
+      const msgIdx = [sess.key, ...(sess.keys ?? [])]
+        .map((k) => (k ? msgAt.get(k) : undefined))
+        .filter((i): i is number => i !== undefined);
+      if (!isQaOpen(sess) || !msgIdx.length) continue;
+      const newest = Math.max(...msgIdx);
+      const left = qaTally(sess).pending;
+      const n = sess.items.length;
+      // The count is part of the key so a session that grows asks again, even
+      // after you dismissed it at its old size.
+      const key = `qa:${sess.id}:${n}`;
+      if (actionState[key]) continue;
+      out.push({
+        key,
+        icon: "qa",
+        label: `QA ${n} feature${n > 1 ? "s" : ""}${sess.results && left < n ? ` (${left} left)` : ""}: ${sess.items.map((q) => q.title).join(", ")}`,
+        state: "pending",
+        confirmLabel: "Open this QA",
+        onJump: () => jumpTo(newest),
+        onConfirm: () => startQa(sess.items, sess.id),
+        onDismiss: () => dismissAction(key),
       });
     }
+    if (parked) {
+      out.push({
+        key: `parked:${parked.text.slice(0, 40)}`,
+        icon: "pause",
+        label:
+          parked.kind === "limit"
+            ? `Orchestrator paused on a usage limit: ${parked.until ? `resends at ${fmtResume(parked.until)}` : "switch its account"} (Confirm resends now)`
+            : "Orchestrator's account is not logged in: log in or switch its account (Confirm resends now)",
+        state: "pending",
+        onJump: () => jumpTo(messages.length - 1),
+        onConfirm: () => void ask(parked.text, { resend: true }),
+        onDismiss: () => sessionRegistry.foreground().dismissParked(),
+      });
+    }
+    return out;
+  }, [messages, msgAt, actionState, actionErr, qaSessions, jumpTo, runAction, dismissAction, startQa, parked, ask]);
 
-    // A watch continuation that proposes no new step usually just means "nothing
-    // more to dispatch right now". Only treat it as plan-complete when NO watched
-    // agent is still running — otherwise the agents still in flight must stay in
-    // the watch set so their completion re-pings us. (Clearing it unconditionally
-    // here was the bug where remaining parallel agents finished into silence.)
-    if (consumedContinuationRef.current) {
-      consumedContinuationRef.current = false;
-      if (actions.length === 0) {
-        const stillRunning = [...watchedRef.current].some(
-          (id) => !!tabs.find((t) => t.id === id)?.controller.getSnapshot().agentBusy,
-        );
-        if (!stillRunning) {
-          watchedRef.current.clear();
-          autoStepsRef.current = 0;
-          saveWatch();
-        }
+  // Tabs the watchdog flagged. `snaps` is new on every render, so the rows are
+  // rebuilt only when the set of flags (or a flagged tab's name) changes. The
+  // tab told you itself (agentWaiting), so these never announce here.
+  const waiting = tabs.flatMap((t) => {
+    const w = snaps.get(t.id)?.agentWaiting;
+    return w && front.isWatching(t.id) ? [{ t, w }] : [];
+  });
+  const waitingSig = waiting.map(({ t, w }) => `${t.id}:${w.at}:${t.name}`).join("|");
+  const waitingItems = useMemo<PendingItem[]>(
+    () =>
+      waiting.map(({ t, w }) => ({
+        key: `wait:${t.id}:${w.at}`,
+        icon: "hourglass",
+        label: `${t.name} is waiting${w.on ? ` (${w.on})` : ""} with nothing running to wake it`,
+        state: "pending" as const,
+        title: `Open ${t.name}`,
+        onJump: () => onSelect(t.id),
+        onDismiss: () => t.controller.dismissWaiting(),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [waitingSig, onSelect, chatId],
+  );
+  const pendingItems = useMemo(() => [...chatItems, ...waitingItems], [chatItems, waitingItems]);
+
+  // Announce a new thing to answer. Only in Ask mode for action cards: in
+  // Auto they run themselves, and a banner for something that
+  // needs no click is exactly the noise that trains people to ignore banners.
+  useEffect(() => {
+    const seen = announcedRef.current;
+    for (const item of pendingItems) {
+      if (seen.has(item.key) || item.state === "error") continue;
+      seen.add(item.key);
+      if (item.key.startsWith("wait:")) continue;
+      if (item.key.startsWith("qa:")) {
+        notifyEvent("qaReady", "🔍", "QA is ready", item.label, { project: "Orchestrator" });
+      } else if (autonomy === "confirm") {
+        notifyEvent("orchestratorAction", "🚀", "An action is waiting for your OK", item.label, { project: "Orchestrator" });
       }
     }
-  }, [messages, autoRun, actionState, runAction, saveWatch, tabs]);
-
-  // Live watch: when a watched agent goes busy→idle, continue the plan. No dep
-  // array — it inspects the freshest snapshots on each render (the snapshot store
-  // re-renders us whenever an agent's busy state flips).
-  useEffect(() => {
-    for (const p of tabs) {
-      if (!watchedRef.current.has(p.id)) continue;
-      // Read the controller LIVE, not the render-time `snaps` map. A dispatch is
-      // fired from the auto-run effect in THIS SAME commit, and runAgent flips
-      // agentBusy synchronously — but `snaps` was captured before that and still
-      // says idle. Combined with watchDispatched's optimistic prev=true, the stale
-      // map manufactured a busy→idle edge the instant a task was sent, so every
-      // dispatch was immediately followed by a continuation about the PREVIOUS
-      // turn ("the dispatch didn't execute, re-sending" → "couldn't dispatch:
-      // agent busy"). The orchestrator was permanently one step behind.
-      const busy = !!p.controller.getSnapshot().agentBusy;
-      const prev = prevBusyRef.current.get(p.id) ?? false;
-      // Preserve a busy→idle edge we can't act on yet: while the orchestrator is
-      // mid-turn (thinking) we can't fire a continuation, so DON'T overwrite prev
-      // — otherwise the edge is lost and that agent's completion goes unnoticed.
-      // When thinking clears, this effect re-runs and the edge fires then.
-      if (prev && !busy && thinking) continue;
-      prevBusyRef.current.set(p.id, busy);
-      if (prev && !busy && liveWatch && !thinking) {
-        continueAfterAgent(p.name);
-        break; // one continuation per settle
-      }
+    for (const key of [...seen]) {
+      if (!pendingItems.some((i) => i.key === key)) seen.delete(key);
     }
-  });
+  }, [pendingItems, autonomy]);
 
-  // Record every finished agent turn into workspace memory. Separate from live
-  // watch on purpose: that only tracks agents the orchestrator dispatched, while
-  // memory should capture ALL work — including tasks the user ran by hand, which
-  // are exactly the ones nothing else in the app remembers.
-  const memBusyRef = useRef(new Map<string, boolean>());
-  const memSeenRef = useRef(new Set<string>());
-  useEffect(() => {
-    if (!settings.memory.enabled) return;
-    for (const p of tabs) {
-      const snap = snaps.get(p.id);
-      const busy = !!snap?.agentBusy;
-      const prev = memBusyRef.current.get(p.id) ?? false;
-      memBusyRef.current.set(p.id, busy);
-      if (!(prev && !busy) || !snap) continue;
-      const report = lastAgentReport(snap.blocks, 4000);
-      if (!report) continue;
-      // A turn that ends without producing a new report (cancelled, or a no-op)
-      // must not re-store the previous one on every settle.
-      const key = `${p.id}:${report.at}`;
-      if (memSeenRef.current.has(key)) continue;
-      memSeenRef.current.add(key);
-      const cwd = snap.cwd || "";
-      memoryStore.remember({
-        kind: "report",
-        project: p.name,
-        branch: isWorktreeCwd(cwd) ? p.name : null,
-        cwd,
-        text: report.text,
-        createdAt: report.at,
-      });
-    }
-  });
-
-  // Record review verdicts. Kept separate from reports because a verdict is a
-  // judgement about the work ("this was blocked because X"), which is what a
-  // later "did we ever hit this problem?" question needs — and it's ranked higher.
-  const memVerdictRef = useRef(new Set<string>());
-  useEffect(() => {
-    if (!settings.memory.enabled) return;
-    for (const p of tabs) {
-      const rev = p.controller.review.getSnapshot();
-      if (!rev.active || rev.busy || !rev.verdict) continue;
-      const summary = rev.verdict.summary?.trim();
-      if (!summary) continue;
-      const key = `${p.id}:${rev.verdict.blocking ? "block" : "pass"}:${summary.slice(0, 80)}`;
-      if (memVerdictRef.current.has(key)) continue;
-      memVerdictRef.current.add(key);
-      const cwd = p.controller.getCwd();
-      memoryStore.remember({
-        kind: "review",
-        project: p.name,
-        branch: isWorktreeCwd(cwd) ? p.name : null,
-        cwd,
-        text: `Review ${rev.verdict.blocking ? "BLOCKED" : "PASSED"}: ${summary}`,
-        meta: { blocking: rev.verdict.blocking },
-      });
-    }
-  });
-
-  // QA handoff (event-driven): when the review agent is enabled and EVERY active
-  // review has finished with no blocking findings, ping the orchestrator ONCE to
-  // offer QA. A blocking finding (or a review still running) holds the gate — the
-  // user resolves it in the project's Review view first. No dep array: it reads the
-  // freshest review snapshots (the review store re-renders us on every change).
-  const reviewReadyRef = useRef(false);
-  useEffect(() => {
-    if (!settings.reviewAgent.enabled) return;
-    const agg = aggregateReviews([...reviews.values()]);
-    if (agg.readyForQa && !reviewReadyRef.current && !thinking) {
-      reviewReadyRef.current = true;
-      void ask(
-        "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
-      );
-    } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
-      reviewReadyRef.current = false; // re-arm once reviews are running/gone/blocking
-    }
-  });
-
-  // Route every project's per-block "Ask AI" button to this one assistant.
-  useEffect(() => {
-    for (const p of tabs) {
-      // Stop pressed on this agent → drop it from live watch so the busy→idle edge
-      // the cancel produces doesn't fire a continuation that re-drives it.
-      p.controller.onUserStopped = () => {
-        watchedRef.current.delete(p.id);
-        prevBusyRef.current.set(p.id, false); // consume the pending edge
-        saveWatch();
-      };
-      p.controller.onAskAi = (block: CommandBlock) => {
-        onSelect(p.id);
-        const q =
-          block.status === "error"
-            ? `In project "${p.name}" this command failed (exit ${block.exitCode}). What went wrong and how do I fix it?\n\n$ ${block.command}\n${truncate(block.outputText)}`
-            : `In project "${p.name}", explain this output:\n\n$ ${block.command}\n${truncate(block.outputText)}`;
-        autoStepsRef.current = 0;
-        saveWatch();
-        void ask(q);
-      };
-    }
-  }, [tabs, ask, onSelect, saveWatch]);
-
-  // How many watched agents are currently working — the compact live status.
-  const watchingNow = liveWatch
-    ? tabs.filter((p) => watchedRef.current.has(p.id) && snaps.get(p.id)?.agentBusy).length
-    : 0;
-  const watchStep = autoStepsRef.current;
-  // Anything in flight to stop: the orchestrator is thinking or any agent is busy.
+  // Anything in flight to stop: any chat's orchestrator turn, or any busy agent.
   const anyAgentBusy = tabs.some((p) => snaps.get(p.id)?.agentBusy);
-  const canStop = thinking || anyAgentBusy;
-
-  // Session spend brake. Costs accumulate per agent only when billed per-token
-  // (API key); on a subscription costUsd stays 0, so the brake is effectively
-  // inert there (documented in Settings).
-  const totalCostUsd = tabs.reduce((sum, p) => sum + (snaps.get(p.id)?.agentTokens?.costUsd ?? 0), 0);
-  const spendLimit = settings.spendLimitUsd;
-  const overSpend = spendLimit != null && totalCostUsd >= spendLimit;
-  overSpendRef.current = overSpend;
-  useEffect(() => {
-    if (overSpend && !spendTrippedRef.current) {
-      spendTrippedRef.current = true;
-      stopAll();
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content: `🛑 You hit the session cost limit ($${spendLimit?.toFixed(2)} / session, current $${totalCostUsd.toFixed(2)}). Stopped the orchestrator + agents. Raise or remove the limit in Settings to continue.`,
-        },
-      ]);
-    } else if (!overSpend) {
-      spendTrippedRef.current = false; // re-arm when back under (e.g. limit raised)
-    }
-  }, [overSpend, spendLimit, totalCostUsd, stopAll]);
+  // Something Stop all would end besides this chat's turn: an agent, or
+  // another chat's turn.
+  const othersBusy = anyAgentBusy || (anyThinking && !thinking);
 
   // Agents panel: tag each project with its status, count per status (for the
   // filter tabs), then filter + float the important ones up (active → error →
   // done → idle). Idle rows render dimmed so the working ones read first.
-  const agentRows = tabs.map((p) => ({ p, status: statusOf(snaps.get(p.id)) }));
+  const rowsNow = useNow(tabs.some((p) => snaps.get(p.id)?.agentBusy), 5000);
+  const agentRows = tabs.map((p) => ({ p, status: statusOf(snaps.get(p.id), rowsNow) }));
   const agentCounts = agentRows.reduce(
     (acc, r) => ((acc[r.status] += 1), acc),
-    { active: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
+    { active: 0, quiet: 0, stuck: 0, waiting: 0, blocked: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
   );
+  // "Working" covers every running state; quiet and stuck are shades of it.
+  // "Waiting" covers both ends that need you: waiting and blocked.
   const visibleAgents = agentRows
-    .filter((r) => agentFilter === "all" || r.status === agentFilter)
+    .filter(
+      (r) =>
+        agentFilter === "all" ||
+        (agentFilter === "active" ? isRunning(r.status) : agentFilter === "waiting" ? needsYou(r.status) : r.status === agentFilter),
+    )
     .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
   const agentTabs: { id: AgentStatus | "all"; label: string; count: number }[] = [
     { id: "all", label: "All", count: agentRows.length },
-    { id: "active", label: "Working", count: agentCounts.active },
+    { id: "active", label: "Working", count: agentCounts.active + agentCounts.quiet + agentCounts.stuck },
+    { id: "waiting", label: "Waiting", count: agentCounts.waiting + agentCounts.blocked },
     { id: "error", label: "Error", count: agentCounts.error },
     { id: "done", label: "Done", count: agentCounts.done },
     { id: "idle", label: "Idle", count: agentCounts.idle },
   ];
+
+  // Watch's label: how many agents it follows and the step, or just its name.
+  const watchLabel =
+    liveWatch && watchingNow > 0 ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}` : "Watch";
 
   return (
     <aside
       className="flex shrink-0 flex-col gap-2 overflow-hidden rounded-xl border border-edge bg-panel p-2"
       style={{ width }}
     >
-      {/* Title, then a compact single-row button strip beneath it. */}
-      <div className="px-1">
+      {/* Title row: the name, the chat in front's list, the account readout and
+          the fold. Below it one control row that never wraps: labels drop by
+          container query as the column narrows (round 12, option B). Stop
+          lives on the input box's edge, where the turn it ends is typed. */}
+      <div className="@container px-1">
         <div className="flex items-center gap-1.5">
           <span className="text-grad text-sm font-semibold">Orchestrator</span>
-          {thinking && <WorkingNode />}
-        </div>
-        {/* One panel split by a single centre divider: Strategy (the primary
-            planning entry) on the left, the run-controls cluster on the right,
-            reading as two glued panels joined by that vertical line. The panel
-            can be as narrow as 232px, so the cluster wraps rather than clipping
-            its last button. */}
-        <div className="mt-1 flex items-stretch overflow-hidden rounded-lg border border-edge bg-card">
-          {onOpenStrategy && (
-            <div className="flex items-center px-1 py-1">
-              <button
-                onClick={onOpenStrategy}
-                title="Strategy Mode — plan complex work with a moderated multi-agent discussion before coding"
-                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/15"
-              >
-                <img src={strategyIcon} alt="" className="h-6 w-6 object-contain" />
-                Strategy
-              </button>
-            </div>
-          )}
-          <div className="w-px self-stretch bg-edge" />
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1">
-          <button
-            onClick={stopAll}
-            disabled={!canStop}
-            title="Stop everything — orchestrator + all agents (like Escape)"
-            className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-semibold ${
-              canStop
-                ? "bg-red-500/25 text-red-200 hover:bg-red-500/35"
-                : "border border-edge text-muted/50"
-            }`}
-          >
-            <span className="text-sm leading-none">⏹</span> Stop
-          </button>
-          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
           <button
             onClick={() => {
               setChatSearch("");
               setSessionMenu(true);
             }}
-            title="Chats — new chat + switch/search existing"
-            className="inline-flex h-6 items-center gap-1 rounded-sm border border-[#7c5cff]/50 px-1.5 text-[10px] text-muted hover:bg-[#7c5cff]/15 hover:text-gray-200"
+            title={`Chats (${sessions.length}): start a new one or switch`}
+            aria-label={`Chats, ${sessions.length}`}
+            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-accent/40 px-1 text-[10px] text-muted transition-colors hover:bg-accent/15 hover:text-gray-200"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="url(#chat-grad)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
-              <defs>
-                <linearGradient id="chat-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
-                </linearGradient>
-              </defs>
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-            </svg>
-            {sessions.length}
+            <Icon name="messages-square" className="h-3.5 w-3.5" />
+            <span className="@max-[350px]:hidden">Chats</span>
+            <span className="tabular-nums">{sessions.length}</span>
+            <Icon name="chevron-down" className="h-3 w-3" />
           </button>
-          <button
-            onClick={() => setAutoRun((v) => !v)}
-            title={autoRun ? "Auto-run: actions run without confirmation" : "Confirm: every action needs a click"}
-            className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
-              autoRun ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
-            }`}
-          >
-            <span className="text-sm leading-none">{autoRun ? "🔓" : "🔒"}</span> {autoRun ? "Auto" : "Confirm"}
-          </button>
-          <button
-            onClick={() => setLiveWatch((v) => !v)}
-            title={
-              liveWatch
-                ? "Live watch: continues on its own when an agent finishes"
-                : "Live watch off"
+          <div className="ml-auto">
+            <FoldButton fold={fold} />
+          </div>
+        </div>
+        <div className="mt-1 flex items-stretch overflow-hidden rounded-lg border border-edge bg-card">
+          {onOpenStrategy && (
+            <>
+              <div className="flex shrink-0 items-center px-1 py-1 @max-[300px]:px-0.5">
+                <button
+                  onClick={onOpenStrategy}
+                  title="Strategy mode: plan complex work with a moderated multi-agent discussion before coding"
+                  className="inline-flex h-6 items-center gap-1.5 rounded-sm border border-accent/40 px-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/15"
+                >
+                  <Icon name="strategy" brand className="h-4 w-4" />
+                  Strategy
+                </button>
+              </div>
+              <div className="w-px self-stretch bg-edge" />
+            </>
+          )}
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 px-1.5 py-1 @max-[300px]:px-1">
+          <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} inThisChat={inThisChat} labelClass="@max-[350px]:hidden" className="@max-[350px]:min-w-[round(1.5rem,2px)] @max-[350px]:justify-center @max-[350px]:px-0" />
+          <span className="flex-1" />
+          <HoverHint
+            hint={
+              <>
+                <span className="mb-1 block text-muted">Click to switch. How much the orchestrator does on its own:</span>
+                <HintRow icon="lock" label="Ask" active={autonomy === "confirm"}>Every dispatch, review or stop it proposes waits as a card for your click.</HintRow>
+                <HintRow icon="lock-open" label="Auto" active={autonomy === "auto"}>Proposed actions run without a click, and it decides by itself when to start, stop or re-dispatch agents. It stops to ask only for a product decision it can't work out.</HintRow>
+              </>
             }
-            className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
-              liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
-            }`}
           >
-            {liveWatch && watchingNow > 0 && <WorkingNode />}
-            <span className="text-sm leading-none">👁</span>{" "}
-            <span className="truncate">
-              {liveWatch
-                ? watchingNow > 0
-                  ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}`
-                  : "Watch"
-                : "Watch"}
-            </span>
-          </button>
+            <button
+              onClick={() => setAutonomy((v) => (v === "confirm" ? "auto" : "confirm"))}
+              aria-label={autonomy === "auto" ? "Auto" : "Ask"}
+              className={`inline-flex h-[round(1.5rem,2px)] shrink-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-[round(1.5rem,2px)] @max-[330px]:justify-center @max-[330px]:px-0 ${
+                autonomy === "auto" ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+              }`}
+            >
+              <Icon name={autonomy === "auto" ? "lock-open" : "lock"} className="h-4 w-4" />
+              <span className="@max-[330px]:hidden">{autonomy === "auto" ? "Auto" : "Ask"}</span>
+            </button>
+          </HoverHint>
+          <HoverHint
+            className="min-w-0"
+            hint={
+              <>
+                {watchLabel !== "Watch" && <span className="mb-1 block text-gray-200">{watchLabel}</span>}
+                <HintRow icon="eye" label="Watch" active={liveWatch}>Live watch: each time an agent it dispatched finishes a turn, the orchestrator is pinged to take the next step, until it says the plan is done. Shows how many agents it is following and the step count.</HintRow>
+                <HintRow icon="eye" label="Watch off" active={!liveWatch}>Agents finish into silence; you bring the results back yourself.</HintRow>
+              </>
+            }
+          >
+            <button
+              onClick={() => setLiveWatch((v) => !v)}
+              aria-label={watchLabel}
+              className={`inline-flex h-[round(1.5rem,2px)] max-w-full min-w-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium transition-colors @max-[330px]:min-w-[round(1.5rem,2px)] @max-[330px]:justify-center @max-[330px]:px-0 ${
+                liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+              }`}
+            >
+              {liveWatch && watchingNow > 0 && <WorkingNode />}
+              <Icon name="eye" className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 truncate @max-[330px]:hidden">{watchLabel}</span>
+            </button>
+          </HoverHint>
           </div>
         </div>
       </div>
@@ -1836,14 +620,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 onClick={() => setSessionMenu(false)}
                 className="ml-auto rounded-sm px-2 py-0.5 text-sm text-muted hover:bg-edge hover:text-gray-200"
               >
-                ✕
+                <Icon name="x" className="h-4 w-4" />
               </button>
             </div>
             <button
               onClick={newChat}
               className="flex items-center gap-2 border-b border-edge px-3 py-2.5 text-left text-sm font-medium text-accent hover:bg-edge/50"
             >
-              <span className="text-base leading-none">✚</span> New chat
+              <Icon name="plus" className="h-4 w-4" /> New chat
             </button>
             <div className="border-b border-edge p-2">
               <input
@@ -1851,30 +635,43 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 onChange={(e) => setChatSearch(e.target.value)}
                 autoFocus
                 placeholder="Search chats…"
-                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
               />
             </div>
             <ul className="min-h-0 flex-1 overflow-y-auto py-1">
               {sessions
                 .filter((s) => (s.title || "New chat").toLowerCase().includes(chatSearch.toLowerCase().trim()))
-                .map((s) => (
-                  <li key={s.id} className="flex items-center hover:bg-edge/50">
-                    <button
-                      onClick={() => switchChat(s.id)}
-                      className={`flex-1 truncate px-3 py-2 text-left text-sm ${s.id === chatId ? "text-accent" : "text-gray-200"}`}
-                    >
-                      {s.id === chatId && "● "}
-                      {s.title || "New chat"}
-                    </button>
-                    <button
-                      onClick={() => deleteChat(s.id)}
-                      title="Delete chat"
-                      className="px-3 py-2 text-muted hover:text-red-300"
-                    >
-                      ✕
-                    </button>
-                  </li>
-                ))}
+                .map((s) => {
+                  // Two clicks to delete: a stray click on a row's edge used to
+                  // drop the whole chat, and its ✕ matched the popover's close.
+                  const armed = armedDelete === s.id;
+                  // Deleting a chat forgets its projects too, open and closed (Task 4.3).
+                  const owns = s.projects.length + s.closed.length;
+                  return (
+                    <li key={s.id} className="group flex items-center hover:bg-edge/50" onMouseLeave={() => setArmedDelete(null)}>
+                      <button
+                        onClick={() => switchChat(s.id)}
+                        className={`flex-1 truncate px-3 py-2 text-left text-sm ${s.id === chatId ? "text-accent" : "text-gray-200"}`}
+                      >
+                        {s.id === chatId && "● "}
+                        {s.title || "New chat"}
+                      </button>
+                      <button
+                        onClick={() => (armed ? deleteChat(s.id) : setArmedDelete(s.id))}
+                        onBlur={() => setArmedDelete(null)}
+                        onKeyDown={(e) => e.key === "Escape" && setArmedDelete(null)}
+                        aria-label={armed ? `Click again to delete "${s.title || "New chat"}"` : `Delete "${s.title || "New chat"}"`}
+                        className={`mx-2 shrink-0 rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${
+                          armed
+                            ? "border border-red-400/40 bg-red-500/10 text-red-300 hover:bg-red-500/20"
+                            : "border border-transparent text-muted opacity-0 transition-opacity hover:text-red-300 focus:opacity-100 group-hover:opacity-100"
+                        }`}
+                      >
+                        {armed ? (owns ? `Delete with ${owns} project${owns === 1 ? "" : "s"}?` : "Delete?") : "Delete"}
+                      </button>
+                    </li>
+                  );
+                })}
               {sessions.filter((s) => (s.title || "New chat").toLowerCase().includes(chatSearch.toLowerCase().trim())).length === 0 && (
                 <li className="px-3 py-6 text-center text-xs text-muted">No matching chats.</li>
               )}
@@ -1883,70 +680,88 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         </div>
       )}
 
-      {/* Agents pane — status tabs (filter + live counts) + jump + cancel. */}
+      {/* Agents pane: the view switch on top, then, in Agents only, the status
+          filters (live counts) and the list. */}
       <div className="shrink-0 overflow-hidden rounded-lg border border-edge bg-card px-2 pt-2">
-        <div className="mb-1.5 flex flex-wrap items-center gap-1">
+        <div role="tablist" aria-label="Orchestrator pane" className="mb-1.5 flex gap-0.5 rounded-md border border-edge p-0.5">
+          {([
+            ["agents", "Agents", "The agent list"],
+            ["usage", "Usage", "Session and weekly usage for every account"],
+            ["system", "System", "This machine's CPU, memory and disk"],
+          ] as const).map(([id, label, title]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={pane === id}
+              onClick={() => setPane(id)}
+              title={title}
+              className={`flex-1 rounded-sm py-0.5 text-[11px] font-semibold transition-colors focus-visible:-outline-offset-2 ${
+                pane === id ? "bg-edge text-gray-100" : "text-muted hover:text-gray-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {pane === "system" ? (
+          <SystemPane height={agentsPanelH} />
+        ) : pane === "usage" ? (
+          <UsagePane height={agentsPanelH} />
+        ) : (
+        <div className="flex flex-col" style={{ height: agentsPanelH, maxHeight: AGENTS_PANE_MAX }}>
+        {/* Filters. A chip with nothing in it stays readable and clickable: the
+            list then says there's nothing there, rather than the chip going
+            dead and pale. */}
+        <div className="mb-1 flex shrink-0 flex-wrap items-center gap-x-1 gap-y-0.5">
           {agentTabs.map((t) => {
             const active = agentFilter === t.id;
-            const empty = t.count === 0 && t.id !== "all";
-            const dot = t.id === "all" ? null : STATUS_COLOR[t.id];
             return (
               <button
                 key={t.id}
                 onClick={() => setAgentFilter(t.id)}
-                disabled={empty}
-                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                  active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-                } ${empty ? "opacity-40" : ""}`}
+                aria-pressed={active}
+                className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+                }`}
               >
-                {dot && <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />}
+                {t.id !== "all" && (
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: adapt(STATUS_COLOR[t.id], MARK_CONTRAST) }} />
+                )}
                 {t.label}
-                <span className={active ? "text-accent" : "text-muted/70"}>{t.count}</span>
+                <span className={`tabular-nums ${active ? "text-accent" : ""}`}>{t.count}</span>
               </button>
             );
           })}
-          <button
-            onClick={() => setPane((p) => (p === "agents" ? "system" : "agents"))}
-            title={pane === "agents" ? "Show this machine's CPU, memory and disk" : "Back to the agent list"}
-            className={`ml-auto flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-              pane === "system" ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-            }`}
-          >
-            {pane === "agents" ? "⌗ System" : "☰ Agents"}
-          </button>
         </div>
-        {pane === "system" ? (
-          <SystemPane height={agentsPanelH} />
-        ) : (
-        <div className="space-y-0.5 overflow-y-auto pr-0.5" style={{ height: agentsPanelH }}>
+        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
           {visibleAgents.length === 0 && (
-            <div className="px-1.5 py-2 text-[11px] text-muted">No agents here.</div>
+            <div className="px-1.5 py-2 text-[11px] text-muted">{EMPTY_FILTER[agentFilter]}</div>
           )}
           {visibleAgents.map(({ p, status }) => {
-            const running = status === "active";
+            const running = isRunning(status);
             return (
               <div
                 key={p.id}
-                className={`flex items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-edge/50 ${
-                  status === "idle" ? "opacity-55" : ""
-                }`}
+                className="flex items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-edge/50"
               >
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? "animate-pulse" : ""}`}
-                  style={{ background: adapt(STATUS_COLOR[status], 2.2) }}
+                  style={{ background: adapt(STATUS_COLOR[status], MARK_CONTRAST) }}
                 />
-                <button onClick={() => onSelect(p.id)} className="flex-1 truncate text-left text-gray-200">
+                {/* An idle row is quieter by its name's colour, not by fading the whole
+                    row, which took its status word below 4.5:1. */}
+                <button onClick={() => onSelect(p.id)} className={`flex-1 truncate text-left ${status === "idle" ? "text-muted" : "text-gray-200"}`}>
                   {p.name}
                 </button>
-                {watchedRef.current.has(p.id) && (
+                {watchRef.current.watched.has(p.id) && (
                   <span title="Being watched (live watch)" className="text-[10px] text-emerald-300/80">
-                    👁
+                    <Icon name="eye" className="h-3 w-3" />
                   </span>
                 )}
                 {/* 10px text, so it asks for the ratio text needs rather than
                     the lower one that suits the dot above. */}
-                <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], 4) }}>
-                  {STATUS_SHORT[status]}
+                <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], TEXT_CONTRAST) }}>
+                  {status === "waiting" ? STATUS_LABEL.waiting : STATUS_SHORT[status]}
                 </span>
                 {running && (
                   <button
@@ -1954,12 +769,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                     title="Cancel agent"
                     className="rounded-sm px-1 text-red-300 hover:bg-red-500/20"
                   >
-                    ✕
+                    <Icon name="square" className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
             );
           })}
+        </div>
         </div>
         )}
         {/* Drag to resize the agents panel vs. the chat below it. */}
@@ -1984,9 +800,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         </div>
       </div>
 
-      {/* Chat pane — log (scrolls) with the prompt pinned as its footer. */}
+      {/* Chat pane — log (scrolls), what's waiting on you pinned under it, then
+          the prompt as its footer. */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-edge bg-card">
-      <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
+      <div ref={logRef} data-feed="orchestrator" className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
         {messages.length === 0 && (
           <div className="text-muted">
             Ask me about any project — I can see what's running in every terminal and agent.
@@ -2005,6 +822,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 className="whitespace-pre-wrap break-words rounded-lg bg-edge/35 px-3 py-2"
               >
                 {m.content}
+                {m.queued && thinking && (
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <span className="rounded-sm border border-edge px-1 text-[10px] text-muted" title="The orchestrator reads this at its next step">
+                      queued
+                    </span>
+                    <button
+                      onClick={sendNow}
+                      className="rounded-sm bg-edge/80 px-1.5 text-[10px] text-gray-300 hover:bg-accent/40"
+                      title="End the orchestrator's current step so it reads this now"
+                    >
+                      Send now
+                    </button>
+                  </div>
+                )}
               </div>
             );
           }
@@ -2014,14 +845,22 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           const actions = parsed.actions;
           const pending = actions.filter((_, j) => !actionState[`${i}:${j}`]);
           return (
-            <div key={i} className="px-0.5 leading-relaxed">
-              {clean && <Markdown text={clean} />}
+            <div key={i} data-msg={i} className="rounded-sm px-0.5 leading-relaxed">
+              {/* The context-reset note keeps its 🔁 in the stored text; it is drawn as an icon. */}
+              {clean && clean.startsWith("🔁 ") ? (
+                <div className="flex items-start gap-1.5">
+                  <Icon name="rotate-cw" className="mt-1 h-4 w-4" />
+                  <Markdown text={clean.slice("🔁 ".length)} className="min-w-0 flex-1 text-sm text-gray-100" />
+                </div>
+              ) : (
+                clean && <Markdown text={clean} />
+              )}
               {qa.items.length > 0 && (
                 <button
                   onClick={() => startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }))}
-                  className="mt-2 w-full rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
                 >
-                  🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
+                  <Icon name="qa" brand className="h-3.5 w-3.5" /> Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
                 </button>
               )}
               {actions.length > 0 && (
@@ -2047,9 +886,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                           if (!actionState[key]) runAction(key, a);
                         })
                       }
-                      className="w-full rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
+                      className="flex w-full items-center justify-center gap-1.5 rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
                     >
-                      ▶ Run all ({pending.length})
+                      <Icon name="play" className="h-3.5 w-3.5" /> Run all ({pending.length})
                     </button>
                   )}
                 </div>
@@ -2057,15 +896,12 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             </div>
           );
         })}
-        {thinking && (
-          <div className="px-0.5">
-            <WorkingNode />
-          </div>
-        )}
       </div>
 
+      <PendingStrip items={pendingItems} onRunAll={(rows) => rows.forEach((it) => it.onConfirm?.())} />
+
       <div
-        className="border-t border-edge p-2"
+        className="border-t border-edge p-2 pt-3"
         onDragOver={(e) => {
           if (!dragHasFiles(e.dataTransfer)) return;
           e.preventDefault();
@@ -2077,45 +913,91 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           setDropping(false);
         }}
         onDrop={(e) => void onDropFiles(e)}
+        onPaste={onPasteFiles}
       >
         {dropErr && (
           <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
             <span className="flex-1">{dropErr}</span>
             <button onClick={() => setDropErr(null)} title="Dismiss" className="text-red-300/70 hover:text-red-200">
-              ✕
+              <Icon name="x" className="h-3 w-3" />
             </button>
           </div>
         )}
         {drops.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
+          <div className="mb-3 flex flex-wrap gap-1.5">
             {drops.map((p, i) => (
               <span
                 key={`${p}-${i}`}
                 className="flex items-center gap-1 rounded-sm border border-edge bg-card px-1.5 py-0.5 text-[11px] text-gray-200"
               >
-                <span className="shrink-0">📎</span>
+                <Icon name="paperclip" className="h-3 w-3" />
                 <span className="max-w-[160px] truncate" title={p}>{p.split(/[\\/]/).pop() || p}</span>
                 <button
                   onClick={() => setDrops((d) => d.filter((_, j) => j !== i))}
                   title="Remove"
                   className="text-muted hover:text-red-300"
                 >
-                  ✕
+                  <Icon name="x" className="h-3 w-3" />
                 </button>
               </span>
             ))}
           </div>
         )}
         <div
-          className={`flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
-            dropping ? "border-accent bg-accent/5" : "border-accent/40"
+          className={`relative flex items-start gap-2 rounded-lg border bg-panel px-3 pb-2.5 pt-3.5 focus-within:border-accent ${
+            dropping ? "border-accent bg-accent/5" : "border-accent/90"
           }`}
+          style={{ "--cut-in": "var(--color-panel)", "--cut-out": "var(--color-card)" } as React.CSSProperties}
         >
-          {/* Same font-size + line-height as the textarea: the icon's line box
-              equals the text's first line, so they align by construction
-              instead of by a hand-tuned offset (which drifted between WebView2
-              and WebKit). */}
-          <span className="select-none text-sm font-semibold leading-relaxed text-accent">✦</span>
+          {/* The box's top edge while something runs: the turn's clock and a
+              Stop for this chat's turn and its watch, plus Stop all while any
+              agent works (the same as Escape). Nothing shows at rest. It sits
+              on the border, in the padding kept for it, so it never moves the
+              text being typed. The orchestrator turn is one blocking CLI call,
+              so quiet and stuck are wall-clock only, with longer thresholds
+              than an agent's (it reads the whole workspace first). */}
+          {(thinking || othersBusy) && (
+            <div className="edge-cut-top absolute right-2 flex max-w-[calc(100%-5.5rem)] items-center gap-1.5 px-1.5 text-[11px]">
+              {thinking && (
+                <>
+                  <AgentVitals label="orchestrator" startedAt={thinkingSince} lastEventAt={thinkingSince} quietMs={180_000} stuckMs={420_000} compact />
+                  <button
+                    onClick={() => {
+                      front.stopTurn();
+                      front.clearWatch();
+                    }}
+                    title="Stop the orchestrator's turn and its watch. Agents keep working."
+                    aria-label="Stop"
+                    className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 font-medium text-red-300 transition-colors hover:bg-red-500/25 active:bg-red-500/35"
+                  >
+                    <Icon name="square" className="h-3 w-3" /> Stop
+                  </button>
+                </>
+              )}
+              {othersBusy && (
+                <button
+                  onClick={stopAll}
+                  title="Stop the orchestrator and every agent (Escape)"
+                  aria-label="Stop all"
+                  className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 font-medium text-muted transition-colors hover:border-red-400/50 hover:bg-red-500/15 hover:text-red-300 active:bg-red-500/25"
+                >
+                  <Icon name="square" className="h-3 w-3" /> Stop all
+                </button>
+              )}
+            </div>
+          )}
+          {/* The box's mark on its top edge, where a tab's input has its Agent or Shell
+              mark, so the two inputs tell apart at a glance. A plain mark: this box
+              has no modes to switch. */}
+          <div className="edge-cut-top absolute left-3 flex items-center px-1.5">
+            <span
+              title="Orchestrator"
+              style={{ color: adapt(ORCHESTRATOR_HEX, TEXT_CONTRAST) }}
+              className={`${NEON_TILE} h-6 w-6`}
+            >
+              <Icon name="orchestrator" brand className="h-4 w-4" />
+            </span>
+          </div>
           <textarea
             ref={inputRef}
             rows={1}
@@ -2125,21 +1007,41 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 const v = withDrops(input.trim());
-                if (v) { autoStepsRef.current = 0; saveWatch(); void ask(v); setInput(""); setDrops([]); }
+                // While a turn runs, Enter queues the message for its next step
+                // and Ctrl+Enter (or Cmd+Enter) has it read now. On an empty
+                // input, Ctrl+Enter sends the queue. Shift+Enter is a new line.
+                const now = e.metaKey || e.ctrlKey;
+                if (!v) {
+                  if (thinking && now && messages.some((m) => m.queued)) sendNow();
+                  return;
+                }
+                history.push(input);
+                front.resetWatchSteps();
+                front.send(v, now);
+                clearInput();
+                setDrops([]);
+              } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                history.onArrow(e, input, setInput);
               }
             }}
-            placeholder="Ask about all your projects…"
-            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
+            aria-label="Message the orchestrator"
+            placeholder={
+              !thinking
+                ? "Ask about all your projects…"
+                : aiProvider === "claude"
+                  ? `Enter = the orchestrator reads it at its next step · ${keyText(SEND_NOW_KEYS, platform().os === "macos" ? "mac" : "other")} = read it now`
+                  : "Enter = stop this turn and ask again with this added"
+            }
+            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
+        <OrchestratorRunRow session={front} run={frontSnap.run} />
       </div>
       </div>
     </aside>
   );
 }
 
-/** A collapsed breadcrumb for an internal live-watch continuation — one muted
- *  line, click to reveal the full prompt (debugging only). */
 /** One sample of the machine's vitals, from the `system_stats` command. */
 interface SystemStats {
   cpu: number;
@@ -2152,6 +1054,9 @@ interface SystemStats {
   load1: number;
   uptimeSecs: number;
   cores: number;
+  memAvailable: number;
+  /** "normal", "warn" or "critical", as the OS grades it. */
+  pressure: string;
 }
 
 /** Bytes as the largest unit that still reads as a small number. */
@@ -2189,7 +1094,7 @@ function Meter({ label, pct, detail, warn = 75, bad = 90 }: {
         <span className="font-medium tabular-nums" style={{ color }}>
           {Math.round(pct)}%
         </span>
-        <span className="ml-auto truncate text-[10px] text-muted/80">{detail}</span>
+        <span className="ml-auto truncate text-[10px] text-muted">{detail}</span>
       </div>
       <div className="mt-1 h-1 overflow-hidden rounded-full bg-edge">
         <div
@@ -2211,11 +1116,16 @@ function Meter({ label, pct, detail, warn = 75, bad = 90 }: {
 function SystemPane({ height }: { height: number }) {
   const [s, setS] = useState<SystemStats | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let live = true;
+    let sampled = false;
     const tick = () => {
-      if (!document.hasFocus()) return;
+      // Not while the window is away or this column is folded (display:none),
+      // but always once, or opening the tab unfocused says "Sampling…" for good.
+      if (sampled && (!document.hasFocus() || (root.current && !root.current.offsetParent))) return;
+      sampled = true;
       invoke<SystemStats>("system_stats")
         .then((v) => live && (setS(v), setErr(null)))
         .catch((e) => live && setErr(String(e)));
@@ -2231,7 +1141,7 @@ function SystemPane({ height }: { height: number }) {
   const pct = (used: number, total: number) => (total > 0 ? (used / total) * 100 : 0);
 
   return (
-    <div className="overflow-y-auto pr-0.5" style={{ height }}>
+    <div ref={root} className="overflow-y-auto pr-0.5" style={{ height, maxHeight: AGENTS_PANE_MAX }}>
       {err && <div className="px-1.5 py-2 text-[11px] text-red-300">Couldn't read system stats: {err}</div>}
       {!err && !s && <div className="px-1.5 py-2 text-[11px] text-muted">Sampling…</div>}
       {s && (
@@ -2244,19 +1154,18 @@ function SystemPane({ height }: { height: number }) {
           <Meter
             label="RAM"
             pct={pct(s.memUsed, s.memTotal)}
-            detail={`${fmtBytes(s.memUsed)} / ${fmtBytes(s.memTotal)}`}
+            detail={`${fmtBytes(s.memAvailable)} free of ${fmtBytes(s.memTotal)}`}
           />
-          {s.swapTotal > 0 && (
-            // Swap is the one that actually predicts a stalled machine, so it
-            // turns amber far earlier than memory does.
-            <Meter
-              label="Swap"
-              pct={pct(s.swapUsed, s.swapTotal)}
-              detail={`${fmtBytes(s.swapUsed)} / ${fmtBytes(s.swapTotal)}`}
-              warn={25}
-              bad={60}
-            />
-          )}
+          {/* Swap is the one that actually predicts a stalled machine, so it
+              turns amber far earlier than memory does. macOS sizes it on demand,
+              so a total of 0 means none in use, which is worth seeing too. */}
+          <Meter
+            label="Swap"
+            pct={pct(s.swapUsed, s.swapTotal)}
+            detail={s.swapTotal > 0 ? `${fmtBytes(s.swapUsed)} / ${fmtBytes(s.swapTotal)}` : "none in use"}
+            warn={25}
+            bad={60}
+          />
           <Meter
             label="Disk"
             pct={pct(s.diskUsed, s.diskTotal)}
@@ -2264,10 +1173,13 @@ function SystemPane({ height }: { height: number }) {
             warn={85}
             bad={95}
           />
-          <div className="flex items-center gap-3 px-1.5 pt-1.5 text-[10px] text-muted">
-            <span>up {fmtUptime(s.uptimeSecs)}</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-1.5 pt-1.5 text-[11px] text-muted">
+            <span className={s.pressure === "critical" ? "text-red-300" : s.pressure === "warn" ? "text-amber-300" : ""}>
+              Memory pressure: {s.pressure}
+            </span>
             {/* Windows has no load average; a permanent 0 would only mislead. */}
-            {s.load1 > 0 && <span>load {s.load1.toFixed(2)}</span>}
+            {s.load1 > 0 && <span className="tabular-nums">Load {s.load1.toFixed(1)} on {s.cores} cores</span>}
+            <span>Up {fmtUptime(s.uptimeSecs)}</span>
           </div>
         </>
       )}
@@ -2275,19 +1187,21 @@ function SystemPane({ height }: { height: number }) {
   );
 }
 
+/** A collapsed breadcrumb for an internal live-watch continuation — one muted
+ *  line, click to reveal the full prompt (debugging only). */
 function WatchTick({ content }: { content: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="px-1">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="text-[10px] text-muted/60 hover:text-muted"
+        className="inline-flex items-center gap-1.5 text-[10px] text-muted hover:text-muted"
         title="Internal live-watch step — click for details"
       >
-        👁 live watch · continuation {open ? "▾" : "▸"}
+        <Icon name="eye" className="h-3 w-3" /> live watch · continuation <Icon name="chevron-right" className={`h-3 w-3 ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (
-        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted/70">
+        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted">
           {content}
         </div>
       )}
@@ -2314,12 +1228,18 @@ function ActionCard({
   const isDispatch = action.kind === "dispatch";
   const isReview = action.kind === "review";
   // Show the branch alongside the project so the user can see exactly which
-  // worktree an action targets before confirming it.
-  const target = action.branch ? `${action.project} (${action.branch})` : action.project;
+  // worktree an action targets before confirming it — and, with Smart dispatch,
+  // the model/effort the orchestrator chose, so a wrong tier is caught here.
+  const choice = turnLabel(action);
+  const target = `${action.branch ? `${action.project} (${action.branch})` : action.project}${choice ? ` · ${choice}` : ""}`;
   const doneLabel = isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
-  const dismissLabel = isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
+  const dismissLabel = isDispatch ? (
+    <>
+      Dispatch <Icon name="send" className="inline-block h-3.5 w-3.5 align-[-0.15em]" />
+    </>
+  ) : isReview ? "Review" : "Cancel";
   const verbLabel = isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";
-  const verbIcon = isDispatch ? "🚀" : isReview ? "🔍" : "🛑";
+  const verbIcon: IconName = isDispatch ? "send" : isReview ? "list-checks" : "square";
 
   // In flight. Worktree dispatch can sit here for seconds (git + dependency copy),
   // and silence is what made people click Confirm again, so say so plainly.
@@ -2336,7 +1256,7 @@ function ActionCard({
   if (state === "done") {
     return (
       <div className="rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-xs text-emerald-300">
-        ✓ {doneLabel} <b>{target}</b>
+        <Icon name="circle-check" className="inline-block h-3.5 w-3.5 align-[-0.15em]" /> {doneLabel} <b>{target}</b>
       </div>
     );
   }
@@ -2351,7 +1271,7 @@ function ActionCard({
     return (
       <div className="rounded-sm border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-300">
         <div>
-          ⚠️ Couldn't {isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
+          <Icon name="triangle-alert" className="inline-block h-3.5 w-3.5 align-[-0.15em]" /> Couldn't {isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
         </div>
         {reason && <div className="mt-0.5 break-words text-[11px] text-red-300/80">{reason}</div>}
       </div>
@@ -2360,7 +1280,7 @@ function ActionCard({
   return (
     <div className="rounded-lg border border-accent/40 bg-card px-2.5 py-2">
       <div className="flex items-center gap-1.5 text-xs font-semibold">
-        <span>{verbIcon}</span>
+        <Icon name={verbIcon} className="h-3.5 w-3.5" />
         <span className="text-grad">
           {verbLabel} {target}
         </span>
@@ -2373,9 +1293,9 @@ function ActionCard({
       <div className="mt-2 flex gap-2">
         <button
           onClick={onConfirm}
-          className="rounded-sm bg-accentfill px-2.5 py-1 text-xs font-medium text-onaccent hover:bg-accent/80"
+          className="inline-flex items-center gap-1.5 rounded-sm bg-accentfill px-2.5 py-1 text-xs font-medium text-onaccent hover:bg-accent/80"
         >
-          ✓ Confirm
+          <Icon name="check" className="h-3.5 w-3.5" /> Confirm
         </button>
         <button
           onClick={onDismiss}

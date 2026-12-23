@@ -592,6 +592,9 @@ struct ApproveBody {
     #[serde(rename = "requestId")]
     request_id: String,
     allow: bool,
+    /// Answers to an agent's question (question text → answer), when it was one.
+    #[serde(default)]
+    answers: Option<Value>,
 }
 
 /// Answer one approval prompt.
@@ -609,7 +612,7 @@ async fn approve(
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" })));
     }
     match server
-        .ask("approve", json!({ "requestId": body.request_id, "allow": body.allow }))
+        .ask("approve", json!({ "requestId": body.request_id, "allow": body.allow, "answers": body.answers }))
         .await
     {
         Ok(v) => (StatusCode::OK, Json(v)),

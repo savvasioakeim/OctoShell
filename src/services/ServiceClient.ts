@@ -4,6 +4,7 @@
 // panel, QA-mode "open server") builds on this.
 
 import { invoke } from "@tauri-apps/api/core";
+import { settingsStore } from "../settings/settingsStore";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface ServiceReady {
@@ -20,6 +21,8 @@ export interface ServiceLog {
 export interface ServiceExit {
   id: string;
   code: number;
+  /** The process that ended. */
+  pid: number;
 }
 
 /** Start a managed service. `id` is caller-chosen (one service per id; starting
@@ -32,7 +35,9 @@ export function startService(
   command: string,
   portHint?: number,
 ): Promise<number> {
-  return invoke<number>("service_start", { id, cwd, command, port: portHint ?? null });
+  // Read here so every path (start, restart) carries the same port policy.
+  const keepForeign = settingsStore.getSnapshot().workspace.keepForeignServers;
+  return invoke<number>("service_start", { id, cwd, command, port: portHint ?? null, keepForeign });
 }
 
 /** Stop (kill) a managed service by id. No-op if it isn't running. */

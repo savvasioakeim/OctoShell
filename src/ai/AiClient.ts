@@ -4,6 +4,13 @@ import { acpCommandFor, isAcp, type AgentProvider } from "../agents/providers";
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Set on a message typed while a turn ran: the uuid it went in under (see
+   *  `AiClient.steer`). It stays when the message is read. Also set on a reply
+   *  that landed mid-turn, so auto-run can find it. */
+  id?: string;
+  /** Typed while a turn ran and not read yet. Cleared when the CLI reads it or
+   *  the turn ends. */
+  queued?: boolean;
 }
 
 /** Flatten a conversation into one labelled transcript (mirrors ai.rs
@@ -28,6 +35,8 @@ export interface ChatOpts {
   /** Which CLI backs the orchestrator turn ("claude" | "gemini" | "acp-ollama"). */
   provider?: string;
   model?: string | null;
+  /** The native claude CLI's --effort, null for its own choice. */
+  effort?: string | null;
   configDir?: string | null;
   /** Id this turn is registered under, so it can be cancelled mid-flight. */
   requestId?: string;
@@ -54,27 +63,51 @@ export interface ChatOpts {
   /** Give the orchestrator read-only inspection tools (git/gh/ls + file reads),
    *  never Edit/Write. Applies to the `claude` CLI transport (ai_chat). */
   readonly?: boolean | null;
+  /** Continue the `claude` CLI conversation with this id (from an earlier
+   *  `ChatReply.sessionId`). Then send only the NEW turn in `messages` and only
+   *  what changed in `system`; the rest is already in that conversation. */
+  resume?: string | null;
+  /** Let this call search and fetch the web (the model-guide research run). */
+  web?: boolean;
+}
+
+/** A reply plus, for the native `claude` transport, the CLI conversation id the
+ *  next turn can resume. Stateless transports return `sessionId: null`. */
+export interface ChatReply {
+  reply: string;
+  sessionId: string | null;
+  /** The conversation's context size on the turn's last request (claude only). */
+  contextTokens?: number | null;
 }
 
 export class AiClient {
+  /** One orchestrator turn; the reply text only. */
   async chat(messages: ChatMessage[], system?: string, opts?: ChatOpts): Promise<string> {
+    return (await this.chatSession(messages, system, opts)).reply;
+  }
+
+  /** One orchestrator turn, keeping the CLI conversation id so the caller can
+   *  resume it next time (see `ChatOpts.resume`). */
+  async chatSession(messages: ChatMessage[], system?: string, opts?: ChatOpts): Promise<ChatReply> {
     const provider = (opts?.provider ?? "claude") as AgentProvider;
     // Non-Ollama ACP providers back the orchestrator via a one-shot ACP turn
     // (claude/gemini/acp-ollama keep their dedicated ai_chat transports).
     if (isAcp(provider) && provider !== "acp-ollama") {
-      return await invoke<string>("acp_oneshot", {
+      const reply = await invoke<string>("acp_oneshot", {
         requestId: opts?.requestId ?? crypto.randomUUID(),
         command: acpCommandFor(provider, opts?.model ?? null, { configDir: opts?.configDir }),
         cwd: opts?.cwd ?? ".",
         prompt: flattenTranscript(messages, system),
       });
+      return { reply, sessionId: null };
     }
-    return await invoke<string>("ai_chat", {
+    return await invoke<ChatReply>("ai_chat", {
       requestId: opts?.requestId ?? crypto.randomUUID(),
       provider: opts?.provider ?? "claude",
       messages,
       system,
       model: opts?.model ?? null,
+      effort: opts?.effort ?? null,
       configDir: opts?.configDir ?? null,
       baseUrl: opts?.baseUrl ?? null,
       numCtx: opts?.numCtx ?? null,
@@ -83,7 +116,27 @@ export class AiClient {
       cwds: opts?.cwds ?? null,
       modMcp: opts?.modMcp ?? null,
       readonly: opts?.readonly ?? null,
+      resume: opts?.resume ?? null,
+      web: opts?.web ?? null,
     });
+  }
+
+  /** Whether a turn with these settings can take a message while it runs.
+   *  Only the claude CLI can; the others take the turn over instead. */
+  async liveInput(provider: string, configDir: string | null): Promise<boolean> {
+    return await invoke<boolean>("ai_live_input", { provider, configDir }).catch(() => false);
+  }
+
+  /** A message typed while a turn runs. True: it joined that turn, and the CLI
+   *  reads it at its next step, or at once with `now`. False: no claude turn is
+   *  open under that id, so send it as the next turn. */
+  async steer(requestId: string, prompt: string, uuid: string, now: boolean): Promise<boolean> {
+    return await invoke<boolean>("ai_steer", { requestId, prompt, uuid, now });
+  }
+
+  /** Send now: end the turn's current step so it reads its queue at once. */
+  async sendNow(requestId: string): Promise<void> {
+    await invoke("ai_send_now", { requestId }).catch(() => {});
   }
 
   /** Kill an in-flight orchestrator turn by its id. Fires both cancels (best-

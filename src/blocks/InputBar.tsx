@@ -1,18 +1,27 @@
+import { AgentVitals } from "./Vitals";
+import { McpChip, McpServersChip } from "./McpChip";
+import { StatusRow, prettyModel } from "./StatusRow";
 import { useEffect, useRef, useState } from "react";
-import type { Mode, ShellController } from "../shell/ShellController";
+import { invoke } from "@tauri-apps/api/core";
+import { useDismiss } from "../util/useDismiss";
+import type { McpProblem, Mode, ShellController } from "../shell/ShellController";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
+import { aliasFor, effortPillText, modelPillText } from "../agents/pillLabels";
 import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
-import { settingsStore, useSettings } from "../settings/settingsStore";
+import { accountKindFor, profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
-import { dragHasFiles, filesFromDrop, saveDroppedFile } from "../util/drop";
+import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
+import { usePromptHistory } from "../util/promptHistory";
+import { loadJSON, SEND_NOW_USES } from "../util/persist";
+import { isMac } from "../platform/platform";
+import { SEND_NOW_KEYS, keyText } from "../settings/shortcuts";
 import { useDictation } from "../voice/useDictation";
-import shellIcon from "../assets/shell.png";
-import agentIcon from "../assets/agent.png";
-import attachIcon from "../assets/attach.png";
-import micIcon from "../assets/mic.png";
+import { Icon } from "../ui/icons";
+import { useAdapt } from "../util/usePalette";
+import { TEXT_CONTRAST } from "../util/theme";
 
 interface Props {
   controller: ShellController;
@@ -34,35 +43,24 @@ interface Props {
   agentModel: string | null;
   agentEffort: string | null;
   agentThought: string;
+  /** Vitals: when the turn started and when its last output arrived. */
+  agentStartedAt: number | null;
+  agentLastEventAt: number | null;
+  agentActivity: string | null;
   /** Which agent CLI drives this project. */
   agentProvider: AgentProvider;
   /** Selected Claude Code profile dir for this agent (null = home default). */
   agentConfigDir: string | null;
-  /** Cumulative token usage for this session's agent (null if unavailable). */
-  agentTokens: { input: number; output: number; costUsd: number } | null;
-  /** Latest context-window occupancy (used / window). */
-  agentContext: { used: number; window: number } | null;
-  agentSessionId: string | null;
-  /** True when billing per-token (API key) — then cost ($) is shown. */
-  agentApiKey: boolean;
-  /** Epoch seconds of the next subscription rate-limit reset, or null. */
-  agentRateReset: number | null;
   /** Per-tool approval mode (Claude only). */
   agentApproval: boolean;
-}
-
-/** "3h 59m" until the given epoch-seconds reset (or "" if past/unknown). */
-function fmtReset(epoch: number | null): string {
-  if (!epoch) return "";
-  const secs = epoch - Math.floor(Date.now() / 1000);
-  if (secs <= 0) return "";
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  /** MCP servers of the live session that failed or need a login. */
+  agentMcp: McpProblem[];
+  /** The MCP servers this tab runs; null is every configured one. */
+  agentMcpServers: string[] | null;
 }
 
 /** Compact token count, e.g. 1234 → "1.2k", 45000 → "45k". */
-function fmtTokens(n: number): string {
+export function fmtTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1) + "M";
   if (n >= 10_000) return Math.round(n / 1000) + "k";
   if (n >= 1000) return (n / 1000).toFixed(1) + "k";
@@ -91,43 +89,56 @@ const INPUT_MAX_PX = 308;
  * inserted inline, otherwise a candidate menu opens. Shift+Enter inserts a newline, Ctrl+C interrupts, ↑/↓
  * navigate history (or the completion menu when open).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentRateReset, agentApproval }: Props) {
+/** Does a Shell-mode line read like a sentence for the agent rather than a
+ *  command? Conservative on purpose: a real command is never held up.
+ *  - an unbalanced quote: the shell would sit waiting for the rest, silently;
+ *  - otherwise a capitalised first word, five or more words, and none of the
+ *    shapes a command has (a path, a flag, a pipe, an assignment, `&&`, `;`). */
+export function looksLikeProse(line: string): boolean {
+  const v = line.trim();
+  const quotes = (v.match(/'/g) ?? []).length;
+  const dquotes = (v.match(/"/g) ?? []).length;
+  if (quotes % 2 === 1 || dquotes % 2 === 1) return true;
+  const words = v.split(/\s+/);
+  if (words.length < 5) return false;
+  if (!/^[A-Z][a-z]+[,.?!:]?$/.test(words[0])) return false;
+  if (/[|;&$=<>`]|\s--?[a-z]|^\.?\.?\//.test(v)) return false;
+  return true;
+}
+
+
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentModel, agentEffort, agentThought, agentStartedAt, agentLastEventAt, agentActivity, agentProvider, agentConfigDir, agentApproval, agentMcp, agentMcpServers }: Props) {
+  const adapt = useAdapt();
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
-  const [history, setHistory] = useState<string[]>([]);
-  const [histIdx, setHistIdx] = useState<number>(-1);
+  // Up/Down recall: shell commands and agent prompts are separate lists, per
+  // folder, like the shell's own history and the CLI's per-project one.
+  const history = usePromptHistory(`octoshell.history.${mode === "agent" ? "agent" : "shell"}.${cwd}`);
+  // Counted by the controller (Ctrl+Enter, with or without text, and the
+  // bubble's Send now); read on each render, which every send causes.
+  const sendNowUses = loadJSON<number>(SEND_NOW_USES, 0);
+  const sendNow = () => controller.sendNow();
   const [menu, setMenu] = useState<MenuState | null>(null);
-  // The agent pickers share ONE open slot: opening any of them closes whichever
-  // was open, instead of stacking four menus on top of each other. The setters
-  // keep the useState shape (a boolean or an updater) so every call site stays.
-  type PickerMenu = "model" | "effort" | "provider" | "profile";
-  const [openMenu, setOpenMenu] = useState<PickerMenu | null>(null);
-  const pickerSetter = (name: PickerMenu) => (v: boolean | ((open: boolean) => boolean)) =>
-    setOpenMenu((cur) => {
-      const next = typeof v === "function" ? v(cur === name) : v;
-      return next ? name : cur === name ? null : cur;
-    });
-  const modelMenu = openMenu === "model";
-  const setModelMenu = pickerSetter("model");
-  const effortMenu = openMenu === "effort";
-  const setEffortMenu = pickerSetter("effort");
-  const [thoughtOpen, setThoughtOpen] = useState(false);
-  const providerMenu = openMenu === "provider";
-  const setProviderMenu = pickerSetter("provider");
-  const profileMenu = openMenu === "profile";
-  const setProfileMenu = pickerSetter("profile");
-  const settings = useSettings();
-  const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? "Default";
-
   const barRef = useRef<HTMLDivElement>(null);
-  const [copied, setCopied] = useState(false);
-  const copyPath = () => {
-    if (!cwd) return;
-    void navigator.clipboard.writeText(cwd);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
+  const [thoughtOpen, setThoughtOpen] = useState(false);
+  // The control menus (model / effort / profile / MCP) share one slot: opening
+  // one closes the others, and a click anywhere else or Escape closes them all.
+  type PillMenu = "model" | "effort" | "profile" | "mcp" | "mcpServers";
+  const [pillMenu, setPillMenu] = useState<PillMenu | null>(null);
+  const togglePill = (m: PillMenu) => setPillMenu((o) => (o === m ? null : m));
+  const modelMenu = pillMenu === "model";
+  const effortMenu = pillMenu === "effort";
+  const profileMenu = pillMenu === "profile";
+  useDismiss(pillMenu !== null, barRef, () => setPillMenu(null));
+  // The MCP menu goes with its chip, so it doesn't pop open by itself when a
+  // server fails again later.
+  useEffect(() => {
+    if (!agentMcp.length) setPillMenu((m) => (m === "mcp" ? null : m));
+  }, [agentMcp.length]);
+  const settings = useSettings();
+  const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? (agentProvider === "claude" ? ".claude" : "home account");
+
 
   // File attachments: their paths ride along with the message (handy for agent
   // tasks — "look at this file"). Added via the 📎 button or by drag & drop.
@@ -141,8 +152,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     ref.current?.focus();
   };
 
-  // Speech-to-text: dictate into the input, through the webview's own Web
-  // Speech API — see useDictation, which the QA notes share.
+  // Speech-to-text: dictate into the input, through the webview's Web Speech
+  // API or local Whisper (settings.sttEngine) — see useDictation, which the QA
+  // notes share.
   const dictation = useDictation((txt) => {
     const cur = controller.getSnapshot().input ?? "";
     controller.setInput(cur ? `${cur} ${txt}` : txt);
@@ -159,7 +171,16 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (!dragHasFiles(e.dataTransfer)) return; // a sidebar item drag — not ours
     e.preventDefault();
     setDropping(false);
-    const files = filesFromDrop(e.dataTransfer);
+    await attachFiles(filesFromDrop(e.dataTransfer));
+  };
+  // A pasted screenshot attaches the same way; a text paste is left alone.
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = filesFromPaste(e);
+    if (!files.length) return;
+    e.preventDefault();
+    void attachFiles(files);
+  };
+  const attachFiles = async (files: File[]) => {
     if (!files.length) return;
     setDropErr(null);
     try {
@@ -167,21 +188,31 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       addAttachments(paths);
       ref.current?.focus();
     } catch (err) {
-      setDropErr(`Couldn't attach the dropped file: ${err}`);
+      setDropErr(`Couldn't attach the file: ${err}`);
     }
   };
 
   const addAgentProfile = async () => {
-    const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
+    const kind = accountKindFor(agentProvider) ?? "claude";
+    const dir = await open({
+      directory: true,
+      title: kind === "codex" ? "Pick a Codex home (CODEX_HOME)" : "Pick a Claude profile folder (CLAUDE_CONFIG_DIR)",
+    });
     if (typeof dir !== "string") return;
     const name = dir.split(/[\\/]/).filter(Boolean).pop() || "profile";
-    const p = settingsStore.addProfile(name, dir);
+    const p = settingsStore.addProfile(name, dir, kind);
     controller.setAgentConfigDir(p.configDir);
-    setProfileMenu(false);
+    setPillMenu(null);
   };
   // A submitted command that looks like a server: we pause to offer running it as
   // a managed service (own port, non-blocking) instead of in the blocking shell.
   const [serverOffer, setServerOffer] = useState<string | null>(null);
+  // Prose typed with the pill on Shell. zsh took "Is the PR approved? If not,
+  // please don't merge it…" as a command once: the apostrophe
+  // in "don't" left it waiting for a closing quote, with nothing on screen and
+  // the block "running" for good. So a message-shaped line pauses for a choice
+  // instead of going to the shell.
+  const [proseOffer, setProseOffer] = useState<string | null>(null);
 
   const agent = mode === "agent";
   // The agent chat is never locked: you can always type. Sending while a turn is
@@ -195,8 +226,29 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     agentProvider === "acp-ollama"
       ? ollamaModelOptions(ollama.models)
       : modelsFor(agentProvider);
-  const modelLabel = models.find((m) => m.value === agentModel)?.label ?? "Default";
-  const effortLabel = EFFORT_LEVELS.find((e) => e.value === agentEffort)?.label ?? "Default";
+  // What each control in the status row reads: the value in force, never the
+  // word "default". The account's and project's Claude settings say what a tab
+  // with nothing picked runs on; one read when the tab's account changes.
+  const liveModel = controller.getSnapshot().agentLiveModel;
+  const providerName = prov.label.replace(" (ACP)", "");
+  const [cli, setCli] = useState<{ model: string | null; effort: string | null } | null>(null);
+  const claudeTab = agent && agentProvider === "claude";
+  useEffect(() => {
+    setCli(null);
+    if (!claudeTab) return;
+    let live = true;
+    invoke<{ model: string | null; effort: string | null }>("claude_compact_settings", { configDir: agentConfigDir, cwd })
+      .then((s) => { if (live) setCli(s); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [claudeTab, agentConfigDir, cwd]);
+  const modelText = modelPillText(models, agentModel, liveModel, cli?.model, providerName, prettyModel);
+  const effortText = effortPillText(EFFORT_LEVELS, agentEffort, cli?.effort);
+  // The rows the menus mark "(default)": Settings' model for new tabs, else what
+  // the CLI's settings pick. With one known, its row stands for "nothing picked".
+  const defaultModel = aliasFor(models, settings.agent.model) ?? aliasFor(models, cli?.model);
+  const defaultEffort = EFFORT_LEVELS.find((e) => e.value !== null && e.value === cli?.effort)?.value ?? null;
+  const modeKey = isMac() ? "⌘J" : "Ctrl+J";
 
   // Keep focus in the input as state changes — except while the keyboard belongs
   // to the embedded terminal (full-screen app, or the user clicked in).
@@ -277,24 +329,23 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
   /** Run `v` as a normal blocking shell command. */
   const runShell = (v: string) => {
-    setHistory((h) => [...h, v]);
-    setHistIdx(-1);
+    history.push(v);
     setServerOffer(null);
+    setProseOffer(null);
     controller.submit(v);
   };
 
   /** Run `v` as an OctoShell-managed service: own port, own logs, non-blocking —
    *  so a dev server never wedges the shell (or, when an agent does it, the turn). */
   const runManaged = (v: string) => {
-    setHistory((h) => [...h, v]);
-    setHistIdx(-1);
+    history.push(v);
     setServerOffer(null);
-    controller.setInput("");
+    controller.clearInput();
     const name = controller.displayName || cwd.split(/[\\/]/).filter(Boolean).pop() || "service";
     void serviceStore.start({ name, cwd, command: v });
   };
 
-  const submit = () => {
+  const submit = (now = false) => {
     // Attachment paths ride along after the typed text (quoted if they contain
     // spaces), then the chips are cleared.
     const atts = attachments.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(" ");
@@ -302,13 +353,15 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (agent) {
       const composed = compose(value);
       if (!composed.trim()) return;
-      controller.runAgent(composed);
+      history.push(value);
+      controller.markReveal();
+      controller.runAgent(composed, now ? { now: true } : undefined);
       setAttachments([]);
       return;
     }
     if (busy) {
       controller.sendRaw(value + "\r"); // answer a running command's prompt
-      controller.setInput("");
+      controller.clearInput();
       return;
     }
     const v = compose(value.trim()).trim();
@@ -318,7 +371,18 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       setServerOffer(v);
       return;
     }
+    if (looksLikeProse(v)) {
+      setProseOffer(v);
+      return;
+    }
+    controller.markReveal();
     runShell(v);
+    setAttachments([]);
+  };
+  const sendProseToAgent = (v: string) => {
+    setProseOffer(null);
+    controller.setMode("agent");
+    controller.runAgent(v);
     setAttachments([]);
   };
 
@@ -355,29 +419,230 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       setMenu(null);
     }
 
+    // Tab completes what's before the cursor. With nothing there, and always with
+    // Shift, it moves focus like anywhere else, so the keyboard can leave the box
+    // for the status line and the orchestrator column.
     if (e.key === "Tab") {
+      const cursor = e.currentTarget.selectionStart ?? value.length;
+      if (e.shiftKey || !value.slice(0, cursor).trim()) return;
       e.preventDefault();
       void doComplete();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    // While the agent works, Enter queues a message for its next step. As in the
+    // CLI, Ctrl+Enter (or Cmd+Enter) has it read the message now: on an empty
+    // input it sends the queue, with text it sends that text. Shift+Enter is
+    // always a new line.
+    const queued = agent && agentBusy && controller.hasQueued();
+    // With Ctrl or Cmd held too it's still a new line, which WebKit won't type
+    // by itself.
+    if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      e.currentTarget.setRangeText("\n", e.currentTarget.selectionStart, e.currentTarget.selectionEnd, "end");
+      controller.setInput(e.currentTarget.value);
+    } else if (e.key === "Enter" && queued && !value.trim() && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      sendNow();
+    } else if (e.key === "Enter" && agent && agentBusy && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      submit(true);
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
     } else if (e.key === "c" && e.ctrlKey && !window.getSelection()?.toString()) {
       e.preventDefault();
       controller.interrupt();
-    } else if (e.key === "ArrowUp" && history.length) {
-      e.preventDefault();
-      const i = histIdx < 0 ? history.length - 1 : Math.max(0, histIdx - 1);
-      setHistIdx(i);
-      controller.setInput(history[i]);
-    } else if (e.key === "ArrowDown" && histIdx >= 0) {
-      e.preventDefault();
-      const i = histIdx + 1;
-      if (i >= history.length) { setHistIdx(-1); controller.setInput(""); }
-      else { setHistIdx(i); controller.setInput(history[i]); }
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      history.onArrow(e, value, (v) => controller.setInput(v));
     }
   };
+
+  // The tab's controls, drawn at the left of the status row under the box. Each
+  // reads the value in force and opens its menu in place, so it says both what
+  // it is and what it's set to. The menus share one slot, as before.
+  const seg = "shrink-0 whitespace-nowrap rounded-sm px-1 hover:bg-edge hover:text-gray-200 focus-visible:text-gray-200";
+  const controls = (
+    <>
+      {agent && agentProvider === "claude" && agentMcp.length > 0 && (
+        <>
+          <Dot />
+          <McpChip controller={controller} problems={agentMcp} open={pillMenu === "mcp"} onToggle={() => togglePill("mcp")} />
+        </>
+      )}
+      {agent && agentProvider === "claude" && agentMcp.length === 0 && (
+        <>
+          <Dot />
+          <McpServersChip
+            controller={controller}
+            running={agentMcpServers}
+            open={pillMenu === "mcpServers"}
+            onToggle={() => togglePill("mcpServers")}
+          />
+        </>
+      )}
+
+      {agent && (
+        <>
+          <Dot />
+          <div className="relative shrink-0">
+            <button
+              onClick={() => togglePill("model")}
+              aria-haspopup="menu"
+              aria-expanded={modelMenu}
+              title={`Model, on ${providerName}. Applies from the next turn.`}
+              className={`${seg} block max-w-[14rem] truncate`}
+            >
+              {modelText}
+            </button>
+            {modelMenu && (
+              <div
+                role="menu"
+                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg"
+                style={{ minWidth: "12rem" }}
+              >
+                <div className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted">{providerName}</div>
+                {models.filter((m) => m.value !== null || !defaultModel).map((m) => {
+                  const isDefault = m.value === (defaultModel ?? null);
+                  const on = m.value === agentModel || (!agentModel && isDefault);
+                  return (
+                    <button
+                      key={m.label}
+                      role="menuitem"
+                      // The CLI's own default stays unpicked, so the tab follows it.
+                      onClick={() => { controller.setAgentModel(isDefault && !settings.agent.model ? null : m.value); setPillMenu(null); }}
+                      className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${on ? "text-accent" : "text-gray-200"}`}
+                    >
+                      <span>{m.value === null ? (liveModel ? prettyModel(liveModel) : "Automatic") : m.label}{isDefault && " (default)"}</span>
+                      {on && <Icon name="check" className="h-3 w-3" />}
+                    </button>
+                  );
+                })}
+                {/* The agent CLI behind the tab: native CLIs and ACP adapters. */}
+                {[
+                  { header: "Native CLI", items: PROVIDERS.filter((p) => !isAcp(p.value)) },
+                  { header: "ACP agents", items: PROVIDERS.filter((p) => isAcp(p.value)) },
+                ].map((sec) => (
+                  <div key={sec.header} className="mt-1 border-t border-edge pt-1">
+                    <div className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted">{sec.header}</div>
+                    {sec.items.map((p) => (
+                      <button
+                        key={p.value}
+                        role="menuitem"
+                        onClick={() => { controller.setAgentProvider(p.value); setPillMenu(null); }}
+                        className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${
+                          p.value === agentProvider ? "text-accent" : "text-gray-200"
+                        }`}
+                      >
+                        {p.label.replace(" (ACP)", "")}
+                        {p.value === agentProvider && <Icon name="check" className="h-3 w-3" />}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Model and effort are what the next turn runs on, so effort goes last: the
+          work panel keeps 480 px at every window size, which this always fits. */}
+      {agent && supportsEffort(agentProvider) && (
+        <span className="contents @max-[22rem]:hidden">
+          <Dot />
+          <div className="relative">
+            <button
+              onClick={() => togglePill("effort")}
+              aria-haspopup="menu"
+              aria-expanded={effortMenu}
+              title="How hard the agent thinks. Applies from the next turn."
+              className={seg}
+            >
+              {effortText}
+            </button>
+            {effortMenu && (
+              <div role="menu" className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg" style={{ minWidth: "9rem" }}>
+                {EFFORT_LEVELS.filter((e) => e.value !== null || !defaultEffort).map((e) => {
+                  const isDefault = e.value === defaultEffort;
+                  const on = e.value === agentEffort || (!agentEffort && isDefault);
+                  return (
+                    <button
+                      key={e.label}
+                      role="menuitem"
+                      onClick={() => { controller.setAgentEffort(isDefault ? null : e.value); setPillMenu(null); }}
+                      className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${on ? "text-accent" : "text-gray-200"}`}
+                    >
+                      <span>{e.value === null ? "Automatic" : e.label}{isDefault && " (default)"}</span>
+                      {on && <Icon name="check" className="h-3 w-3" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </span>
+      )}
+
+      {agent && supportsProfile(agentProvider) && (
+        <span className="contents @max-[36rem]:hidden">
+          <Dot />
+          <div className="relative">
+            <button
+              onClick={() => togglePill("profile")}
+              aria-haspopup="menu"
+              aria-expanded={profileMenu}
+              title={`Account: ${agentConfigDir || "the home folder's login"}. Applies from the next turn.`}
+              className={`${seg} block max-w-[9rem] truncate`}
+            >
+              {agentProfileName}
+            </button>
+            {profileMenu && (
+              <div role="menu" className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-lg" style={{ minWidth: "11rem" }}>
+                <button
+                  role="menuitem"
+                  onClick={() => { controller.setAgentConfigDir(null); setPillMenu(null); }}
+                  className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${!agentConfigDir ? "text-accent" : "text-gray-200"}`}
+                >
+                  Default (home)
+                  {!agentConfigDir && <Icon name="check" className="h-3 w-3" />}
+                </button>
+                {profilesFor(settings.profiles, agentProvider).map((p) => (
+                  <button
+                    key={p.id}
+                    role="menuitem"
+                    onClick={() => { controller.setAgentConfigDir(p.configDir); setPillMenu(null); }}
+                    title={p.configDir}
+                    className={`flex w-full items-center justify-between gap-4 px-2.5 py-1 text-left hover:bg-edge ${p.configDir === agentConfigDir ? "text-accent" : "text-gray-200"}`}
+                  >
+                    <span className="truncate">{p.name}</span>
+                    {p.configDir === agentConfigDir && <Icon name="check" className="h-3 w-3" />}
+                  </button>
+                ))}
+                <button role="menuitem" onClick={() => void addAgentProfile()} className="mt-1 w-full border-t border-edge px-2.5 pb-1 pt-1.5 text-left text-accent hover:bg-edge">
+                  + Add {accountKindFor(agentProvider) === "codex" ? "Codex" : "Claude"} account…
+                </button>
+              </div>
+            )}
+          </div>
+        </span>
+      )}
+
+      {agent && (agentProvider === "claude" || isAcp(agentProvider)) && (
+        <>
+          <Dot />
+          <button
+            onClick={() => controller.setAgentApproval(!agentApproval)}
+            title={agentApproval
+              ? "Ask: the agent waits for your OK before each command it runs and each file it edits or writes (Bash, Edit, Write). Click for Auto, where it does them without asking."
+              : "Auto: the agent runs commands and edits files without asking you. Click for Ask, where it waits for your OK before each one."}
+            className={`${seg} ${agentApproval ? "text-amber-300" : ""}`}
+          >
+            {agentApproval ? "Ask" : "Auto"}
+          </button>
+        </>
+      )}
+    </>
+  );
 
   return (
     <div
@@ -394,13 +659,13 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         setDropping(false);
       }}
       onDrop={(e) => void onDrop(e)}
-      className={`border-t bg-transparent px-3 py-2 transition-colors ${
+      onPaste={onPaste}
+      className={`border-t bg-transparent px-3 pb-2 pt-1.5 transition-colors ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}
     >
-      {/* Controls: Shell/Agent switch · attach · TTS · agent options · path · status. */}
-      {/* The agent's live reasoning, opened from the "thinking" toggle in the
-          status row below. Above the row rather than below it so it grows away
+      {/* The agent's live reasoning, opened from the "thinking" toggle on the
+          prompt box's top edge. Above the row rather than below it so it grows away
           from the composer instead of shoving it down the screen mid-sentence. */}
       {agent && agentBusy && thoughtOpen && agentThought && (
         <div className="mb-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-sm border border-edge/70 bg-card px-2 py-1.5 text-[11px] leading-relaxed text-muted">
@@ -408,342 +673,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </div>
       )}
 
-      <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted">
-        {/* Shell ⇄ Agent switch — tinted to the active mode (blue / purple). */}
-        <div
-          className={`inline-flex h-6 shrink-0 items-center rounded-full border p-0.5 text-[11px] font-medium transition-colors ${
-            agent ? "border-accent/40 bg-accent/10" : "border-sky-500/40 bg-sky-500/10"
-          }`}
-        >
-          <button
-            onClick={() => controller.setMode("shell")}
-            className={`flex h-full items-center rounded-full px-2 transition-colors ${
-              !agent ? "bg-sky-500/30 text-sky-100" : "text-muted hover:text-gray-200"
-            }`}
-          >
-            <ShellIcon /> Shell
-          </button>
-          <button
-            onClick={() => controller.setMode("agent")}
-            className={`flex h-full items-center rounded-full px-2 transition-colors ${
-              agent ? "bg-accent/30 text-accent" : "text-muted hover:text-gray-200"
-            }`}
-          >
-            <AgentIcon /> Agent
-          </button>
-        </div>
-
-        {/* Attach a file → its path rides along as an attachment chip. */}
-        <button
-          onClick={() => void pickFiles()}
-          title="Attach a file (path)"
-          className="shrink-0 rounded-md transition-opacity hover:opacity-80"
-        >
-          <img src={attachIcon} alt="Attach" className="h-6 w-6 rounded-md" />
-        </button>
-        {/* Speech-to-text — dictate into the input. */}
-        <button
-          onClick={dictation.toggle}
-          title={
-            dictation.error ??
-            (dictation.recording ? "Stop dictation" : "Dictate (speech-to-text)")
-          }
-          className={`shrink-0 rounded-md transition-opacity hover:opacity-80 ${
-            dictation.recording ? "ring-2 ring-pink-400 animate-pulse" : ""
-          } ${dictation.error ? "ring-2 ring-red-400" : ""}`}
-        >
-          <img src={micIcon} alt="Speech to text" className="h-6 w-6 rounded-md" />
-        </button>
-
-
-        {agent && (
-          <div className="relative">
-            <button
-              onClick={() => setProviderMenu((o) => !o)}
-              title="Agent provider (CLI)"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              {prov.label}
-            </button>
-            {providerMenu && (
-              <div
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-xl"
-                style={{ minWidth: "11rem" }}
-              >
-                {/* Native CLIs vs ACP adapters — two labelled sections, so it's
-                    clear which integration path each agent runs on. */}
-                {[
-                  { header: "Native CLI", items: PROVIDERS.filter((p) => !isAcp(p.value)) },
-                  { header: "ACP agents", items: PROVIDERS.filter((p) => isAcp(p.value)) },
-                ].map((sec) => (
-                  <div key={sec.header} className="border-b border-edge/60 py-1 last:border-b-0">
-                    <div className="px-2.5 pb-0.5 pt-1 text-[9px] font-semibold uppercase tracking-widest text-muted/70">
-                      {sec.header}
-                    </div>
-                    <ul>
-                      {sec.items.map((p) => (
-                        <li key={p.value}>
-                          <button
-                            onClick={() => { controller.setAgentProvider(p.value); setProviderMenu(false); }}
-                            className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
-                              p.value === agentProvider
-                                ? "bg-accent/15 font-medium text-accent"
-                                : "text-gray-200 hover:bg-edge"
-                            }`}
-                          >
-                            <span className="flex-1">{p.label.replace(" (ACP)", "")}</span>
-                            {p.value === agentProvider && <span className="text-accent">✓</span>}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {agent && (
-          <div className="relative">
-            <button
-              onClick={() => setModelMenu((o) => !o)}
-              title="Agent model (applies from the next turn)"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              ⚙ {modelLabel}
-            </button>
-            {modelMenu && (
-              <ul
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg"
-                style={{ minWidth: "8rem" }}
-              >
-                {models.map((m) => (
-                  <li key={m.label}>
-                    <button
-                      onClick={() => { controller.setAgentModel(m.value); setModelMenu(false); }}
-                      className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                        m.value === agentModel ? "text-accent" : "text-gray-200"
-                      }`}
-                    >
-                      {m.label}
-                      {m.value === agentModel && <span>✓</span>}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-
-        {agent && supportsEffort(agentProvider) && (
-          <div className="relative">
-            <button
-              onClick={() => setEffortMenu((o) => !o)}
-              title="How hard the agent thinks (applies from the next turn)"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              ◐ {effortLabel}
-            </button>
-            {effortMenu && (
-              <ul
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg"
-                style={{ minWidth: "8rem" }}
-              >
-                {EFFORT_LEVELS.map((e) => (
-                  <li key={e.label}>
-                    <button
-                      onClick={() => { controller.setAgentEffort(e.value); setEffortMenu(false); }}
-                      className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                        e.value === agentEffort ? "text-accent" : "text-gray-200"
-                      }`}
-                    >
-                      {e.label}
-                      {e.value === agentEffort && <span>✓</span>}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-
-        {agent && supportsProfile(agentProvider) && (
-          <div className="relative">
-            <button
-              onClick={() => setProfileMenu((o) => !o)}
-              title="Profile (account/config dir) — applies from the next turn"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              👤 {agentProfileName}
-            </button>
-            {profileMenu && (
-              <ul
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg"
-                style={{ minWidth: "11rem" }}
-              >
-                <li>
-                  <button
-                    onClick={() => { controller.setAgentConfigDir(null); setProfileMenu(false); }}
-                    className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                      !agentConfigDir ? "text-accent" : "text-gray-200"
-                    }`}
-                  >
-                    Default (home)
-                    {!agentConfigDir && <span>✓</span>}
-                  </button>
-                </li>
-                {settings.profiles.map((p) => (
-                  <li key={p.id}>
-                    <button
-                      onClick={() => { controller.setAgentConfigDir(p.configDir); setProfileMenu(false); }}
-                      title={p.configDir}
-                      className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                        p.configDir === agentConfigDir ? "text-accent" : "text-gray-200"
-                      }`}
-                    >
-                      <span className="truncate">{p.name}</span>
-                      {p.configDir === agentConfigDir && <span>✓</span>}
-                    </button>
-                  </li>
-                ))}
-                <li className="border-t border-edge">
-                  <button
-                    onClick={() => void addAgentProfile()}
-                    className="w-full px-2 py-1 text-left text-xs text-accent hover:bg-edge"
-                  >
-                    + Add profile…
-                  </button>
-                </li>
-              </ul>
-            )}
-          </div>
-        )}
-
-        {agent && (agentProvider === "claude" || isAcp(agentProvider)) && (
-          <button
-            onClick={() => controller.setAgentApproval(!agentApproval)}
-            title={
-              agentApproval
-                ? "Approval: the agent asks before Bash/Edit/Write"
-                : "Auto: the agent runs without approval"
-            }
-            className={`rounded-sm border px-1.5 py-0.5 text-[11px] ${
-              agentApproval
-                ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
-                : "border-edge text-muted hover:bg-edge hover:text-gray-200"
-            }`}
-          >
-            {agentApproval ? "🛡 Approve" : "⚡ Auto"}
-          </button>
-        )}
-
-        {agent && agentTokens && (agentTokens.input > 0 || agentTokens.output > 0) && (
-          <span
-            className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
-            title="Session token totals (sent / received)"
-          >
-            🪙 ↑{fmtTokens(agentTokens.input)} ↓{fmtTokens(agentTokens.output)}
-            {/* Cost is meaningful only on per-token (API key) billing. */}
-            {agentApiKey && agentTokens.costUsd > 0 && (
-              <span className="text-accent">
-                · ${agentTokens.costUsd.toFixed(agentTokens.costUsd < 1 ? 3 : 2)}
-              </span>
-            )}
-          </span>
-        )}
-        {agent && agentContext && agentContext.window > 0 && (() => {
-          const pct = Math.min(100, Math.round((agentContext.used / agentContext.window) * 100));
-          const col = pct >= 80 ? "text-red-400" : pct >= 50 ? "text-amber-400" : "text-sky-300/80";
-          return (
-            <span
-              className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
-              title={`Context window: ${agentContext.used.toLocaleString()} / ${agentContext.window.toLocaleString()} tokens`}
-            >
-              🧠 {fmtTokens(agentContext.used)}/{fmtTokens(agentContext.window)}
-              <span className={col}>· {pct}%</span>
-            </span>
-          );
-        })()}
-        {/* Sits next to the occupancy meter on purpose: this button is what the
-            meter makes you want when it climbs. Hidden until there IS a session
-            to reset, so it can't imply an action that would do nothing. */}
-        {agent && agentSessionId && !agentBusy && (
-          <button
-            onClick={() => controller.newAgentSession()}
-            title="New agent session — the next task starts with an empty context window. Your visible history is kept."
-            className="shrink-0 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200"
-          >
-            ⟲ New session
-          </button>
-        )}
-        {agent && !agentApiKey && fmtReset(agentRateReset) && (
-          <span
-            className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
-            title="When the subscription's 5-hour limit resets"
-          >
-            ↻ {fmtReset(agentRateReset)}
-          </span>
-        )}
-        <span className="flex-1" />
-        {agent ? (
-          agentBusy && (
-            <span className="flex shrink-0 items-center gap-2">
-              <span className="text-accent">● {prov.label} is thinking…</span>
-              {/* The reasoning itself, when the provider streams it. Folded away
-                  by default: it is long, it arrives faster than anyone reads,
-                  and it is working-out rather than an answer — useful when you
-                  want to know WHY the agent went somewhere, noise otherwise. */}
-              {agentThought && (
-                <button
-                  onClick={() => setThoughtOpen((o) => !o)}
-                  title="Show what the agent is reasoning about"
-                  className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-                >
-                  {thoughtOpen ? "▾" : "▸"} thinking
-                </button>
-              )}
-              <button
-                onClick={() => controller.stop()}
-                title="Stop the agent (also releases the orchestrator's live-watch hold)"
-                className="flex items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
-              >
-                ■ Stop
-              </button>
-            </span>
-          )
-        ) : altScreen || interacting ? (
-          <span className="shrink-0 text-accent">⌨ click for a new command</span>
-        ) : (
-          busy && (
-            <span className="flex shrink-0 items-center gap-2">
-              <span className="text-yellow-400">● running…</span>
-              <button
-                onClick={() => void controller.killCommand()}
-                title="Kill the running command (use when Ctrl+C won't stop it — e.g. a dev server)"
-                className="flex items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
-              >
-                ■ Kill
-              </button>
-            </span>
-          )
-        )}
-      </div>
-
-      {/* Path row — under the switcher. Click to copy the working directory. */}
-      <button
-        onClick={copyPath}
-        title="Click to copy the path"
-        className="mb-1.5 flex min-w-0 max-w-full items-center gap-1 text-[11px] text-muted hover:text-gray-200"
-      >
-        <span className="shrink-0">📁</span>
-        <span className="truncate">{cwd || "~"}</span>
-        {copied && <span className="shrink-0 text-accent">✓</span>}
-      </button>
-
       {serverOffer && (
         <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-sm border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px]">
-          <span className="text-sky-200">🌐 Looks like a server — run it managed (own port, own logs)?</span>
+          <span className="inline-flex items-center gap-1.5 text-sky-200"><Icon name="server" className="h-3 w-3" />Looks like a server — run it managed (own port, own logs)?</span>
           <button
             onClick={() => runManaged(serverOffer)}
             className="rounded-sm bg-sky-500/30 px-1.5 py-0.5 text-sky-100 hover:bg-sky-500/40"
@@ -761,7 +693,32 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             title="Cancel"
             className="ml-auto text-muted hover:text-gray-200"
           >
-            ✕
+            <Icon name="x" className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {proseOffer && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-sm border border-accent/40 bg-accent/10 px-2 py-1 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 text-gray-200"><Icon name="messages-square" className="h-3 w-3" />This reads like a message, and the pill is on Shell. Send it to the agent?</span>
+          <button
+            onClick={() => sendProseToAgent(proseOffer)}
+            className="rounded-sm bg-accent/30 px-1.5 py-0.5 text-gray-100 hover:bg-accent/40"
+          >
+            Send to agent
+          </button>
+          <button
+            onClick={() => runShell(proseOffer)}
+            className="rounded-sm border border-edge px-1.5 py-0.5 text-muted hover:bg-edge hover:text-gray-200"
+          >
+            Run in shell anyway
+          </button>
+          <button
+            onClick={() => setProseOffer(null)}
+            title="Cancel"
+            className="ml-auto text-muted hover:text-gray-200"
+          >
+            <Icon name="x" className="h-3 w-3" />
           </button>
         </div>
       )}
@@ -770,11 +727,16 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
           <span className="flex-1">{dropErr}</span>
           <button onClick={() => setDropErr(null)} title="Dismiss" className="text-red-300/70 hover:text-red-200">
-            ✕
+            <Icon name="x" className="h-3 w-3" />
           </button>
         </div>
       )}
 
+      {agent && agentBusy && controller.hasQueued() && sendNowUses < 3 && (
+        <div className="mb-1.5 text-[11px] text-muted">
+          Queued: the agent reads it at its next step. Press {keyText(SEND_NOW_KEYS, isMac() ? "mac" : "other")} to have it read it now.
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="mb-1.5 flex flex-wrap gap-1.5">
           {attachments.map((p, i) => (
@@ -782,21 +744,23 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               key={`${p}-${i}`}
               className="flex items-center gap-1 rounded-sm border border-edge bg-card px-1.5 py-0.5 text-[11px] text-gray-200"
             >
-              <span className="shrink-0">📎</span>
+              <Icon name="paperclip" className="h-3 w-3" />
               <span className="max-w-[160px] truncate" title={p}>{p.split(/[\\/]/).pop() || p}</span>
               <button
                 onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}
                 title="Remove"
                 className="text-muted hover:text-red-300"
               >
-                ✕
+                <Icon name="x" className="h-3 w-3" />
               </button>
             </span>
           ))}
         </div>
       )}
 
-      <div className="relative">
+      {/* pt-3: room for the mode mark and the turn's state, which reach 12 px
+          above the box, so they never cover the line or a chip over it. */}
+      <div className="relative pt-3">
         {menu && (
           <ul className="absolute bottom-full left-0 z-20 mb-1 max-h-60 w-full overflow-auto rounded-lg border border-edge bg-panel shadow-lg">
             {menu.items.map((it, i) => (
@@ -815,43 +779,148 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </ul>
         )}
 
+        {/* The box keeps its whole width for text: the mode mark sits in a cut
+            on the top edge's left (click it to switch Shell and Agent), the
+            turn's state in one on its right, attach and dictate in one on the
+            bottom edge (rounds 13, 15). */}
         <div
-          className={`flex items-start gap-2 rounded-lg border bg-card px-3 py-2.5 ${
-            agent ? "border-accent/40 focus-within:border-accent" : "border-edge focus-within:border-accent/60"
+          className={`relative flex rounded-lg border bg-card px-3 pb-4 pt-3.5 ${
+            agent ? "border-accent/90 focus-within:border-accent" : "border-edge focus-within:border-accent/60"
           }`}
+          style={{ "--cut-in": "var(--color-card)", "--cut-out": "var(--color-card)" } as React.CSSProperties}
         >
-          {/* Same font-size + line-height as the textarea, so the icon sits level
-              with the first line on any rendering engine (no hand-tuned nudge). */}
-          <span className="select-none text-sm font-semibold leading-relaxed text-accent">
-            {agent ? "✦" : "❯"}
-          </span>
+          <div className="edge-cut-top absolute left-3 flex items-center px-1.5">
+            <button
+              onClick={() => controller.setMode(agent ? "shell" : "agent")}
+              title={agent ? `Agent mode. Click or ${modeKey} for Shell. Enter sends, Shift+Enter adds a line, Tab completes a path.` : `Shell mode. Click or ${modeKey} for Agent. Enter runs, Shift+Enter adds a line, Tab completes.`}
+              aria-label={agent ? "Agent" : "Shell"}
+              style={{ color: adapt(agent ? AGENT_HEX : SHELL_HEX, TEXT_CONTRAST) }}
+              className={`${NEON_TILE} h-6 w-6`}
+            >
+              <Icon name={agent ? "agent" : "shell"} className="h-4 w-4" />
+            </button>
+          </div>
+          {/* What's running sits on the box's top edge, so nothing above the
+              box appears or moves when a turn or a command starts. */}
+          {(agent ? agentBusy : altScreen || interacting || busy) && (
+            <div className="edge-cut-top absolute right-3 flex max-w-[75%] items-center gap-2 px-1.5 text-[11px] leading-5 text-muted">
+              {agent ? (
+                <>
+                  <span className="min-w-0 truncate">
+                    <AgentVitals
+                      label={prov.label}
+                      startedAt={agentStartedAt ?? Date.now()}
+                      lastEventAt={agentLastEventAt}
+                      activity={agentActivity}
+                      onNudge={() => controller.nudge()}
+                    />
+                  </span>
+                  {/* The reasoning itself, when the provider streams it. Folded
+                      away by default: long, and working-out rather than an answer. */}
+                  {agentThought && (
+                    <button
+                      onClick={() => setThoughtOpen((o) => !o)}
+                      title="Show what the agent is reasoning about"
+                      className="inline-flex shrink-0 items-center gap-0.5 hover:text-gray-200"
+                    >
+                      <Icon name="chevron-right" className={`h-3 w-3 transition-transform ${thoughtOpen ? "rotate-90" : ""}`} /> thinking
+                    </button>
+                  )}
+                  <button
+                    onClick={() => controller.stop()}
+                    title="Stop the agent (also releases the orchestrator's live-watch hold)"
+                    className="shrink-0 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 font-medium text-red-300 hover:bg-red-500/25"
+                  >
+                    Stop
+                  </button>
+                </>
+              ) : altScreen || interacting ? (
+                <span className="text-accent">click for a new command</span>
+              ) : (
+                <>
+                  <span className="text-yellow-400">running…</span>
+                  <button
+                    onClick={() => void controller.killCommand()}
+                    title="Kill the running command (use when Ctrl+C won't stop it, e.g. a dev server)"
+                    className="shrink-0 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 font-medium text-red-300 hover:bg-red-500/25"
+                  >
+                    Kill
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           <textarea
             ref={ref}
             rows={5}
             value={value}
             onChange={(e) => { setMenu(null); controller.setInput(e.target.value); }}
             onKeyDown={onKeyDown}
+            // While the completion menu is open, Escape closes it before any
+            // panel or menu around the input (see useDismiss).
+            data-own-escape={menu ? "" : undefined}
             spellCheck={false}
-            placeholder={
-              agent
-                ? agentBusy
-                  ? "Send to take over (interrupts the current turn)…"
-                  : "Ask or delegate to the agent…  (Enter = send, Tab = path complete)"
-                : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"
-            }
-            className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
+            placeholder={agent ? (agentBusy ? "Queue a message for the agent…" : "Ask the agent…") : "Type a command…"}
+            className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
             autoFocus
           />
+          <div className="edge-cut-bottom absolute right-3 flex items-center gap-1.5 px-1.5">
+            {/* Attach a file: its path rides along as an attachment chip. */}
+            <button
+              onClick={() => void pickFiles()}
+              title="Attach a file (path)"
+              aria-label="Attach a file (path)"
+              style={{ color: adapt(ATTACH_HEX, TEXT_CONTRAST) }}
+              className={`${NEON_TILE} h-7 w-7`}
+            >
+              <Icon name="paperclip" className="h-4 w-4" />
+            </button>
+            {/* Speech-to-text: dictate into the input. */}
+            <button
+              onClick={dictation.toggle}
+              title={
+                dictation.error ??
+                (dictation.thinking
+                  ? "Transcribing what you said…"
+                  : dictation.recording
+                  ? "Stop dictation"
+                  : "Dictate (speech-to-text)")
+              }
+              aria-label="Dictate (speech-to-text)"
+              style={{ color: adapt(MIC_HEX, TEXT_CONTRAST) }}
+              className={`${NEON_TILE} h-7 w-7 ${
+                dictation.recording ? "animate-pulse opacity-100 ring-2 ring-pink-400" : ""
+              } ${dictation.thinking ? "animate-pulse opacity-100 ring-2 ring-accent" : ""} ${
+                dictation.error ? "opacity-100 ring-2 ring-red-400" : ""
+              }`}
+            >
+              <Icon name="mic" className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        {/* Room for the tools' cut, which reaches 14 px under the box. */}
+        <div className="pt-2.5">
+          <StatusRow controller={controller} controls={controls} />
         </div>
       </div>
     </div>
   );
 }
 
-/** Neon terminal-prompt tile for Shell mode / chat-bubble tile for Agent mode. */
-const ShellIcon = () => (
-  <img src={shellIcon} alt="" aria-hidden className="mr-1 h-4 w-4 rounded-[3px]" />
-);
-const AgentIcon = () => (
-  <img src={agentIcon} alt="" aria-hidden className="mr-1 h-4 w-4 rounded-[3px]" />
-);
+/** The input's marks keep the colours of the old picture tiles, which people
+ *  know them by: Shell blue, Agent purple, attach cyan, dictate pink. Each is
+ *  held at text contrast so it still reads on the light themes. */
+export const SHELL_HEX = "#38bdf8";
+export const AGENT_HEX = "#a855f7";
+export const ORCHESTRATOR_HEX = "#f472b6";
+export const ATTACH_HEX = "#22d3ee";
+export const MIC_HEX = "#e879f9";
+/** A neon tile in its text colour, as the old pictures were: a solid border, a
+ *  soft glow round the tile and the glyph, and a tint mixed onto the field's
+ *  colour (--cut-in) so the tile is opaque where it crosses the box's border.
+ *  Static shadows, nothing animates. Size it at the call. */
+export const NEON_TILE =
+  "grid shrink-0 place-items-center rounded-md border border-current bg-[color-mix(in_oklab,currentColor_12%,var(--cut-in))] shadow-[0_0_6px_color-mix(in_oklab,currentColor_45%,transparent)] transition-colors hover:bg-[color-mix(in_oklab,currentColor_24%,var(--cut-in))] [&>svg]:drop-shadow-[0_0_2px_currentColor]";
+
+/** The separator between two parts of the status row. */
+const Dot = () => <span className="text-muted" aria-hidden>·</span>;

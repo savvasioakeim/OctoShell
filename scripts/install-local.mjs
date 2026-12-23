@@ -20,7 +20,7 @@
 // Signing), then put its name in src-tauri/.signing-identity.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -121,6 +121,15 @@ if (running.status === 0) {
 
 run("rsync", ["-a", "--delete", BUNDLE, "/Applications/"]);
 
+// The build's own copy is a second, launchable OctoShell on the same data: Spotlight
+// lists it and Launch Services registers it. Unregister it and delete it (about
+// 200 MB); the next build makes a fresh one.
+spawnSync(
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+  ["-u", BUNDLE],
+);
+rmSync(BUNDLE, { recursive: true, force: true });
+
 // Show what actually got signed. `Sealed Resources` and a real `TeamIdentifier`
 // are the two lines that say the permissions will survive the next build.
 console.log("\n▸ installed /Applications/OctoShell.app\n");
@@ -132,4 +141,16 @@ const report = `${check.stdout ?? ""}${check.stderr ?? ""}`
 console.log(report || "(codesign reported nothing)");
 if (/TeamIdentifier=not set/.test(report)) {
   console.warn("\n  TeamIdentifier is not set: permissions will reset on the next build.");
+}
+
+// Every build leaves the previous ones' artefacts in the target (it reached 19 GB
+// on 2026-11-04). Drop what no build has used for 7 days. Needs cargo-sweep
+// (`cargo install cargo-sweep`); without it, say so and carry on.
+const sweep = spawnSync("cargo", ["sweep", "--time", "7", join(root, "src-tauri")], {
+  stdio: "inherit",
+  cwd: root,
+  env: { ...process.env, PATH: pathWithCargo() },
+});
+if (sweep.status !== 0) {
+  console.warn("\n  Skipped pruning src-tauri/target: install cargo-sweep (`cargo install cargo-sweep`).");
 }
