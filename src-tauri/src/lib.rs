@@ -130,7 +130,7 @@ fn save_dropped_file(name: String, data: String) -> Result<String, String> {
         .collect();
     let safe = if safe.trim_matches('_').is_empty() { "drop".to_string() } else { safe };
 
-    let dir = std::env::temp_dir().join("octoshell-drops");
+    let dir = platform::drops_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -179,6 +179,9 @@ pub fn run() {
         .manage(AcpManager::default())
         .manage(memory::MemoryIndex::default())
         .setup(|app| {
+            // Which build this is, before anything asks for a folder, a port or a
+            // Docker label: a test build must not share the installed app's.
+            platform::set_app_id(&app.config().identifier);
             // Create the kill-on-close Job Object FIRST, before anything is
             // spawned, so every shell/agent we launch can be tied to our lifetime
             // and can't be orphaned on a crash or hot-reload.

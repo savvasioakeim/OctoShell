@@ -859,6 +859,10 @@ pub struct PlatformInfo {
     default_shell: &'static str,
     shells: Vec<shells::ShellInfo>,
     home: String,
+    #[serde(rename = "appId")]
+    app_id: &'static str,
+    #[serde(rename = "phonePort")]
+    phone_port: u16,
 }
 
 #[tauri::command]
@@ -868,6 +872,8 @@ pub fn platform_info() -> PlatformInfo {
         default_shell: shells::default_id(),
         shells: shells::list(),
         home: platform::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
+        app_id: platform::app_id(),
+        phone_port: platform::phone_port_default(),
     }
 }
 

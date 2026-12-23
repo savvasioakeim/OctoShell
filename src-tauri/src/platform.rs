@@ -60,6 +60,43 @@ pub const TCC_DENY_RULES: &str = r#"{"permissions":{"deny":[
     "Read(~/Movies/**)"
 ]}}"#;
 
+/// The installed app's bundle id. Its folders, port and Docker label are the ones
+/// every release has used. A build made for any other id (a test build, say
+/// `com.octoshell.test`) gets its own through [`scoped`], so it can run beside
+/// the installed app without the two touching each other's files.
+pub const MAIN_APP_ID: &str = "com.octoshell.app";
+
+static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Record this build's bundle id. Called first thing in `setup`, before anything
+/// asks for a name below; until then (and in unit tests) the main app's apply.
+pub fn set_app_id(id: &str) {
+    let _ = APP_ID.set(id.to_string());
+}
+
+/// This build's bundle id.
+pub fn app_id() -> &'static str {
+    APP_ID.get().map_or(MAIN_APP_ID, String::as_str)
+}
+
+/// `name` in the main app, `name-<bundle id>` in any other build.
+pub fn scoped(name: &str) -> String {
+    scoped_for(app_id(), name)
+}
+
+fn scoped_for(app_id: &str, name: &str) -> String {
+    if app_id == MAIN_APP_ID { name.to_string() } else { format!("{name}-{app_id}") }
+}
+
+/// The phone companion's default port in "named" mode.
+pub fn phone_port_default() -> u16 {
+    phone_port_for(app_id())
+}
+
+fn phone_port_for(app_id: &str) -> u16 {
+    if app_id == MAIN_APP_ID { 8787 } else { 8797 }
+}
+
 /// A working directory of our own, for a CLI that has no project to run in (the
 /// orchestrator) or has not been given one yet. Without it the child inherits the
 /// app's, which on macOS is `/` when the app starts from the Dock or Finder: a
@@ -73,6 +110,7 @@ pub fn neutral_dir() -> Option<PathBuf> {
 
 /// Where large, regenerable files live (the ~90 MB embedding model). Each OS has
 /// a conventional spot: `%LOCALAPPDATA%`, `~/Library/Caches`, `$XDG_CACHE_HOME`.
+/// [`scoped`] to this build.
 pub fn cache_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
@@ -84,14 +122,19 @@ pub fn cache_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| home_dir().map(|h| h.join(".cache")));
-    base.unwrap_or_else(std::env::temp_dir).join("OctoShell")
+    base.unwrap_or_else(std::env::temp_dir).join(scoped("OctoShell"))
 }
 
 /// A scratch directory OctoShell owns for files it regenerates on every launch
 /// (the approval sidecar, shell-integration rc files). Under the OS temp dir,
-/// which on macOS is per-user and space-free.
+/// which on macOS is per-user and space-free. [`scoped`] to this build.
 pub fn scratch_dir() -> PathBuf {
-    std::env::temp_dir().join("octoshell")
+    std::env::temp_dir().join(scoped("octoshell"))
+}
+
+/// Where dropped files and QA screenshots land. [`scoped`] to this build.
+pub fn drops_dir() -> PathBuf {
+    std::env::temp_dir().join(scoped("octoshell-drops"))
 }
 
 // ───────────────────────────── spawning ─────────────────────────────
@@ -561,6 +604,16 @@ pub fn install_hint(tool: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The main app keeps the names every release has used; another build never
+    /// shares one with it.
+    #[test]
+    fn another_bundle_id_gets_names_of_its_own() {
+        assert_eq!(scoped_for(MAIN_APP_ID, "octoshell"), "octoshell");
+        assert_eq!(scoped_for("com.octoshell.test", "octoshell"), "octoshell-com.octoshell.test");
+        assert_eq!(phone_port_for(MAIN_APP_ID), 8787);
+        assert_ne!(phone_port_for("com.octoshell.test"), 8787);
+    }
 
     /// SIGTERM runs the shutdown callback and the process then exits cleanly,
     /// instead of dying on the spot. Checked in a forked child, since the

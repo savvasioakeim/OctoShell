@@ -57,3 +57,30 @@ jobs:
 
       - name: Build the app
         run: npm run tauri build -- --no-bundle
+
+  # A job of its own, next to the build rather than after it, so the pull request
+  # waits for the slower of the two and not for their sum.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    name: Tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: test-${{ matrix.os }}
+
+      - name: Test the Rust side
+        working-directory: src-tauri
+        run: cargo test
