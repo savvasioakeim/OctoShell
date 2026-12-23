@@ -54,10 +54,26 @@ An element is named by `id` (from `snapshot` or `find`) or by any of `role`,
 | `select_tab`, `close_tab` | `tab` (id or name) | `close_tab` refuses a worktree, whose dialog can delete its folder |
 | `settings_get` | `path` like `agent.model` | Secrets come back blanked |
 | `settings_set` | `section`, `value` | |
+| `storage_set` | `key`, `value` | Writes one `octoshell.` key, for seeding a profile before a relaunch |
 | `logs` | `since_seq` | Warnings, errors and uncaught exceptions from the page |
 | `quit` | | The normal way out |
 
 A request that serves one feature belongs in the change that adds the feature.
+
+## Measuring
+
+`npm run test:perf` fills the test profile with ten made-up projects and reports
+how long they take to come back, and the memory and CPU the app uses while idle.
+It takes about a minute. Keep a run and compare against it:
+
+```
+npm run test:perf -- --label before
+npm run test:perf -- --label after --compare <path the first run printed>
+```
+
+Compare only runs from the same machine. Launch time and memory repeat within a
+few percent. Idle CPU does not (2.9 and 5 % of one core in two runs of the same
+build), so read it as an order of magnitude.
 
 ## Writing a scenario
 

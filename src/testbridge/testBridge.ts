@@ -231,6 +231,14 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
       set(a.value as never);
       return { value: settingsAt(section) };
     }
+    case "storage_set": {
+      // For seeding a store before a relaunch. The running page has already read
+      // its own copy and may write it back, so relaunch right after.
+      const key = str(a.key);
+      if (!key?.startsWith("octoshell.")) throw new BridgeError("storage_set needs a key that starts with octoshell.");
+      localStorage.setItem(key, JSON.stringify(a.value ?? null));
+      return {};
+    }
     case "logs": {
       const since = typeof a.since_seq === "number" ? a.since_seq : 0;
       return { entries: logs.filter((l) => l.seq > since) };
