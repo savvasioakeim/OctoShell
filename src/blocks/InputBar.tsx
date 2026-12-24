@@ -224,6 +224,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (!altScreen && !interacting) ref.current?.focus();
   }, [busy, altScreen, interacting, mode]);
 
+  useEffect(() => {
+    controller.focusInput = () => ref.current?.focus();
+    return () => { controller.focusInput = null; };
+  }, [controller]);
+
   // Restore the caret after a completion rewrites the controlled value.
   useEffect(() => {
     if (pendingCursor.current != null && ref.current) {

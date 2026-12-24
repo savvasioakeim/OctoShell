@@ -1428,6 +1428,21 @@ export class ShellController {
     this.emit();
   }
 
+  /** Set by the input bar: put the keyboard in it. */
+  focusInput: (() => void) | null = null;
+  /** Put a command in the input, ready for Enter. */
+  propose(command: string): void {
+    this.setMode("shell");
+    this.setInput(command);
+    // Once the menu it was chosen from is gone.
+    setTimeout(() => this.focusInput?.());
+  }
+
+  /** Which shell the terminal runs: powershell, cmd, wsl, zsh, bash… */
+  shellId(): string {
+    return effectiveShell(this.shell).id;
+  }
+
   setMode(mode: Mode): void {
     if (mode === this.mode) return;
     this.mode = mode;
@@ -1543,7 +1558,7 @@ export class ShellController {
     const { system } = settingsStore.getSnapshot();
     const cmd =
       (system.sandboxAgentCommands && sandboxLoginCommandFor("acp-claude")) ||
-      loginCommand(effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
+      loginCommand(this.shellId(), isWindows(), this.agentConfigDir);
     this.runErrand(cmd);
   }
 
@@ -1561,7 +1576,7 @@ export class ShellController {
     });
   }
   private mcpLogin(name: string): string | null {
-    return mcpLoginCommand(name, effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
+    return mcpLoginCommand(name, this.shellId(), isWindows(), this.agentConfigDir);
   }
 
   /** Whether `openInTerminal` applies. A sandboxed agent keeps its conversation
@@ -1573,7 +1588,7 @@ export class ShellController {
    *  Messages for the agent wait until it is quit there. */
   openInTerminal(): void {
     if (this.busy || this.agentBusy || !this.canOpenInTerminal()) return;
-    const cmd = resumeCommand(this.agentSessionId!, effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
+    const cmd = resumeCommand(this.agentSessionId!, this.shellId(), isWindows(), this.agentConfigDir);
     if (cmd) this.runErrand(cmd, { holdsSession: true });
   }
 

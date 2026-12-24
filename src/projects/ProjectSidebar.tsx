@@ -19,6 +19,8 @@ import { useServices, serviceStore } from "../services/serviceStore";
 import { PortsView } from "../ports/PortsView";
 import { projectConfigStore } from "./projectConfig";
 import { orchestratorReady, requestWorktreeQa } from "../strategy/orchestratorBridge";
+import { ProjectMacros } from "../macros/ProjectMacros";
+import { branchPr, type BranchPr } from "../macros/SmartPr";
 import { taskJournal } from "../tasks/taskJournal";
 
 export interface ProjectTab {
@@ -887,6 +889,8 @@ function ContextMenu({
   setRename: (s: string) => void;
 }) {
   const [task, setTask] = useState("");
+  const closeRef = useRef(close);
+  closeRef.current = close;
   const newGroup = (assignTo?: string) => {
     const id = onCreateGroup(`Group ${groups.length + 1}`);
     if (assignTo) onAssign(assignTo, id);
@@ -900,24 +904,20 @@ function ContextMenu({
   // Right-clicking a project asks GitHub, once, whether this branch has a PR.
   // A worktree tab has its own branch and its own cwd, so `gh pr view` there
   // answers for the worktree rather than for the repository it came from.
-  const [pr, setPr] = useState<{ number: number; state: string } | "looking" | null>("looking");
+  const [pr, setPr] = useState<BranchPr | "looking" | null>("looking");
   useEffect(() => {
     const cwd = ctx.kind === "project" ? projTab?.controller.getCwd() : undefined;
     if (!cwd) { setPr(null); return; }
     let live = true;
-    void (async () => {
-      try {
-        const out = (await invoke<string>("run_capture", {
-          cwd, command: "gh pr view --json number,state 2>$null",
-        })).trim();
-        const j = out ? JSON.parse(out) : null;
-        if (live) setPr(typeof j?.number === "number" ? { number: j.number, state: String(j.state ?? "") } : null);
-      } catch {
-        if (live) setPr(null); // no gh, no remote, no branch — all mean "nothing to open"
-      }
-    })();
+    void branchPr(cwd).then((found) => { if (live) setPr(found); });
     return () => { live = false; };
   }, [ctx.kind, ctx.id]);
+  // Wherever the focus is: a row that was clicked may have taken it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeRef.current(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   /** Dispatch the typed task to a controller (user-initiated → node pulse only). */
   const dispatch = (controllers: { setMode: (m: "agent") => void; runAgent: (p: string) => void }[], focus?: string) => {
     const p = task.trim();
@@ -952,7 +952,7 @@ function ContextMenu({
       <div
         ref={box}
         className="fixed z-50 overflow-y-auto overflow-x-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl"
-        style={{ top: pos.top, left: pos.left, width: 200, maxHeight: pos.maxHeight }}
+        style={{ top: pos.top, left: pos.left, width: 220, maxHeight: pos.maxHeight }}
       >
         {ctx.kind === "blank" && (
           <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup()}>
@@ -1032,15 +1032,16 @@ function ContextMenu({
             >
               ▶ Open dev server
             </button>
-            {pr === "looking" ? (
-              <div className="px-3 py-1.5 text-muted">⟳ Looking for a PR…</div>
-            ) : pr ? (
+            {projTab?.controller.getCwd() && (
+              <ProjectMacros controller={projTab.controller} pr={pr} onShow={() => onSelect(ctx.id!)} close={close} />
+            )}
+            {pr && pr !== "looking" ? (
               <button
                 className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
                 onClick={() => {
                   const cwd = projTab?.controller.getCwd();
                   // `gh` opens the browser itself, so this needs no opener plugin.
-                  if (cwd) void invoke("run_capture", { cwd, command: "gh pr view --web 2>$null" });
+                  if (cwd) void invoke("run_capture", { cwd, command: "gh pr view --web" });
                   close();
                 }}
               >
