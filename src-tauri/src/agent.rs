@@ -96,6 +96,8 @@ impl AgentManager {
         // otherwise add its whole report to the conversation (57k tokens with many
         // MCP tools), to be read again on every later step.
         keep_out: bool,
+        // Folders the agent may also use, with their skills (see folders.rs).
+        folders: Vec<String>,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         if let Some(mut old) = self.runs.lock().unwrap().remove(&id) {
@@ -222,6 +224,10 @@ impl AgentManager {
             if !settings.is_empty() {
                 args.push("--settings".into());
                 args.push(serde_json::Value::Object(settings).to_string());
+            }
+            // The container sees only the project's own folder.
+            if !sandboxed {
+                for dir in folders { args.extend(["--add-dir".into(), dir]); }
             }
             if keep_out { args.push("--no-session-persistence".into()); }
             if let Some(r) = &resume { args.push("--resume".into()); args.push(r.clone()); }
@@ -388,6 +394,7 @@ pub fn agent_send(
     skills_off: Option<Vec<String>>,
     guard_protected_folders: Option<bool>,
     keep_out: Option<bool>,
+    folders: Option<Vec<String>>,
 ) -> Result<(), String> {
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
@@ -396,6 +403,7 @@ pub fn agent_send(
         // Default ON: a new client that does not send the flag still gets the
         // protection, which is the safe way round for a permission guard.
         guard_protected_folders.unwrap_or(true), keep_out.unwrap_or(false),
+        folders.unwrap_or_default(),
     )
 }
 

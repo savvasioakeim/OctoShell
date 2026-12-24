@@ -56,6 +56,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - Right-clicking a project offers to open its branch's pull request again. It had
   stopped finding any.
 - Rows that mods add as macros show up again, in the same menu.
+- A project can give its Claude agents more folders than its own, such as the API
+  next door or a folder of shared skills. Right-click it, Project scripts. Its
+  worktrees get them too.
 - Come back to OctoShell after 15 minutes or more in other windows and a card says
   what each agent finished, what failed and what waits for you. It uses none of
   your plan. Settings, Notifications, turns it off.

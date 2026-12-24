@@ -112,7 +112,9 @@ await scenario(async () => {
   check("the branch went up, and main stayed", refs().includes("refs/heads/feature") && refs().includes(`${git("rev-parse", "main")}\trefs/heads/main`), refs());
   fs.rmSync(`${prFile}.refuse`);
   await row("Create PR");
-  check("then the PR opens", await appears("PR #7 is open"));
+  const start = Date.now();
+  check("then the PR opens", await appears("PR #7 is open", 20));
+  console.log(`      in ${Date.now() - start} ms`);
   await closeMenu();
 
   setPr({ comments: [{}] });

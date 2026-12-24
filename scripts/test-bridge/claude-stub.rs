@@ -10,6 +10,7 @@
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
 //! `[mcp]` has MCP servers that are down or signed out.
+//! `[folders?]` answers which extra folders it was given.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
@@ -112,6 +113,9 @@ fn main() {
     }
     let text = quoted(&if last.contains("[rules?]") {
         format!("stub: rules {}", if prompt.contains("<<GLOBAL RULES") { "given" } else { "not given" })
+    } else if last.contains("[folders?]") {
+        let names = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].rsplit(['/', '\\']).next().unwrap());
+        format!("stub: folders {}", names.collect::<Vec<_>>().join(" "))
     } else {
         format!("stub: {last}")
     });

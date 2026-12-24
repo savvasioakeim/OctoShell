@@ -28,7 +28,7 @@ import { strategyStore, useStrategy } from "../strategy/strategyStore";
 import type { StrategyRole } from "../strategy/roles";
 import { vacuumDb, type VacuumResult } from "../util/db";
 import { memoryStore, useMemoryStats } from "../memory/memoryStore";
-import { projectConfigStore, useProjectScripts } from "../projects/projectConfig";
+import { projectConfigStore, resolveFolders, useProjectScripts } from "../projects/projectConfig";
 import { effectiveShell, isWindows, modKeyLabel, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
@@ -1866,7 +1866,7 @@ function ProjectScriptsTab({ projects, focusCwd }: { projects: SettingsProject[]
   return (
     <Section
       title="Project scripts"
-      desc="Pin the exact dev-server and test commands per project. When set, OctoShell uses these instead of guessing — so QA and managed-run stop falling back to the wrong npm script. Leave a field blank to keep auto-detection."
+      desc="Pin the exact dev-server and test commands per project. When set, OctoShell uses these instead of guessing — so QA and managed-run stop falling back to the wrong npm script. Leave a command blank to keep auto-detection."
     >
       {rows.length === 0 ? (
         <p className="text-xs text-muted">No open projects.</p>
@@ -1908,7 +1908,18 @@ function ProjectScriptRow({
   worktree?: boolean;
 }) {
   const scripts = useProjectScripts(project.cwd);
-  const configured = !!(scripts.dev || scripts.test);
+  const configured = !!(scripts.dev || scripts.test || scripts.folders);
+  const folders = scripts.folders ?? "";
+  const [missing, setMissing] = useState("");
+  useEffect(() => {
+    let live = true;
+    const show = (names: string[]) => { if (live) setMissing(names.join(", ")); };
+    // Not at every letter of a path.
+    const t = setTimeout(() => {
+      resolveFolders(project.cwd, folders).then((all) => show(all.filter((f) => !f.found).map((f) => f.name)), () => show([]));
+    }, 400);
+    return () => { live = false; clearTimeout(t); };
+  }, [project.cwd, folders]);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -1952,6 +1963,23 @@ function ProjectScriptRow({
             placeholder="e.g. npm test"
             className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
           />
+        </label>
+        <label className="flex flex-col gap-1 sm:col-span-2">
+          <span className="text-[11px] uppercase tracking-wider text-muted">Extra folders for Claude agents</span>
+          <textarea
+            defaultValue={folders}
+            onChange={(e) => projectConfigStore.set(project.cwd, "folders", e.target.value)}
+            rows={3}
+            aria-label={`Extra folders for Claude agents in ${project.name}`}
+            spellCheck={false}
+            placeholder={worktree ? "Empty: the same as its repo" : "One per line, e.g. ../api or ~/notes"}
+            className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+          />
+          <span className="min-h-4 text-[11px] text-muted" role="status">
+            {missing
+              ? <span className="text-amber-300">Left out, no such local folder: {missing}</span>
+              : "Its agents can read and change files there, and use its skills. Counts from their next message."}
+          </span>
         </label>
       </div>
     </div>

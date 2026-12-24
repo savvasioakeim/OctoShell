@@ -7,6 +7,7 @@ mod capture;
 mod completion;
 mod docker;
 mod embed;
+mod folders;
 mod jobctl;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -242,6 +243,8 @@ pub fn run() {
             ai::list_mcp_servers,
             skills::list_skills,
             sysstats::system_stats,
+            folders::resolve_folders,
+            folders::main_checkout,
             agent::agent_send,
             agent::agent_cancel,
             approval::approval_respond,

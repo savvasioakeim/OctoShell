@@ -11,6 +11,7 @@ import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
+import { agentFolders } from "../projects/projectConfig";
 import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
 import { accountKey, noteLimits } from "../agents/planLimits";
 import { effectiveShell, isWindows } from "../platform/platform";
@@ -1740,21 +1741,27 @@ export class ShellController {
       return;
     }
 
-    invoke("agent_send", {
-      id: this.sessionId,
-      prompt: full,
-      cwd: this.cwd,
-      resume,
-      model: this.agentModel,
-      provider: this.agentProvider,
-      approval: this.agentApproval,
-      configDir: this.agentConfigDir,
-      effort: supportsEffort(this.agentProvider) ? this.agentEffort : null,
-      // Read at dispatch time, not cached: toggling a skill in Settings should
-      // apply to the next turn without restarting anything.
-      skillsOff: settingsStore.getSnapshot().skillsOff,
-      guardProtectedFolders: settingsStore.getSnapshot().workspace.guardProtectedFolders,
-      keepOut: this.agentProvider === "claude" && isReport(prompt),
+    const folders = this.agentProvider === "claude" ? agentFolders(this.cwd).catch(() => []) : Promise.resolve([]);
+    void folders.then((found) => {
+      // Stopped before there was anything to stop, so nothing else would end the turn.
+      if (this.turnCancelled) return this.onAgentDone(undefined, -1);
+      return invoke("agent_send", {
+        id: this.sessionId,
+        prompt: full,
+        cwd: this.cwd,
+        resume,
+        model: this.agentModel,
+        provider: this.agentProvider,
+        approval: this.agentApproval,
+        configDir: this.agentConfigDir,
+        effort: supportsEffort(this.agentProvider) ? this.agentEffort : null,
+        // Read at dispatch time, not cached: toggling a skill in Settings should
+        // apply to the next turn without restarting anything.
+        skillsOff: settingsStore.getSnapshot().skillsOff,
+        guardProtectedFolders: settingsStore.getSnapshot().workspace.guardProtectedFolders,
+        keepOut: this.agentProvider === "claude" && isReport(prompt),
+        folders: found,
+      });
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
       // with a non-zero code so the error block actually renders.
