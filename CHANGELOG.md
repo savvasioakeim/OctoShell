@@ -40,6 +40,9 @@ in a release; it becomes the next version's heading when that release is cut.
   `/context`, `/usage` and `/recap` answer in a card and add nothing to the
   conversation. `/model opus` sets the model menu, and `/clear` starts a new
   session.
+- `/login` signs in to the account the agent uses. `claude auth login` in the
+  terminal could sign in to another one, and the agent went on saying that its
+  login had expired.
 
 ## 0.4.1 (2026-11-03)
 

@@ -8,8 +8,9 @@
 //! the 5-hour and weekly percent used, and `[rules?]` answers whether the global
 //! rules came with the prompt. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts,
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
-//! (2.1.357) these copy. A report also says whether it was kept out of the session.
-use std::{env, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
+//! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
+//! `claude auth login` names the account it is for and waits for Enter. A report also says whether it was kept out of the session.
+use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 fn mark<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     s.split(&format!("[{name} ")).nth(1)?.split(']').next()
@@ -29,6 +30,13 @@ fn quoted(s: &str) -> String {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args[1..] == ["auth", "login"] {
+        print!("stub: login for [{}], press Enter > ", env::var("CLAUDE_CONFIG_DIR").unwrap_or_default());
+        std::io::stdout().flush().unwrap();
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        println!("Login successful.");
+        return;
+    }
     let Some(at) = args.iter().position(|a| a == "--print") else {
         println!("0.0.0 (stub)");
         return;
@@ -58,6 +66,10 @@ fn main() {
     }
     if let Some(ms) = mark(last, "wait").and_then(|n| n.parse().ok()) {
         sleep(Duration::from_millis(ms));
+    }
+    if last.contains("[signed out]") {
+        println!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"Failed to authenticate"}}]}},"error":"authentication_failed"}}"#);
+        exit(1);
     }
     if last.contains("[fail]") {
         eprintln!("stub: told to fail");

@@ -176,11 +176,12 @@ export async function launch({ fresh = true } = {}) {
   }
 }
 
+export const STUB_DIR = path.join(CACHE, "bin");
 /** Put a stand-in `claude` where only the test build looks (claude-stub.rs).
  *  Call it before `launch`, and check the first answer: were the stub missing,
  *  the app would find the real CLI. */
 export function installStub() {
-  const dir = path.join(CACHE, "bin");
+  const dir = STUB_DIR;
   const src = path.join(REPO, "scripts/test-bridge/claude-stub.rs");
   const exe = path.join(dir, WIN ? "claude.exe" : "claude");
   if (fs.existsSync(exe) && fs.statSync(exe).mtimeMs > fs.statSync(src).mtimeMs) return;

@@ -9,10 +9,11 @@ import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
-import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
-import { isCommand, isCompact, isReport, isUpkeep, pickModel, type ContextUsage } from "../agents/slash";
+import { isCommand, isCompact, isReport, isUpkeep, loginCommand, pickModel, type ContextUsage } from "../agents/slash";
 import { accountKey, noteLimits } from "../agents/planLimits";
+import { effectiveShell, isWindows } from "../platform/platform";
 import { settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
@@ -171,6 +172,9 @@ export interface AgentApprovalBlock extends BaseBlock {
 
 export type Block = CommandBlock | AgentTextBlock | AgentToolBlock | AgentApprovalBlock;
 
+/** Under the CLI's advice to run its login, which may reach another account. */
+const SIGN_IN = "\n\nSend `/login` here to sign in to the account this agent uses. A login in the terminal can go to a different one.";
+
 export function isCommandBlock(b: Block): b is CommandBlock {
   return b.kind === "command";
 }
@@ -322,6 +326,10 @@ export class ShellController {
   private lastAgentPrompt: string | null = null;
   /** The turn in flight is upkeep (/compact, /context), not work with a report. */
   private upkeepTurn = false;
+  /** The terminal command a /login started. */
+  private loginBlock: CommandBlock | null = null;
+  /** The shell this tab was opened with. */
+  private shell = "";
   private turnStartedAt = 0;
   /** The account that turn runs on, which the tab may have left since. */
   private turnAccount = "";
@@ -611,6 +619,7 @@ export class ShellController {
   /** Open this session's PTY and wire its event stream. Called once from
    *  `init`, and again by `onShellExit` when the shell ends. */
   private async spawnShell(cwd: string): Promise<void> {
+    this.shell = settingsStore.getSnapshot().workspace.defaultShell;
     // One channel carries everything for this session, IN ORDER: raw output
     // bytes (ArrayBuffer) on the hot path — no base64 — and the control markers
     // (JSON objects) that delimit commands. Routing them together means a
@@ -646,7 +655,7 @@ export class ShellController {
     await invoke("open_new_tab", {
       id: this.sessionId,
       cwd,
-      shell: settingsStore.getSnapshot().workspace.defaultShell,
+      shell: this.shell,
       onOutput: stream,
     });
   }
@@ -1290,6 +1299,8 @@ export class ShellController {
       this.liveTerm.clear();
       this.liveTerm.blur(); // let the InputBar take focus back
       this.current = null;
+      if (this.loginBlock === block) this.mode = "agent"; // back to where /login was sent
+      this.loginBlock = null;
       this.altScreen = false;
       this.lockedCols = 0; // free the width again until the next command starts
       releaseReady();
@@ -1474,8 +1485,9 @@ export class ShellController {
     if (this.agentProvider !== "claude") return false;
     const picked = pickModel(text, PROVIDER_DEFS.claude.models);
     const clear = text === "/clear";
+    const login = text === "/login";
     const nothing = isCompact(text) && !this.agentSessionId;
-    if (!picked && !clear && !nothing) return false;
+    if (!picked && !clear && !login && !nothing) return false;
     const say = (role: "user" | "assistant", said: string) =>
       this.blocks.push({ id: crypto.randomUUID(), kind: "agentText", role, text: said, startedAt: Date.now(), ...(role === "user" && { via }) });
     say("user", text);
@@ -1483,8 +1495,21 @@ export class ShellController {
     if (picked && "model" in picked) this.setAgentModel(picked.model);
     if (nothing) say("assistant", "Nothing to compact yet: this agent has no conversation.");
     if (clear) this.newAgentSession();
+    if (login && this.busy) say("assistant", "The terminal of this project is running a command. Send /login again when it ends.");
+    else if (login) this.login();
     this.emit();
     return true;
+  }
+
+  /** Sign in from this tab's terminal, which takes the keyboard until it ends. */
+  private login(): void {
+    const { system } = settingsStore.getSnapshot();
+    const cmd =
+      (system.sandboxAgentCommands && sandboxLoginCommandFor("acp-claude")) ||
+      loginCommand(effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
+    this.setMode("shell");
+    this.submit(cmd);
+    this.loginBlock = this.current;
   }
 
   /** Run a waiting message now: at once when the agent is idle, else by ending
@@ -1696,7 +1721,7 @@ export class ShellController {
         } else {
           const id = crypto.randomUUID();
           this.streamingTextId = e.delta ? id : null;
-          this.blocks.push({ id, kind: "agentText", role: "assistant", text: e.text, startedAt: now, provider: this.agentProvider });
+          this.blocks.push({ id, kind: "agentText", role: "assistant", text: e.text + (e.signedOut ? SIGN_IN : ""), startedAt: now, provider: this.agentProvider });
         }
       } else if (e.tool) {
         this.streamingTextId = null;
