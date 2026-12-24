@@ -28,6 +28,7 @@ import { strategyStore, useStrategy } from "../strategy/strategyStore";
 import type { StrategyRole } from "../strategy/roles";
 import { vacuumDb, type VacuumResult } from "../util/db";
 import { memoryStore, useMemoryStats } from "../memory/memoryStore";
+import { setMcpOff, useProjectMcp } from "../projects/projectMcp";
 import { projectConfigStore, resolveFolders, useProjectScripts } from "../projects/projectConfig";
 import { effectiveShell, isWindows, modKeyLabel, platform } from "../platform/platform";
 import { updateStore, useUpdate } from "../updates/updateStore";
@@ -53,6 +54,8 @@ export interface SettingsProject {
   cwd: string;
   /** Set when this project is a worktree nested under that parent project. */
   parentId?: string;
+  /** The account its agent uses. */
+  configDir: string | null;
 }
 
 /** What each column is called in the layout picker, and the order the picker
@@ -2000,7 +2003,45 @@ function ProjectScriptRow({
           </span>
         </label>
       </div>
+      {!worktree && <ProjectMcpList project={project} />}
     </div>
+  );
+}
+
+/** Which MCP servers a repo's Claude agents load, its worktrees included. */
+function ProjectMcpList({ project }: { project: SettingsProject }) {
+  const { seen, off } = useProjectMcp(project.cwd);
+  const [listed, setListed] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    invoke<McpServer[]>("list_mcp_servers", { configDir: project.configDir, cwds: [project.cwd] })
+      .then((all) => { if (live) setListed(all.map((s) => s.name)); }, () => {});
+    return () => { live = false; };
+  }, [project.cwd, project.configDir]);
+  const names = [...new Set([...listed, ...seen, ...off])].sort((a, b) => a.localeCompare(b));
+  if (!names.length) return null;
+  return (
+    <fieldset className="mt-3">
+      <legend className="text-[11px] uppercase tracking-wider text-muted">MCP servers for Claude agents</legend>
+      <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1.5">
+        {names.map((name) => (
+          <label key={name} className="flex cursor-pointer items-center gap-1.5 text-xs text-gray-200">
+            <input
+              type="checkbox"
+              aria-label={`${name} in ${project.name}`}
+              checked={!off.includes(name)}
+              onChange={(e) => void setMcpOff(project.cwd, name, !e.target.checked)}
+              className="accent-accent"
+            />
+            {name}
+          </label>
+        ))}
+      </div>
+      <p className="mt-1.5 text-[11px] text-muted">
+        Every message waits for these to start, so fewer answer sooner. Worktrees follow. claude.ai connectors show up here
+        after an agent's first message.
+      </p>
+    </fieldset>
   );
 }
 

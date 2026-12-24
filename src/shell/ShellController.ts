@@ -13,6 +13,7 @@ import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvF
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
 import { stepRules } from "../agents/taskSteps";
 import { agentFolders } from "../projects/projectConfig";
+import { mcpOff, noteMcp, setMcpOff } from "../projects/projectMcp";
 import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
 import { accountKey, noteLimits } from "../agents/planLimits";
 import { effectiveShell, isWindows } from "../platform/platform";
@@ -1543,6 +1544,12 @@ export class ShellController {
       },
     });
   }
+  /** Leave a server out of this project's agents from the next message on. */
+  async dropMcp(name: string): Promise<void> {
+    await setMcpOff(this.cwd, name, true);
+    this.agentMcp = this.agentMcp.filter((s) => s.name !== name);
+    this.emit();
+  }
   private mcpLogin(name: string): string | null {
     return mcpLoginCommand(name, this.shellId(), isWindows(), this.agentConfigDir);
   }
@@ -1700,8 +1707,9 @@ export class ShellController {
       return;
     }
 
-    const folders = this.agentProvider === "claude" ? agentFolders(this.cwd).catch(() => []) : Promise.resolve([]);
-    void folders.then((found) => {
+    const claude = this.agentProvider === "claude";
+    const setup = Promise.all([claude ? agentFolders(this.cwd).catch(() => []) : [], claude ? mcpOff(this.cwd) : []]);
+    void setup.then(([folders, without]) => {
       // Stopped before there was anything to stop, so nothing else would end the turn.
       if (this.turnCancelled) return this.onAgentDone(undefined, -1);
       return invoke("agent_send", {
@@ -1719,7 +1727,8 @@ export class ShellController {
         skillsOff: settingsStore.getSnapshot().skillsOff,
         guardProtectedFolders: settingsStore.getSnapshot().workspace.guardProtectedFolders,
         keepOut: this.agentProvider === "claude" && isReport(prompt),
-        folders: found,
+        folders,
+        mcpOff: without,
       });
     }).catch((err) => {
       // A spawn failure (CLI not on PATH, bad cwd) is a failed turn: report it
@@ -1826,7 +1835,8 @@ export class ShellController {
         this.agentCommands = e.commands;
         saveJSON(KEY.agentCommands(this.sessionId), e.commands);
       } else if (e.mcp) {
-        this.agentMcp = e.mcp;
+        this.agentMcp = e.mcp.without;
+        void noteMcp(this.cwd, e.mcp.all);
       } else if (e.apiKey !== undefined) {
         this.agentApiKey = e.apiKey;
       } else if (e.limits) {

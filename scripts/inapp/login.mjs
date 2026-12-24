@@ -3,7 +3,7 @@
 // nothing is signed in anywhere. Needs `npm run test:build`.
 import path from "node:path";
 import { call, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
-import { check, scenario, stubInTerminal } from "./lib.mjs";
+import { appears, check, scenario, stubInTerminal } from "./lib.mjs";
 
 const active = (s) => s.tabs.find((t) => t.active);
 const last = (t) => t.blocks.at(-1);
@@ -63,6 +63,26 @@ await scenario(async () => {
   tab = await until("the sign-in to end", (s) => !active(s).busy && last(active(s)).status !== "running" && active(s));
   check("it signs in for the agent's account", last(tab).output.replace(/\n/g, "").includes(`stub: my docs for [${other}]`), last(tab));
   check("the server leaves the list, and the input is back on the agent", tab.mode === "agent" && (await see("MCP 1 failed, 1 signed out")), tab.agent.mcp);
+
+  await call("click", { role: "button", name: "MCP servers" });
+  await call("click", { role: "button", name: "Turn off broken in this project" });
+  check("a server can be turned off from there", (await appears("MCP 1 signed out")) && !(await see("broken")));
+  await call("key", { key: "Escape" });
+  await call("type", { text: "again [mcp]", submit: true });
+  tab = await until("the turn without it", (s) => !active(s).agent.busy && last(active(s)).text === "stub: again [mcp]" && active(s));
+  const down = tab.agent.mcp.map((m) => m.name);
+  check("the agent is started without it", down.join() === "my docs,a&calc,claude.ai Gmail", down);
+  await call("click", { text: "login", exact: true, button: "right" });
+  await call("click", { role: "button", text: "Project scripts" });
+  await appears("MCP servers for Claude agents");
+  const box = async (name) => (await call("find", { role: "checkbox", name: `${name} in login`, exact: true })).matches[0]?.flags;
+  check("Settings shows it unticked, among all the others", !(await box("broken"))?.includes("checked") && (await box("github"))?.includes("checked") && (await box("claude.ai Gmail"))?.includes("checked"), [await box("broken"), await box("github")]);
+  console.log(`      ${screenshot("project-mcp")}`);
+  await call("click", { role: "checkbox", name: "broken in login", exact: true });
+  await call("click", { role: "button", text: "Close" });
+  await call("type", { text: "third [mcp]", submit: true });
+  tab = await until("the turn with it", (s) => !active(s).agent.busy && last(active(s)).text === "stub: third [mcp]" && active(s));
+  check("ticked again, it comes back", tab.agent.mcp.some((m) => m.name === "broken"), tab.agent.mcp);
 
   await mode("Shell");
   const show = process.platform === "win32" ? "echo $env:CLAUDE_CONFIG_DIR" : "echo $CLAUDE_CONFIG_DIR";

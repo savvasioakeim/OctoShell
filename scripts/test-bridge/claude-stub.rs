@@ -9,7 +9,7 @@
 //! rules came with the prompt. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts,
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
-//! `[mcp]` has MCP servers that are down or signed out.
+//! `[mcp]` has MCP servers that are down or signed out, less those it is told to deny.
 //! `[folders?]` answers which extra folders it was given.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
@@ -60,8 +60,13 @@ fn main() {
         return;
     }
     let last = prompt.lines().last().unwrap_or("");
-    let mcp = if last.contains("[mcp]") { r#"{"name":"github","status":"connected","source":"user"},{"name":"broken","status":"failed","source":"user"},{"name":"my docs","status":"needs-auth","source":"project"},{"name":"a&calc","status":"needs-auth","source":"project"},"# } else { "" };
-    println!(r#"{{"type":"system","subtype":"init","mcp_servers":[{mcp}{{"name":"claude.ai Gmail","status":"needs-auth","source":"claudeai"}}],"apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
+    let denied = args.windows(2).find(|w| w[0] == "--settings").map(|w| w[1].as_str()).unwrap_or("");
+    let more: &[_] = if last.contains("[mcp]") { &[("github", "connected", "user"), ("broken", "failed", "user"), ("my docs", "needs-auth", "project"), ("a&calc", "needs-auth", "project")] } else { &[] };
+    let mcp = more.iter().chain(&[("claude.ai Gmail", "needs-auth", "claudeai")])
+        .filter(|(name, ..)| !denied.contains(&format!(r#"{{"serverName":"{name}"}}"#)))
+        .map(|(name, status, source)| format!(r#"{{"name":"{name}","status":"{status}","source":"{source}"}}"#))
+        .collect::<Vec<_>>().join(",");
+    println!(r#"{{"type":"system","subtype":"init","mcp_servers":[{mcp}],"apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
     if prompt == "/compact" {
         println!(r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"manual","pre_tokens":260000,"post_tokens":8000}}}}"#);
         println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);

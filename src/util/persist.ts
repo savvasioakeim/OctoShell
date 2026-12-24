@@ -66,6 +66,7 @@ export const KEY = {
   lastTunnelUrl: "octoshell.mobile.lastTunnelUrl",
   modsDisabled: "octoshell.mods.disabled",
   projectScripts: "octoshell.settings.projectScripts",
+  projectMcp: "octoshell.settings.projectMcp",
   strategyRoster: "octoshell.strategy.roster",
   strategyPlans: "octoshell.strategy.plans",
   strategyRoles: "octoshell.strategy.roles",

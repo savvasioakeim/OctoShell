@@ -172,12 +172,14 @@ export function LimitsMeter({ configDir, ...menu }: MenuProps & { configDir: str
 }
 
 /** The MCP servers the last turn ran without. Absent while there is no fault. */
-export function McpMeter({ servers, busy, canSignIn, onSignIn, ...menu }: MenuProps & {
+export function McpMeter({ servers, busy, canSignIn, onSignIn, onDrop, ...menu }: MenuProps & {
   servers: McpServer[];
   /** The terminal, which a sign-in needs, is running a command. */
   busy: boolean;
   canSignIn: (name: string) => boolean;
   onSignIn: (name: string) => void;
+  /** Stop loading it in this project. */
+  onDrop: (name: string) => void;
 }) {
   const faults = servers.filter((s) => s.state === "failed" || !s.connector);
   if (!faults.length) return null;
@@ -193,7 +195,7 @@ export function McpMeter({ servers, busy, canSignIn, onSignIn, ...menu }: MenuPr
         {servers.map((s) => (
           <div key={s.name} className="mb-2 last:mb-0">
             <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 break-words">{s.name}</span>
+              <span className="min-w-0 flex-1 break-words">{s.name}</span>
               {s.state === "signed out" && canSignIn(s.name) && (
                 <button
                   onClick={() => onSignIn(s.name)}
@@ -204,12 +206,19 @@ export function McpMeter({ servers, busy, canSignIn, onSignIn, ...menu }: MenuPr
                   Sign in
                 </button>
               )}
+              <button
+                onClick={() => onDrop(s.name)}
+                aria-label={`Turn off ${s.name} in this project`}
+                className="shrink-0 rounded-sm border border-edge px-2 py-0.5 hover:bg-edge"
+              >
+                Turn off
+              </button>
             </div>
             <div className="text-muted">{s.state === "failed" ? "Did not start, or could not be reached." : canSignIn(s.name) ? "Not signed in." : "Not signed in. Sign in from your own terminal, with claude mcp login."}</div>
           </div>
         ))}
       </div>
-      <p className="mt-2 text-muted">As of the last message. The agent works without these, and tries them again on the next one.</p>
+      <p className="mt-2 text-muted">As of the last message. The agent works without these, and tries them again on the next one. Turn off leaves one out of this project; Settings, Project Scripts, brings it back.</p>
     </Meter>
   );
 }

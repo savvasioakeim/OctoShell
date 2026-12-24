@@ -62,6 +62,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - Settings, Workspace and Git, says when an agent plans its steps: for every
   message as now, only for bigger tasks, or never. Without a plan a quick question
   answers sooner and uses less of your plan.
+- Choose which MCP servers a project's Claude agents load, in Settings, Project
+  Scripts, or turn one off from the MCP reading above the input. Every message
+  waits for them to start, so fewer means a sooner answer.
 - Come back to OctoShell after 15 minutes or more in other windows and a card says
   what each agent finished, what failed and what waits for you. It uses none of
   your plan. Settings, Notifications, turns it off.

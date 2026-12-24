@@ -983,7 +983,7 @@ export function App({ initial }: { initial: ShellController }) {
             <SettingsPage
               initialTab={settingsInit?.tab}
               focusProjectCwd={settingsInit?.focusCwd}
-              projects={tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId }))}
+              projects={tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId, configDir: t.controller.getSnapshot().agentConfigDir }))}
             onApplyProfileToAll={(profileId) => {
               const dir = settingsStore.configDirFor(profileId);
               for (const t of tabs) t.controller.setAgentConfigDir(dir);
