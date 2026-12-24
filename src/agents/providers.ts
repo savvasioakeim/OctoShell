@@ -17,7 +17,7 @@
 
 import { hostCommand } from "../platform/platform";
 import { parseLimits, parseUsageReport, type PlanLimits } from "./planLimits";
-import { parseContextUsage, type ContextUsage } from "./slash";
+import { offered, parseContextUsage, type ContextUsage } from "./slash";
 
 /** One entry in a provider's model picker. `value: null` = let the CLI decide. */
 export interface ModelOption {
@@ -460,6 +460,8 @@ export interface NormEvent {
   command?: { name: string; text: string; context?: ContextUsage };
   /** With `text`: the account is not signed in, or its login has expired. */
   signedOut?: boolean;
+  /** The slash commands this folder and account have. */
+  commands?: string[];
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -600,6 +602,8 @@ function parseClaude(ev: any): NormEvent[] {
   if (ev?.type === "system" && ev.subtype === "init") {
     // apiKeySource "none" = a Claude subscription (no per-token billing).
     out.push({ apiKey: typeof ev.apiKeySource === "string" && ev.apiKeySource !== "none" });
+    const commands = offered(ev);
+    if (commands) out.push({ commands });
   } else if (ev?.type === "rate_limit_event") {
     const limits = parseLimits(ev.rate_limit_info);
     if (limits) out.push({ limits });

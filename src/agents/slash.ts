@@ -7,6 +7,45 @@ export function isCommand(prompt: string): boolean {
   return /^\/[A-Za-z][\w:.-]*(\s|$)/.test(prompt.trim());
 }
 
+/** The commands OctoShell knows by itself, in the order the list shows them. */
+const KNOWN = new Map([
+  ["context", "What fills the conversation"],
+  ["usage", "How much of your plan is used"],
+  ["recap", "Where the conversation stands"],
+  ["compact", "Replace the conversation with a summary of it"],
+  ["clear", "Start a new session"],
+  ["model", "Show the model, or set it: /model opus"],
+  ["login", "Sign in to this agent's account"],
+]);
+
+/** What the CLI's init event offers, without the commands that do nothing here:
+ *  those for its own terminal screen, and those that change only the process of
+ *  one turn, which the menus above the input do for good. */
+export function offered(init: any): string[] | undefined {
+  if (!Array.isArray(init?.slash_commands)) return undefined;
+  const not = new Set(["effort", "fast", ...(Array.isArray(init.terminal_slash_commands) ? init.terminal_slash_commands : [])]);
+  return init.slash_commands.filter((c: unknown) => typeof c === "string" && !c.startsWith("__") && !not.has(c));
+}
+
+/** The commands for what is typed so far, or none when it is not the start of
+ *  one. `more` is what the CLI offered on this tab's last turn. */
+export function matchCommands(typed: string, more: string[]): { name: string; what: string }[] {
+  const want = typed.match(/^\/([\w:.-]*)$/)?.[1].toLowerCase();
+  if (want === undefined) return [];
+  const names = [...new Set([...KNOWN.keys(), ...more])];
+  // 0 the name itself, 1 begins with it, 2 a word in it does (docs in x:docs).
+  const rank = (n: string) => {
+    const name = n.toLowerCase();
+    if (name === want) return 0;
+    if (name.startsWith(want)) return 1;
+    return name.split(/[:._-]/).some((w) => w.startsWith(want)) ? 2 : 3;
+  };
+  return names
+    .filter((n) => rank(n) < 3)
+    .sort((a, b) => rank(a) - rank(b))
+    .map((n) => ({ name: `/${n}`, what: KNOWN.get(n) ?? "" }));
+}
+
 /** `/compact`, with or without instructions for the summary. */
 export function isCompact(prompt: string): boolean {
   return /^\/compact(\s|$)/.test(prompt.trim());

@@ -43,7 +43,7 @@ fn main() {
     };
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
     let last = prompt.lines().last().unwrap_or("");
-    println!(r#"{{"type":"system","subtype":"init","apiKeySource":"none","session_id":"stub"}}"#);
+    println!(r#"{{"type":"system","subtype":"init","apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
     if prompt == "/compact" {
         println!(r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"manual","pre_tokens":260000,"post_tokens":8000}}}}"#);
         println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
