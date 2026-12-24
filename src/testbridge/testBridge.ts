@@ -161,7 +161,7 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
     case "snapshot":
       return snapshot(str(a.id) ? target(a) : document.body, typeof a.max_chars === "number" ? a.max_chars : 40_000);
     case "find":
-      return { matches: query(a).slice(0, 50).map((el) => ({ ...describe(el), flags: flags(el, roleOf(el) ?? "") })) };
+      return { matches: query(a).slice(0, 50).map((el) => ({ ...describe(el), flags: flags(el, roleOf(el) ?? ""), ...(el instanceof HTMLTextAreaElement && { value: el.value }) })) };
     case "scroll": {
       const el = target(a);
       if (a.to === undefined) el.scrollIntoView({ block: "center", behavior: "instant" });

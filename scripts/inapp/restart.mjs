@@ -1,0 +1,63 @@
+// What a restart gives back: the project you were in, its mode, the text you had not
+// sent and the messages that waited. The agent is a stub. Needs `npm run test:build`.
+import { call, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
+import { check, scenario } from "./lib.mjs";
+
+const active = (s) => s.tabs.find((t) => t.active);
+const now = async () => active(await call("state"));
+const type = (text, more = {}) => call("type", { text, ...more });
+const mode = (name) => call("click", { role: "button", name, exact: true });
+const ASSISTANT = "Ask about all your projects";
+const typingRests = () => new Promise((r) => setTimeout(r, 1500));
+const again = async () => {
+  await typingRests();
+  await quit();
+  await launch({ fresh: false });
+  return active(await until("the projects to come back", (s) => s.tabs.some((t) => t.active && t.cwd.includes("restart-")) && s));
+};
+
+await scenario(async () => {
+  installStub();
+  await launch();
+  await call("open_tab", { cwd: sandbox("restart-one") });
+  await call("open_tab", { cwd: sandbox("restart-two") });
+  await call("open_tab", { cwd: sandbox("restart-three") });
+  await call("click", { text: "restart-two", exact: true });
+  await mode("Agent");
+  await type("hello", { submit: true });
+  const tab = active(await until("a turn", (s) => !active(s).agent.busy && active(s).blocks.length > 1 && s));
+  if (tab.blocks.at(-1).text !== "stub: hello") throw new Error(`this is not the stub: ${JSON.stringify(tab.blocks)}`);
+  await type("slow [wait 20000]", { submit: true });
+  await type("what waited", { submit: true });
+  await type("--password hunter2", { submit: true });
+  await type("half a thought\nand more");
+  await type("for the assistant", { name: ASSISTANT });
+
+  let t = await again();
+  check("it opens the project it was closed on", t.cwd.endsWith("restart-two"), t.cwd);
+  check("on the same mode", t.mode === "agent", t.mode);
+  check("with the text that was not sent", t.input === "half a thought\nand more", t.input);
+  check("the queue is back, but nothing goes by itself", t.agent.queue.join() === "what waited" && !t.agent.busy, t.agent);
+  const assistant = async () => (await call("find", { role: "textbox", name: ASSISTANT })).matches[0];
+  check("the assistant's text is back too", (await assistant()).value === "for the assistant", await assistant());
+  console.log(`      ${screenshot("restart")}`);
+
+  await call("click", { role: "button", text: "Send now" });
+  await until("the message that waited", (s) => !active(s).agent.busy && active(s).blocks.at(-1).text === "stub: what waited");
+  await type("sent now", { submit: true });
+  await until("the next", (s) => !active(s).agent.busy && active(s).blocks.at(-1).text === "stub: sent now");
+  await type("--password hunter2");
+  t = await again();
+  check("what was sent does not come back, nor does a password", t.input === "" && !t.agent.queue.length, t);
+  await mode("Shell");
+  await type("sleep 6", { submit: true });
+  await until("the command", (s) => active(s).busy);
+  await type("an answer");
+  t = await again();
+  check("what was typed to a running command does not come back", t.mode === "shell" && t.input === "", t);
+
+  const { entries } = await call("logs");
+  const uncaught = entries.filter((l) => l.level.startsWith("un"));
+  check("nothing threw", uncaught.length === 0, uncaught);
+  await quit();
+}, removeStub);

@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
+import { keepable, REST_MS } from "../util/unsent";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
@@ -370,6 +371,9 @@ export class ShellController {
    *  on startup (a broken rc file, say) from being respawned forever. */
   private respawns: number[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private leftTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The input, mode and queue as last seen by `noteLeft`. */
+  private left: { input: string; mode: Mode; queue: QueuedPrompt[] } = { input: "", mode: "shell", queue: [] };
 
   // Height is monotonic within a command (high-water mark) so an interactive TUI
   // that moves the cursor up to redraw (claude, npm prompts, spinners) doesn't
@@ -562,6 +566,36 @@ export class ShellController {
     };
     this.listeners.forEach((l) => l());
     this.scheduleSave();
+    this.noteLeft();
+  }
+
+  /** After every change, so it only compares; the write waits for a pause. */
+  private noteLeft(): void {
+    const { input, mode, queue } = this.left;
+    if (input === this.inputValue && mode === this.mode && queue === this.agentQueue) return;
+    this.left = { input: this.inputValue, mode: this.mode, queue: this.agentQueue };
+    clearTimeout(this.leftTimer);
+    // At once when the input empties: what was sent must not come back.
+    if (this.inputValue || !input) this.leftTimer = setTimeout(() => this.saveLeft(), REST_MS);
+    else this.saveLeft();
+  }
+
+  private saveLeft(): void {
+    if (this.disposed) return;
+    // Typed to a running command, it may be a password.
+    const input = this.mode === "shell" && this.busy ? "" : keepable(this.inputValue);
+    const queue = this.agentQueue.filter((q) => keepable(q.text));
+    if (input || queue.length || this.mode !== "shell") saveJSON(KEY.left(this.sessionId), { input, mode: this.mode, queue });
+    else removeKey(KEY.left(this.sessionId));
+  }
+
+  /** As it was before the restart. What waited in the queue waits for you now. */
+  private restoreLeft(): void {
+    const { input = "", mode = "shell", queue = [] } = loadJSON<Partial<ShellController["left"]>>(KEY.left(this.sessionId), {});
+    this.inputValue = input;
+    this.mode = mode;
+    this.agentQueue = hold(queue);
+    this.left = { input, mode, queue: this.agentQueue };
   }
 
   /** Wire PTY events and spawn the shell. Call once before first render. */
@@ -571,6 +605,7 @@ export class ShellController {
     // renders, and an empty cwd reaches the ACP adapter as "." — which claude/codex
     // reject ("cwd must be an absolute path"), killing the turn before it starts.
     if (cwd) this.cwd = cwd;
+    this.restoreLeft();
 
     this.unlisteners.push(
       await listen<{ id: string; data: string }>("agent://event", (e) => {
@@ -1147,6 +1182,7 @@ export class ShellController {
     removeKey(KEY.approval(this.sessionId));
     removeKey(KEY.history(this.sessionId, "shell"));
     removeKey(KEY.history(this.sessionId, "agent"));
+    removeKey(KEY.left(this.sessionId));
   }
 
   /** Start the agent's next turn from an EMPTY context window.
@@ -2044,6 +2080,7 @@ export class ShellController {
   dispose(): void {
     this.disposed = true;
     this.agentQueue = [];
+    clearTimeout(this.leftTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());
     invoke("close_tab", { id: this.sessionId }).catch(() => {});

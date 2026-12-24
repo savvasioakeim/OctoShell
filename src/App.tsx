@@ -444,6 +444,8 @@ export function App({ initial }: { initial: ShellController }) {
           const have = new Set(t.map((x) => x.cwd));
           return [...t, ...restored.filter((r) => !have.has(r.cwd))];
         });
+        const last = loadJSON<string | null>(KEY.activeProject, null);
+        if (restored.some((r) => r.id === last)) setActiveId(last!);
       }
       if (!cancelled) setHydrated(true);
     })();
@@ -461,6 +463,9 @@ export function App({ initial }: { initial: ShellController }) {
       .map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, worktree: t.worktree }));
     saveJSON(KEY.projects, saved);
   }, [tabs, hydrated, initial.sessionId]);
+  useEffect(() => {
+    if (hydrated && activeId !== initial.sessionId) saveJSON(KEY.activeProject, activeId);
+  }, [activeId, hydrated, initial.sessionId]);
 
   const newProject = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
