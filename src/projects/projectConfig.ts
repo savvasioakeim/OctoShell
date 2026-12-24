@@ -11,6 +11,7 @@
 // module singleton and exposed to React via useSyncExternalStore.
 
 import { useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 
 export interface ProjectScripts {
@@ -18,6 +19,22 @@ export interface ProjectScripts {
   dev?: string;
   /** Command that runs this project's test suite. */
   test?: string;
+  /** Folders its Claude agents may also use, one per line. A worktree without
+   *  its own gets its repo's. */
+  folders?: string;
+}
+
+/** A folder from that list, and whether it is there now. */
+export interface AgentFolder {
+  name: string;
+  path: string;
+  found: boolean;
+}
+
+/** Look up a list of folders, one per line, written for a project. */
+export async function resolveFolders(cwd: string, text: string): Promise<AgentFolder[]> {
+  const names = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  return names.length ? invoke<AgentFolder[]>("resolve_folders", { cwd, names }) : [];
 }
 
 /** Normalise a filesystem path into a stable map key (case- and slash-insensitive
@@ -62,6 +79,19 @@ class ProjectConfigStore {
 }
 
 export const projectConfigStore = new ProjectConfigStore();
+
+/** The extra folders for an agent that works in `cwd`. One that is gone is left
+ *  out: it should not cost the turn. */
+export async function agentFolders(cwd: string): Promise<string[]> {
+  if (!Object.values(projectConfigStore.getSnapshot()).some((p) => p.folders)) return [];
+  let from = cwd;
+  let text = projectConfigStore.get(cwd).folders;
+  if (!text) {
+    from = (await invoke<string | null>("main_checkout", { cwd })) ?? "";
+    text = projectConfigStore.get(from).folders;
+  }
+  return (await resolveFolders(from, text ?? "")).filter((f) => f.found).map((f) => f.path);
+}
 
 /** React hook: the scripts configured for one project cwd (re-renders on change). */
 export function useProjectScripts(cwd: string): ProjectScripts {

@@ -24,7 +24,7 @@ npx tsc --noEmit          # frontend typecheck (must be clean)
 cd src-tauri; cargo check # backend (must be clean, zero warnings)
 ```
 
-For a change to the app itself, `npm run test:build` and then `npm run test:app` walk through a real build in about a minute, without touching your installed copy ([how it works](scripts/test-bridge/README.md)).
+For a change to the app itself, `npm run test:build` and then `npm run test:app` walk through a real build in a few minutes (`node scripts/inapp/all.mjs smoke` runs one part), without touching your installed copy ([how it works](scripts/test-bridge/README.md)).
 
 It covers the basics only, so also describe the manual verification you did in the PR (which flow you drove, what you saw).
 

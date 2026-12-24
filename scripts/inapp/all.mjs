@@ -1,0 +1,19 @@
+// Every in-app scenario, one after another: they share one profile. One that
+// ends without its tally is named with its exit code, and the rest still run.
+// `node scripts/inapp/all.mjs slash away` runs only those.
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+
+const ALL = ["smoke", "agent-input", "status-row", "turn-footer", "slash", "login", "terminal", "away", "smart-commit", "folders"];
+const asked = process.argv.slice(2);
+const bad = [];
+for (const name of asked.length ? asked : ALL) {
+  console.log(`\n== ${name}`);
+  const start = Date.now();
+  const r = spawnSync(process.execPath, [path.join(import.meta.dirname, `${name}.mjs`)], { stdio: "inherit" });
+  const how = r.error ? String(r.error) : `exit ${r.status ?? r.signal}`;
+  console.log(`== ${name}: ${how}, ${Math.round((Date.now() - start) / 1000)} s`);
+  if (r.status !== 0) bad.push(`${name} (${how})`);
+}
+console.log(bad.length ? `\nFailed: ${bad.join(", ")}` : "\nEvery scenario passed");
+process.exitCode = bad.length ? 1 : 0;

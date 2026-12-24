@@ -25,10 +25,10 @@ export async function scenario(body, cleanup) {
   process.exit(bad ? 1 : 0);
 }
 
-/** Whether a text comes on screen within 5 s. The state can have a block a moment
+/** Whether a text comes on screen within some seconds. The state can have a block a moment
  *  before it is drawn, as after a restart. */
-export async function appears(text) {
-  for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
+export async function appears(text, seconds = 5) {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
     if ((await call("find", { text })).matches.length) return true;
   return false;
 }
