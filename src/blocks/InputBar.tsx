@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Mode, ShellController } from "../shell/ShellController";
+import { matchCommands } from "../agents/slash";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
@@ -63,6 +64,8 @@ interface MenuState {
   index: number;
   ri: number;
   rl: number;
+  /** These are slash commands, not completions of a path or a shell word. */
+  commands?: true;
 }
 
 /** The input grows with its content up to this height, then scrolls. */
@@ -95,6 +98,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     browse.current = NOT_BROWSING;
   };
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const menuId = useId();
   // The agent menus share ONE open slot: opening any of them closes whichever
   // was open, instead of stacking the menus on top of each other. The setters
   // keep the useState shape (a boolean or an updater) so every call site stays.
@@ -258,6 +262,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     setMenu(null);
   };
 
+  /** The slash commands for what is typed, or null when it is not one. */
+  const commandMenu = (typed: string): MenuState | null => {
+    if (!agent || agentProvider !== "claude") return null;
+    const found = matchCommands(typed, controller.agentCommands);
+    if (!found.length) return null;
+    return { items: found.map((c) => ({ t: c.name, l: c.name, k: c.what })), index: 0, ri: 0, rl: typed.length, commands: true };
+  };
+
   const tokenAt = (line: string, cursor: number): string => {
     const left = line.slice(0, cursor);
     const m = left.match(/\S*$/);
@@ -353,6 +365,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Completion menu navigation takes precedence while it's open.
     if (menu) {
+      if (e.key === "Tab" && menu.commands) {
+        e.preventDefault();
+        acceptMenu(menu.index);
+        return;
+      }
       if (e.key === "Tab") {
         e.preventDefault();
         const d = e.shiftKey ? -1 : 1;
@@ -369,7 +386,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         setMenu({ ...menu, index: (menu.index - 1 + menu.items.length) % menu.items.length });
         return;
       }
-      if (e.key === "Enter") {
+      // A command typed in full is sent; one picked from the list is written first.
+      if (e.key === "Enter" && !(menu.commands && menu.items[menu.index].t === value)) {
         e.preventDefault();
         acceptMenu(menu.index);
         return;
@@ -860,18 +878,23 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
       <div className="relative">
         {menu && (
-          <ul className="absolute bottom-full left-0 z-20 mb-1 max-h-60 w-full overflow-auto rounded-lg border border-edge bg-panel shadow-lg">
+          <ul id={menuId} role="listbox" aria-label={menu.commands ? "Commands" : "Completions"} className="absolute bottom-full left-0 z-20 mb-1 max-h-60 w-full overflow-auto rounded-lg border border-edge bg-panel shadow-lg">
             {menu.items.map((it, i) => (
               <li
                 key={`${it.t}-${i}`}
+                id={`${menuId}-${i}`}
+                role="option"
+                aria-selected={i === menu.index}
                 ref={i === menu.index ? selectedRef : undefined}
                 onMouseDown={(e) => { e.preventDefault(); acceptMenu(i); }}
                 className={`flex cursor-pointer items-center gap-2 px-2 py-1 text-xs ${
                   i === menu.index ? "bg-accent/30 text-accent" : "text-gray-200 hover:bg-edge"
                 }`}
               >
-                <span className="flex-1 truncate font-mono">{it.l || it.t}</span>
-                <span className="shrink-0 text-[10px] text-muted">{kindLabel(it.k)}</span>
+                <span className="flex-1 truncate font-mono">{it.l || it.t}</span>{" "}
+                <span className={menu.commands ? "truncate text-[11px] text-muted" : "shrink-0 text-[10px] text-muted"}>
+                  {menu.commands ? it.k : kindLabel(it.k)}
+                </span>
               </li>
             ))}
           </ul>
@@ -892,11 +915,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             rows={5}
             value={value}
             onChange={(e) => {
-              setMenu(null);
+              setMenu(commandMenu(e.target.value));
               browse.current = NOT_BROWSING; // an edited entry is a new message
               controller.setInput(e.target.value);
             }}
             onKeyDown={onKeyDown}
+            onBlur={() => setMenu(null)}
+            aria-controls={menu ? menuId : undefined}
+            aria-activedescendant={menu ? `${menuId}-${menu.index}` : undefined}
             spellCheck={false}
             placeholder={
               agent
@@ -904,7 +930,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   ? enterQueues
                     ? `Add to the queue…  (Enter = send when the agent finishes, ${modKeyLabel()}+Enter = interrupt and send now)`
                     : `Send to take over…  (Enter = interrupt and send now, ${modKeyLabel()}+Enter = send when the agent finishes)`
-                  : "Ask or delegate to the agent…  (Enter = send, Tab = path complete)"
+                  : `Ask or delegate to the agent…  (Enter = send, Tab = path complete${agentProvider === "claude" ? ", / = commands" : ""})`
                 : busy
                   ? "Answer the running command…  (Enter = send it, empty too, Ctrl+C = interrupt)"
                   : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"

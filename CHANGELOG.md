@@ -40,6 +40,8 @@ in a release; it becomes the next version's heading when that release is cut.
   `/context`, `/usage` and `/recap` answer in a card and add nothing to the
   conversation. `/model opus` sets the model menu, and `/clear` starts a new
   session.
+- Type `/` to a Claude agent for the list of commands, and go on typing to narrow
+  it down. Your own commands and skills are in it after the first message.
 - `/login` signs in to the account the agent uses. `claude auth login` in the
   terminal could sign in to another one, and the agent went on saying that its
   login had expired.

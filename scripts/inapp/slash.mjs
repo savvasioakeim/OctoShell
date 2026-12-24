@@ -20,6 +20,22 @@ await scenario(async () => {
   await call("click", { role: "button", name: "Agent", exact: true });
   await call("settings_set", { section: "globalRules", value: "Answer in Greek." });
 
+  const options = async () => (await call("find", { role: "option" })).matches.map((m) => m.name.split(" ")[0]);
+  await call("type", { text: "/" });
+  check("/ lists the commands known before any turn", (await options()).join(" ") === "/context /usage /recap /compact /clear /model /login", await options());
+  console.log(`      ${screenshot("slash-list")}`);
+  await call("key", { key: "Escape" });
+  check("Escape closes the list and keeps the text", !(await options()).length && active(await call("state")).input === "/");
+  await call("type", { text: "/co" });
+  check("typing narrows it", (await options()).join(" ") === "/context /compact", await options());
+  await call("key", { key: "ArrowDown" });
+  await call("key", { key: "Enter" });
+  let picked = active(await call("state"));
+  check("Enter writes the picked command without sending it", picked.input === "/compact" && !picked.blocks.length && !(await options()).length, picked);
+  await call("type", { text: "/home/me" });
+  check("a path opens no list", !(await options()).length);
+  await call("type", { text: "" });
+
   let tab = await send("/context");
   if (last(tab).text !== "stub: context, kept out: true") throw new Error(`this is not the stub: ${JSON.stringify(tab.blocks)}`);
   check("/context answers in a card, kept out of the conversation", last(tab).command === "context" && (await see("62k of 400k tokens, 15%")), last(tab));
@@ -28,6 +44,15 @@ await scenario(async () => {
   console.log(`      ${screenshot("slash-context")}`);
   await call("click", { role: "button", text: "Full report" });
   check("the full report opens", await see("kept out: true"));
+
+  await call("type", { text: "/" });
+  let all = await options();
+  check("after a turn the project's own commands are in it, the terminal's are not", all.includes("/ping") && all.includes("/team:docs") && !all.includes("/color"), all);
+  await call("type", { text: "/do" });
+  check("a word inside a name finds it, and Tab writes it", (await options())[0] === "/team:docs", await options());
+  await call("key", { key: "Tab" });
+  check("Tab wrote it", active(await call("state")).input === "/team:docs");
+  await call("type", { text: "" });
 
   tab = await send("/ping [rules?]");
   check("a command of your own goes out as typed", last(tab).text === "stub: rules not given" && !!last(tab).turn, last(tab));

@@ -326,6 +326,9 @@ export class ShellController {
   private lastAgentPrompt: string | null = null;
   /** The turn in flight is upkeep (/compact, /context), not work with a report. */
   private upkeepTurn = false;
+  /** The slash commands the CLI offered on the last turn. Read as you type one,
+   *  so it is not part of the snapshot. */
+  agentCommands: string[] = [];
   /** The terminal command a /login started. */
   private loginBlock: CommandBlock | null = null;
   /** The shell this tab was opened with. */
@@ -732,6 +735,7 @@ export class ShellController {
     this.peers = loadJSON<PeerLink[]>(KEY.peers(this.sessionId), []);
     this.declSeen = loadJSON<number>(KEY.declSeen(this.sessionId), 0);
     this.agentSessionId = loadJSON<string | null>(KEY.agent(this.sessionId), null);
+    this.agentCommands = loadJSON<string[]>(KEY.agentCommands(this.sessionId), []);
     this.rulesOwed = loadJSON<boolean>(KEY.rulesOwed(this.sessionId), false);
     this.agentModel = loadJSON<string | null>(KEY.model(this.sessionId), d.model);
     this.agentEffort = loadJSON<string | null>(KEY.effort(this.sessionId), null);
@@ -1145,6 +1149,7 @@ export class ShellController {
     void deleteBlocksDb(this.sessionId);
     removeKey(KEY.blocks(this.sessionId)); // legacy localStorage history, if any
     removeKey(KEY.agent(this.sessionId));
+    removeKey(KEY.agentCommands(this.sessionId));
     removeKey(KEY.rulesOwed(this.sessionId));
     removeKey(KEY.model(this.sessionId));
     removeKey(KEY.provider(this.sessionId));
@@ -1767,6 +1772,9 @@ export class ShellController {
           used: e.context.used ?? prev?.used ?? 0,
           window: e.context.window ?? prev?.window ?? 0,
         };
+      } else if (e.commands) {
+        this.agentCommands = e.commands;
+        saveJSON(KEY.agentCommands(this.sessionId), e.commands);
       } else if (e.apiKey !== undefined) {
         this.agentApiKey = e.apiKey;
       } else if (e.limits) {
