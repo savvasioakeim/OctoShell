@@ -3,6 +3,7 @@
 // serviceStore) so the Settings page, the orchestrator sidebar, and every agent
 // read/write one consistent set without prop-threading.
 
+import type { TaskSteps } from "../agents/taskSteps";
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
@@ -116,6 +117,8 @@ export interface WorkspaceSettings {
   /** Say so beside the context reading once a conversation passes 250k, 400k
    *  and 600k tokens. */
   contextWarnings: boolean;
+  /** Which messages make an agent plan its steps for the bar above the feed. */
+  taskSteps: TaskSteps;
 }
 export interface AppearanceSettings {
   /** Monospace font family for the terminal/feed ("" = theme default). */
@@ -255,6 +258,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   guardProtectedFolders: true,
   whileAgentWorks: "queue",
   contextWarnings: true,
+  taskSteps: "always",
 };
 /** Root font size bounds. The low end still fits the sidebar labels; the high
  *  end is where a 1280px window stops holding three columns. */

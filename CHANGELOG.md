@@ -59,6 +59,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - A project can give its Claude agents more folders than its own, such as the API
   next door or a folder of shared skills. Right-click it, Project scripts. Its
   worktrees get them too.
+- Settings, Workspace and Git, says when an agent plans its steps: for every
+  message as now, only for bigger tasks, or never. Without a plan a quick question
+  answers sooner and uses less of your plan.
 - Come back to OctoShell after 15 minutes or more in other windows and a card says
   what each agent finished, what failed and what waits for you. It uses none of
   your plan. Settings, Notifications, turns it off.

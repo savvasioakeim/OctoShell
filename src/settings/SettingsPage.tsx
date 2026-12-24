@@ -1237,6 +1237,24 @@ function WorkspaceTab() {
         </Field>
       </Section>
 
+      <Section title="Steps of a task" desc="The plan an agent writes before it starts, and the bar above the feed that follows it.">
+        <Field label="Plan the steps">
+          <Select
+            value={workspace.taskSteps}
+            onChange={(v) => set({ taskSteps: v as typeof workspace.taskSteps })}
+            options={[
+              { label: "For every message", value: "always" },
+              { label: "Only for bigger tasks", value: "bigger" },
+              { label: "Never, and hide the bar", value: "off" },
+            ]}
+          />
+        </Field>
+        <p className="mt-2 text-xs text-muted">
+          Planning takes the agent a few extra steps, so a quick question answers sooner and uses less of your plan without
+          it. For Claude and ACP agents, from their next message.
+        </p>
+      </Section>
+
       <Section title="Long conversations" desc="An agent reads its whole conversation again with every step.">
         <ToggleRow
           label="Warn when a conversation gets long"
