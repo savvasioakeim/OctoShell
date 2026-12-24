@@ -42,10 +42,16 @@ export function currentBranchScript(): string {
   return pick("git rev-parse --abbrev-ref HEAD 2>$null", "git rev-parse --abbrev-ref HEAD 2>/dev/null");
 }
 
-/** The branch a clone starts from, as "origin/main". Empty when not known. */
-export function defaultBranchScript(): string {
-  // `rev-parse` would answer with its own question when there is none.
-  return "git symbolic-ref --quiet --short refs/remotes/origin/HEAD";
+/** The remote's default branch and its commit, asked of the remote itself:
+ *  "ref: refs/heads/main\tHEAD\n<hash>\tHEAD". Prints nothing when that branch
+ *  was never pushed. */
+export function remoteHeadScript(): string {
+  return "git ls-remote --symref origin HEAD";
+}
+
+/** Exits 0 when that commit already holds everything the current branch has. */
+export function nothingNewScript(commit: string): string {
+  return `git merge-base --is-ancestor HEAD ${commit}`;
 }
 
 /** What Smart Commit asks first, for `parseChanges`: the repo's top folder, the

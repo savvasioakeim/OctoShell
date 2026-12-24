@@ -45,7 +45,7 @@ const refs = () => git("ls-remote", "origin");
 await scenario(async () => {
   installStub();
   installGh();
-  execFileSync("git", ["init", "-q", "--bare", remote]);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
   git("init", "-q", "-b", "main");
   git("config", "user.name", "t"); git("config", "user.email", "t@example.com");
   git("config", "commit.gpgsign", "false");
@@ -64,6 +64,23 @@ await scenario(async () => {
   await closeMenu();
 
   git("switch", "-qc", "feature");
+  await menu();
+  await row("Create PR");
+  check("an empty remote does not get the branch as its main one", (await appears("Push your main branch first")) && refs() === "", refs());
+  git("push", "-q", "origin", "main");
+  await row("Create PR");
+  check("a branch with nothing new is not pushed", (await appears("Nothing here that main doesn't have")) && !refs().includes("feature"), refs());
+  await closeMenu();
+  git("switch", "-qc", "trunk");
+  git("push", "-q", "origin", "trunk");
+  execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/trunk"], { cwd: remote });
+  await menu();
+  await row("Create PR");
+  check("the remote's main branch is known by any name", await appears("GitHub has trunk as this repo's main branch"));
+  await closeMenu();
+  execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/main"], { cwd: remote });
+  git("push", "-q", "origin", "--delete", "trunk");
+  git("switch", "-q", "feature");
   write("mine.txt", "2\n");
   await call("type", { text: "go [edit νέο.txt]", submit: true });
   const tab = await until("the turn", (s) => !active(s).agent.busy && active(s).blocks.some((b) => b.tool === "Write") && active(s));
@@ -92,7 +109,7 @@ await scenario(async () => {
   await menu();
   await row("Create PR");
   check("a refusal says why", await appears("no commits between main and feature"));
-  check("the branch went up, alone", /refs\/heads\/feature$/.test(refs()) && !refs().includes("main"), refs());
+  check("the branch went up, and main stayed", refs().includes("refs/heads/feature") && refs().includes(`${git("rev-parse", "main")}\trefs/heads/main`), refs());
   fs.rmSync(`${prFile}.refuse`);
   await row("Create PR");
   check("then the PR opens", await appears("PR #7 is open"));

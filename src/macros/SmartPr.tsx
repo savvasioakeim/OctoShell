@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import type { ShellController } from "../shell/ShellController";
 import {
   currentBranchScript,
-  defaultBranchScript,
+  nothingNewScript,
   prCommentsScript,
   prCreateScript,
   prViewJsonScript,
   pushBranchScript,
+  remoteHeadScript,
 } from "../platform/shellScripts";
 import { capture, captureOut } from "../util/capture";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
@@ -92,9 +93,16 @@ export function SmartPr({ controller, found, onAgent }: {
   };
 
   const create = async () => {
-    const main = (await captureOut(cwd, defaultBranchScript())).replace(/^origin\//, "");
-    if (branch === main || /^(main|master)$/.test(branch))
-      return `This is ${branch}. Make a branch for the change first.`;
+    if (/^(main|master)$/.test(branch)) return `This is ${branch}. Make a branch for the change first.`;
+    // Everything that would refuse the PR is asked before the push: GitHub makes
+    // the first branch it ever gets the main one, and a push can't be taken back.
+    const head = await must(cwd, remoteHeadScript());
+    const main = /^ref: refs\/heads\/(\S+)/m.exec(head)?.[1];
+    const commit = /^([0-9a-f]{40,64})\s/m.exec(head)?.[1];
+    if (!commit) return "GitHub has no main branch for this repo yet, and would make this one it. Push your main branch first.";
+    if (branch === main) return `GitHub has ${branch} as this repo's main branch, so there is nothing to merge it into. You can change that in the repo's settings on GitHub.`;
+    if ((await capture(cwd, nothingNewScript(commit))).code === 0)
+      return `Nothing here that ${main ?? "the main branch"} doesn't have. Commit something first.`;
     await must(cwd, pushBranchScript(branch, true));
     let now = await branchPr(cwd);
     if (now?.state !== "OPEN") {
