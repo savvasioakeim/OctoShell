@@ -8,6 +8,7 @@ mod completion;
 mod docker;
 mod embed;
 mod folders;
+mod hooks;
 mod jobctl;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -245,6 +246,9 @@ pub fn run() {
             sysstats::system_stats,
             folders::resolve_folders,
             folders::main_checkout,
+            hooks::hook_file_read,
+            hooks::hook_file_write,
+            hooks::claude_hooks,
             agent::agent_send,
             agent::agent_cancel,
             approval::approval_respond,

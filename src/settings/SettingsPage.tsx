@@ -34,13 +34,15 @@ import { effectiveShell, isWindows, modKeyLabel, platform } from "../platform/pl
 import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
+import { HooksTab } from "./HooksTab";
 
-type TabId = "ai" | "local" | "roles" | "skills" | "projects" | "workspace" | "appearance" | "system";
+type TabId = "ai" | "local" | "roles" | "skills" | "hooks" | "projects" | "workspace" | "appearance" | "system";
 const TABS: { id: TabId; label: string }[] = [
   { id: "ai", label: "Profiles & AI" },
   { id: "local", label: "Local LLM" },
   { id: "roles", label: "Strategy Roles" },
   { id: "skills", label: "Agent Skills" },
+  { id: "hooks", label: "Hooks" },
   { id: "projects", label: "Project Scripts" },
   { id: "workspace", label: "Workspace & Git" },
   { id: "appearance", label: "Appearance" },
@@ -188,6 +190,7 @@ export function SettingsPage({
             {tab === "local" && <LocalLlmTab />}
             {tab === "roles" && <StrategyRolesTab />}
             {tab === "skills" && <SkillsTab projects={projects} />}
+            {tab === "hooks" && <HooksTab />}
             {tab === "projects" && <ProjectScriptsTab projects={projects} focusCwd={focusProjectCwd} />}
             {tab === "workspace" && <WorkspaceTab />}
             {tab === "appearance" && <AppearanceTab />}
@@ -2633,7 +2636,7 @@ function MemorySection() {
   );
 }
 
-function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
+export function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
   return (
     <section className="overflow-hidden rounded-xl border border-edge bg-card transition-colors hover:border-edge/80">
       <div className="border-b border-edge/60 bg-linear-to-r from-accent/[0.07] to-transparent px-4 py-2.5">
@@ -2648,7 +2651,7 @@ function Section({ title, desc, children }: { title: string; desc: string; child
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
       <span className="text-[11px] uppercase tracking-wider text-muted">{label}</span>
@@ -2657,7 +2660,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Select({
+export function Select({
   value,
   onChange,
   options,
@@ -2706,7 +2709,7 @@ function ModelSelect({
 }
 
 /** Profile picker; "" = home default (no CLAUDE_CONFIG_DIR override). */
-function ProfileSelect({
+export function ProfileSelect({
   profiles,
   value,
   onChange,
