@@ -1146,6 +1146,7 @@ const CenterPanel = memo(function CenterPanel({
   controller: ShellController;
   active: boolean;
 }) {
+  const { taskSteps } = useSettings().workspace;
   const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentOrchestrated, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentProgress, agentApiKey, agentMcp, agentInTerminal, agentApproval } = useShell(controller);
   const reviewSnap = useReview(controller);
   const [view, setView] = useState<CenterView>("coding");
@@ -1162,7 +1163,7 @@ const CenterPanel = memo(function CenterPanel({
             its planned steps. Empty when there's no active plan (the cwd path now
             lives under the Shell/Agent switch in the input bar). */}
         <div className="min-w-0 flex-1">
-          {agentProgress && agentProgress.length > 0 && <TraceProgress steps={agentProgress} busy={agentBusy} />}
+          {taskSteps !== "off" && agentProgress && agentProgress.length > 0 && <TraceProgress steps={agentProgress} busy={agentBusy} />}
         </div>
       </div>
       {/* Chat panel — the conversation feed with the command input pinned below.

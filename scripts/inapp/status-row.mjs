@@ -36,6 +36,12 @@ await scenario(async () => {
   check("the setting turns the word off", !(await see("large")));
   await call("settings_set", { section: "workspace", value: { contextWarnings: true } });
 
+  for (const mode of ["always", "bigger", "off"]) {
+    await call("settings_set", { section: "workspace", value: { taskSteps: mode } });
+    tab = await send("[steps?] [plan]");
+    check(`steps ${mode}: the agent is told, and the bar follows`, said(tab).at(-1) === `stub: steps ${mode}` && (await see("Write the tests")) === (mode !== "off"), said(tab).at(-1));
+  }
+
   await press("Plan limits");
   check("its menu has both windows", (await see("5 hours")) && (await see("40% used")) && (await see("80% used")));
   console.log(`      ${screenshot("plan-limits")}`);

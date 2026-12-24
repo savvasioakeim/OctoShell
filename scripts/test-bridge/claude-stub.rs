@@ -11,6 +11,7 @@
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
 //! `[mcp]` has MCP servers that are down or signed out.
 //! `[folders?]` answers which extra folders it was given.
+//! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
@@ -81,6 +82,9 @@ fn main() {
         println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#);
         println!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}}]}}}}"#);
     }
+    if last.contains("[plan]") {
+        println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"p1","name":"TaskCreate","input":{{"subject":"Write the tests"}}}}]}}}}"#);
+    }
     if let Some(file) = mark(last, "edit") {
         let path = env::current_dir().unwrap().join(file);
         std::fs::write(&path, "from the stub\n").unwrap();
@@ -113,6 +117,8 @@ fn main() {
     }
     let text = quoted(&if last.contains("[rules?]") {
         format!("stub: rules {}", if prompt.contains("<<GLOBAL RULES") { "given" } else { "not given" })
+    } else if last.contains("[steps?]") {
+        format!("stub: steps {}", if prompt.contains("EVERY task") { "always" } else if prompt.contains("TASK STEPS") { "bigger" } else { "off" })
     } else if last.contains("[folders?]") {
         let names = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].rsplit(['/', '\\']).next().unwrap());
         format!("stub: folders {}", names.collect::<Vec<_>>().join(" "))
