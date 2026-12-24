@@ -799,6 +799,31 @@ pub fn open_in_file_manager(path: String) -> Result<(), String> {
         .map_err(|e| format!("could not open file manager: {e}"))
 }
 
+/// Open a link of an agent's reply in the default browser. Only web and mail links:
+/// the text is the agent's, and the system would run a file it was given.
+#[tauri::command(async)]
+pub fn open_url(url: String) -> Result<(), String> {
+    use std::process::Command;
+    let start = url.to_ascii_lowercase();
+    if !["https://", "http://", "mailto:"].iter().any(|s| start.starts_with(s)) {
+        return Err(format!("not a web link: {url}"));
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("rundll32");
+        // `cmd /c start` would read the `&` of an address as its own.
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(&url);
+    platform::hide_console(&mut cmd);
+    cmd.spawn().map(|_| ()).map_err(|e| format!("could not open the browser: {e}"))
+}
+
 /// First-launch health check: is each CLI OctoShell depends on actually on
 /// PATH? Drives the onboarding screen so a missing tool shows up as a
 /// friendly checklist instead of a cryptic spawn failure deep in an agent
@@ -880,6 +905,13 @@ pub fn platform_info() -> PlatformInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_and_mail_links_open() {
+        for url in ["src/main.rs", "file:///c:/windows/notepad.exe", "javascript:alert(1)", "-a Calculator", ""] {
+            assert!(open_url(url.into()).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn parses_the_cwd_report_for_this_platform() {

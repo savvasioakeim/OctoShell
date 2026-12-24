@@ -14,10 +14,46 @@
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
+//! `[markdown]` writes one of everything a reply can have, a few letters at a time.
 //! Asked for its hooks, as the Hooks tab does, it has one of a plugin.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
 //! as `claude --resume` does with the session. A report also says whether it was kept out of the session.
 use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
+
+const MARKDOWN: &str = r#"## What changed
+
+The **`slash` menu** is done, see [the docs](https://example.com/?a=1&b=2) or [the code](src/App.tsx:12).
+It takes ~5 ms, about ~7 on C:\.claude\_x.
+
+- first
+  - inside it
+- second
+
+3. third
+4. fourth
+
+- [x] built
+- [ ] shipped
+
+| File | Lines |
+|---|---:|
+| `slash.ts` | 120 |
+| a \| b | 7 |
+
+> quoted **words**
+> on \\srv\.share\(x) \*here\*
+
+```ts
+const answer = 42;
+```
+
+<b>raw</b> ![a picture](https://example.com/p.png)
+
+<div>
+  block
+</div>
+
+The end."#;
 
 fn mark<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     s.split(&format!("[{name} ")).nth(1)?.split(']').next()
@@ -137,7 +173,15 @@ fn main() {
     } else {
         format!("stub: {last}")
     });
-    println!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":{text}}}}}}}"#);
+    let delta = |text: &str| println!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":{text}}}}}}}"#);
+    if last.contains("[markdown]") {
+        for piece in MARKDOWN.chars().collect::<Vec<_>>().chunks(4) {
+            delta(&quoted(&piece.iter().collect::<String>()));
+            sleep(Duration::from_millis(4));
+        }
+    } else {
+        delta(&text);
+    }
     let window = if context.is_some() { r#","usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"stub":{"contextWindow":1000000}}"# } else { "" };
     println!(r#"{{"type":"result","subtype":"success","is_error":false{window}}}"#);
 }

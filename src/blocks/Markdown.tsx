@@ -1,89 +1,112 @@
-import type { ReactNode } from "react";
+import { Children, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components, type Options } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { invoke } from "@tauri-apps/api/core";
 import { CodeBlock } from "./CodeBlock";
+import { asWritten, isWebLink } from "./markdownText";
 
-/** Inline markdown: **bold** and `code`. Returns React nodes for one line. */
-function renderInline(text: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const re = /(\*\*[^*]+?\*\*|`[^`]+?`)/g;
-  let last = 0;
-  let key = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    if (m.index > last) nodes.push(text.slice(last, m.index));
-    const tok = m[0];
-    if (tok.startsWith("**")) {
-      nodes.push(<strong key={key++} className="font-medium text-gray-100">{tok.slice(2, -2)}</strong>);
-    } else {
-      nodes.push(
-        <code key={key++} className="rounded-sm bg-well px-1 text-[0.9em] text-accentfill">
-          {tok.slice(1, -1)}
-        </code>,
-      );
-    }
-    last = m.index + tok.length;
-  }
-  if (last < text.length) nodes.push(text.slice(last));
-  return nodes;
-}
-
-/** Prose between code fences: headings, blockquotes, blank lines, inline marks. */
-function Prose({ text }: { text: string }) {
-  const lines = text.split("\n");
+/** A plain `<a>` would take the app's own window to the page. */
+function Link({ href, children }: { href?: string; children?: ReactNode }) {
+  if (!isWebLink(href)) return <span title={href}>{children}</span>;
   return (
-    <>
-      {lines.map((line, i) => {
-        if (/^#{1,6}\s/.test(line)) {
-          return (
-            <div key={i} className="mb-1 mt-2 font-semibold text-gray-100">
-              {renderInline(line.replace(/^#{1,6}\s/, ""))}
-            </div>
-          );
-        }
-        if (/^>\s?/.test(line)) {
-          return (
-            <div
-              key={i}
-              className="border-edge pl-2 text-muted"
-              style={{ borderLeftWidth: 2, borderLeftStyle: "solid" }}
-            >
-              {renderInline(line.replace(/^>\s?/, ""))}
-            </div>
-          );
-        }
-        if (line.trim() === "") return <div key={i} className="h-2" />;
-        return (
-          <div key={i} className="whitespace-pre-wrap break-words">
-            {renderInline(line)}
-          </div>
-        );
-      })}
-    </>
+    <a
+      href={href}
+      title={href}
+      onClick={(e) => {
+        e.preventDefault();
+        invoke("open_url", { url: href }).catch((err) => console.warn("couldn't open the link", err));
+      }}
+      className="text-accent underline underline-offset-2 hover:opacity-80"
+    >
+      {children}
+    </a>
   );
 }
 
-/**
- * Lightweight markdown renderer shared by the agent feed and the assistant:
- * fenced code (syntax-highlighted) split from prose, with inline bold/code,
- * headings and blockquotes. Intentionally minimal — not a full CommonMark impl.
- */
-export function Markdown({ text, className }: { text: string; className?: string }) {
-  const parts = text.split(/```/);
+function FencedCode({ code, lang }: { code: string; lang: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
   return (
-    <div className={className ?? "text-sm text-gray-100"}>
-      {parts.map((part, i) => {
-        if (i % 2 === 0) return <Prose key={i} text={part} />;
-        const nl = part.indexOf("\n");
-        const lang = nl >= 0 ? part.slice(0, nl).trim() : "";
-        const code = (nl >= 0 ? part.slice(nl + 1) : part).replace(/\n$/, "");
-        return (
-          <CodeBlock
-            key={i}
-            code={code}
-            lang={lang}
-            className="my-1 overflow-x-auto rounded-sm bg-well px-2 py-1.5 text-[14px] text-gray-200"
-          />
-        );
-      })}
+    <div className="group relative my-2">
+      <CodeBlock code={code} lang={lang} className="overflow-x-auto rounded-sm bg-well px-2 py-1.5 text-[14px] text-gray-200" />
+      <button
+        onClick={() => void navigator.clipboard.writeText(code).then(() => setCopied(true), () => {})}
+        aria-label="Copy code"
+        className="absolute right-1 top-1 rounded-sm border border-edge bg-panel px-1.5 py-0.5 text-[11px] text-gray-200 opacity-0 transition-opacity hover:bg-edge focus-visible:opacity-100 group-hover:opacity-100"
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
     </div>
   );
 }
+
+/** A reply is a message, not a document: its headings are all one size. */
+const heading = ({ children }: { children?: ReactNode }) => <div className="mb-1 mt-3 font-semibold text-gray-100">{children}</div>;
+
+// Out here, so a render does not make them anew and mount every block again.
+const COMPONENTS: Components = {
+  h1: heading, h2: heading, h3: heading, h4: heading, h5: heading, h6: heading,
+  // Agents break lines on purpose, where Markdown would join them.
+  p: ({ children }) => <p className="my-2 whitespace-pre-wrap">{children}</p>,
+  strong: ({ children }) => <strong className="font-medium text-gray-100">{children}</strong>,
+  blockquote: ({ children }) => <blockquote className="my-2 border-l-2 border-edge pl-2 text-muted">{children}</blockquote>,
+  ul: ({ className, children }) => (
+    <ul className={`my-2 whitespace-normal ${className?.includes("contains-task-list") ? "list-none pl-1" : "list-disc pl-5"}`}>{children}</ul>
+  ),
+  ol: ({ start, children }) => <ol start={start} className="my-2 list-decimal whitespace-normal pl-7">{children}</ol>,
+  // The line breaks between its parts would be drawn too.
+  li: ({ children }) => (
+    <li className="my-0.5 whitespace-pre-wrap [&>ol]:my-0.5 [&>p]:my-1 [&>ul]:my-0.5">
+      {Children.toArray(children).filter((c) => c !== "\n")}
+    </li>
+  ),
+  input: ({ checked }) => <input type="checkbox" checked={!!checked} disabled className="mr-1.5 align-middle accent-accent" />,
+  a: ({ href, children }) => <Link href={href}>{children}</Link>,
+  // The window loads no pictures from outside.
+  img: ({ src, alt }) => <Link href={typeof src === "string" ? src : undefined}>{alt || String(src ?? "")}</Link>,
+  hr: () => <hr className="my-3 border-edge" />,
+  table: ({ children }) => <div className="my-2 overflow-x-auto"><table className="border-collapse">{children}</table></div>,
+  th: ({ style, children }) => <th style={style} className="border border-edge bg-edge/30 px-2 py-1 text-left font-semibold text-gray-100">{children}</th>,
+  td: ({ style, children }) => <td style={style} className="border border-edge px-2 py-1 align-top">{children}</td>,
+  code: ({ children }) => <code className="rounded-sm bg-well px-1 text-[0.9em] text-accentfill">{children}</code>,
+  pre: ({ node }) => {
+    const el = node?.children[0];
+    if (el?.type !== "element") return null;
+    const names = Array.isArray(el.properties.className) ? el.properties.className.map(String) : [];
+    const code = el.children.map((c) => (c.type === "text" ? c.value : "")).join("").replace(/\n$/, "");
+    return <FencedCode code={code} lang={names.find((c) => c.startsWith("language-"))?.slice(9) ?? ""} />;
+  },
+};
+// "~5 ms" is about 5 ms, not struck out.
+const PLUGINS: Options["remarkPlugins"] = [[remarkGfm, { singleTilde: false }], asWritten];
+
+/** A reply grows many times a second and is parsed whole each time, so take it
+ *  at most ten times a second. */
+function useCalm(text: string): string {
+  const [shown, setShown] = useState(text);
+  const last = useRef(0);
+  useEffect(() => {
+    if (text === shown) return;
+    const t = setTimeout(() => {
+      last.current = Date.now();
+      setShown(text);
+    }, Math.max(0, last.current + 100 - Date.now()));
+    return () => clearTimeout(t);
+  }, [text, shown]);
+  return shown;
+}
+
+/** Messages of the feed, the assistant and Strategy, as GitHub's Markdown. HTML in
+ *  one is shown as text and never run. */
+export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+  const shown = useCalm(text);
+  return (
+    <div className={`break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0 ${className ?? "text-sm text-gray-100"}`}>
+      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>{shown}</ReactMarkdown>
+    </div>
+  );
+});

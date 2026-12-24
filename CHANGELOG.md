@@ -65,6 +65,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - Choose which MCP servers a project's Claude agents load, in Settings, Project
   Scripts, or turn one off from the MCP reading above the input. Every message
   waits for them to start, so fewer means a sooner answer.
+- Replies show tables, lists, checklists and links as such, where you used to see
+  their raw signs. A link opens in your browser, and a block of code has a Copy
+  button.
 - Settings has a Hooks page: see the commands Claude Code runs by itself for each
   account, turn one off without losing it, and add, edit or remove them. It keeps
   a copy of the file before each change.
