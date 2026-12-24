@@ -218,6 +218,8 @@ export interface SettingsState {
  *  the orchestrator telling you something too, only quietly. */
 export interface NotifySettings {
   scope: NotifyScope;
+  /** What the agents did, on coming back to the window after a long time. */
+  awayCard: boolean;
 }
 
 export interface MemorySettings {
@@ -288,7 +290,7 @@ const DEFAULT_SYSTEM: SystemSettings = { scrollback: 1000, sandboxAgentCommands:
 const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, topK: 6 };
 // Everything, as before this setting existed: a workspace that never touches
 // it keeps the behaviour it already had.
-const DEFAULT_NOTIFY: NotifySettings = { scope: "all" };
+const DEFAULT_NOTIFY: NotifySettings = { scope: "all", awayCard: true };
 const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { enabled: false, provider: "claude", model: null, profileId: null };
 const DEFAULT_OLLAMA: OllamaSettings = {
   baseUrl: "http://localhost:11434",
@@ -423,8 +425,8 @@ class SettingsStore {
     this.commit({ ...this.state, orchestratorReadonly: on });
   }
 
-  setNotifyScope(scope: NotifyScope): void {
-    this.commit({ ...this.state, notifications: { ...this.state.notifications, scope } });
+  setNotifications(patch: Partial<NotifySettings>): void {
+    this.commit({ ...this.state, notifications: { ...this.state.notifications, ...patch } });
   }
 
   /** Take this build's default phone port, unless one was saved. A test build has

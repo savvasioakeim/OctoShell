@@ -7,6 +7,7 @@ import { useShell } from "./shell/useShell";
 import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
 import { ReviewPanel, ReviewSwitch, useReview, type CenterView } from "./review/ReviewView";
 import { InputBar } from "./blocks/InputBar";
+import { AwayCard } from "./away/AwayCard";
 import { AiSidebar } from "./ai/AiSidebar";
 import { TraceProgress } from "./blocks/TraceProgress";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
@@ -898,6 +899,7 @@ export function App({ initial }: { initial: ShellController }) {
             <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
           ))
         )}
+        <AwayCard tabs={() => tabsRef.current} onOpen={setActiveId} />
       </div>
     ),
     orchestrator: (

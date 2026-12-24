@@ -17,7 +17,8 @@ export async function scenario(body, cleanup) {
     check(`ran to the end (${e.message})`, false);
   } finally {
     kill();
-    cleanup?.();
+    // Thrown from here, it would end the run without its tally.
+    try { cleanup?.(); } catch (e) { check(`cleaned up (${e.message})`, false); }
   }
   const bad = results.filter((r) => !r).length;
   console.log(`\n${results.length - bad} passed, ${bad} failed`);

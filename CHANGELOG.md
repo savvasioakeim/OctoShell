@@ -48,6 +48,9 @@ in a release; it becomes the next version's heading when that release is cut.
   conversation in Claude's own screen, for what needs it, such as its menus. Quit
   it there and the agent goes on from the same point. Messages you send the agent
   meanwhile wait.
+- Come back to OctoShell after 15 minutes or more in other windows and a card says
+  what each agent finished, what failed and what waits for you. It uses none of
+  your plan. Settings, Notifications, turns it off.
 - When a Claude agent works without one of its MCP servers, because it is down or
   signed out, the row above the input says so. Click it to see which, and to
   sign in.

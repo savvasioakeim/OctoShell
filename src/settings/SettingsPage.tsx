@@ -1393,7 +1393,7 @@ function AppearanceTab() {
         <Field label="Notify me about">
           <Select
             value={notifications.scope}
-            onChange={(v) => settingsStore.setNotifyScope(v as NotifyScope)}
+            onChange={(v) => settingsStore.setNotifications({ scope: v as NotifyScope })}
             options={[
               { label: "Everything", value: "all" },
               { label: "Agents only", value: "agents" },
@@ -1402,6 +1402,14 @@ function AppearanceTab() {
             ]}
           />
         </Field>
+        <div className="mt-3">
+          <ToggleRow
+            label="While you were away"
+            desc="When you come back to OctoShell after 15 minutes or more in other windows, a card says what each agent finished, what failed and what waits for you. It is put together from the feeds, so it uses none of your plan."
+            checked={notifications.awayCard}
+            onChange={(v) => settingsStore.setNotifications({ awayCard: v })}
+          />
+        </div>
       </Section>
 
       <Section
