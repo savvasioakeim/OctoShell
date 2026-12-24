@@ -10,6 +10,7 @@ import type { Block, ShellController } from "../shell/ShellController";
 import { statusOf } from "../shell/agentStatus";
 import { settingsStore } from "../settings/settingsStore";
 import { accountKey, limitsOf } from "../agents/planLimits";
+import { leftAgo } from "../away/AwayCard";
 import { orchestratorView } from "../strategy/orchestratorBridge";
 import {
   BridgeError, cap, click, describe, flags, idOf, press, promptOf, query, reachable, roleOf, scrollerOf, setValue,
@@ -132,6 +133,7 @@ const SETTERS: Record<string, (v: never) => unknown> = {
   appearance: (v: Patch<typeof settingsStore.setAppearance>) => settingsStore.setAppearance(v),
   system: (v: Patch<typeof settingsStore.setSystem>) => settingsStore.setSystem(v),
   reviewAgent: (v: Patch<typeof settingsStore.setReviewAgent>) => settingsStore.setReviewAgent(v),
+  notifications: (v: Patch<typeof settingsStore.setNotifications>) => settingsStore.setNotifications(v),
   memory: (v: Patch<typeof settingsStore.setMemory>) => settingsStore.setMemory(v),
   globalRules: (v: string) => settingsStore.setGlobalRules(v),
 };
@@ -262,6 +264,12 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
       const key = str(a.key);
       if (!key?.startsWith("octoshell.")) throw new BridgeError("storage_set needs a key that starts with octoshell.");
       localStorage.setItem(key, JSON.stringify(a.value ?? null));
+      return {};
+    }
+    case "come_back": {
+      leftAgo((typeof a.minutes === "number" ? a.minutes : 0) * 60_000);
+      window.dispatchEvent(new Event("focus"));
+      await tick();
       return {};
     }
     case "logs": {

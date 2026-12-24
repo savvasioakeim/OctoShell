@@ -11,7 +11,7 @@
     "install:local": "node scripts/install-local.mjs",
     "test:build": "node scripts/test-bridge/build.mjs",
     "test:unit": "node --test \"scripts/tests/*.test.mjs\"",
-    "test:app": "node scripts/inapp/smoke.mjs && node scripts/inapp/agent-input.mjs && node scripts/inapp/status-row.mjs && node scripts/inapp/turn-footer.mjs && node scripts/inapp/slash.mjs && node scripts/inapp/login.mjs && node scripts/inapp/terminal.mjs",
+    "test:app": "node scripts/inapp/smoke.mjs && node scripts/inapp/agent-input.mjs && node scripts/inapp/status-row.mjs && node scripts/inapp/turn-footer.mjs && node scripts/inapp/slash.mjs && node scripts/inapp/login.mjs && node scripts/inapp/terminal.mjs && node scripts/inapp/away.mjs",
     "test:perf": "node scripts/perf/measure.mjs",
     "check:models": "node scripts/check-local-models.mjs"
   },
