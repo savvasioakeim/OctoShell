@@ -40,6 +40,14 @@ in a release; it becomes the next version's heading when that release is cut.
   `/context`, `/usage` and `/recap` answer in a card and add nothing to the
   conversation. `/model opus` sets the model menu, and `/clear` starts a new
   session.
+- A command typed while a terminal was still starting looked finished while it
+  ran, so it had no Kill button. The box of a running command is
+  also as tall as its output now, and a program in it no longer loses the
+  keyboard you gave it.
+- "Open in terminal", in the row above the input, carries on a Claude agent's
+  conversation in Claude's own screen, for what needs it, such as its menus. Quit
+  it there and the agent goes on from the same point. Messages you send the agent
+  meanwhile wait.
 - When a Claude agent works without one of its MCP servers, because it is down or
   signed out, the row above the input says so. Click it to see which, and to
   sign in.

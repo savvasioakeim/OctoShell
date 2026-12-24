@@ -1,6 +1,6 @@
 // What every scenario needs: named checks, a tally, and an app that is always
 // ended, whatever happened on the way.
-import { call, kill } from "../test-bridge/client.mjs";
+import { STUB_DIR, call, kill, until } from "../test-bridge/client.mjs";
 
 const results = [];
 export function check(name, pass, detail) {
@@ -30,4 +30,19 @@ export async function appears(text) {
   for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
     if ((await call("find", { text })).matches.length) return true;
   return false;
+}
+
+/** Put the stub first in the open tab's terminal, and stop unless it is what runs
+ *  there. The terminal loads the user's profile, which can put the real CLI first,
+ *  and that one would use a real account. Asked the way OctoShell runs it. */
+export async function stubInTerminal(account) {
+  const win = process.platform === "win32";
+  const ask = win ? "cmd /c 'claude --version'" : "env claude --version";
+  const set = win
+    ? `$env:PATH='${STUB_DIR};'+$env:PATH; $env:CLAUDE_CONFIG_DIR='${account}'; ${ask}`
+    : `export PATH='${STUB_DIR}':"$PATH" CLAUDE_CONFIG_DIR=${account}; ${ask}`;
+  const lastBlock = (s) => s.tabs.find((t) => t.active).blocks.at(-1);
+  await call("type", { text: set, submit: true });
+  const which = lastBlock(await until("the terminal's CLI", (s) => lastBlock(s)?.status === "success" && s));
+  if (which.output.trim() !== "0.0.0 (stub)") throw new Error(`the terminal runs a real CLI: ${JSON.stringify(which)}`);
 }

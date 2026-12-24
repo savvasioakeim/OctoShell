@@ -53,6 +53,7 @@ interface Props {
   agentContext: { used: number; window: number } | null;
   agentSessionId: string | null;
   agentMcp: McpServer[];
+  agentInTerminal: boolean;
   /** True when billing per-token (API key) — then cost ($) is shown. */
   agentApiKey: boolean;
   /** Per-tool approval mode (Claude only). */
@@ -85,7 +86,7 @@ const INPUT_MAX_PX = 308;
  * Enter queues the message and Ctrl/⌘+Enter interrupts, or the other way round
  * (Settings → Workspace & Git).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentInTerminal, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -722,6 +723,16 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             ⟲ New session
           </button>
         )}
+        {agent && agentSessionId && !agentBusy && controller.canOpenInTerminal() && (
+          <button
+            onClick={() => controller.openInTerminal()}
+            disabled={busy}
+            title={busy ? "The terminal of this project is running a command." : "Carry on this conversation in Claude's own screen, in this project's terminal. Quit it there to come back."}
+            className="shrink-0 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+          >
+            Open in terminal
+          </button>
+        )}
         {agent && agentProvider === "claude" && !agentApiKey && (
           <LimitsMeter {...meter("limits")} configDir={agentConfigDir} />
         )}
@@ -831,7 +842,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         <div className="mb-1.5 rounded-sm border border-edge bg-card px-2 py-1 text-[11px]">
           <div className={waiting ? "text-muted" : "text-amber-300"} role="status">
             {waiting
-              ? `Waiting for the agent to finish (${waiting})`
+              ? agentInTerminal
+                ? `Waiting for you to quit the agent in the terminal (${waiting})`
+                : `Waiting for the agent to finish (${waiting})`
               : "The turn did not finish, so this was not sent"}
           </div>
           <ul aria-label="Queued messages" className="max-h-32 overflow-y-auto">
@@ -839,13 +852,15 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               <li key={q.id} className="flex items-center gap-2 py-0.5">
                 {q.held && waiting > 0 && <span className="shrink-0 text-amber-300">not sent</span>}
                 <span className="min-w-0 flex-1 truncate text-gray-200" title={q.text}>{q.text}</span>
-                <button
-                  onClick={() => controller.sendQueued(q.id)}
-                  title={agentBusy ? "Stop the current turn and send this now" : "Send this now"}
-                  className="shrink-0 rounded-sm border border-edge px-1.5 text-gray-200 hover:bg-edge"
-                >
-                  Send now
-                </button>
+                {!agentInTerminal && (
+                  <button
+                    onClick={() => controller.sendQueued(q.id)}
+                    title={agentBusy ? "Stop the current turn and send this now" : "Send this now"}
+                    className="shrink-0 rounded-sm border border-edge px-1.5 text-gray-200 hover:bg-edge"
+                  >
+                    Send now
+                  </button>
+                )}
                 <button
                   onClick={() => editQueued(q.id)}
                   title="Take it back into the input"
@@ -939,7 +954,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             spellCheck={false}
             placeholder={
               agent
-                ? agentBusy
+                ? agentInTerminal
+                  ? "Add to the queue…  (sent when you quit the agent in the terminal)"
+                  : agentBusy
                   ? enterQueues
                     ? `Add to the queue…  (Enter = send when the agent finishes, ${modKeyLabel()}+Enter = interrupt and send now)`
                     : `Send to take over…  (Enter = interrupt and send now, ${modKeyLabel()}+Enter = send when the agent finishes)`

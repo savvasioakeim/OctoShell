@@ -118,7 +118,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
                   block={b}
                   interactive={altScreen && b.status === "running"}
                   interacting={interacting && b.status === "running"}
-                  onLiveHost={controller.attachLiveHost.bind(controller)}
+                  onLiveHost={controller.attachLiveHost}
                   onFocusLive={() => controller.focusLive()}
                   onAskAi={(blk) => controller.onAskAi(blk)}
                 />

@@ -87,6 +87,11 @@ export function mcpLoginCommand(name: string, shell: string, windows: boolean, c
   return forAccount(`mcp login ${name.includes(" ") ? `"${name}"` : name}`, shell, windows, configDir);
 }
 
+/** Carry on an agent's conversation in the CLI's own screen. */
+export function resumeCommand(session: string, shell: string, windows: boolean, configDir: string | null): string | null {
+  return /^\w[\w-]*$/.test(session) ? forAccount(`--resume ${session}`, shell, windows, configDir) : null;
+}
+
 export interface McpServer {
   name: string;
   state: "failed" | "signed out";
