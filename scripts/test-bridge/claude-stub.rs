@@ -10,7 +10,8 @@
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
 //! `[mcp]` has MCP servers that are down or signed out.
-//! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter. A report also says whether it was kept out of the session.
+//! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
+//! as `claude --resume` does with the session. A report also says whether it was kept out of the session.
 use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 fn mark<'a>(s: &'a str, name: &str) -> Option<&'a str> {
@@ -34,6 +35,7 @@ fn main() {
     let login = match args[1..].iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["auth", "login"] => Some("login"),
         ["mcp", "login", name] => Some(name),
+        ["--resume", session] => Some(session),
         _ => None,
     };
     if let Some(what) = login {

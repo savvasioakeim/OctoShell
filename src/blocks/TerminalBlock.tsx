@@ -97,7 +97,7 @@ export function TerminalBlock({
           // Live: controller mounts the shared WebGL xterm here. Clicking focuses
           // the terminal so keystrokes go straight to the running command.
           <div onMouseDown={onFocusLive} className={interactive ? "cursor-text" : "min-h-[18px] cursor-text"}>
-            <div ref={liveRef} />
+            <div ref={liveRef} className="overflow-hidden" />
             {!liveKeyboard && (
               <div className="pointer-events-none mt-1 select-none text-[11px] text-muted/70">
                 click to type directly into this command

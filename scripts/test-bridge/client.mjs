@@ -89,6 +89,14 @@ export async function until(what, fn, { ms = 30_000, blocks = 20 } = {}) {
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+/** Delete a file or folder. Windows holds on to one for a moment after the
+ *  processes in it have gone, and Node 24's own `maxRetries` gives up at once. */
+function remove(target) {
+  for (const end = Date.now() + 15_000; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)) {
+    try { return fs.rmSync(target, { recursive: true, force: true }); } catch (e) { if (Date.now() > end) throw e; }
+  }
+}
+
 /** End the app the normal way and wait for it to go. Fine when none runs. */
 export async function quit() {
   const ep = readEndpoint();
@@ -115,10 +123,10 @@ export function kill() {
 function wipeProfile() {
   for (const dir of PROFILE) {
     if (!path.basename(dir).endsWith(TEST_ID)) throw new Error(`refusing to delete ${dir}`);
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    remove(dir);
   }
   for (const f of fs.existsSync(CACHE) ? fs.readdirSync(CACHE) : []) {
-    if (f !== "models" && f !== "bin") fs.rmSync(path.join(CACHE, f), { recursive: true, force: true });
+    if (f !== "models" && f !== "bin") remove(path.join(CACHE, f));
   }
 }
 
@@ -135,10 +143,7 @@ async function copyBuild() {
   const stamp = String(fs.statSync(binaryOf(BUILT)).mtimeMs);
   const stampFile = path.join(RUN, "app", "built-at");
   if (fs.existsSync(APP) && fs.existsSync(stampFile) && fs.readFileSync(stampFile, "utf8") === stamp) return;
-  // Windows can hold on to an exe for a moment after its process has gone.
-  for (const end = Date.now() + 15_000; ; await sleep(250)) {
-    try { fs.rmSync(APP, { recursive: true, force: true }); break; } catch (e) { if (Date.now() > end) throw e; }
-  }
+  remove(APP);
   fs.mkdirSync(path.dirname(APP), { recursive: true });
   if (WIN) fs.copyFileSync(BUILT, APP);
   else execFileSync("ditto", [BUILT, APP]);
@@ -191,14 +196,14 @@ export function installStub() {
 
 /** Take it away again, so other scenarios see the machine's own CLIs. */
 export function removeStub() {
-  fs.rmSync(path.join(CACHE, "bin"), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  remove(path.join(CACHE, "bin"));
 }
 
 /** An empty folder for a scenario to work in. */
 export function sandbox(name) {
   if (!/^[\w-]+$/.test(name)) throw new Error(`bad sandbox name ${name}`);
   const dir = path.join(RUN, "sandbox", name);
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  remove(dir);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }

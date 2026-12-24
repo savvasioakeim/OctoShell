@@ -11,7 +11,7 @@ import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
-import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, type ContextUsage, type McpServer } from "../agents/slash";
+import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
 import { accountKey, noteLimits } from "../agents/planLimits";
 import { effectiveShell, isWindows } from "../platform/platform";
 import { settingsStore } from "../settings/settingsStore";
@@ -231,6 +231,8 @@ export interface ShellSnapshot {
   agentApiKey: boolean;
   /** The MCP servers the last turn went on without. */
   agentMcp: McpServer[];
+  /** The terminal has the conversation, so messages for the agent wait. */
+  agentInTerminal: boolean;
   /** True while the running command is in the terminal's alternate screen
    *  buffer (vim, htop, less, a REPL, `git rebase -i`…). The running block then
    *  becomes a full interactive terminal. */
@@ -331,8 +333,14 @@ export class ShellController {
   /** The slash commands the CLI offered on the last turn. Read as you type one,
    *  so it is not part of the snapshot. */
   agentCommands: string[] = [];
-  /** The terminal command a sign-in started, and what its success means. */
-  private signIn: { block: CommandBlock; done?: () => void } | null = null;
+  /** A terminal command run for the agent, which gets the input back when it ends. */
+  private errand: {
+    block: CommandBlock;
+    /** It has the agent's conversation: a turn meanwhile would split it in two. */
+    holdsSession?: boolean;
+    /** What its success means. */
+    done?: () => void;
+  } | null = null;
   /** The shell this tab was opened with. */
   private shell = "";
   private turnStartedAt = 0;
@@ -437,6 +445,7 @@ export class ShellController {
     agentProgress: null,
     agentApiKey: false,
     agentMcp: [],
+    agentInTerminal: false,
   };
 
   /** This session's automated review agent (own conversation; see option β). Idle
@@ -580,6 +589,7 @@ export class ShellController {
       agentProgress: this.agentProgress,
       agentApiKey: this.agentApiKey,
       agentMcp: this.agentMcp,
+      agentInTerminal: !!this.errand?.holdsSession,
     };
     this.listeners.forEach((l) => l());
     this.scheduleSave();
@@ -633,6 +643,7 @@ export class ShellController {
     // (JSON objects) that delimit commands. Routing them together means a
     // command-end can never overtake the output bytes it follows.
     const stream = new Channel<ArrayBuffer | PtyControl>();
+    let started = false;
     stream.onmessage = (msg) => {
       if (msg instanceof ArrayBuffer) {
         this.onOutput(new Uint8Array(msg));
@@ -652,10 +663,14 @@ export class ShellController {
           // command can't start on top of an unfrozen block.
           if (this.freezing) {
             this.readyPending = true;
+          } else if (!started && this.current) {
+            // The shell's very first prompt, and a command typed while it was
+            // still loading is about to run: the terminal is not free.
           } else {
             this.busy = false;
             this.emit();
           }
+          started = true;
           break;
       }
     };
@@ -1233,8 +1248,10 @@ export class ShellController {
     invoke("write_to_terminal", { id: this.sessionId, input: cmd + "\r" }).catch(console.error);
   }
 
-  /** React attaches the running block's content host here (callback ref). */
-  attachLiveHost(blockId: string, el: HTMLElement | null): void {
+  /** React attaches the running block's content host here (callback ref). Always
+   *  the same function: a new one each render would move the terminal out and back
+   *  in every time, and a terminal that moves loses the keyboard. */
+  attachLiveHost = (blockId: string, el: HTMLElement | null): void => {
     if (!el) {
       // Block unmounted (e.g. tab switch): park the live term off-screen so it
       // keeps rendering. It re-attaches when the block remounts.
@@ -1245,8 +1262,10 @@ export class ShellController {
     el.appendChild(this.liveTerm.element!);
     this.scheduleResize();
     // NOTE: do NOT focus the xterm — typing happens in the InputBar, so focus
-    // must stay there.
-  }
+    // must stay there. The CLI's own screen is the exception: it is all keys.
+    // Later, because the InputBar takes the focus back in this same render.
+    if (this.errand?.holdsSession && this.mode === "shell") setTimeout(() => this.focusLive());
+  };
 
   /** Send raw bytes to the running command's stdin (e.g. answering a prompt). */
   sendRaw(data: string): void {
@@ -1260,9 +1279,10 @@ export class ShellController {
     // shell waiting for a reply that never came, so it never printed its first
     // prompt and the tab looked dead. `clear()` at the start of each command
     // keeps anything that arrives between commands out of the block.
-    this.liveTerm.write(bytes);
-    if (!this.current) return; // stray output between commands
-    this.scheduleResize();
+    // Measured once xterm has read the bytes, or the last ones never count.
+    this.liveTerm.write(bytes, () => {
+      if (this.current) this.scheduleResize(); // else stray output between commands
+    });
   }
 
   /** True between a command's end marker and the moment its output is frozen
@@ -1310,23 +1330,25 @@ export class ShellController {
       this.liveTerm.clear();
       this.liveTerm.blur(); // let the InputBar take focus back
       this.current = null;
-      if (this.signIn?.block === block) {
+      const errand = this.errand?.block === block ? this.errand : null;
+      this.errand = null;
+      if (errand) {
         this.mode = "agent"; // back to where it was asked for
-        if (code === 0) this.signIn.done?.();
+        if (code === 0) errand.done?.();
       }
-      this.signIn = null;
       this.altScreen = false;
       this.lockedCols = 0; // free the width again until the next command starts
       releaseReady();
       this.emit();
+      if (errand?.holdsSession) this.runNextQueued();
     });
   }
 
   // ---- auto-height (grow the live term to its content, capped) ----
 
   private measureRowHeight(): void {
-    const row = this.liveTerm.element?.querySelector(".xterm-rows")?.firstElementChild as HTMLElement | undefined;
-    const h = row?.getBoundingClientRect().height;
+    // The whole screen, since the WebGL renderer has no element for a row.
+    const h = (this.liveTerm.element?.querySelector(".xterm-screen")?.getBoundingClientRect().height ?? 0) / this.liveTerm.rows;
     if (h && h > 4) this.rowHeightPx = h;
   }
 
@@ -1380,7 +1402,9 @@ export class ShellController {
     // MAX_ROWS. The fixed grid's empty trailing rows are simply clipped, and a
     // cursor-up redraw can't shrink the block (no flicker). NO terminal resize.
     const buf = this.liveTerm.buffer.active;
-    const used = buf.baseY + buf.cursorY + 1;
+    // A menu leaves the cursor on the chosen line, with more lines below it.
+    let used = buf.baseY + this.liveTerm.rows;
+    while (used > buf.baseY + buf.cursorY + 1 && !buf.getLine(used - 1)?.translateToString(true)) used--;
     const rows = Math.min(MAX_ROWS, Math.max(this.hwmRows, used, 1));
     this.hwmRows = rows;
     host.style.height = `${rows * this.rowHeightPx}px`;
@@ -1475,15 +1499,15 @@ export class ShellController {
   runAgent(prompt: string, opts?: { orchestrated?: boolean; via?: "phone"; now?: boolean }): boolean {
     const text = prompt.trim();
     if (!text) return false;
-    if (this.agentBusy) {
-      // A turn is in flight. The orchestrator never preempts (it dispatches to
+    if (this.agentBusy || this.errand?.holdsSession) {
+      // A turn is in flight, or the terminal has the conversation. The orchestrator never preempts (it dispatches to
       // idle agents) — refused, and the CALLER must handle the false (silently
       // dropping a dispatch here is how QA fixes went missing). Anything else
       // waits in the queue and fires from onAgentDone; `now` also ends the
       // running turn. Never two turns at once.
       if (opts?.orchestrated) return false;
       this.agentQueue = enqueue(this.agentQueue, { id: crypto.randomUUID(), text, via: opts?.via, now: opts?.now });
-      if (opts?.now) this.endTurnForQueue();
+      if (opts?.now && this.agentBusy) this.endTurnForQueue();
       this.emit();
       return true;
     }
@@ -1520,7 +1544,7 @@ export class ShellController {
     const cmd =
       (system.sandboxAgentCommands && sandboxLoginCommandFor("acp-claude")) ||
       loginCommand(effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
-    this.runSignIn(cmd);
+    this.runErrand(cmd);
   }
 
   /** Whether `signInMcp` can sign in to this server. */
@@ -1530,19 +1554,35 @@ export class ShellController {
   signInMcp(name: string): void {
     const cmd = this.mcpLogin(name);
     if (!cmd || this.busy) return;
-    this.runSignIn(cmd, () => {
-      this.agentMcp = this.agentMcp.filter((s) => s.name !== name);
+    this.runErrand(cmd, {
+      done: () => {
+        this.agentMcp = this.agentMcp.filter((s) => s.name !== name);
+      },
     });
   }
   private mcpLogin(name: string): string | null {
     return mcpLoginCommand(name, effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
   }
 
-  /** Sign in from this tab's terminal, which takes the keyboard until it ends. */
-  private runSignIn(cmd: string, done?: () => void): void {
+  /** Whether `openInTerminal` applies. A sandboxed agent keeps its conversation
+   *  inside its container, where this terminal can't reach it. */
+  canOpenInTerminal(): boolean {
+    return this.agentProvider === "claude" && !!this.agentSessionId && !settingsStore.getSnapshot().system.sandboxAgentCommands;
+  }
+  /** Carry on this conversation in the CLI's own screen, in this tab's terminal.
+   *  Messages for the agent wait until it is quit there. */
+  openInTerminal(): void {
+    if (this.busy || this.agentBusy || !this.canOpenInTerminal()) return;
+    const cmd = resumeCommand(this.agentSessionId!, effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
+    if (cmd) this.runErrand(cmd, { holdsSession: true });
+  }
+
+  /** Run a command in this tab's terminal, which has the keyboard until it ends. */
+  private runErrand(cmd: string, opts?: { holdsSession?: boolean; done?: () => void }): void {
     this.setMode("shell");
     this.submit(cmd);
-    this.signIn = { block: this.current!, done };
+    this.errand = { block: this.current!, ...opts };
+    this.emit();
   }
 
   /** Run a waiting message now: at once when the agent is idle, else by ending
@@ -1569,6 +1609,7 @@ export class ShellController {
   }
 
   private runNextQueued(): boolean {
+    if (this.errand?.holdsSession) return false;
     const { next, rest } = takeNext(this.agentQueue);
     if (!next) return false;
     this.agentQueue = rest;

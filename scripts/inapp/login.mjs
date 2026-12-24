@@ -2,8 +2,8 @@
 // not the one the terminal has, and takes a bare Enter. The agent is a stub, so
 // nothing is signed in anywhere. Needs `npm run test:build`.
 import path from "node:path";
-import { STUB_DIR, call, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
-import { check, scenario } from "./lib.mjs";
+import { call, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
+import { check, scenario, stubInTerminal } from "./lib.mjs";
 
 const active = (s) => s.tabs.find((t) => t.active);
 const last = (t) => t.blocks.at(-1);
@@ -27,17 +27,7 @@ await scenario(async () => {
   await quit();
   await launch({ fresh: false });
   await call("open_tab", { cwd: sandbox("login") });
-  // The terminal loads the user's profile, which can put the real CLI first, and
-  // that one would sign in to a real account. So nothing goes on until the stub
-  // is what this terminal runs, asked the way /login runs it.
-  const win = process.platform === "win32";
-  const ask = win ? "cmd /c 'claude --version'" : "env claude --version";
-  const set = win
-    ? `$env:PATH='${STUB_DIR};'+$env:PATH; $env:CLAUDE_CONFIG_DIR='terminal-account'; ${ask}`
-    : `export PATH='${STUB_DIR}':"$PATH" CLAUDE_CONFIG_DIR=terminal-account; ${ask}`;
-  await call("type", { text: set, submit: true });
-  const which = last(await until("the terminal's CLI", (s) => last(active(s))?.status === "success" && active(s)));
-  if (which.output.trim() !== "0.0.0 (stub)") throw new Error(`the terminal runs a real CLI: ${JSON.stringify(which)}`);
+  await stubInTerminal("terminal-account");
 
   await mode("Agent");
   await call("type", { text: "hello [signed out]", submit: true });
