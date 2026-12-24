@@ -55,6 +55,25 @@ await scenario(async () => {
   done = await login();
   check("another profile signs in to its own account", done.output.replace(/\n/g, "").includes(`login for [${other}]`), done);
 
+  const see = async (text) => (await call("find", { text })).matches.length > 0;
+  await call("type", { text: "hello", submit: true });
+  tab = await until("a turn", (s) => !active(s).agent.busy && last(active(s)).text === "stub: hello" && active(s));
+  check("a claude.ai connector nobody signed in to is no fault", tab.agent.mcp.length === 1 && !(await call("find", { role: "button", name: "MCP servers" })).matches.length, tab.agent.mcp);
+  await call("type", { text: "hello [mcp]", submit: true });
+  await until("the next turn", (s) => !active(s).agent.busy && last(active(s)).text === "stub: hello [mcp]");
+  check("servers that are down or signed out show above the input", await see("MCP 1 failed, 2 signed out"));
+  await call("click", { role: "button", name: "MCP servers" });
+  console.log(`      ${screenshot("mcp")}`);
+  const signIns = (await call("find", { role: "button", name: "Sign in to" })).matches.map((m) => m.name);
+  check("each can be signed in to, except one whose name is not safe to type", signIns.join() === "Sign in to my docs,Sign in to claude.ai Gmail", signIns);
+  await call("click", { role: "button", name: "Sign in to my docs" });
+  await until("the sign-in to start", (s) => active(s).busy && active(s).mode === "shell");
+  await new Promise((r) => setTimeout(r, 2500));
+  await call("key", { key: "Enter" });
+  tab = await until("the sign-in to end", (s) => !active(s).busy && last(active(s)).status !== "running" && active(s));
+  check("it signs in for the agent's account", last(tab).output.replace(/\n/g, "").includes(`stub: my docs for [${other}]`), last(tab));
+  check("the server leaves the list, and the input is back on the agent", tab.mode === "agent" && (await see("MCP 1 failed, 1 signed out")), tab.agent.mcp);
+
   await mode("Shell");
   const show = process.platform === "win32" ? "echo $env:CLAUDE_CONFIG_DIR" : "echo $CLAUDE_CONFIG_DIR";
   await call("type", { text: show, submit: true });

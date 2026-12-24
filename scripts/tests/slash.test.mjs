@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseUsageReport } from "../../src/agents/planLimits.ts";
-import { isCommand, isReport, isUpkeep, loginCommand, matchCommands, offered, parseContextUsage, pickModel } from "../../src/agents/slash.ts";
+import { isCommand, isReport, isUpkeep, loginCommand, matchCommands, mcpLoginCommand, mcpProblems, offered, parseContextUsage, pickModel } from "../../src/agents/slash.ts";
 
 test("a command starts the message, and a path is not one", () => {
   for (const yes of ["/review", " /plugin:skill-1 now", "/context"]) assert.ok(isCommand(yes), yes);
@@ -51,4 +51,17 @@ test("the list holds what works here, the exact name first", () => {
   assert.deepEqual(names("/docs", ["a:docs"]), ["/a:docs"]);
   for (const no of ["", "hi", "/a b", "/a/b", " /", "/zzz"]) assert.deepEqual(names(no), [], no);
   assert.equal(matchCommands("/constructor", ["constructor"])[0].what, "");
+});
+
+test("MCP servers a turn goes on without, copied from CLI 2.1.357", () => {
+  const init = { mcp_servers: [{ name: "a", status: "connected", source: "user" }, { name: "b", status: "failed", source: "user" }, { name: "claude.ai Gmail", status: "needs-auth", source: "claudeai" }] };
+  assert.deepEqual(mcpProblems(init), [{ name: "b", state: "failed", connector: false }, { name: "claude.ai Gmail", state: "signed out", connector: true }]);
+  assert.deepEqual(mcpProblems({}), []);
+});
+
+test("a server's name can't bring a command along", () => {
+  assert.equal(mcpLoginCommand("claude.ai Gmail", "powershell", true, null), `cmd /c 'set CLAUDE_CONFIG_DIR=&&claude mcp login "claude.ai Gmail"'`);
+  assert.equal(mcpLoginCommand("docs", "zsh", false, null), "env -u CLAUDE_CONFIG_DIR claude mcp login docs");
+  for (const bad of ["a&calc", 'a"b', "a'b", "a;b", "$(x)", "`x`", "a|b", "a%PATH%", "-x", "a\nb", ""]) assert.equal(mcpLoginCommand(bad, "powershell", true, null), null, bad);
+  assert.equal(mcpLoginCommand("a b", "wsl", true, null), null);
 });

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Mode, ShellController } from "../shell/ShellController";
-import { matchCommands } from "../agents/slash";
+import { matchCommands, type McpServer } from "../agents/slash";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
@@ -14,7 +14,7 @@ import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "..
 import { KEY } from "../util/persist";
 import { NOT_BROWSING, historyItems, remember, step } from "../util/promptHistory";
 import { useDismiss } from "../util/useDismiss";
-import { ContextMeter, LimitsMeter, fmtTokens } from "./StatusMeters";
+import { ContextMeter, LimitsMeter, McpMeter, fmtTokens } from "./StatusMeters";
 import { useDictation } from "../voice/useDictation";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
@@ -52,6 +52,7 @@ interface Props {
   /** Latest context-window occupancy (used / window). */
   agentContext: { used: number; window: number } | null;
   agentSessionId: string | null;
+  agentMcp: McpServer[];
   /** True when billing per-token (API key) — then cost ($) is shown. */
   agentApiKey: boolean;
   /** Per-tool approval mode (Claude only). */
@@ -84,7 +85,7 @@ const INPUT_MAX_PX = 308;
  * Enter queues the message and Ctrl/⌘+Enter interrupts, or the other way round
  * (Settings → Workspace & Git).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
@@ -102,7 +103,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   // The agent menus share ONE open slot: opening any of them closes whichever
   // was open, instead of stacking the menus on top of each other. The setters
   // keep the useState shape (a boolean or an updater) so every call site stays.
-  type PickerMenu = "model" | "effort" | "provider" | "profile" | "context" | "limits";
+  type PickerMenu = "model" | "effort" | "provider" | "profile" | "context" | "limits" | "mcp";
   const [openMenu, setOpenMenu] = useState<PickerMenu | null>(null);
   const pickerSetter = (name: PickerMenu) => (v: boolean | ((open: boolean) => boolean)) =>
     setOpenMenu((cur) => {
@@ -723,6 +724,18 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         )}
         {agent && agentProvider === "claude" && !agentApiKey && (
           <LimitsMeter {...meter("limits")} configDir={agentConfigDir} />
+        )}
+        {agent && agentProvider === "claude" && (
+          <McpMeter
+            {...meter("mcp")}
+            servers={agentMcp}
+            busy={busy}
+            canSignIn={(name) => controller.canSignInMcp(name)}
+            onSignIn={(name) => {
+              setOpenMenu(null);
+              controller.signInMcp(name);
+            }}
+          />
         )}
         <span className="flex-1" />
         {agent ? (

@@ -11,7 +11,7 @@ import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
-import { isCommand, isCompact, isReport, isUpkeep, loginCommand, pickModel, type ContextUsage } from "../agents/slash";
+import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, type ContextUsage, type McpServer } from "../agents/slash";
 import { accountKey, noteLimits } from "../agents/planLimits";
 import { effectiveShell, isWindows } from "../platform/platform";
 import { settingsStore } from "../settings/settingsStore";
@@ -229,6 +229,8 @@ export interface ShellSnapshot {
   /** True when the agent bills per-token (API key) → cost is shown. On a
    *  subscription it's false and cost is hidden. */
   agentApiKey: boolean;
+  /** The MCP servers the last turn went on without. */
+  agentMcp: McpServer[];
   /** True while the running command is in the terminal's alternate screen
    *  buffer (vim, htop, less, a REPL, `git rebase -i`…). The running block then
    *  becomes a full interactive terminal. */
@@ -329,8 +331,8 @@ export class ShellController {
   /** The slash commands the CLI offered on the last turn. Read as you type one,
    *  so it is not part of the snapshot. */
   agentCommands: string[] = [];
-  /** The terminal command a /login started. */
-  private loginBlock: CommandBlock | null = null;
+  /** The terminal command a sign-in started, and what its success means. */
+  private signIn: { block: CommandBlock; done?: () => void } | null = null;
   /** The shell this tab was opened with. */
   private shell = "";
   private turnStartedAt = 0;
@@ -371,6 +373,7 @@ export class ShellController {
   private agentTaskStatus = new Map<string, AgentStep["status"]>();
   /** Whether the agent bills per-token (API key) vs. a subscription. */
   private agentApiKey = false;
+  private agentMcp: McpServer[] = [];
   /** This session is missing the rules a first turn gives, because it began with
    *  a slash command or was summarized: the next plain message brings them. */
   private rulesOwed = false;
@@ -433,6 +436,7 @@ export class ShellController {
     agentSessionId: null,
     agentProgress: null,
     agentApiKey: false,
+    agentMcp: [],
   };
 
   /** This session's automated review agent (own conversation; see option β). Idle
@@ -575,6 +579,7 @@ export class ShellController {
       agentSessionId: this.agentSessionId,
       agentProgress: this.agentProgress,
       agentApiKey: this.agentApiKey,
+      agentMcp: this.agentMcp,
     };
     this.listeners.forEach((l) => l());
     this.scheduleSave();
@@ -1112,6 +1117,7 @@ export class ShellController {
     this.agentSessionId = null;
     this.agentTokens = null;
     this.agentContext = null;
+    this.agentMcp = [];
     saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
     saveJSON(KEY.agent(this.sessionId), null);
     this.emit();
@@ -1304,8 +1310,11 @@ export class ShellController {
       this.liveTerm.clear();
       this.liveTerm.blur(); // let the InputBar take focus back
       this.current = null;
-      if (this.loginBlock === block) this.mode = "agent"; // back to where /login was sent
-      this.loginBlock = null;
+      if (this.signIn?.block === block) {
+        this.mode = "agent"; // back to where it was asked for
+        if (code === 0) this.signIn.done?.();
+      }
+      this.signIn = null;
       this.altScreen = false;
       this.lockedCols = 0; // free the width again until the next command starts
       releaseReady();
@@ -1506,15 +1515,34 @@ export class ShellController {
     return true;
   }
 
-  /** Sign in from this tab's terminal, which takes the keyboard until it ends. */
   private login(): void {
     const { system } = settingsStore.getSnapshot();
     const cmd =
       (system.sandboxAgentCommands && sandboxLoginCommandFor("acp-claude")) ||
       loginCommand(effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
+    this.runSignIn(cmd);
+  }
+
+  /** Whether `signInMcp` can sign in to this server. */
+  canSignInMcp(name: string): boolean {
+    return !settingsStore.getSnapshot().system.sandboxAgentCommands && this.mcpLogin(name) !== null;
+  }
+  signInMcp(name: string): void {
+    const cmd = this.mcpLogin(name);
+    if (!cmd || this.busy) return;
+    this.runSignIn(cmd, () => {
+      this.agentMcp = this.agentMcp.filter((s) => s.name !== name);
+    });
+  }
+  private mcpLogin(name: string): string | null {
+    return mcpLoginCommand(name, effectiveShell(this.shell).id, isWindows(), this.agentConfigDir);
+  }
+
+  /** Sign in from this tab's terminal, which takes the keyboard until it ends. */
+  private runSignIn(cmd: string, done?: () => void): void {
     this.setMode("shell");
     this.submit(cmd);
-    this.loginBlock = this.current;
+    this.signIn = { block: this.current!, done };
   }
 
   /** Run a waiting message now: at once when the agent is idle, else by ending
@@ -1775,6 +1803,8 @@ export class ShellController {
       } else if (e.commands) {
         this.agentCommands = e.commands;
         saveJSON(KEY.agentCommands(this.sessionId), e.commands);
+      } else if (e.mcp) {
+        this.agentMcp = e.mcp;
       } else if (e.apiKey !== undefined) {
         this.agentApiKey = e.apiKey;
       } else if (e.limits) {
