@@ -51,7 +51,7 @@ enabling a mod trustworthy.
 |---|---|
 | `stacks` | Teach OctoShell new project types and their commands |
 | `mcp` | Add MCP servers the orchestrator can use |
-| `macros` | Add buttons to the macro bar that put a command in the terminal |
+| `macros` | Add rows to a project's right-click menu that put a command in the terminal |
 | `agents` | Add coding agents to the provider picker *(not accepted yet)* |
 
 ## Contributions
@@ -85,7 +85,7 @@ but never shadow a built-in one that matches the same marker.
 
 ### `macros`
 
-A button in the macro bar. Deliberately **not** a function: a built-in macro is
+A row in a project's right-click menu. Deliberately **not** a function: a built-in macro is
 `(controller) => …` and can do anything, while a mod's is a command string plus
 how to deliver it.
 

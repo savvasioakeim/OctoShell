@@ -10,6 +10,8 @@
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
 //! `[mcp]` has MCP servers that are down or signed out.
+//! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
+//! message, it reads its input and answers one line.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
 //! as `claude --resume` does with the session. A report also says whether it was kept out of the session.
 use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
@@ -50,6 +52,11 @@ fn main() {
         return;
     };
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
+    if prompt.is_empty() || prompt.starts_with("--") {
+        let asked = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+        println!("```\nfeat: it's \"{}\" ’; exit\n```", if asked.contains("+from the stub") { "read" } else { "blind" });
+        return;
+    }
     let last = prompt.lines().last().unwrap_or("");
     let mcp = if last.contains("[mcp]") { r#"{"name":"github","status":"connected","source":"user"},{"name":"broken","status":"failed","source":"user"},{"name":"my docs","status":"needs-auth","source":"project"},{"name":"a&calc","status":"needs-auth","source":"project"},"# } else { "" };
     println!(r#"{{"type":"system","subtype":"init","mcp_servers":[{mcp}{{"name":"claude.ai Gmail","status":"needs-auth","source":"claudeai"}}],"apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
@@ -72,6 +79,12 @@ fn main() {
     if last.contains("[tool]") {
         println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#);
         println!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}}]}}}}"#);
+    }
+    if let Some(file) = mark(last, "edit") {
+        let path = env::current_dir().unwrap().join(file);
+        std::fs::write(&path, "from the stub\n").unwrap();
+        println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"e1","name":"Write","input":{{"file_path":{}}}}}]}}}}"#, quoted(&path.to_string_lossy()));
+        println!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"e1","content":"ok"}}]}}}}"#);
     }
     if let Some(ms) = mark(last, "wait").and_then(|n| n.parse().ok()) {
         sleep(Duration::from_millis(ms));

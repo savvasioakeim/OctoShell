@@ -17,6 +17,11 @@ export function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Quote a value for the script shell. PowerShell takes curly quotes for its own. */
+function quoted(s: string): string {
+  return pick(`'${s.replace(/['‘’‚‛]/g, "$&$&")}'`, shq(s));
+}
+
 /** Pick the dialect for this host. */
 function pick(ps: string, sh: string): string {
   return isWindows() ? ps : sh;
@@ -37,10 +42,26 @@ export function currentBranchScript(): string {
   return pick("git rev-parse --abbrev-ref HEAD 2>$null", "git rev-parse --abbrev-ref HEAD 2>/dev/null");
 }
 
-/** `git status` + a diff stat, for the Smart Commit macro. */
-export function gitStatusAndDiffScript(): string {
-  // Shell-neutral: `;` separates commands in both dialects.
-  return "git status --porcelain=v1; git diff --stat HEAD";
+/** The branch a clone starts from, as "origin/main". Empty when not known. */
+export function defaultBranchScript(): string {
+  // `rev-parse` would answer with its own question when there is none.
+  return "git symbolic-ref --quiet --short refs/remotes/origin/HEAD";
+}
+
+/** What Smart Commit asks first, for `parseChanges`: the repo's top folder, the
+ *  cwd's place in it, then every changed file. The first two print a line even
+ *  outside a repo. */
+export function commitProbeScript(): string {
+  const status = "git status --porcelain=v1 -z --untracked-files=all";
+  return pick(
+    `"$(git rev-parse --show-toplevel 2>$null)"; "$(git rev-parse --show-prefix 2>$null)"; ${status}`,
+    `printf '%s\\n%s\\n' "$(git rev-parse --show-toplevel 2>/dev/null)" "$(git rev-parse --show-prefix 2>/dev/null)"; ${status}`,
+  );
+}
+
+/** The diff of some files, named from the repo's top, or of everything. */
+export function filesDiffScript(files: string[] | null): string {
+  return `git diff HEAD${files ? ` -- ${files.map((f) => quoted(`:(top,literal)${f}`)).join(" ")}` : ""}`;
 }
 
 /** "BRANCH: …\nHEAD: <hash> <subject>" — the review agent's pointer to the change. */
@@ -204,16 +225,15 @@ export function prCommentsScript(number: number): string {
   return `gh pr view ${number} --comments 2>&1`;
 }
 
-/** `gh pr create --fill`. */
+/** Open a PR with the commits as its text. */
 export function prCreateScript(): string {
-  return "gh pr create --fill 2>&1";
+  return "gh pr create --fill";
 }
 
-/** Push a branch (optionally setting upstream). Branch names are already
- *  sanitised by the caller; quoted anyway on POSIX. */
+/** Push a branch (optionally setting upstream). */
 export function pushBranchScript(branch: string, setUpstream: boolean): string {
   const flag = setUpstream ? "-u " : "";
-  return pick(`git push ${flag}origin ${branch} 2>&1`, `git push ${flag}origin ${shq(branch)} 2>&1`);
+  return `git push ${flag}origin ${quoted(branch)}`;
 }
 
 // ───────────────────────────── stacks ─────────────────────────────

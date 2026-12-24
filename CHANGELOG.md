@@ -48,6 +48,14 @@ in a release; it becomes the next version's heading when that release is cut.
   conversation in Claude's own screen, for what needs it, such as its menus. Quit
   it there and the agent goes on from the same point. Messages you send the agent
   meanwhile wait.
+- Smart Commit, Smart PR and Run tests are back, when you right-click a project.
+  Smart Commit now takes only the files that project's agent wrote, leaves yours
+  out, and never pushes. The command waits in the input for you to read.
+- Smart PR says what went wrong when a push or `gh` fails, and does not push to
+  the main branch.
+- Right-clicking a project offers to open its branch's pull request again. It had
+  stopped finding any.
+- Rows that mods add as macros show up again, in the same menu.
 - Come back to OctoShell after 15 minutes or more in other windows and a card says
   what each agent finished, what failed and what waits for you. It uses none of
   your plan. Settings, Notifications, turns it off.

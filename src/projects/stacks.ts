@@ -3,7 +3,7 @@
 //
 // This knowledge used to live in three places, in three languages: regexes in
 // serviceDetect.ts, a PowerShell probe embedded in a TypeScript string literal in
-// MacroBar.tsx, and package-manager detection in service.rs. Teaching OctoShell
+// ProjectMacros.tsx, and package-manager detection in service.rs. Teaching OctoShell
 // about a new stack meant finding all three — and the PowerShell-in-a-string one
 // was unreadable, untestable and impossible to extend from outside.
 //
