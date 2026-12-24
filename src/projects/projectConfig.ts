@@ -39,7 +39,7 @@ export async function resolveFolders(cwd: string, text: string): Promise<AgentFo
 
 /** Normalise a filesystem path into a stable map key (case- and slash-insensitive
  *  — Windows paths vary in both). */
-function normKey(cwd: string): string {
+export function normKey(cwd: string): string {
   return cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
@@ -80,6 +80,11 @@ class ProjectConfigStore {
 
 export const projectConfigStore = new ProjectConfigStore();
 
+/** The repo a folder belongs to: for a worktree, the checkout it was made from. */
+export function mainCheckout(cwd: string): Promise<string | null> {
+  return invoke<string | null>("main_checkout", { cwd });
+}
+
 /** The extra folders for an agent that works in `cwd`. One that is gone is left
  *  out: it should not cost the turn. */
 export async function agentFolders(cwd: string): Promise<string[]> {
@@ -87,7 +92,7 @@ export async function agentFolders(cwd: string): Promise<string[]> {
   let from = cwd;
   let text = projectConfigStore.get(cwd).folders;
   if (!text) {
-    from = (await invoke<string | null>("main_checkout", { cwd })) ?? "";
+    from = (await mainCheckout(cwd)) ?? "";
     text = projectConfigStore.get(from).folders;
   }
   return (await resolveFolders(from, text ?? "")).filter((f) => f.found).map((f) => f.path);

@@ -9,6 +9,7 @@
 // (`review:<sessionId>`), so its stream never collides with the coding agent's.
 // It does NOT own a PTY or a shell — it is purely an agent conversation.
 
+import { mcpOff } from "../projects/projectMcp";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -296,15 +297,19 @@ export class ReviewAgentController {
       });
       return;
     }
-    invoke("agent_send", {
-      id: this.reviewId,
-      prompt,
-      cwd: this.cwd,
-      resume,
-      model: this.model,
-      provider: this.provider,
-      approval: false, // the review agent reads/diffs — no per-tool approval gate
-      configDir: this.configDir,
+    void mcpOff(this.cwd).then((without) => {
+      if (!this.busy) return; // cancelled meanwhile
+      return invoke("agent_send", {
+        id: this.reviewId,
+        prompt,
+        cwd: this.cwd,
+        resume,
+        model: this.model,
+        provider: this.provider,
+        approval: false, // the review agent reads/diffs — no per-tool approval gate
+        configDir: this.configDir,
+        mcpOff: without,
+      });
     }).catch((err) => this.onDone(String(err), 1));
   }
 

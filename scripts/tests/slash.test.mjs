@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseUsageReport } from "../../src/agents/planLimits.ts";
-import { isCommand, isReport, isUpkeep, loginCommand, matchCommands, mcpLoginCommand, mcpProblems, offered, parseContextUsage, resumeCommand, pickModel } from "../../src/agents/slash.ts";
+import { isCommand, isReport, isUpkeep, loginCommand, matchCommands, mcpLoginCommand, mcpNames, mcpProblems, offered, parseContextUsage, resumeCommand, pickModel } from "../../src/agents/slash.ts";
 
 test("a command starts the message, and a path is not one", () => {
   for (const yes of ["/review", " /plugin:skill-1 now", "/context"]) assert.ok(isCommand(yes), yes);
@@ -57,6 +57,8 @@ test("MCP servers a turn goes on without, copied from CLI 2.1.357", () => {
   const init = { mcp_servers: [{ name: "a", status: "connected", source: "user" }, { name: "b", status: "failed", source: "user" }, { name: "claude.ai Gmail", status: "needs-auth", source: "claudeai" }] };
   assert.deepEqual(mcpProblems(init), [{ name: "b", state: "failed", connector: false }, { name: "claude.ai Gmail", state: "signed out", connector: true }]);
   assert.deepEqual(mcpProblems({}), []);
+  assert.deepEqual(mcpNames({ mcp_servers: [{ name: "a" }, { name: "octo_services" }, { name: "octo" }, {}] }), ["a"]);
+  assert.deepEqual(mcpNames({}), []);
 });
 
 test("a server's name can't bring a command along", () => {

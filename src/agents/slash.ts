@@ -108,6 +108,12 @@ export function mcpProblems(init: any): McpServer[] {
     .map((s: any) => ({ name: s.name, state: s.status === "failed" ? "failed" : "signed out", connector: s.source === "claudeai" }));
 }
 
+/** All the MCP servers the turn started with, OctoShell's own left out. */
+export function mcpNames(init: any): string[] {
+  if (!Array.isArray(init?.mcp_servers)) return [];
+  return init.mcp_servers.map((s: any) => s?.name).filter((n: any) => typeof n === "string" && n !== "octo" && n !== "octo_services");
+}
+
 export interface ContextUsage {
   used: number;
   window: number;

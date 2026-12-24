@@ -747,6 +747,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             servers={agentMcp}
             busy={busy}
             canSignIn={(name) => controller.canSignInMcp(name)}
+            onDrop={(name) => void controller.dropMcp(name)}
             onSignIn={(name) => {
               setOpenMenu(null);
               controller.signInMcp(name);
