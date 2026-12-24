@@ -14,6 +14,7 @@
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
+//! Asked for its hooks, as the Hooks tab does, it has one of a plugin.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
 //! as `claude --resume` does with the session. A report also says whether it was kept out of the session.
 use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
@@ -47,6 +48,12 @@ fn main() {
         std::io::stdout().flush().unwrap();
         std::io::stdin().read_line(&mut String::new()).unwrap();
         println!("Login successful.");
+        return;
+    }
+    if args.iter().any(|a| a == "-p") && args.iter().any(|a| a == "stream-json") {
+        // The Hooks tab, which reads the account's own hooks from its file.
+        let _ = std::io::stdin().read_line(&mut String::new());
+        println!(r#"{{"type":"control_response","response":{{"subtype":"success","response":{{"hooks":[{{"event":"Stop","matcher":"","source":"userSettings","sourceLabel":"x","commandText":"from settings"}},{{"event":"Stop","matcher":"","source":"pluginHook","sourceLabel":"Plugin","pluginName":"chime","commandText":"play chime"}}],"eventCatalog":[{{"name":"PreToolUse","summary":"Before tool execution","supportsMatcher":true}},{{"name":"Stop","summary":"Right before Claude concludes its response","supportsMatcher":false}}]}}}}}}"#);
         return;
     }
     let Some(at) = args.iter().position(|a| a == "--print") else {
