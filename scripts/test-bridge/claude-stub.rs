@@ -9,7 +9,8 @@
 //! rules came with the prompt. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts,
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
-//! `claude auth login` names the account it is for and waits for Enter. A report also says whether it was kept out of the session.
+//! `[mcp]` has MCP servers that are down or signed out.
+//! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter. A report also says whether it was kept out of the session.
 use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 fn mark<'a>(s: &'a str, name: &str) -> Option<&'a str> {
@@ -30,8 +31,13 @@ fn quoted(s: &str) -> String {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args[1..] == ["auth", "login"] {
-        print!("stub: login for [{}], press Enter > ", env::var("CLAUDE_CONFIG_DIR").unwrap_or_default());
+    let login = match args[1..].iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["auth", "login"] => Some("login"),
+        ["mcp", "login", name] => Some(name),
+        _ => None,
+    };
+    if let Some(what) = login {
+        print!("stub: {what} for [{}], press Enter > ", env::var("CLAUDE_CONFIG_DIR").unwrap_or_default());
         std::io::stdout().flush().unwrap();
         std::io::stdin().read_line(&mut String::new()).unwrap();
         println!("Login successful.");
@@ -43,7 +49,8 @@ fn main() {
     };
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
     let last = prompt.lines().last().unwrap_or("");
-    println!(r#"{{"type":"system","subtype":"init","apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
+    let mcp = if last.contains("[mcp]") { r#"{"name":"github","status":"connected","source":"user"},{"name":"broken","status":"failed","source":"user"},{"name":"my docs","status":"needs-auth","source":"project"},{"name":"a&calc","status":"needs-auth","source":"project"},"# } else { "" };
+    println!(r#"{{"type":"system","subtype":"init","mcp_servers":[{mcp}{{"name":"claude.ai Gmail","status":"needs-auth","source":"claudeai"}}],"apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
     if prompt == "/compact" {
         println!(r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"manual","pre_tokens":260000,"post_tokens":8000}}}}"#);
         println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);

@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { contextNudge } from "../agents/contextNudge";
 import { accountKey, current, limitsOf, subscribeLimits, tightest, type LimitWindow } from "../agents/planLimits";
+import type { McpServer } from "../agents/slash";
 import { useSettings } from "../settings/settingsStore";
 
 // The two readings beside the agent's pickers: how full its conversation is, and
@@ -166,6 +167,49 @@ export function LimitsMeter({ configDir, ...menu }: MenuProps & { configDir: str
       <LimitRow title="5 hours" w={limits.session} />
       <LimitRow title="Week, all models" w={limits.week} />
       <p className="mt-2 text-muted">As of this account's last turn in OctoShell.</p>
+    </Meter>
+  );
+}
+
+/** The MCP servers the last turn ran without. Absent while there is no fault. */
+export function McpMeter({ servers, busy, canSignIn, onSignIn, ...menu }: MenuProps & {
+  servers: McpServer[];
+  /** The terminal, which a sign-in needs, is running a command. */
+  busy: boolean;
+  canSignIn: (name: string) => boolean;
+  onSignIn: (name: string) => void;
+}) {
+  const faults = servers.filter((s) => s.state === "failed" || !s.connector);
+  if (!faults.length) return null;
+  const failed = faults.filter((s) => s.state === "failed").length;
+  const out = faults.length - failed;
+  return (
+    <Meter
+      {...menu}
+      name="MCP servers"
+      label={<span className={TONE.amber}>MCP {[failed && `${failed} failed`, out && `${out} signed out`].filter(Boolean).join(", ")}</span>}
+    >
+      <div className="max-h-60 overflow-y-auto">
+        {servers.map((s) => (
+          <div key={s.name} className="mb-2 last:mb-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0 break-words">{s.name}</span>
+              {s.state === "signed out" && canSignIn(s.name) && (
+                <button
+                  onClick={() => onSignIn(s.name)}
+                  disabled={busy}
+                  aria-label={`Sign in to ${s.name}`}
+                  className="shrink-0 rounded-sm border border-edge px-2 py-0.5 hover:bg-edge disabled:cursor-default disabled:text-muted disabled:hover:bg-transparent"
+                >
+                  Sign in
+                </button>
+              )}
+            </div>
+            <div className="text-muted">{s.state === "failed" ? "Did not start, or could not be reached." : canSignIn(s.name) ? "Not signed in." : "Not signed in. Sign in from your own terminal, with claude mcp login."}</div>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-muted">As of the last message. The agent works without these, and tries them again on the next one.</p>
     </Meter>
   );
 }

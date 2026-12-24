@@ -17,7 +17,7 @@
 
 import { hostCommand } from "../platform/platform";
 import { parseLimits, parseUsageReport, type PlanLimits } from "./planLimits";
-import { offered, parseContextUsage, type ContextUsage } from "./slash";
+import { mcpProblems, offered, parseContextUsage, type ContextUsage, type McpServer } from "./slash";
 
 /** One entry in a provider's model picker. `value: null` = let the CLI decide. */
 export interface ModelOption {
@@ -462,6 +462,8 @@ export interface NormEvent {
   signedOut?: boolean;
   /** The slash commands this folder and account have. */
   commands?: string[];
+  /** The MCP servers the turn goes on without. */
+  mcp?: McpServer[];
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -604,6 +606,7 @@ function parseClaude(ev: any): NormEvent[] {
     out.push({ apiKey: typeof ev.apiKeySource === "string" && ev.apiKeySource !== "none" });
     const commands = offered(ev);
     if (commands) out.push({ commands });
+    out.push({ mcp: mcpProblems(ev) });
   } else if (ev?.type === "rate_limit_event") {
     const limits = parseLimits(ev.rate_limit_info);
     if (limits) out.push({ limits });

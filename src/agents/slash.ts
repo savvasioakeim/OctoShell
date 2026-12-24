@@ -61,16 +61,46 @@ export function isUpkeep(prompt: string): boolean {
   return isCompact(prompt) || isReport(prompt);
 }
 
-/** Sign in to the account an agent uses. Typed by hand in the terminal,
- *  `claude auth login` goes to whatever account that terminal has, which can be
- *  another one: the login succeeds and the agent still says it expired. The
- *  variable is set for this one command, so the terminal keeps its own. */
-export function loginCommand(shell: string, windows: boolean, configDir: string | null): string {
-  const login = "claude auth login";
-  if (!windows) return configDir ? `env CLAUDE_CONFIG_DIR='${configDir.replace(/'/g, `'\\''`)}' ${login}` : `env -u CLAUDE_CONFIG_DIR ${login}`;
-  const line = `set CLAUDE_CONFIG_DIR=${configDir ?? ""}&&${login}`;
+/** A `claude` command to run in a tab's terminal for the account its agent uses.
+ *  Typed there by hand, `claude auth login` goes to whatever account the terminal
+ *  has, which can be another one: the login succeeds and the agent still says it
+ *  expired. The variable is set for this one command, so the terminal keeps its own. */
+function forAccount(args: string, shell: string, windows: boolean, configDir: string | null): string {
+  const run = `claude ${args}`;
+  if (!windows) return configDir ? `env CLAUDE_CONFIG_DIR='${configDir.replace(/'/g, `'\\''`)}' ${run}` : `env -u CLAUDE_CONFIG_DIR ${run}`;
+  const line = `set CLAUDE_CONFIG_DIR=${configDir ?? ""}&&${run}`;
   if (shell === "powershell") return `cmd /c '${line.replace(/'/g, "''")}'`;
   return `${shell === "wsl" ? "cmd.exe" : "cmd"} /c "${line}"`;
+}
+
+export function loginCommand(shell: string, windows: boolean, configDir: string | null): string {
+  return forAccount("auth login", shell, windows, configDir);
+}
+
+/** Sign in to an MCP server. Null when its name can't go in a command line as it
+ *  is: a project's `.mcp.json` names servers, and a repo you cloned is not to be
+ *  trusted with your shell. */
+export function mcpLoginCommand(name: string, shell: string, windows: boolean, configDir: string | null): string | null {
+  if (!/^\w[\w .:@-]*$/.test(name)) return null;
+  // Quotes inside quotes don't survive the way from WSL's shell to cmd.
+  if (shell === "wsl" && name.includes(" ")) return null;
+  return forAccount(`mcp login ${name.includes(" ") ? `"${name}"` : name}`, shell, windows, configDir);
+}
+
+export interface McpServer {
+  name: string;
+  state: "failed" | "signed out";
+  /** A claude.ai connector. Every account has some it never signed in to, which
+   *  is no fault, so these alone don't call for attention. */
+  connector: boolean;
+}
+
+/** The MCP servers this turn runs without, from the CLI's init event. */
+export function mcpProblems(init: any): McpServer[] {
+  if (!Array.isArray(init?.mcp_servers)) return [];
+  return init.mcp_servers
+    .filter((s: any) => typeof s?.name === "string" && (s.status === "failed" || s.status === "needs-auth"))
+    .map((s: any) => ({ name: s.name, state: s.status === "failed" ? "failed" : "signed out", connector: s.source === "claudeai" }));
 }
 
 export interface ContextUsage {

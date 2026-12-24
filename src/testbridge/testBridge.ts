@@ -93,6 +93,7 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       context: s.agentContext,
       limits: limitsOf(accountKey(s.agentConfigDir, settingsStore.getSnapshot().system.sandboxAgentCommands)),
       progress: s.agentProgress,
+      mcp: s.agentMcp,
     },
     blockCount: s.blocks.length,
     blocks: blocks > 0 ? s.blocks.slice(-blocks).map(wireBlock) : [],

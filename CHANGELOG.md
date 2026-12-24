@@ -40,6 +40,9 @@ in a release; it becomes the next version's heading when that release is cut.
   `/context`, `/usage` and `/recap` answer in a card and add nothing to the
   conversation. `/model opus` sets the model menu, and `/clear` starts a new
   session.
+- When a Claude agent works without one of its MCP servers, because it is down or
+  signed out, the row above the input says so. Click it to see which, and to
+  sign in.
 - Type `/` to a Claude agent for the list of commands, and go on typing to narrow
   it down. Your own commands and skills are in it after the first message.
 - `/login` signs in to the account the agent uses. `claude auth login` in the
