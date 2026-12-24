@@ -41,12 +41,17 @@ It takes ~5 ms, about ~7 on C:\.claude\_x.
 | a \| b | 7 |
 
 > quoted **words**
+> on \\srv\.share\(x) \*here\*
 
 ```ts
 const answer = 42;
 ```
 
 <b>raw</b> ![a picture](https://example.com/p.png)
+
+<div>
+  block
+</div>
 
 The end."#;
 

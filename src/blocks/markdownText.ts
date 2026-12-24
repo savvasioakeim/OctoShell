@@ -24,7 +24,7 @@ export function asWritten() {
         for (const [path] of src.slice(start.offset, end.offset).matchAll(WINDOWS_PATH))
           n.value = n.value?.replace(path.replace(ESCAPE, "$1"), () => path);
       }
-      n.children = n.children?.map((c) =>
+      if (n.children) n.children = n.children.map((c) =>
         c.type === "html" && n.type !== "paragraph" ? { type: "paragraph", children: [{ type: "text", value: c.value }] } : c,
       );
       n.children?.forEach(walk);

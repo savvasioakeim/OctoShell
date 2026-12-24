@@ -24,7 +24,8 @@ await scenario(async () => {
   const links = (await matches({ role: "link" })).map((m) => m.name);
   check("web links are links, a file and a picture's text", links.some((n) => n.includes("the docs") || n.includes("a=1&b=2")) && !links.some((n) => n.includes("the code")), links);
   check("a Windows path is whole", await see("C:\\.claude\\_x", false));
-  check("HTML is shown as text", await see("<b>raw</b>", false));
+  check("so is a network one in a quote, next to a real escape", await see("\\\\srv\\.share\\(x) *here*", false));
+  check("HTML is shown as text", (await see("<b>raw</b>", false)) && (await see("<div>", false)));
   const boxes = (await matches({ role: "checkbox" })).filter((m) => m.flags?.includes("disabled"));
   check("a checklist has its boxes", boxes.length === 2 && boxes.filter((m) => m.flags.includes("checked")).length === 1, boxes);
   await call("click", { role: "button", name: "Copy code", force: true });
