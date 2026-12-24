@@ -236,6 +236,7 @@ pub fn run() {
             pty::shell_complete,
             pty::open_editor,
             pty::open_in_file_manager,
+            pty::open_url,
             pty::open_editor,
             pty::health_check,
             pty::platform_info,
