@@ -14,6 +14,7 @@
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
+//! Asked by the workspace assistant, it keeps the whole prompt in `asked/` next to itself.
 //! `[markdown]` writes one of everything a reply can have, a few letters at a time.
 //! `[pictures]` returns a picture from a tool, then replies with pictures and diagrams.
 //! Asked for its hooks, as the Hooks tab does, it has one of a plugin.
@@ -119,6 +120,17 @@ fn main() {
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
     if prompt.is_empty() || prompt.starts_with("--") {
         let asked = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+        // The workspace assistant: keep what it was sent, for perf/orchestrator.mjs, and
+        // answer with a reply as long as `[reply N]` in the last line asks for.
+        if asked.contains("\n# Open projects\n") {
+            let dir = env::current_exe().unwrap().with_file_name("asked");
+            std::fs::create_dir_all(&dir).unwrap();
+            let n = std::fs::read_dir(&dir).unwrap().count();
+            std::fs::write(dir.join(format!("{n:03}.txt")), &asked).unwrap();
+            let size = mark(asked.lines().last().unwrap_or(""), "reply").and_then(|n| n.parse().ok()).unwrap_or(0);
+            println!("stub: {}", "The next step is ready. ".chars().cycle().take(size).collect::<String>());
+            return;
+        }
         println!("```\nfeat: it's \"{}\" ’; exit\n```", if asked.contains("+from the stub") { "read" } else { "blind" });
         return;
     }
