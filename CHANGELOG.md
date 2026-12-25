@@ -100,6 +100,8 @@ in a release; it becomes the next version's heading when that release is cut.
 - OctoShell opens faster with many projects. They all appear at once, with their
   history, and their terminals start behind them, the one in front first. With 20
   projects on our test machine the wait went from 13 seconds to 4.
+- On Windows, the first commands after opening a project no longer show rows of
+  empty lines in the middle of their output, as `git status` did.
 
 ## 0.4.1 (2026-11-03)
 

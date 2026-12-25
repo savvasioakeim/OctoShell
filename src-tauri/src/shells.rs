@@ -57,7 +57,9 @@ function global:prompt {
     try {
       Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
         [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
-        [Console]::Write("$([char]27)]133;C$([char]7)")
+        # Home and clear first, as OctoShell's own screen does: the Windows terminal
+        # places text by row number, and rows counted from an old prompt leave gaps.
+        [Console]::Write("$([char]27)[H$([char]27)[2J$([char]27)]133;C$([char]7)")
       }
     } catch {}
     try { Set-PSReadLineOption -PredictionSource None } catch {}

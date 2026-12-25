@@ -1287,6 +1287,9 @@ export class ShellController {
     this.hwmRows = 1; // fresh high-water mark for this command
     this.lockedCols = 0; // re-measure width once for this command, then hold it
     this.liveTerm.clear();
+    // `clear` keeps the cursor's line and column. The shell starts from the corner
+    // too (see shells.rs), so rows mean the same on both sides.
+    this.liveTerm.write("\x1b[H\x1b[2J");
     this.emit();
 
     this.sendRaw(cmd + "\r");
