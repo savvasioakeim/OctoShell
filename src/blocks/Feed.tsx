@@ -10,6 +10,7 @@ import {
 import type { Block, ShellController } from "../shell/ShellController";
 import { TerminalBlock } from "./TerminalBlock";
 import { CommandBlockView } from "./CommandBlock";
+import { PictureFolder } from "./Picture";
 import { TurnFooter } from "./TurnFooter";
 import { AgentApprovalBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
 
@@ -88,6 +89,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
   }, [scrollToBottom]);
 
   return (
+    <PictureFolder.Provider value={controller.getSnapshot().cwd}>
     <div className="relative flex-1 overflow-hidden">
       <div
         ref={scrollRef}
@@ -152,6 +154,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
         </button>
       )}
     </div>
+    </PictureFolder.Provider>
   );
 }
 

@@ -23,6 +23,7 @@ export default defineConfig({
   },
   build: {
     target: "es2021",
-    sourcemap: true,
+    // Tauri packs every built file into the app, and a release has no use for these.
+    sourcemap: process.env.TAURI_ENV_DEBUG === "true",
   },
 });

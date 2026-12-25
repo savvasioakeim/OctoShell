@@ -15,10 +15,30 @@
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
 //! `[markdown]` writes one of everything a reply can have, a few letters at a time.
+//! `[pictures]` returns a picture from a tool, then replies with pictures and diagrams.
 //! Asked for its hooks, as the Hooks tab does, it has one of a plugin.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
 //! as `claude --resume` does with the session. A report also says whether it was kept out of the session.
 use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
+
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const PICTURES: &str = r#"![from the project](docs/my%20chart.svg)
+
+![not there](docs/none.png)
+
+![elsewhere](https://example.com/a.png)
+
+```mermaid
+flowchart LR
+  A[Start] --> B[End]
+```
+
+```mermaid
+flowchart LR
+  A[ --> nonsense
+```
+
+The end."#;
 
 const MARKDOWN: &str = r#"## What changed
 
@@ -130,6 +150,10 @@ fn main() {
         println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#);
         println!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}}]}}}}"#);
     }
+    if last.contains("[pictures]") {
+        println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"s1","name":"Screenshot","input":{{}}}}]}}}}"#);
+        println!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"s1","content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{PIXEL}"}}}}]}}]}}}}"#);
+    }
     if last.contains("[plan]") {
         println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"p1","name":"TaskCreate","input":{{"subject":"Write the tests"}}}}]}}}}"#);
     }
@@ -174,8 +198,9 @@ fn main() {
         format!("stub: {last}")
     });
     let delta = |text: &str| println!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":{text}}}}}}}"#);
-    if last.contains("[markdown]") {
-        for piece in MARKDOWN.chars().collect::<Vec<_>>().chunks(4) {
+    if last.contains("[markdown]") || last.contains("[pictures]") {
+        let all = if last.contains("[pictures]") { PICTURES } else { MARKDOWN };
+        for piece in all.chars().collect::<Vec<_>>().chunks(4) {
             delta(&quoted(&piece.iter().collect::<String>()));
             sleep(Duration::from_millis(4));
         }

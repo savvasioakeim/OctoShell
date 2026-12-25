@@ -8,6 +8,7 @@ import { ansiToHtml, stripAnsi } from "../util/ansi";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { keepable, REST_MS } from "../util/unsent";
 import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
+import { keepPictures } from "../util/pictures";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
 import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
@@ -128,6 +129,8 @@ export interface AgentToolBlock extends BaseBlock {
   status: BlockStatus; // running until the tool_result arrives
   result?: string;
   isError?: boolean;
+  /** Files of the pictures it returned. They are deleted after two weeks. */
+  pictures?: string[];
 }
 
 /** A pending (or resolved) per-tool approval the agent is waiting on. */
@@ -1844,6 +1847,10 @@ export class ShellController {
           block.result = e.result.content;
           block.isError = e.result.isError;
           block.status = e.result.isError ? "error" : "success";
+          if (e.result.pictures) void keepPictures(e.result.pictures).then((paths) => {
+            block.pictures = paths;
+            this.emit();
+          });
         }
       } else if (e.steps) {
         // ACP plan update: the agent re-sends its whole plan, so replace the

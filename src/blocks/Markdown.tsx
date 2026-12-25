@@ -1,9 +1,11 @@
 import { Children, memo, useEffect, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown, { type Components, type Options } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { invoke } from "@tauri-apps/api/core";
 import { CodeBlock } from "./CodeBlock";
-import { asWritten, isWebLink } from "./markdownText";
+import { Diagram } from "./Diagram";
+import { asWritten, isWebLink, pictureFile } from "./markdownText";
+import { Picture } from "./Picture";
 
 /** A plain `<a>` would take the app's own window to the page. */
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
@@ -23,7 +25,7 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
   );
 }
 
-function FencedCode({ code, lang }: { code: string; lang: string }) {
+function CopyCode({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -31,17 +33,24 @@ function FencedCode({ code, lang }: { code: string; lang: string }) {
     return () => clearTimeout(t);
   }, [copied]);
   return (
+    <button
+      onClick={() => void navigator.clipboard.writeText(code).then(() => setCopied(true), () => {})}
+      aria-label="Copy code"
+      className="absolute right-1 top-1 rounded-sm border border-edge bg-panel px-1.5 py-0.5 text-[11px] text-gray-200 opacity-0 transition-opacity hover:bg-edge focus-visible:opacity-100 group-hover:opacity-100"
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+function FencedCode({ code, lang }: { code: string; lang: string }) {
+  const block = (
     <div className="group relative my-2">
       <CodeBlock code={code} lang={lang} className="overflow-x-auto rounded-sm bg-well px-2 py-1.5 text-[14px] text-gray-200" />
-      <button
-        onClick={() => void navigator.clipboard.writeText(code).then(() => setCopied(true), () => {})}
-        aria-label="Copy code"
-        className="absolute right-1 top-1 rounded-sm border border-edge bg-panel px-1.5 py-0.5 text-[11px] text-gray-200 opacity-0 transition-opacity hover:bg-edge focus-visible:opacity-100 group-hover:opacity-100"
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
+      <CopyCode code={code} />
     </div>
   );
+  return lang === "mermaid" ? <Diagram code={code} copy={<CopyCode code={code} />}>{block}</Diagram> : block;
 }
 
 /** A reply is a message, not a document: its headings are all one size. */
@@ -66,8 +75,12 @@ const COMPONENTS: Components = {
   ),
   input: ({ checked }) => <input type="checkbox" checked={!!checked} disabled className="mr-1.5 align-middle accent-accent" />,
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
-  // The window loads no pictures from outside.
-  img: ({ src, alt }) => <Link href={typeof src === "string" ? src : undefined}>{alt || String(src ?? "")}</Link>,
+  // The window loads no pictures from outside: those are links.
+  img: ({ src, alt }) => {
+    const url = typeof src === "string" ? src : undefined;
+    const file = pictureFile(url);
+    return file ? <Picture path={file} alt={alt} /> : <Link href={url}>{alt || (url ?? "")}</Link>;
+  },
   hr: () => <hr className="my-3 border-edge" />,
   table: ({ children }) => <div className="my-2 overflow-x-auto"><table className="border-collapse">{children}</table></div>,
   th: ({ style, children }) => <th style={style} className="border border-edge bg-edge/30 px-2 py-1 text-left font-semibold text-gray-100">{children}</th>,
@@ -83,6 +96,10 @@ const COMPONENTS: Components = {
 };
 // "~5 ms" is about 5 ms, not struck out.
 const PLUGINS: Options["remarkPlugins"] = [[remarkGfm, { singleTilde: false }], asWritten];
+
+/** The usual filter takes `C:` for a scheme and empties the address. A picture's is
+ *  read by `pictureFile` instead. */
+const address: Options["urlTransform"] = (url, key) => (key === "src" ? url : defaultUrlTransform(url));
 
 /** A reply grows many times a second and is parsed whole each time, so take it
  *  at most ten times a second. */
@@ -106,7 +123,7 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
   const shown = useCalm(text);
   return (
     <div className={`break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0 ${className ?? "text-sm text-gray-100"}`}>
-      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>{shown}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={PLUGINS} urlTransform={address} components={COMPONENTS}>{shown}</ReactMarkdown>
     </div>
   );
 });
