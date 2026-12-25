@@ -114,6 +114,10 @@ in a release; it becomes the next version's heading when that release is cut.
   of sending the whole chat and every project again with each message. It sends
   what is new, so a long chat uses much less of your plan. After about an hour
   without a message it starts over, with your chat so far.
+- Slash commands work in the orchestrator too, with a Claude account: type / for the
+  list. /context, /usage and /recap answer in a card and stay out of the chat,
+  /compact shortens the conversation, /clear opens a new chat, and /model and
+  /login are for the account and model the orchestrator uses.
 
 ## 0.4.1 (2026-11-03)
 

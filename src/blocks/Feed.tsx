@@ -108,7 +108,7 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
               (b.kind === "agentApproval" && b.status === "pending");
             const node =
               b.kind === "agentText" && b.command ? (
-                <CommandBlockView block={b} command={b.command} />
+                <CommandBlockView text={b.text} at={b.startedAt} command={b.command} />
               ) : b.kind === "agentText" ? (
                 <AgentTextBlockView block={b} />
               ) : b.kind === "agentApproval" ? (

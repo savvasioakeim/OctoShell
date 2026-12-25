@@ -1,9 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { acpCommandFor, isAcp, type AgentProvider } from "../agents/providers";
+import type { ContextUsage } from "../agents/slash";
 
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Shown in the chat and never sent as part of it: a slash command that is about
+   *  the chat, and its answer. */
+  aside?: true;
+  /** The command this answers, drawn as a card. */
+  command?: { name: string; context?: ContextUsage };
 }
 
 /** Flatten a conversation into one labelled transcript (mirrors ai.rs
@@ -56,6 +62,10 @@ export interface ChatOpts {
   readonly?: boolean | null;
   /** The `claude` conversation to go on with (see conversation.ts). */
   resume?: string | null;
+  /** The last message is a slash command, to go out as typed. */
+  command?: boolean;
+  /** Leave this turn out of the conversation. */
+  keepOut?: boolean;
 }
 
 /** A reply, and for the `claude` CLI the conversation it belongs to. */
@@ -64,6 +74,10 @@ export interface ChatReply {
   sessionId?: string | null;
   contextTokens?: number | null;
   cacheSecs?: number | null;
+  /** The CLI's events, as slash.ts reads them. */
+  init?: unknown;
+  report?: { context_usage?: unknown } | null;
+  compacted?: boolean;
 }
 
 export class AiClient {
@@ -99,6 +113,8 @@ export class AiClient {
       modMcp: opts?.modMcp ?? null,
       readonly: opts?.readonly ?? null,
       resume: opts?.resume ?? null,
+      command: opts?.command ?? null,
+      keepOut: opts?.keepOut ?? null,
     });
   }
 

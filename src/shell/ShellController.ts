@@ -1601,6 +1601,13 @@ export class ShellController {
     return true;
   }
 
+  /** Sign in to the orchestrator's account, in this terminal. False while it is busy. */
+  signInTo(configDir: string | null): boolean {
+    if (this.busy) return false;
+    this.runErrand(loginCommand(this.shellId(), isWindows(), configDir));
+    return true;
+  }
+
   private login(): void {
     const { system } = settingsStore.getSnapshot();
     const cmd =

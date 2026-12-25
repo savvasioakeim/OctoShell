@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Mode, ShellController } from "../shell/ShellController";
 import { matchCommands, type McpServer } from "../agents/slash";
+import { OptionList } from "./OptionList";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
@@ -88,7 +89,6 @@ const INPUT_MAX_PX = 308;
  */
 export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentInTerminal, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
-  const selectedRef = useRef<HTMLLIElement>(null);
   const pendingCursor = useRef<number | null>(null);
   const historyKey = KEY.history(controller.sessionId, mode);
   const browse = useRef(NOT_BROWSING);
@@ -246,11 +246,6 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, INPUT_MAX_PX)}px`;
   }, [value]);
-
-  // Keep the highlighted completion in view.
-  useEffect(() => {
-    selectedRef.current?.scrollIntoView({ block: "nearest" });
-  }, [menu?.index]);
 
   const setValueWithCaret = (newVal: string, caret: number) => {
     pendingCursor.current = caret;
@@ -912,26 +907,13 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
       <div className="relative">
         {menu && (
-          <ul id={menuId} role="listbox" aria-label={menu.commands ? "Commands" : "Completions"} className="absolute bottom-full left-0 z-20 mb-1 max-h-60 w-full overflow-auto rounded-lg border border-edge bg-panel shadow-lg">
-            {menu.items.map((it, i) => (
-              <li
-                key={`${it.t}-${i}`}
-                id={`${menuId}-${i}`}
-                role="option"
-                aria-selected={i === menu.index}
-                ref={i === menu.index ? selectedRef : undefined}
-                onMouseDown={(e) => { e.preventDefault(); acceptMenu(i); }}
-                className={`flex cursor-pointer items-center gap-2 px-2 py-1 text-xs ${
-                  i === menu.index ? "bg-accent/30 text-accent" : "text-gray-200 hover:bg-edge"
-                }`}
-              >
-                <span className="flex-1 truncate font-mono">{it.l || it.t}</span>{" "}
-                <span className={menu.commands ? "truncate text-[11px] text-muted" : "shrink-0 text-[10px] text-muted"}>
-                  {menu.commands ? it.k : kindLabel(it.k)}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <OptionList
+            id={menuId}
+            commands={menu.commands}
+            items={menu.items.map((it) => ({ label: it.l || it.t, note: menu.commands ? it.k : kindLabel(it.k) }))}
+            index={menu.index}
+            onPick={acceptMenu}
+          />
         )}
 
         <div
