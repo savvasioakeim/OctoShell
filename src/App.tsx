@@ -427,12 +427,11 @@ export function App({ initial }: { initial: ShellController }) {
     const unique = saved.filter((p) => p.cwd && !seen.has(p.cwd) && (seen.add(p.cwd), true));
     let cancelled = false;
     (async () => {
-      const restored: Tab[] = [];
-      for (const p of unique) {
+      const restored = await Promise.all(unique.map(async (p): Promise<Tab> => {
         const controller = new ShellController(p.id);
         await controller.init(p.cwd);
-        restored.push({ id: p.id, name: p.name, cwd: p.cwd, controller, worktree: p.worktree });
-      }
+        return { id: p.id, name: p.name, cwd: p.cwd, controller, worktree: p.worktree };
+      }));
       if (!cancelled && restored.length) {
         setTabs((t) => {
           const have = new Set(t.map((x) => x.cwd));
@@ -446,6 +445,21 @@ export function App({ initial }: { initial: ShellController }) {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The projects are on screen before their terminals run. The one in front starts at
+  // once, the rest one after another behind it: together they hold each other up.
+  useEffect(() => {
+    if (hydrated) void tabsRef.current.find((t) => t.id === activeId)?.controller.openShell();
+  }, [hydrated, activeId]);
+  useEffect(() => {
+    if (!hydrated) return;
+    void (async () => {
+      const at = tabsRef.current.findIndex((t) => t.id === activeId);
+      const inTurn = [...tabsRef.current.slice(Math.max(at, 0)), ...tabsRef.current.slice(0, Math.max(at, 0))];
+      for (const t of inTurn) if (t.id !== initial.sessionId) await t.controller.shellReady();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated]);
 
   // Persist the project list (everything except the always-present home tab),
   // deduped by folder so the stored list can never grow unbounded.
@@ -483,6 +497,7 @@ export function App({ initial }: { initial: ShellController }) {
       if (was) await keeping.current.get(was.id);
       const controller = new ShellController(was?.id ?? crypto.randomUUID());
       await controller.init(want.cwd);
+      void controller.openShell();
       const tab: Tab = {
         id: controller.sessionId,
         name: was?.name ?? want.name,

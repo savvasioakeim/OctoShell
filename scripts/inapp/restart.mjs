@@ -56,6 +56,18 @@ await scenario(async () => {
   t = await again();
   check("what was typed to a running command does not come back", t.mode === "shell" && t.input === "", t);
 
+  // The terminals start behind the projects: a command typed before that waits for its own.
+  await quit();
+  await launch({ fresh: false });
+  for (const name of ["restart-two", "restart-three", "restart-one"]) {
+    await call("click", { text: name, exact: true });
+    await mode("Shell");
+    await type(`echo early-${name}`, { submit: true });
+  }
+  const ran = (s) => s.tabs.filter((x) => x.blocks.some((b) => b.command === `echo early-${x.name}` && b.status === "success" && b.output.includes(`early-${x.name}`)));
+  const done = await until("all three commands", (s) => ran(s).length === 3 && s);
+  check("a command typed right after the start runs, in every project", ran(done).length === 3);
+
   const { entries } = await call("logs");
   const uncaught = entries.filter((l) => l.level.startsWith("un"));
   check("nothing threw", uncaught.length === 0, uncaught);

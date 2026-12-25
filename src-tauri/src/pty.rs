@@ -107,6 +107,11 @@ impl PtyManager {
         for builder in shells::commands(shell_id, &start_dir)? {
             match pair.slave.spawn_command(builder) {
                 Ok(mut c) => {
+                    // Tie the shell (and every command it runs) to OctoShell's lifetime
+                    // at once: closing the app during the wait below left it behind.
+                    if let Some(pid) = c.process_id() {
+                        crate::jobctl::add(pid);
+                    }
                     // Spawning is not the same as running. A Store-packaged shell
                     // launched by its packaged path hands off to a freshly
                     // activated process and dies immediately, which looks like a
@@ -129,12 +134,6 @@ impl PtyManager {
             }
         }
         let child = child.ok_or_else(|| format!("failed to spawn shell `{shell_id}`: {last_err}"))?;
-
-        // Tie the shell (and every command it runs) to OctoShell's lifetime so a
-        // crash or hot-reload can't leave an orphaned shell behind.
-        if let Some(pid) = child.process_id() {
-            crate::jobctl::add(pid);
-        }
 
         drop(pair.slave);
 
@@ -604,8 +603,10 @@ fn hex(b: Option<&u8>) -> Option<u8> {
 // Tauri commands
 // ---------------------------------------------------------------------------
 
+/// Async, because starting a shell takes a few hundred milliseconds and a plain
+/// command would hold the window still for that long.
 #[tauri::command]
-pub fn open_new_tab(
+pub async fn open_new_tab(
     app: AppHandle,
     manager: State<'_, PtyManager>,
     id: String,
@@ -613,7 +614,12 @@ pub fn open_new_tab(
     shell: Option<String>,
     on_output: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
-    manager.open(app, id, cwd, shell.unwrap_or_else(|| shells::default_id().into()), on_output)
+    let m = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        m.open(app, id, cwd, shell.unwrap_or_else(|| shells::default_id().into()), on_output)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -610,7 +610,8 @@ export class ShellController {
     this.left = { input, mode, queue: this.agentQueue };
   }
 
-  /** Wire PTY events and spawn the shell. Call once before first render. */
+  /** Wire the events and bring back what is stored. Call once before first render.
+   *  The terminal starts with `openShell`. */
   async init(cwd = ""): Promise<void> {
     // Seed the cwd from the caller instead of waiting for the shell's first OSC 7
     // report: a freshly created worktree can be dispatched to before the prompt
@@ -619,23 +620,23 @@ export class ShellController {
     if (cwd) this.cwd = cwd;
     this.restoreLeft();
 
-    this.unlisteners.push(
-      await listen<{ id: string; data: string }>("agent://event", (e) => {
+    this.unlisteners.push(...await Promise.all([
+      listen<{ id: string; data: string }>("agent://event", (e) => {
         if (e.payload.id === this.sessionId) this.onAgentEvent(e.payload.data);
       }),
-      await listen<{ id: string; code: number; error?: string }>("agent://done", (e) => {
+      listen<{ id: string; code: number; error?: string }>("agent://done", (e) => {
         if (e.payload.id === this.sessionId) this.onAgentDone(e.payload.error, e.payload.code);
       }),
-      await listen<{ id: string; requestId: string; toolName: string; input: unknown; toolUseId: string }>(
+      listen<{ id: string; requestId: string; toolName: string; input: unknown; toolUseId: string }>(
         "approval://request",
         (e) => {
           if (e.payload.id === this.sessionId) this.onApprovalRequest(e.payload);
         },
       ),
-      await listen<{ id: string }>("pty://exit", (e) => {
+      listen<{ id: string }>("pty://exit", (e) => {
         if (e.payload.id === this.sessionId) void this.onShellExit();
       }),
-      await listen<{ id: string; requestId: string; op: string; args: Record<string, unknown> }>(
+      listen<{ id: string; requestId: string; op: string; args: Record<string, unknown> }>(
         "services://request",
         (e) => {
           if (e.payload.id !== this.sessionId) return;
@@ -645,13 +646,48 @@ export class ShellController {
           );
         },
       ),
-    );
-    await this.spawnShell(cwd);
+    ]));
     this.hydrate();
   }
 
+  private opening: Promise<void> | null = null;
+  /** Start the terminal, once, the first time something needs it. Answers when it
+   *  can be written to. Never rejects: a shell that can't start says so in the feed. */
+  openShell(): Promise<void> {
+    this.opening ??= this.startShell(this.cwd);
+    return this.opening;
+  }
+
+  private atPrompt = () => {};
+  /** The first prompt, or a few seconds for a shell that does not report one. */
+  private readonly prompted = new Promise<void>((done) => (this.atPrompt = done));
+  async shellReady(): Promise<void> {
+    await this.openShell();
+    if (!this.disposed) await Promise.race([this.prompted, new Promise((r) => setTimeout(r, 4000))]);
+  }
+
+  private async startShell(cwd: string): Promise<void> {
+    if (this.disposed) return;
+    try {
+      await this.spawnShell(cwd);
+      // Closed meanwhile, when there was no terminal to end yet.
+      if (this.disposed) await invoke("close_tab", { id: this.sessionId });
+    } catch (e) {
+      if (!this.disposed) this.shellFailed(`Could not start the shell: ${e}`);
+    }
+  }
+
+  private shellFailed(why: string): void {
+    this.atPrompt();
+    this.busy = false;
+    if (this.current) this.current.status = "error";
+    this.current = null;
+    this.blocks.push({ id: crypto.randomUUID(), kind: "command", command: "shell", status: "error", cwd: this.cwd, outputText: why, startedAt: Date.now() });
+    this.emit();
+  }
+
   /** Open this session's PTY and wire its event stream. Called once from
-   *  `init`, and again by `onShellExit` when the shell ends. */
+   *  `openShell`, and again by `onShellExit` when the shell ends. */
   private async spawnShell(cwd: string): Promise<void> {
     this.shell = settingsStore.getSnapshot().workspace.defaultShell;
     // One channel carries everything for this session, IN ORDER: raw output
@@ -687,6 +723,7 @@ export class ShellController {
             this.emit();
           }
           started = true;
+          this.atPrompt();
           break;
       }
     };
@@ -749,17 +786,7 @@ export class ShellController {
     try {
       await this.spawnShell(this.cwd);
     } catch (e) {
-      this.busy = false;
-      this.blocks.push({
-        id: crypto.randomUUID(),
-        kind: "command",
-        command: "shell",
-        status: "error",
-        cwd: this.cwd,
-        outputText: `Could not restart the shell: ${e}`,
-        startedAt: Date.now(),
-      });
-      this.emit();
+      this.shellFailed(`Could not restart the shell: ${e}`);
     }
   }
 
@@ -1193,7 +1220,8 @@ export class ShellController {
   keep(): Promise<unknown> {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveLeft();
-    return this.persist();
+    // A terminal still starting ends before the project may open again.
+    return Promise.all([this.persist(), this.opening]);
   }
 
   /** Start the agent's next turn from an EMPTY context window.
@@ -1261,7 +1289,7 @@ export class ShellController {
     this.liveTerm.clear();
     this.emit();
 
-    invoke("write_to_terminal", { id: this.sessionId, input: cmd + "\r" }).catch(console.error);
+    this.sendRaw(cmd + "\r");
   }
 
   /** React attaches the running block's content host here (callback ref). Always
@@ -1285,7 +1313,7 @@ export class ShellController {
 
   /** Send raw bytes to the running command's stdin (e.g. answering a prompt). */
   sendRaw(data: string): void {
-    invoke("write_to_terminal", { id: this.sessionId, input: data }).catch(console.error);
+    void this.openShell().then(() => invoke("write_to_terminal", { id: this.sessionId, input: data })).catch(console.error);
   }
 
   private onOutput(bytes: Uint8Array): void {
@@ -1434,7 +1462,7 @@ export class ShellController {
     if (rows === this.lastRows && cols === this.lastCols) return;
     this.lastRows = rows;
     this.lastCols = cols;
-    invoke("resize_terminal", { id: this.sessionId, rows, cols }).catch(() => {});
+    void this.openShell().then(() => invoke("resize_terminal", { id: this.sessionId, rows, cols })).catch(() => {});
   }
 
   // ---- input + interaction ----
@@ -2094,6 +2122,7 @@ export class ShellController {
 
   dispose(): void {
     this.disposed = true;
+    this.atPrompt();
     this.agentQueue = [];
     clearTimeout(this.leftTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
