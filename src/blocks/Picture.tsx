@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { PictureViewer } from "./PictureViewer";
 
 /** The folder a picture's relative path is in. Empty where there is none. */
 export const PictureFolder = createContext("");
@@ -12,29 +13,12 @@ const heights = new Map<string, number>();
  *  diagram, also grow past their own size there. */
 export function Zoomable({ src, alt, drawn, onLoad, onError }: { src: string; alt: string; drawn?: boolean; onLoad?: (height: number) => void; onError?: () => void }) {
   const [open, setOpen] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (open) dialog.current?.showModal();
-  }, [open]);
-  const close = () => dialog.current?.close();
   return (
     <>
       <button onClick={() => setOpen(true)} aria-label={`Enlarge ${alt}`} title="Enlarge" className="block max-w-full cursor-zoom-in rounded-sm">
         <img src={src} alt={alt} draggable={false} onLoad={(e) => onLoad?.(e.currentTarget.offsetHeight)} onError={onError} className="max-h-80 max-w-full rounded-sm" />
       </button>
-      {open && (
-        <dialog
-          ref={dialog}
-          aria-label={alt}
-          onClose={() => setOpen(false)}
-          onClick={close}
-          onKeyDown={(e) => e.stopPropagation()}
-          className="m-auto max-h-none max-w-none cursor-zoom-out rounded-lg border border-edge bg-card p-3 backdrop:bg-black/70"
-        >
-          <button onClick={close} aria-label="Close picture" className="absolute right-2 top-2 rounded-sm border border-edge bg-panel px-2 py-0.5 text-xs text-gray-200 hover:bg-edge">✕</button>
-          <img src={src} alt={alt} draggable={false} className={drawn ? "h-[85vh] w-[90vw] object-contain" : "max-h-[85vh] max-w-[90vw]"} />
-        </dialog>
-      )}
+      {open && <PictureViewer src={src} alt={alt} drawn={drawn} onClose={() => setOpen(false)} />}
     </>
   );
 }

@@ -91,6 +91,8 @@ in a release; it becomes the next version's heading when that release is cut.
   the web stays a link, so nothing is fetched without you. Tool pictures are kept
   for two weeks.
 - A Mermaid block in a reply is drawn as a diagram, in the colours of your theme.
+- An enlarged picture or diagram zooms with the wheel, the buttons or + and -, and
+  moves with a drag or the arrow keys. 0 fits it to the window again.
 
 ## 0.4.1 (2026-11-03)
 

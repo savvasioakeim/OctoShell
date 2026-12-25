@@ -320,6 +320,23 @@ export function click(el: Element, right = false): void {
   el.dispatchEvent(new MouseEvent(right ? "contextmenu" : "click", at));
 }
 
+/** Turn the wheel over (x, y), as parts of `el`'s box. A minus `by` is away from you. */
+export function wheel(el: Element, by: number, x = 0.5, y = 0.5): void {
+  const r = el.getBoundingClientRect();
+  el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: by, clientX: r.left + r.width * x, clientY: r.top + r.height * y }));
+}
+
+/** Drag `el` by (dx, dy) from its middle, with the click that ends one. */
+export function drag(el: Element, dx: number, dy: number): void {
+  const r = el.getBoundingClientRect();
+  const from = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  const at = (part: number) => ({ bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, buttons: 1, clientX: from.x + dx * part, clientY: from.y + dy * part });
+  el.dispatchEvent(new PointerEvent("pointerdown", at(0)));
+  for (const part of [0.5, 1]) el.dispatchEvent(new PointerEvent("pointermove", at(part)));
+  el.dispatchEvent(new PointerEvent("pointerup", { ...at(1), buttons: 0 }));
+  el.dispatchEvent(new MouseEvent("click", { ...at(1), buttons: 0 }));
+}
+
 export type Field = HTMLTextAreaElement | HTMLInputElement;
 
 /** Set a field's value the way typing does, so React's onChange sees it. */
