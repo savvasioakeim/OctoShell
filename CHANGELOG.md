@@ -65,6 +65,10 @@ in a release; it becomes the next version's heading when that release is cut.
 - Choose which MCP servers a project's Claude agents load, in Settings, Project
   Scripts, or turn one off from the MCP reading above the input. Every message
   waits for them to start, so fewer means a sooner answer.
+- After a restart OctoShell opens the project you were in, on Shell or Agent as you
+  left it, with the text you had not sent. Messages that waited in the queue come
+  back too, and wait until you send them. Text that looks like it holds a password
+  or a key is not written to disk.
 - Replies show tables, lists, checklists and links as such, where you used to see
   their raw signs. A link opens in your browser, and a block of code has a Copy
   button.

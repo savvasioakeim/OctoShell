@@ -84,5 +84,9 @@ export const KEY = {
   pr: (id: string) => `octoshell.pr.${id}`,
   history: (id: string, mode: "shell" | "agent") => `octoshell.history.${mode}.${id}`,
   peers: (id: string) => `octoshell.peers.${id}`,
+  /** What a project's input was left with: see ShellController.saveLeft. */
+  left: (id: string) => `octoshell.left.${id}`,
+  activeProject: "octoshell.activeProject",
+  assistantUnsent: "octoshell.assistant.unsent",
   declSeen: (id: string) => `octoshell.declseen.${id}`,
 };

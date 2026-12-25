@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AiClient, type ChatMessage } from "./AiClient";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
+import { useUnsent } from "../util/unsent";
 import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
@@ -259,7 +260,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const [sessionMenu, setSessionMenu] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(() => sessions[0].messages);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useUnsent(KEY.assistantUnsent);
   const [thinking, setThinking] = useState(false);
   // Files dropped onto the composer. Every orchestrator transport is text-only
   // (the claude/gemini CLIs and the ACP one-shot all take a single prompt
