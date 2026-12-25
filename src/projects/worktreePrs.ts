@@ -12,58 +12,10 @@
 // question, so the fan-out disappears.
 
 import { worktreePrPollScript } from "../platform/shellScripts";
+import { SPLIT } from "./worktreePrParse";
 
-/** Marker separating the two command outputs in a single capture. */
-export const SPLIT = "---octo---";
-
-/** The one command whose output `parseMergedWorktrees` reads. Written for both
+/** The one command whose output `parseFinishedWorktrees` reads. Written for both
  *  script shells in the platform layer, so it runs under sh on macOS too. */
 export function pollCommand(): string {
   return worktreePrPollScript(SPLIT);
-}
-
-/** Compare paths the way two tools that disagree about slashes and case require. */
-export function normPath(p: string): string {
-  return p.trim().split("\\").join("/").replace(/\/+$/, "").toLowerCase();
-}
-
-/**
- * Worktree paths whose branch has a PR that is finished (merged or closed).
- *
- * Anything unparseable yields an empty list rather than a guess: this drives
- * REMOVING a worktree, so being wrong deletes someone's working directory.
- */
-export function parseMergedWorktrees(output: string): string[] {
-  const [treesPart, prsPart] = output.split(SPLIT);
-  if (prsPart == null) return []; // gh half missing → we know nothing
-
-  // `git worktree list --porcelain` emits blocks: "worktree <path>", then
-  // "branch refs/heads/<name>" (absent when the worktree is detached).
-  const branchOf = new Map<string, string>();
-  let path: string | null = null;
-  for (const raw of treesPart.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.startsWith("worktree ")) {
-      path = line.slice("worktree ".length);
-    } else if (line.startsWith("branch ") && path) {
-      branchOf.set(line.slice("branch ".length).replace(/^refs\/heads\//, ""), normPath(path));
-      path = null;
-    } else if (line === "detached") {
-      path = null; // no branch, so no PR to match
-    }
-  }
-
-  const done = new Set<string>();
-  for (const raw of prsPart.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const at = line.lastIndexOf(" ");
-    if (at < 1) continue;
-    const branch = line.slice(0, at);
-    const state = line.slice(at + 1).toUpperCase();
-    if (state !== "MERGED" && state !== "CLOSED") continue;
-    const p = branchOf.get(branch);
-    if (p) done.add(p);
-  }
-  return [...done];
 }

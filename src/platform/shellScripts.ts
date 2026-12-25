@@ -81,11 +81,6 @@ export function reviewOverviewScript(): string {
 
 // ───────────────────────────── worktrees ─────────────────────────────
 
-/** `git worktree list --porcelain` (stderr folded in). Identical in both shells. */
-export function listWorktreesScript(): string {
-  return "git worktree list --porcelain 2>&1";
-}
-
 /** Resolve the MAIN worktree, ignore the managed folder locally, create the
  *  worktree + branch, and print its path (or `ERR:…`) as the LAST line. One
  *  round-trip.
@@ -190,33 +185,17 @@ export function copyDependencyDirsScript(wtPath: string): string {
   );
 }
 
-/** Remove a worktree from git AND sweep its folder. `worktree remove`
- *  deregisters BEFORE deleting, so a lingering handle (a just-closed pty, an
- *  editor, an antivirus scan of node_modules) can leave the folder behind while
- *  git already considers it gone — which then blocks every future `worktree
- *  add` on the same branch. Run in the repo root. */
-export function removeWorktreeScript(wtPath: string): string {
-  return pick(
-    `git worktree remove "${wtPath}" --force 2>&1 | Out-Null;` +
-      `if(Test-Path "${wtPath}"){Remove-Item -LiteralPath "${wtPath}" -Recurse -Force -ErrorAction SilentlyContinue};` +
-      "git worktree prune 2>&1",
-    `git worktree remove ${shq(wtPath)} --force >/dev/null 2>&1; ` +
-      `[ -e ${shq(wtPath)} ] && rm -rf ${shq(wtPath)}; ` +
-      "git worktree prune 2>&1; true",
-  );
-}
-
 // ───────────────────────────── GitHub (gh) ─────────────────────────────
 
 /** The state (OPEN/MERGED/CLOSED) of the current branch's PR, or nothing. */
 /** One capture per repository for the auto-clean poll: every worktree's branch,
- *  then a marker, then every PR's branch + state. `parseMergedWorktrees`
- *  (projects/worktreePrs.ts) reads the two halves. */
+ *  then a marker, then every PR's branch, state and last commit, newest first.
+ *  `parseFinishedWorktrees` (projects/worktreePrParse.ts) reads the two halves. */
 export function worktreePrPollScript(split: string): string {
-  const prs = "gh pr list --state all --limit 100 --json headRefName,state";
+  const prs = "gh pr list --state all --limit 100 --json headRefName,state,headRefOid";
   return pick(
-    `git worktree list --porcelain; Write-Output '${split}'; ${prs} -q '.[] | .headRefName + " " + .state' 2>$null`,
-    `git worktree list --porcelain; printf '%s\\n' ${shq(split)}; ${prs} -q '.[] | .headRefName + " " + .state' 2>/dev/null; true`,
+    `git worktree list --porcelain; Write-Output '${split}'; ${prs} -q '.[] | .headRefName + " " + .state + " " + .headRefOid' 2>$null`,
+    `git worktree list --porcelain; printf '%s\\n' ${shq(split)}; ${prs} -q '.[] | .headRefName + " " + .state + " " + .headRefOid' 2>/dev/null; true`,
   );
 }
 

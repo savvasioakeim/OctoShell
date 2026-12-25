@@ -102,6 +102,14 @@ in a release; it becomes the next version's heading when that release is cut.
   projects on our test machine the wait went from 13 seconds to 4.
 - On Windows, the first commands after opening a project no longer show rows of
   empty lines in the middle of their output, as `git status` did.
+- Before a worktree is deleted, OctoShell shows what would be lost: files that are
+  not committed, and commits on no branch. With such work in it the folder stays
+  unless you tick the box. Its branch always stays. If a program still has the
+  folder open, nothing is deleted and it says so.
+- Auto-clean leaves a worktree alone while it has work that is not committed, or
+  commits that are neither pushed nor in its pull request. It used to delete those
+  too.
+- OctoShell does less in the background when many projects are open.
 
 ## 0.4.1 (2026-11-03)
 
