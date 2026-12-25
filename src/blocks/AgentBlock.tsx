@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentApprovalBlock, AgentTextBlock, AgentToolBlock } from "../shell/ShellController";
 import { CodeBlock } from "./CodeBlock";
 import { Markdown } from "./Markdown";
+import { Picture } from "./Picture";
 import { PROVIDERS } from "../agents/providers";
 
 /** Tool result collapses past this height with an inner scrollbar. */
@@ -203,6 +204,7 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
             )}
           </div>
         )}
+        {block.pictures?.map((p) => <Picture key={p} path={p} alt={`picture from ${block.toolName}`} />)}
       </div>
     </div>
   );

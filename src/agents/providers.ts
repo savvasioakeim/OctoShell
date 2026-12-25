@@ -439,7 +439,7 @@ export interface NormEvent {
    *  agents (the equivalent of the native path's TaskCreate/TaskUpdate). */
   steps?: AgentStep[];
   /** A tool's result, keyed back to the tool's id. */
-  result?: { id: string; content: string; isError: boolean };
+  result?: { id: string; content: string; isError: boolean; /** Base64. */ pictures?: string[] };
   /** Token usage for the turn (from the provider's final result event). */
   usage?: { input: number; output: number; costUsd?: number };
   /** Current context-window occupancy. Both halves arrive from DIFFERENT events
@@ -464,6 +464,13 @@ export interface NormEvent {
   commands?: string[];
   /** The MCP servers the turn started with, and those it goes on without. */
   mcp?: { all: string[]; without: McpServer[] };
+}
+
+/** The pictures in a tool_result, such as a screenshot, as base64. */
+function toolPictures(content: unknown): string[] | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const found = content.map((p: any) => (p?.type === "image" ? p.source?.data : null)).filter((d) => typeof d === "string");
+  return found.length ? found : undefined;
 }
 
 /** A tool_result `content` is either a string or an array of content parts. */
@@ -662,7 +669,7 @@ function parseClaude(ev: any): NormEvent[] {
     for (const c of ev.message?.content ?? []) {
       if (c.type === "tool_result") {
         out.push({
-          result: { id: c.tool_use_id, content: normalizeToolContent(c.content), isError: !!c.is_error },
+          result: { id: c.tool_use_id, content: normalizeToolContent(c.content), isError: !!c.is_error, pictures: toolPictures(c.content) },
         });
       }
     }

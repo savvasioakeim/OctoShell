@@ -24,6 +24,7 @@ import { settingsStore } from "../settings/settingsStore";
 import { reviewOverviewScript } from "../platform/shellScripts";
 import type { Block } from "../shell/ShellController";
 import { captureOut } from "../util/capture";
+import { keepPictures } from "../util/pictures";
 
 /** A tiny pointer to where the change lives — just the branch and the latest
  *  commit (hash + subject). NOT a diff: the review agent runs git itself, so
@@ -340,6 +341,10 @@ export class ReviewAgentController {
           block.result = e.result.content;
           block.isError = e.result.isError;
           block.status = e.result.isError ? "error" : "success";
+          if (e.result.pictures) void keepPictures(e.result.pictures).then((paths) => {
+            block.pictures = paths;
+            this.emit();
+          });
         }
       }
       // usage/context/steps are irrelevant to the review feed → ignored.

@@ -137,6 +137,11 @@ pub fn drops_dir() -> PathBuf {
     std::env::temp_dir().join(scoped("octoshell-drops"))
 }
 
+/// Where the pictures agents' tools return are kept for a while. [`scoped`] to this build.
+pub fn pictures_dir() -> PathBuf {
+    std::env::temp_dir().join(scoped("octoshell-pictures"))
+}
+
 // ───────────────────────────── spawning ─────────────────────────────
 
 /// Stop a spawned console program from flashing a window. Windows only; a no-op

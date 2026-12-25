@@ -13,8 +13,8 @@ import { accountKey, limitsOf } from "../agents/planLimits";
 import { leftAgo } from "../away/AwayCard";
 import { orchestratorView } from "../strategy/orchestratorBridge";
 import {
-  BridgeError, cap, click, describe, flags, idOf, press, promptOf, query, reachable, roleOf, scrollerOf, setValue,
-  snapshot, str, target, type Args, type Reply,
+  BridgeError, cap, click, drag, describe, flags, idOf, press, promptOf, query, reachable, roleOf, scrollerOf, setValue,
+  snapshot, str, target, wheel, type Args, type Reply,
 } from "./dom";
 
 export interface BridgeTab {
@@ -138,6 +138,11 @@ const SETTERS: Record<string, (v: never) => unknown> = {
   globalRules: (v: string) => settingsStore.setGlobalRules(v),
 };
 
+function boxOf(el: Element): Reply {
+  const { x, y, width, height } = el.getBoundingClientRect();
+  return { x, y, width, height };
+}
+
 /** The element a `type` or `key` call means, else the tab's prompt box. For
  *  `type`, `text` is what to type and never a way to find the field. */
 function fieldFor(host: BridgeHost, a: Args, byText: boolean): Element {
@@ -161,7 +166,7 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
     case "snapshot":
       return snapshot(str(a.id) ? target(a) : document.body, typeof a.max_chars === "number" ? a.max_chars : 40_000);
     case "find":
-      return { matches: query(a).slice(0, 50).map((el) => ({ ...describe(el), flags: flags(el, roleOf(el) ?? ""), ...(el instanceof HTMLTextAreaElement && { value: el.value }) })) };
+      return { matches: query(a).slice(0, 50).map((el) => ({ ...describe(el), flags: flags(el, roleOf(el) ?? ""), box: boxOf(el), ...(el instanceof HTMLTextAreaElement && { value: el.value }) })) };
     case "scroll": {
       const el = target(a);
       if (a.to === undefined) el.scrollIntoView({ block: "center", behavior: "instant" });
@@ -180,6 +185,15 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
       click(el, a.button === "right");
       await tick();
       return { clicked };
+    }
+    case "wheel":
+    case "drag": {
+      const el = target(a);
+      const n = (v: unknown) => (typeof v === "number" ? v : undefined);
+      if (op === "wheel") wheel(el, n(a.by) ?? 100, n(a.x), n(a.y));
+      else drag(el, n(a.dx) ?? 0, n(a.dy) ?? 0);
+      await tick();
+      return { [op]: describe(el), box: boxOf(el) };
     }
     case "type": {
       const el = fieldFor(host, a, false);

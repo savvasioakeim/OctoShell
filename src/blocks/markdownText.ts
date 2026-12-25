@@ -4,6 +4,7 @@
 interface Node {
   type: string;
   value?: string;
+  url?: string;
   children?: Node[];
   position?: { start: { offset?: number }; end: { offset?: number } };
 }
@@ -24,6 +25,8 @@ export function asWritten() {
         for (const [path] of src.slice(start.offset, end.offset).matchAll(WINDOWS_PATH))
           n.value = n.value?.replace(path.replace(ESCAPE, "$1"), () => path);
       }
+      if (n.type === "image" && start?.offset !== undefined && end?.offset !== undefined)
+        n.url = src.slice(start.offset, end.offset).match(/\]\(<?([A-Za-z]:\\[^<>"]*?)>?\)$/)?.[1] ?? n.url;
       if (n.children) n.children = n.children.map((c) =>
         c.type === "html" && n.type !== "paragraph" ? { type: "paragraph", children: [{ type: "text", value: c.value }] } : c,
       );
@@ -31,6 +34,20 @@ export function asWritten() {
     };
     walk(tree);
   };
+}
+
+/** The file a picture of a reply points at, or null when it is not one on this
+ *  computer. `src` is as Markdown leaves it, with `%20` for a space. */
+export function pictureFile(src?: string): string | null {
+  let path = src ?? "";
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A lone % is part of the name.
+  }
+  path = path.replace(/^file:\/\/\/(?=[A-Za-z]:)/i, "").replace(/^file:\/\/(?=\/)/i, "");
+  if (/^[a-z][a-z\d+.-]+:/i.test(path) || /^[\\/]{2}/.test(path)) return null;
+  return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path) ? path : null;
 }
 
 /** Links that open in the browser. Others, such as a file, stay text. */

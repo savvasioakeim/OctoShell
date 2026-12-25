@@ -16,6 +16,7 @@ mod memory;
 mod mobile;
 mod mods;
 mod ollama;
+mod pictures;
 mod platform;
 mod push;
 mod pty;
@@ -225,6 +226,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             badge::badge_set,
+            pictures::keep_picture,
+            pictures::read_picture,
             pty::open_new_tab,
             pty::write_to_terminal,
             pty::resize_terminal,

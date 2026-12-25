@@ -51,6 +51,8 @@ An element is named by `id` (from `snapshot` or `find`) or by any of `role`,
 | `key` | `key` like `Ctrl+Enter`, a field or `tab` | |
 | `paste` | `image: true` and/or `text`, a field or `tab` | A small PNG as if copied from the screen. `handled` is false when the page left it to the text box |
 | `scroll` | an element, `to: "top"` or `"bottom"` | Into view, or its container to an end |
+| `wheel` | an element, `by`, and `x`, `y` from 0 to 1 | The wheel over that part of it. A minus `by` is away from you |
+| `drag` | an element, `dx`, `dy` | A drag from its middle |
 | `open_tab` | `cwd` | Opens the folder as a project, without the folder dialog |
 | `select_tab`, `close_tab` | `tab` (id or name) | `close_tab` refuses a worktree, whose dialog can delete its folder |
 | `settings_get` | `path` like `agent.model` | Secrets come back blanked |
