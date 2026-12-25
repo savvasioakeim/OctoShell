@@ -36,6 +36,58 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+/// One reply. Only the `claude` CLI fills in the rest: `session_id` names the
+/// conversation it kept, so the next message can go on with it instead of sending
+/// the whole chat again (src/ai/conversation.ts).
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatReply {
+    pub reply: String,
+    pub session_id: Option<String>,
+    /// What the conversation holds by now.
+    pub context_tokens: Option<u64>,
+    /// How long the service keeps it cached. Once that has passed, going on costs
+    /// more than starting over.
+    pub cache_secs: Option<u64>,
+}
+
+impl From<String> for ChatReply {
+    fn from(reply: String) -> Self {
+        Self { reply, ..Self::default() }
+    }
+}
+
+/// Read what `claude --print --output-format json` answered. Anything that is not
+/// its JSON (Gemini, an older CLI) is the reply itself.
+fn parse_reply(out: &str) -> Result<ChatReply, String> {
+    let out = out.trim();
+    let v: serde_json::Value = serde_json::from_str(out).unwrap_or_default();
+    let Some(reply) = v["result"].as_str() else {
+        // It can name what went wrong without a result.
+        return match v["errors"][0].as_str() {
+            Some(e) => Err(e.to_string()),
+            None => Ok(out.to_string().into()),
+        };
+    };
+    if v["is_error"] == true {
+        return Err(reply.trim().to_string());
+    }
+    let usage = &v["usage"];
+    // `usage` adds up every request of the turn. The last one is what is held now.
+    let last = usage["iterations"].as_array().and_then(|a| a.last()).unwrap_or(usage);
+    let tokens = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+        .iter()
+        .filter_map(|k| last[k].as_u64())
+        .sum();
+    let an_hour = usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64() > Some(0);
+    Ok(ChatReply {
+        reply: reply.trim().to_string(),
+        session_id: v["session_id"].as_str().map(String::from),
+        context_tokens: Some(tokens),
+        cache_secs: Some(if an_hour { 3600 } else { 300 }),
+    })
+}
+
 /// Thread-safe registry of in-flight orchestrator CLI turns, keyed by a caller-
 /// chosen request id, so a running turn can be cancelled (its `claude` child
 /// killed) the same way an agent turn can.
@@ -90,22 +142,25 @@ pub async fn ai_chat(
     // a git/gh/ls read-only Bash allowlist) so it can verify state instead of
     // guessing. Never Edit/Write or unrestricted Bash — it must not write code.
     readonly: Option<bool>,
-) -> Result<String, String> {
+    // The `claude` conversation to go on with. `messages` and `system` then hold
+    // only what it has not seen.
+    resume: Option<String>,
+) -> Result<ChatReply, String> {
     let provider = provider.as_deref().unwrap_or("claude").to_string();
     let has_profile = config_dir.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
     // Local models (acp-ollama): the orchestrator is a pure planner (no tools), so
     // it talks straight to Ollama's HTTP chat API — no OpenCode/ACP needed.
     if provider == "acp-ollama" {
-        chat_via_ollama(messages, system, model, base_url, num_ctx, temperature).await
+        chat_via_ollama(messages, system, model, base_url, num_ctx, temperature).await.map(Into::into)
     } else if provider == "claude" && !has_profile && std::env::var("ANTHROPIC_API_KEY").is_ok() {
         // The Anthropic API path is claude-only; gemini always shells out to its CLI.
-        chat_via_api(messages, system, model).await
+        chat_via_api(messages, system, model).await.map(Into::into)
     } else {
         // The CLI call is blocking; keep it off the async runtime threads. The
         // child is registered under `request_id` so `ai_cancel` can kill it.
         let runs = manager.runs.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly)
+            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -469,7 +524,8 @@ fn chat_via_cli(
     cwds: Option<Vec<String>>,
     mod_mcp: Option<serde_json::Value>,
     readonly: Option<bool>,
-) -> Result<String, String> {
+    resume: Option<String>,
+) -> Result<ChatReply, String> {
     use std::io::Write;
 
     let transcript = build_transcript(&messages);
@@ -537,6 +593,11 @@ fn chat_via_cli(
     } else {
         if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--model").arg(m);
+        }
+        // JSON names the conversation and says what it holds.
+        cmd.arg("--output-format").arg("json");
+        if let Some(id) = resume {
+            cmd.arg("--resume").arg(id);
         }
         // MCP access is opt-in per server (Settings → MCP access). We NEVER load
         // the whole config blindly: one hung remote MCP used to block the reply
@@ -669,7 +730,7 @@ fn chat_via_cli(
         None => return Err("cancelled".into()),
     };
     match status {
-        Some(st) if st.success() => Ok(out_s.trim().to_string()),
+        Some(st) if st.success() => parse_reply(&out_s),
         Some(st) => {
             // `claude --print` writes its error to STDOUT (often as text/JSON), not
             // stderr, so a bare exit code with empty stderr told us nothing. Surface
@@ -677,12 +738,50 @@ fn chat_via_cli(
             let detail = if !err_s.trim().is_empty() {
                 err_s.trim().to_string()
             } else if !out_s.trim().is_empty() {
-                out_s.trim().to_string()
+                parse_reply(&out_s).map_or_else(|e| e, |r| r.reply)
             } else {
                 "(no output on stderr or stdout)".to_string()
             };
             Err(format!("{provider} CLI exited with {st}: {detail}"))
         }
         None => Err(format!("{provider} CLI: could not get exit status")),
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::parse_reply;
+
+    #[test]
+    fn json_gives_the_conversation_and_what_it_holds() {
+        let r = parse_reply(
+            r#"{"is_error":false,"result":" ok ","session_id":"s1","usage":{"input_tokens":20,"cache_read_input_tokens":60000,
+            "cache_creation":{"ephemeral_1h_input_tokens":1109,"ephemeral_5m_input_tokens":0},
+            "iterations":[{"input_tokens":9,"output_tokens":9},{"input_tokens":10,"cache_read_input_tokens":32832,"cache_creation_input_tokens":1109,"output_tokens":49}]}}"#,
+        )
+        .unwrap();
+        assert_eq!((r.reply.as_str(), r.session_id.as_deref()), ("ok", Some("s1")));
+        assert_eq!((r.context_tokens, r.cache_secs), (Some(34000), Some(3600)));
+    }
+
+    #[test]
+    fn a_short_cache_is_not_taken_for_an_hour() {
+        let r = parse_reply(r#"{"result":"ok","session_id":"s","usage":{"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":7}}}"#).unwrap();
+        assert_eq!(r.cache_secs, Some(300));
+        assert_eq!(parse_reply(r#"{"result":"ok"}"#).unwrap().cache_secs, Some(300));
+    }
+
+    #[test]
+    fn an_error_is_not_a_reply() {
+        assert_eq!(parse_reply(r#"{"is_error":true,"result":"limit reached"}"#).unwrap_err(), "limit reached");
+        assert_eq!(parse_reply(r#"{"is_error":true,"errors":["No conversation found"]}"#).unwrap_err(), "No conversation found");
+    }
+
+    #[test]
+    fn plain_text_is_the_reply() {
+        for text in ["feat: x", "{\"a\": 1}", "[1]", "42"] {
+            let r = parse_reply(text).unwrap();
+            assert_eq!((r.reply.as_str(), r.session_id), (text, None));
+        }
     }
 }
