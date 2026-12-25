@@ -5,7 +5,7 @@
  *  checkout went with it. The deletion is usually what you want, which is why
  *  the checkbox starts ticked, but it should be a thing you agreed to.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export function ConfirmRemove({
   title,
@@ -25,12 +25,26 @@ export function ConfirmRemove({
   onCancel: () => void;
 }) {
   const [fromDisk, setFromDisk] = useState(true);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      cancel.current();
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, []);
   return (
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4"
       onClick={onCancel}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="w-full max-w-md rounded-xl border border-edge bg-panel p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -58,6 +72,7 @@ export function ConfirmRemove({
 
         <div className="mt-4 flex justify-end gap-2">
           <button
+            autoFocus
             onClick={onCancel}
             className="rounded-lg border border-edge px-3 py-1.5 text-sm text-gray-200 transition-colors hover:bg-edge"
           >

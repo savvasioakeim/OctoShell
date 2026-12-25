@@ -248,6 +248,15 @@ if (typeof window !== "undefined") {
  * It is framework-agnostic: it exposes a `subscribe`/`getSnapshot` store that
  * React consumes via `useSyncExternalStore`.
  */
+/** Drop everything stored for a session, whether its project is open or not. */
+export function forgetSession(id: string): void {
+  void deleteBlocksDb(id);
+  const keys = [KEY.blocks, KEY.agent, KEY.agentCommands, KEY.rulesOwed, KEY.model, KEY.effort, KEY.provider, KEY.agentCfgDir, KEY.approval, KEY.left, KEY.peers, KEY.declSeen, KEY.pr];
+  for (const key of keys) removeKey(key(id));
+  removeKey(KEY.history(id, "shell"));
+  removeKey(KEY.history(id, "agent"));
+}
+
 export class ShellController {
   /** Set by the host to route "Ask AI about this" clicks. */
   onAskAi: (block: CommandBlock) => void = () => {};
@@ -828,7 +837,9 @@ export class ShellController {
       .slice(-MAX_PERSISTED_BLOCKS);
   }
 
-  private persist(): void {
+  private persist(): Promise<unknown> {
+    // Closed: another controller may have this session by now, or nobody should.
+    if (this.disposed) return Promise.resolve();
     // Never write before the stored values have been read back. A save is on a
     // 400ms debounce and the first shell output can trigger one while `init` is
     // still awaiting the PTY, i.e. before `hydrate` runs — which wrote this
@@ -837,15 +848,16 @@ export class ShellController {
     // value for "Default (home)", so hydrate then read it back as a deliberate
     // choice and pinned the tab to an account that was never logged in. Every
     // turn in that tab answered "Not logged in · Please run /login".
-    if (!this.hydrated) return;
+    if (!this.hydrated) return Promise.resolve();
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
-    void saveBlocksDb(this.sessionId, JSON.stringify(this.settledBlocks()), Date.now());
+    const saved = saveBlocksDb(this.sessionId, JSON.stringify(this.settledBlocks()), Date.now());
     saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
     saveJSON(KEY.model(this.sessionId), this.agentModel);
     saveJSON(KEY.effort(this.sessionId), this.agentEffort);
     saveJSON(KEY.provider(this.sessionId), this.agentProvider);
     saveJSON(KEY.agentCfgDir(this.sessionId), this.agentConfigDir);
     saveJSON(KEY.approval(this.sessionId), this.agentApproval);
+    return saved;
   }
 
   /** Toggle per-tool approval (Claude only): asks before sensitive tools. */
@@ -1171,21 +1183,17 @@ export class ShellController {
     this.emit();
   }
 
-  /** Forget this session's persisted history (e.g. when the project is closed). */
+  /** Forget what is stored for this session: its project is being removed. */
   forget(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    void deleteBlocksDb(this.sessionId);
-    removeKey(KEY.blocks(this.sessionId)); // legacy localStorage history, if any
-    removeKey(KEY.agent(this.sessionId));
-    removeKey(KEY.agentCommands(this.sessionId));
-    removeKey(KEY.rulesOwed(this.sessionId));
-    removeKey(KEY.model(this.sessionId));
-    removeKey(KEY.provider(this.sessionId));
-    removeKey(KEY.agentCfgDir(this.sessionId));
-    removeKey(KEY.approval(this.sessionId));
-    removeKey(KEY.history(this.sessionId, "shell"));
-    removeKey(KEY.history(this.sessionId, "agent"));
-    removeKey(KEY.left(this.sessionId));
+    forgetSession(this.sessionId);
+  }
+
+  /** Write down what the timers still hold, before the project closes. */
+  keep(): Promise<unknown> {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveLeft();
+    return this.persist();
   }
 
   /** Start the agent's next turn from an EMPTY context window.
