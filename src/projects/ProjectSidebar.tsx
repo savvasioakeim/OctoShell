@@ -10,6 +10,8 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { GitStat, Group, WorktreeRef } from "../App";
+import { ClosedList } from "./ClosedList";
+import type { ClosedProject } from "./closedProjects";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
 import { useAdapt, usePalette } from "../util/usePalette";
@@ -37,6 +39,11 @@ interface Props {
   activeId: string;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  /** Close a project and drop its history. Asks first. */
+  onRemove: (id: string) => void;
+  closed: ClosedProject[];
+  onOpenClosed: (p: ClosedProject) => void;
+  onRemoveClosed: (p: ClosedProject) => void;
   onNew: () => void;
   onNewWorktree: (branch: string) => void;
   onOpenSettings: () => void;
@@ -165,7 +172,7 @@ export function ProjectSidebar(props: Props) {
   const {
     tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, stats,
     groups: rawGroups, assign, onAssign, onReorder, onReorderGroup, unopened, onOpenWorktree,
-    onRemoveWorktree,
+    onRemoveWorktree, closed, onOpenClosed, onRemoveClosed,
   } = props;
 
   // A group is told apart by its colour, and those eight colours were picked
@@ -373,7 +380,7 @@ export function ProjectSidebar(props: Props) {
             <button
               onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
               className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
-              title="Close project"
+              title={isWt ? "Close worktree…" : "Close project (its history is kept)"}
             >
               ×
             </button>
@@ -603,6 +610,8 @@ export function ProjectSidebar(props: Props) {
           </div>
         </div>
       </div>
+
+      {leftTab === "projects" && <ClosedList list={closed} onOpen={onOpenClosed} onRemove={onRemoveClosed} />}
 
       <div className="m-2 space-y-1.5">
         {leftTab === "projects" && (<>
@@ -881,7 +890,7 @@ function Board({
 /** Right-click menu — content depends on what was clicked. */
 function ContextMenu({
   ctx, close, groups, assign, onAssign, onCreateGroup, onSetGroupColor, onRenameGroup,
-  onDeleteGroup, onClose, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts,
+  onDeleteGroup, onClose, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts,
 }: Props & {
   ctx: Ctx;
   close: () => void;
@@ -1098,9 +1107,18 @@ function ContextMenu({
             {tabs.length > 1 && (
               <>
                 <div className="my-1 border-t border-edge" />
-                <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onClose(ctx.id!); close(); }}>
-                  Close project
+                <button
+                  className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                  title={projTab?.parentId ? undefined : "Its history is kept. Open it again from Closed, or by its folder."}
+                  onClick={() => { onClose(ctx.id!); close(); }}
+                >
+                  {projTab?.parentId ? "Close worktree…" : "Close project"}
                 </button>
+                {!projTab?.parentId && (
+                  <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onRemove(ctx.id!); close(); }}>
+                    Remove from OctoShell…
+                  </button>
+                )}
               </>
             )}
           </>

@@ -45,7 +45,7 @@ export async function saveBlocksDb(sessionId: string, data: string, at: number):
   }
 }
 
-/** Drop a session's stored history (project closed). */
+/** Drop a session's stored history (project removed). */
 export async function deleteBlocksDb(sessionId: string): Promise<void> {
   try {
     await (await db()).execute("DELETE FROM blocks WHERE session_id = $1", [sessionId]);

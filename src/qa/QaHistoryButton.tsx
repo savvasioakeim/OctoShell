@@ -1,17 +1,8 @@
 // The permanent way into QA: a header button with the history behind it.
 
 import { useRef, useState } from "react";
+import { fmtAgo } from "../util/duration";
 import { qaHistory, tally, useQaHistory, type QaSession } from "./qaHistory";
-
-function ago(ts: number): string {
-  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (s < 60) return "just now";
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.round(h / 24)}d ago`;
-}
 
 export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) {
   const sessions = useQaHistory();
@@ -75,7 +66,7 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
                     <span className="block truncate text-gray-200">{s.title}</span>
                     <span className="mt-0.5 flex items-center gap-2 text-[10px] text-muted">
                       <span>
-                        {s.items.length} item{s.items.length === 1 ? "" : "s"} · {ago(s.updatedAt)}
+                        {s.items.length} item{s.items.length === 1 ? "" : "s"} · {fmtAgo(s.updatedAt)}
                       </span>
                       {s.results === null ? (
                         <span className="text-emerald-300">not reviewed</span>
