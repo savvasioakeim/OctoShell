@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AiClient, type ChatMessage } from "./AiClient";
+import { AiClient, type ChatMessage, type ChatOpts } from "./AiClient";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { useUnsent } from "../util/unsent";
@@ -9,6 +9,7 @@ import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
+import { carryOver, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
 import type { PeerLink } from "../shell/ShellController";
 import { normCwd } from "../agents/contracts";
 import { parseQa, stepsOf } from "../qa/parseQa";
@@ -87,16 +88,7 @@ const MAX_AUTO_STEPS = 15;
 
 /** Per-project digest cap (chars) so one busy project can't eat the whole budget. */
 const PROJECT_DIGEST_CAP = 12000;
-/** Hard ceiling on the assembled `system` string (~22K tokens).
- *
- *  These caps were originally sized against Windows' ~32 KB command-line limit,
- *  back when the context rode on argv and overflowing it killed claude.exe with
- *  os error 206. That constraint is GONE: ai.rs sends the whole context over
- *  stdin, which has no length limit. What's left is a cost/attention budget, so
- *  it's set from what the model can actually use well rather than from an OS
- *  limit that no longer applies. Still far below the smallest window (200K). */
-const SYSTEM_CHAR_CAP = 90000;
-/** Budget for recalled memories. Taken OUT of SYSTEM_CHAR_CAP, never added on
+/** Budget for recalled memories. Taken OUT of CONTEXT_CAP, never added on
  *  top of it, so enabling memory can never grow the total context. */
 const MEMORY_CHAR_CAP = 12000;
 /** Per-memory slice, so six memories fit the budget with room for their stamps. */
@@ -207,6 +199,9 @@ function fmtAge(ts: number): string {
   if (m < 60) return `${m}m ago`;
   return `${Math.round(m / 60)}h ago`;
 }
+
+/** Stands for a report's age until the digest is sent. */
+const AGE = "<age>";
 
 /** Subscribe to every project's store and re-render on any change. */
 function useAllSnapshots(projects: ProjectRef[]): Map<string, ShellSnapshot> {
@@ -637,7 +632,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return lines.length ? head + lines.join("") : "";
   }, []);
 
-  const buildSystem = useCallback((recalled: Recalled[] = []): string => {
+  const buildContext = useCallback((): Context => {
     // Only digest projects worth the bytes: the ones the user actually touched this
     // session (ran a command/agent in) plus the active tab. This began as a fix for
     // Windows' ~32 KB argv limit (since removed — the context goes over stdin now),
@@ -647,55 +642,54 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       const snap = snaps.get(p.id);
       return p.id === activeId || !!snap?.touched;
     });
-    const sections = relevant
-      .map((p) => {
-        const snap = snaps.get(p.id);
-        const status = `agent: ${snap?.agentBusy ? "running" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
-        const activeMark = p.id === activeId ? " (active)" : "";
-        const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
-        // The agent's last written report in full — the authoritative outcome the
-        // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
-        // actually from the latest turn. Stamp it with its age and flag it when a
-        // newer task was dispatched after it (then the report is from the PREVIOUS
-        // task, not the running one) so the orchestrator never reads a stale report
-        // as the current result and re-dispatches or "completes" wrongly.
-        const report = snap?.blocks.length ? lastAgentReport(snap.blocks, 1000) : null;
-        let reportLine = "";
-        if (report) {
-          const stale = report.at < lastDispatchAt(snap!.blocks);
-          const flag = stale
-            ? snap?.agentBusy
-              ? " ⚠️ STALE — agent is RUNNING a newer task; this is from BEFORE it, NOT the current result. Wait for the new report; don't treat the task as done."
-              : " ⚠️ STALE — a newer task was dispatched after this report; it may not reflect the latest state."
-            : snap?.agentBusy
-              ? " (turn still in progress — may be partial)"
-              : "";
-          reportLine = `\n📋 agent's last report (${fmtAge(report.at)})${flag}: ${report.text}`;
-        }
-        // The independent review agent's verdict — so the orchestrator TRUSTS it
-        // instead of re-inspecting the diff itself (its report doesn't otherwise
-        // reach here). PASS/BLOCKED gates whether QA should be offered.
-        let reviewLine = "";
-        const rev = p.controller.review.getSnapshot();
-        if (rev.active) {
-          const state = rev.busy
-            ? "running…"
-            : rev.verdict
-              ? rev.verdict.blocking
-                ? "❌ BLOCKED"
-                : "✅ PASS"
-              : "pending";
-          reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
-        }
-        const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]${activeMark}\n${body}${reportLine}${reviewLine}`;
-        // Cap each project's digest so one chatty project can't dominate the budget.
-        return truncate(digest, PROJECT_DIGEST_CAP);
-      })
-      .join("\n\n");
+    const projects = relevant.map((p) => {
+      const snap = snaps.get(p.id);
+      const status = `agent: ${snap?.agentBusy ? "running" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
+      const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
+      // The agent's last written report in full — the authoritative outcome the
+      // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
+      // actually from the latest turn. Stamp it with its age and flag it when a
+      // newer task was dispatched after it (then the report is from the PREVIOUS
+      // task, not the running one) so the orchestrator never reads a stale report
+      // as the current result and re-dispatches or "completes" wrongly.
+      const report = snap?.blocks.length ? lastAgentReport(snap.blocks, 1000) : null;
+      let reportLine = "";
+      if (report) {
+        const stale = report.at < lastDispatchAt(snap!.blocks);
+        const flag = stale
+          ? snap?.agentBusy
+            ? " ⚠️ STALE — agent is RUNNING a newer task; this is from BEFORE it, NOT the current result. Wait for the new report; don't treat the task as done."
+            : " ⚠️ STALE — a newer task was dispatched after this report; it may not reflect the latest state."
+          : snap?.agentBusy
+            ? " (turn still in progress — may be partial)"
+            : "";
+        reportLine = `\n📋 agent's last report (${AGE})${flag}: ${report.text}`;
+      }
+      // The independent review agent's verdict — so the orchestrator TRUSTS it
+      // instead of re-inspecting the diff itself (its report doesn't otherwise
+      // reach here). PASS/BLOCKED gates whether QA should be offered.
+      let reviewLine = "";
+      const rev = p.controller.review.getSnapshot();
+      if (rev.active) {
+        const state = rev.busy
+          ? "running…"
+          : rev.verdict
+            ? rev.verdict.blocking
+              ? "❌ BLOCKED"
+              : "✅ PASS"
+            : "pending";
+        reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
+      }
+      const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]\n${body}${reportLine}${reviewLine}`;
+      // Cap each project's digest so one chatty project can't dominate the budget.
+      const key = truncate(digest, PROJECT_DIGEST_CAP);
+      // Its age alone is no news.
+      return { id: p.id, key, text: report ? key.replace(AGE, fmtAge(report.at)) : key };
+    });
     // Names list still covers EVERY open project so the orchestrator can dispatch to
     // any of them by exact name, even ones we didn't digest.
     const names = tabs.map((p) => p.name).join(", ") || "(none)";
-    const system = [
+    const rules = [
       `You are OctoShell's workspace assistant for a ${osName()} ${shellLabel()} dev environment.`,
       "You can see every open project and what its terminal and its coding agent are doing.",
       `Help the user understand, compare and coordinate work across all projects. When suggesting shell commands, target ${shellLabel()}.`,
@@ -708,7 +702,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         '[{"action":"dispatch","project":"<exact project name>","prompt":"<clear, self-contained task for that project\'s agent>"}]',
         "```",
         "Rules:",
-        "- Use the EXACT project names from the list below. Available projects: " + names + ".",
+        "- Use the EXACT project names, as listed under Available projects.",
         '- "dispatch" sends a fresh prompt to that project\'s agent. Write the prompt as a complete instruction (the agent only sees that text, not this chat).',
         '- RELATED WORK: add "peers" to a dispatch — the OTHER worktrees this task is tied to: [{"project":"<repo>","branch":"<its branch>"}, …]. Omit "branch" when that side has no worktree and runs from its base checkout. You already work this out for QA (a frontend feature and the backend that serves it); state it here too, and list ALL of them — one backend can feed several frontends. OctoShell then tells that agent where the others live (read-only), and when one of them declares a change to a shared contract (an endpoint, a field, a type, a column) the others are told at the start of their next turn. State the link once, on either dispatch: it works both ways.',
         ...(settings.workspace.orchestratorWorktrees
@@ -753,19 +747,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       ...(settings.globalRules.trim()
         ? [`# Global rules (from the user — always honour these)\n${settings.globalRules.trim()}`]
         : []),
-      // Memory goes ABOVE the project digests: the cap below trims from the end,
-      // and digests are the cheaper thing to lose (they describe live state the
-      // orchestrator can re-inspect; recalled history it cannot).
-      ...(recalled.length ? [memorySection(recalled)] : []),
-      `# Open projects\n${sections}`,
     ].join("\n\n");
-    // Final safeguard: never let the context blow past the cap, no matter how many
-    // projects got touched. Trim from the end (project digests live there) with a
-    // visible note rather than risk overflowing downstream.
-    return system.length > SYSTEM_CHAR_CAP
-      ? system.slice(0, SYSTEM_CHAR_CAP) + "\n\n…(context truncated to fit limit)…"
-      : system;
-  }, [tabs, snaps, activeId, autoRun, liveWatch, memorySection, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly]);
+    return { rules, names, active: tabs.find((p) => p.id === activeId)?.name ?? "", projects };
+  }, [tabs, snaps, activeId, autoRun, liveWatch, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly]);
+
+  // The `claude` conversation behind each chat. Kept only while the app runs: by
+  // the next start its cache has mostly expired.
+  const conversations = useRef(new Map<string, Conversation>());
 
   const ask = useCallback(
     async (userText: string) => {
@@ -786,7 +774,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         recalled = await memoryStore.recall(userText, active, settings.memory.topK);
       }
       try {
-        const reply = await client.chat(next, buildSystem(recalled), {
+        const opts: ChatOpts = {
           provider: aiProvider,
           model: aiModel,
           // A profile (config/account dir) applies to any provider that has one
@@ -807,8 +795,29 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           modMcp: modStore.mcpServers(),
           // Read-only inspection tools (verify instead of guess; never write code).
           readonly: settings.orchestratorReadonly,
+        };
+        const context = buildContext();
+        const as = JSON.stringify([aiProvider, aiModel, opts.configDir, opts.allowedMcp]);
+        const since = Date.now();
+        // Taken away while it is used, so a turn that fails or is stopped starts over.
+        const before = conversations.current.get(chatId);
+        conversations.current.delete(chatId);
+        const send = async (on: Conversation | null) => {
+          const news = on ? recalled.filter((m) => !on.memories.has(m.id)) : recalled;
+          const memory = memorySection(news);
+          const chat = on ? next.slice(on.count) : aiProvider === "claude" ? carryOver(next) : next;
+          const system = on ? updateContext(on, context, memory) : fullContext(context, memory, next.length - chat.length);
+          const got = await client.turn(chat, system, { ...opts, resume: on?.id });
+          return { got, conversation: started(on, got, { as, context, system, memories: news.map((m) => m.id), since, count: next.length + 1 }) };
+        };
+        const on = goesOn(before, { as, rules: context.rules, messages: next, now: since }) ? before! : null;
+        const { got, conversation } = await send(on).catch((e) => {
+          if (on && isLost(e) && !cancelledReqRef.current.has(reqId)) return send(null);
+          throw e;
         });
+        const { reply } = got;
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
+        if (conversation) conversations.current.set(chatId, conversation);
         setMessages([...next, { role: "assistant", content: reply }]);
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
@@ -821,7 +830,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         }
       }
     },
-    [messages, buildSystem, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
+    [messages, chatId, buildContext, memorySection, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
   );
 
   // Strategy Mode → orchestrator handoff. Register a receiver; when a plan

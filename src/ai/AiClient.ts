@@ -54,22 +54,37 @@ export interface ChatOpts {
   /** Give the orchestrator read-only inspection tools (git/gh/ls + file reads),
    *  never Edit/Write. Applies to the `claude` CLI transport (ai_chat). */
   readonly?: boolean | null;
+  /** The `claude` conversation to go on with (see conversation.ts). */
+  resume?: string | null;
+}
+
+/** A reply, and for the `claude` CLI the conversation it belongs to. */
+export interface ChatReply {
+  reply: string;
+  sessionId?: string | null;
+  contextTokens?: number | null;
+  cacheSecs?: number | null;
 }
 
 export class AiClient {
   async chat(messages: ChatMessage[], system?: string, opts?: ChatOpts): Promise<string> {
+    return (await this.turn(messages, system, opts)).reply;
+  }
+
+  async turn(messages: ChatMessage[], system?: string, opts?: ChatOpts): Promise<ChatReply> {
     const provider = (opts?.provider ?? "claude") as AgentProvider;
     // Non-Ollama ACP providers back the orchestrator via a one-shot ACP turn
     // (claude/gemini/acp-ollama keep their dedicated ai_chat transports).
     if (isAcp(provider) && provider !== "acp-ollama") {
-      return await invoke<string>("acp_oneshot", {
+      const reply = await invoke<string>("acp_oneshot", {
         requestId: opts?.requestId ?? crypto.randomUUID(),
         command: acpCommandFor(provider, opts?.model ?? null, { configDir: opts?.configDir }),
         cwd: opts?.cwd ?? ".",
         prompt: flattenTranscript(messages, system),
       });
+      return { reply };
     }
-    return await invoke<string>("ai_chat", {
+    return await invoke<ChatReply>("ai_chat", {
       requestId: opts?.requestId ?? crypto.randomUUID(),
       provider: opts?.provider ?? "claude",
       messages,
@@ -83,6 +98,7 @@ export class AiClient {
       cwds: opts?.cwds ?? null,
       modMcp: opts?.modMcp ?? null,
       readonly: opts?.readonly ?? null,
+      resume: opts?.resume ?? null,
     });
   }
 

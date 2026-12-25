@@ -110,6 +110,10 @@ in a release; it becomes the next version's heading when that release is cut.
   commits that are neither pushed nor in its pull request. It used to delete those
   too.
 - OctoShell does less in the background when many projects are open.
+- With a Claude account, the orchestrator goes on with the same conversation instead
+  of sending the whole chat and every project again with each message. It sends
+  what is new, so a long chat uses much less of your plan. After about an hour
+  without a message it starts over, with your chat so far.
 
 ## 0.4.1 (2026-11-03)
 

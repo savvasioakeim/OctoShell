@@ -14,6 +14,7 @@
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
+//! Asked by the workspace assistant, it keeps the whole prompt in `asked/` next to itself.
 //! `[markdown]` writes one of everything a reply can have, a few letters at a time.
 //! `[pictures]` returns a picture from a tool, then replies with pictures and diagrams.
 //! Asked for its hooks, as the Hooks tab does, it has one of a plugin.
@@ -119,6 +120,31 @@ fn main() {
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
     if prompt.is_empty() || prompt.starts_with("--") {
         let asked = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+        // The workspace assistant: keep what it was sent, and answer with a reply as
+        // long as `[reply N]` asks for. A file named `lost` in there loses the
+        // conversations, as when the CLI has cleaned them up.
+        if asked.contains("\n# Open projects\n") || asked.contains("\n# Workspace update\n") {
+            let dir = env::current_exe().unwrap().with_file_name("asked");
+            std::fs::create_dir_all(&dir).unwrap();
+            let resumed = args.windows(2).find(|w| w[0] == "--resume").map(|w| w[1].clone());
+            if let (Some(id), true) = (&resumed, dir.join("lost").exists()) {
+                eprintln!("No conversation found with session ID: {id}");
+                exit(1);
+            }
+            let n = std::fs::read_dir(&dir).unwrap().filter(|f| f.as_ref().unwrap().path().extension().is_some()).count();
+            let how = if resumed.is_some() { "on" } else { "new" };
+            let id = resumed.unwrap_or(format!("s{n}"));
+            std::fs::write(dir.join(format!("{n:03}.{how}.{id}.txt")), &asked).unwrap();
+            let last = asked.lines().last().unwrap_or("");
+            if last.contains("[fail]") {
+                println!(r#"{{"is_error":true,"result":"stub: told to fail"}}"#);
+                exit(1);
+            }
+            let size = mark(last, "reply").and_then(|n| n.parse().ok()).unwrap_or(0);
+            let reply = quoted(&format!("stub: {n} {}", "The next step is ready. ".chars().cycle().take(size).collect::<String>()));
+            println!(r#"{{"is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":9}}}}}}"#);
+            return;
+        }
         println!("```\nfeat: it's \"{}\" ’; exit\n```", if asked.contains("+from the stub") { "read" } else { "blind" });
         return;
     }
