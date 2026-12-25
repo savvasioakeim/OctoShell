@@ -500,8 +500,8 @@ export function ProjectSidebar(props: Props) {
               </button>
               <button
                 onClick={() => onRemoveWorktree?.(w)}
-                title="Remove this worktree (frees its branch)"
-                className="shrink-0 rounded-sm px-1 text-muted/50 opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
+                title="Delete this worktree from disk"
+                className="shrink-0 rounded-sm px-1 text-muted/50 opacity-0 transition-opacity hover:text-red-300 focus-visible:opacity-100 group-hover:opacity-100"
               >
                 ✕
               </button>

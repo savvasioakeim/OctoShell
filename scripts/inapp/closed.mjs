@@ -111,6 +111,7 @@ await scenario(async () => {
   await click("Agent");
   const side = await say("from the side");
   await menu("side", "Close worktree…");
+  await appears("in the repository"); // it has looked at what would be lost
   await call("click", { role: "checkbox" });
   await click("Close worktree");
   await gone("side");

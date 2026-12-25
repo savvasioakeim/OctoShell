@@ -15,7 +15,7 @@ pub struct Folder {
 
 /// Fold `.` and `..` away by name. `canonicalize` would also follow links, and
 /// answer in Windows' `\\?\` form.
-fn fold(p: &Path) -> PathBuf {
+pub fn fold(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {

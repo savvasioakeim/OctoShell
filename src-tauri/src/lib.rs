@@ -28,6 +28,7 @@ mod sysstats;
 mod testbridge;
 mod timezone;
 mod tunnel;
+mod worktrees;
 
 use acp::AcpManager;
 use agent::AgentManager;
@@ -250,6 +251,10 @@ pub fn run() {
             sysstats::system_stats,
             folders::resolve_folders,
             folders::main_checkout,
+            worktrees::list_worktrees,
+            worktrees::worktree_loss,
+            worktrees::remove_worktree,
+            worktrees::worktree_is_spent,
             hooks::hook_file_read,
             hooks::hook_file_write,
             hooks::claude_hooks,

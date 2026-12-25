@@ -20,7 +20,9 @@ import { ConfirmRemove } from "./ui/ConfirmRemove";
 import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
-import { normPath, parseMergedWorktrees, pollCommand } from "./projects/worktreePrs";
+import { normPath, parseFinishedWorktrees } from "./projects/worktreePrParse";
+import { pollCommand } from "./projects/worktreePrs";
+import { WorktreeDialog } from "./projects/WorktreeDialog";
 import {
   settingsStore,
   useSettings,
@@ -37,8 +39,6 @@ import {
   copyEnvFilesScript,
   createWorktreeScript,
   gitProbeScript,
-  listWorktreesScript,
-  removeWorktreeScript,
 } from "./platform/shellScripts";
 import { capture, captureOut, type Captured } from "./util/capture";
 
@@ -649,43 +649,28 @@ export function App({ initial }: { initial: ShellController }) {
   // were completely invisible here while still holding their branch checked out,
   // so `git checkout <branch>` in the base repo failed with "already used by
   // worktree at …" pointing at something the user couldn't see anywhere.
+  /** Folders being deleted now. */
+  const deleting = useRef(new Set<string>());
   const [unopened, setUnopened] = useState<Record<string, WorktreeRef[]>>({});
   useEffect(() => {
     let cancelled = false;
     const scan = async () => {
       const roots = tabs.filter((t) => !t.worktree && t.cwd);
       const found: Record<string, WorktreeRef[]> = {};
-      for (const root of roots) {
-        let out = "";
-        try {
-          out = await captureOut(root.cwd, listWorktreesScript());
-        } catch {
-          continue; // not a repo (or git unavailable) — nothing to surface
-        }
-        const list: WorktreeRef[] = [];
-        // Porcelain: blank-line separated records, "worktree <path>" + "branch <ref>".
-        for (const rec of out.split(/\r?\n\r?\n/)) {
-          const path = rec.match(/^worktree (.+)$/m)?.[1]?.trim().replace(/\\/g, "/");
-          if (!path) continue;
-          // Only nested worktrees; the first record is the main checkout itself.
-          if (!/\/\.octoshell\/worktrees\//i.test(path)) continue;
-          const open = tabs.some((t) => t.cwd.replace(/\\/g, "/").toLowerCase() === path.toLowerCase());
-          if (open) continue;
-          list.push({
-            path,
-            name: path.split("/").pop() || path,
-            branch: rec.match(/^branch (.+)$/m)?.[1]?.replace("refs/heads/", "").trim() ?? "",
-            repoRoot: root.cwd.replace(/\\/g, "/"),
-            parentId: root.id,
-          });
-        }
+      const lists = await invoke<{ path: string; branch: string }[][]>("list_worktrees", { roots: roots.map((r) => r.cwd) });
+      roots.forEach((root, i) => {
+        const list = lists[i]
+          // Only the ones OctoShell keeps, and not one that is on its way out.
+          .filter((w) => /\/\.octoshell\/worktrees\//i.test(w.path) && !deleting.current.has(normPath(w.path)))
+          .filter((w) => !tabs.some((t) => samePath(t.cwd, w.path)))
+          .map((w) => ({ ...w, name: w.path.split("/").pop() || w.path, repoRoot: root.cwd.replace(/\\/g, "/"), parentId: root.id }));
         if (list.length) found[root.id] = list;
-      }
+      });
       if (!cancelled) setUnopened(found);
     };
     void scan();
-    // Cheap enough to re-check periodically: worktrees also appear from agents
-    // running git directly, not just from OctoShell's own creation path.
+    // Reads a few small files. Worktrees also appear from agents running git
+    // directly, not just from OctoShell's own creation path.
     const t = setInterval(() => void scan(), 20000);
     return () => {
       cancelled = true;
@@ -721,24 +706,24 @@ export function App({ initial }: { initial: ShellController }) {
 
   /** What the removal dialog is currently asking about (null = closed). */
   const [pendingRemove, setPendingRemove] = useState<
-    | { kind: "tab"; id: string; name: string }
+    | { kind: "tab"; id: string; name: string; path: string }
+    /** A worktree's folder is still there after trying. */
+    | { kind: "stuck"; name: string; path: string; repoRoot: string; lose: boolean; why: string }
     | { kind: "forget"; project: SavedProject; missing?: boolean }
     | { kind: "unopened"; path: string; name: string; repoRoot: string; parentId: string }
     | null
   >(null);
 
-  /** Close a project tab. A worktree tab asks first, because saying yes deletes
-   *  the checkout: `git worktree remove --force` plus a recursive delete take
-   *  uncommitted work with them. Everything else closes straight away, and
-   *  waits under Closed with its history. */
+  /** Close a project tab. A worktree tab asks first what becomes of its folder.
+   *  Everything else closes straight away, and waits under Closed with its history. */
   const closeProject = (id: string) => {
     if (tabs.length <= 1) return;
     const tab = tabs.find((t) => t.id === id);
     if (tab?.worktree) {
-      setPendingRemove({ kind: "tab", id, name: tab.name });
+      setPendingRemove({ kind: "tab", id, name: tab.name, path: tab.cwd });
       return;
     }
-    closeProjectNow(id, false);
+    closeProjectNow(id);
   };
 
   /** Drop a project that is not open, and all that is stored for it. */
@@ -748,11 +733,38 @@ export function App({ initial }: { initial: ShellController }) {
     setClosed((list) => dropClosed(list, p));
   };
 
-  const closeProjectNow = (id: string, deleteFromDisk: boolean, forget = deleteFromDisk) => {
+  /** Delete the folder of a worktree that is not open, and then its history. The
+   *  history stays while the folder does. `from` is the tab that was just closed. */
+  const deleteWorktree = async (w: { name: string; path: string; repoRoot: string }, lose: boolean, from?: string) => {
+    const key = normPath(w.path);
+    // Never a folder that some other tab is in.
+    if (deleting.current.has(key) || tabsRef.current.some((t) => t.id !== from && samePath(t.cwd, w.path))) return;
+    deleting.current.add(key);
+    setUnopened((u) => Object.fromEntries(Object.entries(u).map(([id, list]) => [id, list.filter((x) => !samePath(x.path, w.path))])));
+    try {
+      const id = from ?? closedAt(closedRef.current, w.path)?.id;
+      if (id) await keeping.current.get(id);
+      await invoke("remove_worktree", { repo: w.repoRoot, path: w.path, lose });
+      const was = closedAt(closedRef.current, w.path);
+      if (was) forgetClosed(was);
+    } catch (e) {
+      setPendingRemove({ kind: "stuck", name: w.name, path: w.path, repoRoot: w.repoRoot, lose, why: String(e) });
+    } finally {
+      deleting.current.delete(key);
+    }
+  };
+
+  /** Close a worktree's tab and delete its folder. */
+  const closeAndDelete = (id: string, lose: boolean) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (!tab?.worktree || tabsRef.current.length <= 1) return;
+    closeProjectNow(id);
+    void deleteWorktree({ name: tab.name, path: tab.cwd, repoRoot: tab.worktree.repoRoot }, lose, id);
+  };
+
+  const closeProjectNow = (id: string, forget = false) => {
     if (tabs.length <= 1) return; // never close the last project
     const tab = tabs.find((t) => t.id === id);
-    // Tear the shell down FIRST: on Windows a running pty holds the worktree dir
-    // as its cwd, so `git worktree remove` would block until the process exits.
     if (tab && forget) {
       tab.controller.forget();
       assignGroup(id, null);
@@ -761,18 +773,6 @@ export function App({ initial }: { initial: ShellController }) {
       setClosed((list) => addClosed(list, tab, Date.now()));
     }
     tab?.controller.dispose();
-    // Isolated worktree → remove it from git AND sweep the folder (best-effort,
-    // off the UI thread) — see removeWorktreeScript for why both.
-    // Never sweep a directory another tab is still sitting in. Removal is
-    // `--force` plus `rm -rf`, so closing one of several tabs that share a
-    // worktree would delete the checkout out from under the others, taking any
-    // uncommitted work with it. Duplicate tabs can no longer be created, but ones
-    // made before that fix are restored from storage, so the check has to stay.
-    const sharedByOther =
-      !!tab && tabs.some((t) => t.id !== tab.id && t.cwd.toLowerCase() === tab.cwd.toLowerCase());
-    if (tab?.worktree && !sharedByOther && deleteFromDisk) {
-      capture(tab.worktree.repoRoot, removeWorktreeScript(tab.cwd)).catch(() => {});
-    }
     setTabs((prev) => {
       if (prev.length <= 1) return prev;
       const remaining = prev.filter((t) => t.id !== id);
@@ -788,11 +788,8 @@ export function App({ initial }: { initial: ShellController }) {
   // refs so the long-lived interval always sees the latest tabs/close handler.
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
-  // The auto-clean poll calls the immediate form: those worktrees are already
-  // merged and the user opted into having them swept, so a dialog per repository
-  // every five minutes would be the opposite of what they asked for.
-  const closeProjectRef = useRef(closeProjectNow);
-  closeProjectRef.current = closeProjectNow;
+  const cleanRef = useRef(closeAndDelete);
+  cleanRef.current = closeAndDelete;
 
   // The test driver, only in a test build (see src/testbridge). It starts once
   // the saved projects are back, so it never opens a folder restore is about to.
@@ -851,10 +848,13 @@ export function App({ initial }: { initial: ShellController }) {
         } catch {
           continue; // gh missing / not authed / no remote — skip silently
         }
-        const finished = new Set(parseMergedWorktrees(out));
-        if (!finished.size) continue;
+        const finished = parseFinishedWorktrees(out);
         for (const t of group) {
-          if (finished.has(normPath(t.cwd))) closeProjectRef.current(t.id, true);
+          const prHead = finished.get(normPath(t.cwd));
+          const { busy, agentBusy } = t.controller.getSnapshot();
+          if (!prHead || busy || agentBusy) continue;
+          // One with work of its own stays, for the user to decide.
+          if (await invoke<boolean>("worktree_is_spent", { path: t.cwd, prHead })) cleanRef.current(t.id, false);
         }
       }
     };
@@ -1067,19 +1067,16 @@ export function App({ initial }: { initial: ShellController }) {
         )}
         <UpdatePrompt />
         {pendingRemove?.kind === "tab" && (
-          <ConfirmRemove
-            title={`Close the worktree "${pendingRemove.name}"?`}
-            message="The project closes either way. What happens to the checkout is up to you."
-            diskOption={{
-              label: "Delete the worktree from disk too",
-              hint: "Runs git worktree remove --force and deletes the folder. Anything in there that is not committed is gone. Unticked, the worktree stays on disk and you can open it again later, with its history.",
-            }}
-            confirmLabel="Close worktree"
+          <WorktreeDialog
+            open
+            name={pendingRemove.name}
+            path={pendingRemove.path}
             onCancel={() => setPendingRemove(null)}
-            onConfirm={(fromDisk) => {
+            onConfirm={(fromDisk, lose) => {
               const { id } = pendingRemove;
               setPendingRemove(null);
-              closeProjectNow(id, fromDisk);
+              if (fromDisk) closeAndDelete(id, lose);
+              else closeProjectNow(id);
             }}
           />
         )}
@@ -1095,27 +1092,32 @@ export function App({ initial }: { initial: ShellController }) {
             onConfirm={() => {
               const { project } = pendingRemove;
               setPendingRemove(null);
-              if (tabs.some((t) => t.id === project.id)) closeProjectNow(project.id, false, true);
+              if (tabs.some((t) => t.id === project.id)) closeProjectNow(project.id, true);
               else forgetClosed(project);
             }}
           />
         )}
         {pendingRemove?.kind === "unopened" && (
+          <WorktreeDialog
+            open={false}
+            name={pendingRemove.name}
+            path={pendingRemove.path}
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={(_, lose) => {
+              setPendingRemove(null);
+              void deleteWorktree(pendingRemove, lose);
+            }}
+          />
+        )}
+        {pendingRemove?.kind === "stuck" && (
           <ConfirmRemove
-            title={`Delete the worktree "${pendingRemove.name}"?`}
-            message="This worktree is not open anywhere, so removing it means deleting it: git worktree remove --force, then the folder itself. Anything in there that is not committed is gone."
-            confirmLabel="Delete"
+            title={`"${pendingRemove.name}" was not deleted`}
+            message={`${pendingRemove.path}: ${pendingRemove.why}.`}
+            confirmLabel="Try again"
             onCancel={() => setPendingRemove(null)}
             onConfirm={() => {
-              const w = pendingRemove;
               setPendingRemove(null);
-              void capture(w.repoRoot, removeWorktreeScript(w.path)).catch(() => {});
-              const was = closedAt(closed, w.path);
-              if (was) forgetClosed(was);
-              setUnopened((u) => ({
-                ...u,
-                [w.parentId]: (u[w.parentId] ?? []).filter((x) => x.path !== w.path),
-              }));
+              void deleteWorktree(pendingRemove, pendingRemove.lose);
             }}
           />
         )}

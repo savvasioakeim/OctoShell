@@ -107,7 +107,8 @@ function ours(all, webkitBefore) {
 
 const MB = (n) => Math.round(n / 1024 / 1024);
 async function idle(webkitBefore) {
-  await sleep(SETTLE_MS);
+  // The terminals start one after another behind the window: wait for the last one.
+  for (let had = -1, now; (now = ours(processes(), webkitBefore).length) > had; had = now) await sleep(SETTLE_MS);
   const before = new Map(ours(processes(), webkitBefore).map((p) => [p.pid, p.cpu]));
   const t0 = Date.now();
   await sleep(SAMPLE_MS);
