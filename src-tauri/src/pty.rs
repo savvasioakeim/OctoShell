@@ -107,6 +107,11 @@ impl PtyManager {
         for builder in shells::commands(shell_id, &start_dir)? {
             match pair.slave.spawn_command(builder) {
                 Ok(mut c) => {
+                    // Tie the shell (and every command it runs) to OctoShell's lifetime
+                    // at once: closing the app during the wait below left it behind.
+                    if let Some(pid) = c.process_id() {
+                        crate::jobctl::add(pid);
+                    }
                     // Spawning is not the same as running. A Store-packaged shell
                     // launched by its packaged path hands off to a freshly
                     // activated process and dies immediately, which looks like a
@@ -129,12 +134,6 @@ impl PtyManager {
             }
         }
         let child = child.ok_or_else(|| format!("failed to spawn shell `{shell_id}`: {last_err}"))?;
-
-        // Tie the shell (and every command it runs) to OctoShell's lifetime so a
-        // crash or hot-reload can't leave an orphaned shell behind.
-        if let Some(pid) = child.process_id() {
-            crate::jobctl::add(pid);
-        }
 
         drop(pair.slave);
 
