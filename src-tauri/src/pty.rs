@@ -604,8 +604,10 @@ fn hex(b: Option<&u8>) -> Option<u8> {
 // Tauri commands
 // ---------------------------------------------------------------------------
 
+/// Async, because starting a shell takes a few hundred milliseconds and a plain
+/// command would hold the window still for that long.
 #[tauri::command]
-pub fn open_new_tab(
+pub async fn open_new_tab(
     app: AppHandle,
     manager: State<'_, PtyManager>,
     id: String,
@@ -613,7 +615,12 @@ pub fn open_new_tab(
     shell: Option<String>,
     on_output: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
-    manager.open(app, id, cwd, shell.unwrap_or_else(|| shells::default_id().into()), on_output)
+    let m = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        m.open(app, id, cwd, shell.unwrap_or_else(|| shells::default_id().into()), on_output)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

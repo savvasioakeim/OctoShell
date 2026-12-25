@@ -97,6 +97,9 @@ in a release; it becomes the next version's heading when that release is cut.
   closed project waits under Closed, below the list of projects. Open it from there,
   or by its folder, and it goes on where it was. To delete its history, right-click
   it and choose Remove from OctoShell, which asks first.
+- OctoShell opens faster with many projects. They all appear at once, with their
+  history, and their terminals start behind them, the one in front first. With 20
+  projects on our test machine the wait went from 13 seconds to 4.
 
 ## 0.4.1 (2026-11-03)
 
