@@ -43,6 +43,10 @@ export function ProjectPicker({ fresh, list: known, current, groups, assign, onA
   /** Folders added here. They become projects when the window is saved. */
   const [added, setAdded] = useState<Pickable[]>([]);
   const list = [...added, ...known];
+  /** The folder that was added last. */
+  const [show, setShow] = useState<string | null>(null);
+  const shownRow = useRef<HTMLLIElement>(null);
+  useEffect(() => shownRow.current?.scrollIntoView({ block: "nearest" }), [show]);
   const [picked, setPicked] = useState(() => new Set(fresh ? [] : current));
   const [query, setQuery] = useState("");
   /** Groups opened or shut by hand. The rest show their projects while there are few. */
@@ -85,9 +89,12 @@ export function ProjectPicker({ fresh, list: known, current, groups, assign, onA
     if (!folder) return;
     const have = list.find((p) => samePath(p.cwd, folder.cwd));
     if (!have) setAdded((was) => [{ ...folder, open: false, working: false }, ...was]);
-    toggle([have?.id ?? folder.id], true);
+    const at = have?.id ?? folder.id;
+    toggle([at], true);
     // In sight, wherever it is in the list.
-    setQuery(have?.name ?? folder.name);
+    setQuery("");
+    setUnfolded((u) => ({ ...u, [groups.find((g) => g.id === (have && groupOf(have)))?.id ?? ""]: true }));
+    setShow(at);
   };
   const dropped = !fresh && current.some((id) => !picked.has(id) && list.some((p) => p.id === id && p.open));
 
@@ -189,10 +196,11 @@ export function ProjectPicker({ fresh, list: known, current, groups, assign, onA
                     {shown.map((p) => (
                       <li
                         key={p.id}
+                        ref={p.id === show ? shownRow : undefined}
                         draggable={!p.parentId}
                         onDragStart={(e) => { setDrag(p.id); e.dataTransfer.effectAllowed = "move"; }}
                         onDragEnd={() => setDrag(null)}
-                        className={`group/row flex items-center gap-2 pr-2.5 hover:bg-edge/50 ${p.parentId ? "pl-12" : "pl-7"} ${p.id === found[0]?.id ? "bg-edge/40" : ""}`}
+                        className={`group/row flex items-center gap-2 pr-2.5 hover:bg-edge/50 ${p.parentId ? "pl-12" : "pl-7"} ${p.id === (q ? found[0]?.id : show) ? "bg-edge/40" : ""}`}
                       >
                         <label title={p.cwd} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-[13px] text-gray-200">
                           <input type="checkbox" aria-label={p.name} checked={picked.has(p.id)} onChange={(e) => toggle([p.id], e.target.checked)} className="accent-accent" />
