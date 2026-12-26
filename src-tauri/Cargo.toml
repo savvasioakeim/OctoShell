@@ -44,7 +44,7 @@ getrandom = "0.4"
 # Web Push (push.rs). No client feature: the crate builds and ENCRYPTS the message
 # (RFC 8291) and signs the VAPID header, and reqwest — already here — does the
 # sending. Pulling its bundled HTTP stack would mean a second one in the binary.
-web-push-native = "0.5"
+web-push-native = "0.6"
 # For http::Uri, which web-push-native takes. Already in the tree via axum/hyper.
 http = "1"
 # Server-side AI calls; rustls avoids a system OpenSSL dependency on Windows.
@@ -76,7 +76,9 @@ sysinfo = { version = "0.39", default-features = false, features = ["system", "d
 # failure is silent: a correctly marked screenshot of nothing.
 xcap = { version = "0.9", features = ["wgc"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-tauri-plugin-updater = "2.11.0"
+# Without its default `zip`: our updates are an .exe, an .msi and an .app.tar.gz, so
+# nothing here opens a zip archive, and the zip crate it needs has open advisories.
+tauri-plugin-updater = { version = "2.11.0", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-process = "2.3.1"
 # A QA screenshot has to fire while the app UNDER TEST has focus, so the trigger
 # can't be a DOM keydown in our own window — it has to be an OS-level shortcut.

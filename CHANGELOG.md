@@ -153,6 +153,8 @@ in a release; it becomes the next version's heading when that release is cut.
 - With that on, a task whose Claude account reaches its limit goes on with another
   of your profiles, if you have allowed one there. When all are at their limit, the
   tasks wait and go by themselves when one has room again.
+- Updated the packages with open security advisories. The zip package, which only
+  the updater brought in, is gone: our updates are never zip archives.
 
 ## 0.4.1 (2026-11-03)
 

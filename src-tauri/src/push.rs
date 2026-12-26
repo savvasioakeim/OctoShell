@@ -115,10 +115,10 @@ fn key_pair(app: &AppHandle, state: &PushState) -> Result<ES256KeyPair, String> 
 /// .subscribe` rejects that — with an error that names nothing useful. So it is
 /// re-encoded here, and a test pins the length and leading 0x04.
 fn application_server_key(kp: &ES256KeyPair) -> Result<Vec<u8>, String> {
-    use web_push_native::p256::elliptic_curve::sec1::ToEncodedPoint;
+    use web_push_native::p256::elliptic_curve::sec1::ToSec1Point;
     let compressed = kp.public_key().to_bytes();
     let pk = PublicKey::from_sec1_bytes(&compressed).map_err(|e| format!("bad VAPID point: {e}"))?;
-    Ok(pk.to_encoded_point(false).as_bytes().to_vec())
+    Ok(pk.to_sec1_point(false).as_bytes().to_vec())
 }
 
 /// The `applicationServerKey` the page passes to `pushManager.subscribe`.
@@ -173,10 +173,8 @@ fn decode(sub: &Subscription) -> Result<(PublicKey, Auth), String> {
         .decode(sub.auth.trim())
         .map_err(|e| format!("bad auth: {e}"))?;
     let public = PublicKey::from_sec1_bytes(&p).map_err(|e| format!("bad p256dh point: {e}"))?;
-    if a.len() != 16 {
-        return Err(format!("auth secret is {} bytes, expected 16", a.len()));
-    }
-    Ok((public, *Auth::from_slice(&a)))
+    let auth = Auth::try_from(a.as_slice()).map_err(|_| format!("auth secret is {} bytes, expected 16", a.len()))?;
+    Ok((public, auth))
 }
 
 /// Send one notification to every subscribed device.

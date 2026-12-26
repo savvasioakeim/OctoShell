@@ -33,8 +33,8 @@ await scenario(async () => {
 
   await call("click", { role: "button", text: "Open in terminal" });
   await until("the terminal to have it", (s) => active(s).busy && active(s).mode === "shell");
+  check("the keyboard goes to it", await appears("keys go to app"));
   await new Promise((r) => setTimeout(r, 2500)); // its prompt is drawn on a canvas, which `find` can't read
-  check("the keyboard goes to it", (await call("find", { text: "keys go to app" })).matches.length === 1);
   console.log(`      ${screenshot("terminal")}`);
 
   await mode("Agent");
