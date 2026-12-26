@@ -21,7 +21,7 @@ await scenario(async () => {
   let last = tab.blocks.at(-1);
   if (last.text !== "stub: hello [tool] [wait 1200]") throw new Error(`this is not the stub: ${JSON.stringify(tab.blocks)}`);
   check("a finished turn says so under its reply", last.turn?.how === "finished" && last.turn.tools === 1 && last.turn.ms >= 1200 && last.turn.ms < 10_000, last);
-  check("the line is on screen", (await see("Finished")) && (await see("1 tool call")));
+  check("the line is on screen", (await appears("Finished")) && (await appears("1 tool call")));
 
   await send("breaks [fail]");
   tab = await idle("the failure");

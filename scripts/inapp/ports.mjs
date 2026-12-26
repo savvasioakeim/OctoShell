@@ -2,6 +2,7 @@
 // port, and asks. Needs `npm run test:build`.
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { call, installStub, launch, removeStub, sandbox, screenshot, sleep } from "../test-bridge/client.mjs";
@@ -11,12 +12,16 @@ const SERVER = `const port = Number(process.argv[2] || process.env.PORT);
 require("http").createServer((_, r) => r.end(process.pid + " " + process.cwd())).listen(port, process.argv[3], () => console.log("on http://localhost:" + port));`;
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => r(port)); }); });
 /** Who answers on a port: its process and folder. */
-const who = async (port) => {
-  try {
-    const [pid, ...dir] = (await (await fetch(`http://localhost:${port}`, { headers: { connection: "close" } })).text()).split(" ");
-    return { pid: Number(pid), dir: path.basename(dir.join(" ")) };
-  } catch { return null; }
-};
+const who = (port) => new Promise((done) => {
+  const req = http.get({ host: "localhost", port, agent: false, timeout: 3000 }, (res) => {
+    let text = "";
+    res.on("data", (d) => (text += d)).on("end", () => {
+      const [pid, ...dir] = text.split(" ");
+      done({ pid: Number(pid), dir: path.basename(dir.join(" ")) });
+    });
+  });
+  req.on("timeout", () => req.destroy()).on("error", () => done(null));
+});
 const comes = async (fn) => {
   for (let i = 0; i < 100; i++, await sleep(200)) if (await fn()) return true;
   return false;
