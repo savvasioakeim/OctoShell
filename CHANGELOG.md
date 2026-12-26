@@ -146,6 +146,13 @@ in a release; it becomes the next version's heading when that release is cut.
   read yet, and does not start when the tests failed. The orchestrator goes on once
   the tests and the review have both ended, with one message where it used two.
 - Run tests in a project's menu uses the test command you set for that project.
+- The orchestrator can choose the model and effort of each task: a cheaper model for
+  simple work, a stronger one for hard work. The card shows the choice and why, and
+  you can change it before you confirm. It counts for that task only. It is off
+  until you turn it on in Settings, under Model and account for each task.
+- With that on, a task whose Claude account reaches its limit goes on with another
+  of your profiles, if you have allowed one there. When all are at their limit, the
+  tasks wait and go by themselves when one has room again.
 
 ## 0.4.1 (2026-11-03)
 

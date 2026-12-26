@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AiClient, type ChatMessage, type ChatOpts, type ChatReply } from "./AiClient";
 import { OrchestratorRow } from "./OrchestratorRow";
 import { accountKey, noteLimits, parseLimits, parseUsageReport } from "../agents/planLimits";
+import { limitNote, type TaskChoice } from "../agents/taskChoice";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { useUnsent } from "../util/unsent";
@@ -25,7 +26,8 @@ import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentCont
 import { checkLines } from "../review/newWork";
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
-import { PROVIDER_DEFS, supportsProfile } from "../agents/providers";
+import { fmtTime } from "../blocks/AgentBlock";
+import { CLAUDE_MODELS, EFFORT_LEVELS, PROVIDER_DEFS, supportsProfile } from "../agents/providers";
 import { isCommand, isCompact, isReport, isUpkeep, matchCommands, offered, parseContextUsage, pickModel } from "../agents/slash";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
@@ -52,7 +54,8 @@ import { useAdapt } from "../util/usePalette";
  *  counting the action as pending, so every impatient re-click started ANOTHER
  *  dispatch. It is deliberately NOT persisted (see the session-sync effect): a
  *  reload must never resurrect a card stuck mid-flight. */
-type ActionState = "running" | "done" | "dismissed" | "error";
+/** "waiting": every account it may run on is at its limit. */
+type ActionState = "running" | "waiting" | "done" | "dismissed" | "error";
 
 /** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
 /** One saved assistant conversation. The active session's content is the live
@@ -395,6 +398,10 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   // stale map and both pass. A ref is written and read synchronously, so the
   // second caller sees the first immediately.
   const inFlightRef = useRef<Set<string>>(new Set());
+  /** Tasks that wait for an account to have room, by chat and card. */
+  const waitingRef = useRef(new Map<string, { action: OrchestratorAction; until: number }>());
+  /** What you chose on a card instead of what the orchestrator proposed. */
+  const [choices, setChoices] = useState<Record<string, TaskChoice>>({});
   // Latest liveWatch, read inside the stable runAction callback.
   const liveWatchRef = useRef(liveWatch);
   liveWatchRef.current = liveWatch;
@@ -534,7 +541,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     if (!hydrated.current) return;
     // Drop in-flight marks on the way to storage: a dispatch cannot survive a
     // reload, so a persisted "running" would be a card frozen forever.
-    const settled = Object.fromEntries(Object.entries(actionState).filter(([, v]) => v !== "running"));
+    const settled = Object.fromEntries(Object.entries(actionState).filter(([, v]) => v !== "running" && v !== "waiting"));
     setSessions((prev) => {
       const next = prev.map((s) =>
         s.id === chatId
@@ -563,8 +570,10 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     setMessages(s.messages);
     // What still runs is not stored as running (see the sync effect).
     const running = [...inFlightRef.current].filter((k) => k.startsWith(`${s.id}/`)).map((k) => [k.slice(s.id.length + 1), "running" as const]);
-    setActionState({ ...s.actionState, ...Object.fromEntries(running) });
-    setActionErr({});
+    const waiting = [...waitingRef.current].filter(([k]) => k.startsWith(`${s.id}/`)).map(([k, w]) => [k.slice(s.id.length + 1), w] as const);
+    setActionState({ ...s.actionState, ...Object.fromEntries(running), ...Object.fromEntries(waiting.map(([k]) => [k, "waiting" as const])) });
+    setActionErr(Object.fromEntries(waiting.map(([k, w]) => [k, clockTime(w.until)])));
+    setChoices({});
     setSessionMenu(false);
   };
 
@@ -663,6 +672,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   }, []);
 
   const buildContext = useCallback((): Context => {
+    const choosing = settings.taskChoice.enabled;
     // Only digest projects worth the bytes: the ones the user actually touched this
     // session (ran a command/agent in) plus the active tab. This began as a fix for
     // Windows' ~32 KB argv limit (since removed — the context goes over stdin now),
@@ -674,7 +684,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     });
     const projects = relevant.map((p) => {
       const snap = snaps.get(p.id);
-      const status = `agent: ${snap?.agentBusy ? "running" : snap?.agentChecking ? "finished, its work is being checked (not done yet)" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
+      const status = `agent: ${snap?.agentBusy ? "running" : snap?.agentChecking ? "finished, its work is being checked (not done yet)" : "idle"}${choosing ? `, model: ${p.controller.modelInUse() ?? "default"}` : ""}, shell: ${snap?.busy ? "busy" : "idle"}`;
       const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
       // The agent's last written report in full — the authoritative outcome the
       // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
@@ -716,6 +726,15 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       // Its age alone is no news.
       return { id: p.id, key, text: report ? key.replace(AGE, fmtAge(report.at)) : key };
     });
+    if (choosing) {
+      const next = (tabs.find((p) => p.id === activeId) ?? tabs[0])?.controller.accountForTask();
+      const waiting = [...waitingRef.current].filter(([k]) => k.startsWith(`${chatId}/`)).map(([, w]) => w.action.project);
+      const note = [
+        next && "until" in next ? "Plan limits: reached. Tasks you send wait until they reset." : limitNote(next?.account.limits ?? null, Date.now() / 1000),
+        ...(waiting.length ? [`Tasks already waiting for that, not to be sent again: ${waiting.join(", ")}.`] : []),
+      ].join(" ");
+      projects.push({ id: "plan-limits", key: note, text: note });
+    }
     // Names list still covers EVERY open project so the orchestrator can dispatch to
     // any of them by exact name, even ones we didn't digest.
     const names = tabs.map((p) => p.name).join(", ") || "(none)";
@@ -738,6 +757,9 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         ...(settings.workspace.orchestratorWorktrees
           ? ['- ISOLATED WORK → add a "branch": {"action":"dispatch","project":"<repo>","branch":"<branch-name>","prompt":"…"}. OctoShell then creates a git worktree off that repo as its OWN project (visible in the sidebar) with its OWN dedicated agent, and runs the prompt there. Use this for any task that should be isolated or run in parallel (e.g. a PR/feature per branch). Then DO NOT instruct the agent to run `git worktree add` itself — that makes an invisible folder handled by the wrong agent; let the "branch" field do it. Fan out parallel work as several branch-dispatches off the same repo, one per branch.']
           : ['- WORKTREES ARE DISABLED in settings: do NOT use the "branch" field. Dispatch every task directly to the named project\'s own agent. If two tasks target the same project, run them sequentially (don\'t interrupt a busy agent).']),
+        ...(choosing
+          ? ['- MODEL PER TASK: give each dispatch the model it needs, as "model", "effort" and "why" next to "prompt": {"model":"sonnet","effort":"medium","why":"<at most 8 words, in the user\'s language>"}. haiku: mechanical edits, renames, texts, looking something up. sonnet: ordinary work that is clearly described. opus: unclear bugs, design, changes across many files, anything costly to get wrong. fable: only when the user asks for it. Effort is low, medium, high, xhigh or max, and medium suits most. A follow-up on what an agent just did continues its conversation, which another model would have to read from the start: keep the model listed next to that project unless it is not up to the task. Leave the three out to use the project\'s own.']
+          : []),
         '- "cancel" stops a running agent: {"action":"cancel","project":"<name>"}.',
         '- ALWAYS add "branch" to a "cancel" or "review" whose target is a worktree: {"action":"cancel","project":"<repo>","branch":"<branch-name>"}. The same branch name can exist as a worktree in several repos (a ticket spanning fe+be), and project alone can then hit the wrong agent. With "branch" the target is exact.',
         "- Prefer dispatching to idle agents; don't interrupt a busy one unless the user asks.",
@@ -784,7 +806,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         : []),
     ].join("\n\n");
     return { rules, names, active: tabs.find((p) => p.id === activeId)?.name ?? "", projects };
-  }, [tabs, snaps, activeId, autoRun, liveWatch, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.reviewAgent.checkTests, settings.orchestratorReadonly]);
+  }, [tabs, snaps, activeId, autoRun, liveWatch, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.reviewAgent.checkTests, settings.orchestratorReadonly, settings.taskChoice.enabled, chatId]);
 
   // The `claude` conversation behind each chat. Kept only while the app runs: by
   // the next start its cache has mostly expired.
@@ -1113,7 +1135,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
 
   /** Execute a confirmed action against the resolved project's controller. Never
    *  call this directly — `runAction` wraps it with the in-flight guard. */
-  const execAction = async (chat: string, key: string, a: OrchestratorAction) => {
+  const execAction = async (chat: string, key: string, a: OrchestratorAction, anyway: boolean) => {
       // Spend brake: refuse NEW agent work once the session cost limit is hit
       // (cancels still go through).
       // Every failure path records WHY (rendered on the card) — a dispatch that
@@ -1183,6 +1205,16 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         fail("session cost limit reached — raise it in Settings, then retry.");
         return;
       }
+      const choice = a.kind === "dispatch" ? a.choice : undefined;
+      if (a.kind === "dispatch" && !anyway) {
+        const on = (a.branch && findWorktreeTab(a.project, a.branch)) || resolveProject(a.project, "idle");
+        const next = on?.controller.accountForTask();
+        if (next && "until" in next) {
+          waitingRef.current.set(`${chat}/${key}`, { action: a, until: next.until });
+          mark(chat, key, "waiting", clockTime(next.until));
+          return;
+        }
+      }
       // Worktree dispatch: branch a fresh, isolated session off the named project
       // and run the agent THERE — so it shows in the bar and gets its OWN agent,
       // instead of the named project's single agent doing work across worktrees.
@@ -1195,7 +1227,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         if (open) {
           open.controller.setMode("agent");
           linkPeers(open);
-          if (!open.controller.runAgent(a.prompt, { orchestrated: true })) {
+          if (!open.controller.runAgent(a.prompt, { orchestrated: true, choice })) {
             fail(`the agent in worktree "${open.name}" is still busy — stop it, then retry.`);
             return;
           }
@@ -1222,7 +1254,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         createdRef.current = [...createdRef.current, wt];
         wt.controller.setMode("agent");
         linkPeers(wt);
-        wt.controller.runAgent(a.prompt, { orchestrated: true });
+        wt.controller.runAgent(a.prompt, { orchestrated: true, choice });
         watchDispatched(wt.id, chat);
         onSelect(wt.id);
         rememberDispatch(wt.name, wt.controller.getCwd());
@@ -1250,7 +1282,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         // runAgent refuses (returns false) when that agent is already busy — an
         // orchestrated dispatch never preempts. Surface it instead of dropping it
         // silently (that's how QA fixes went missing before).
-        const ok = p.controller.runAgent(a.prompt, { orchestrated: true });
+        const ok = p.controller.runAgent(a.prompt, { orchestrated: true, choice });
         if (!ok) {
           fail(`the agent in "${p.name}" is still busy — stop it, then retry.`);
           return;
@@ -1271,20 +1303,23 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       mark(chat, key, "done");
   };
 
+  const chosen = (key: string, a: OrchestratorAction): OrchestratorAction => (a.kind === "dispatch" && choices[key] ? { ...a, choice: choices[key] } : a);
+
   /** Run a confirmed action exactly once. The guard is the whole point: worktree
    *  dispatch is async, so between the click and the result there is a window in
    *  which the card still looks unconfirmed. Re-clicking it (or "Run all") used to
    *  start a second, third, … dispatch of the same task — each one adopting the
    *  same worktree as a fresh tab with its own agent, so eight agents ended up
    *  editing one directory. */
-  const runAction = async (key: string, a: OrchestratorAction) => {
+  const runAction = async (key: string, a: OrchestratorAction, anyway = false) => {
     const chat = chatId;
     const doing = `${chat}/${key}`;
     if (inFlightRef.current.has(doing)) return;
     inFlightRef.current.add(doing);
+    waitingRef.current.delete(doing);
     mark(chat, key, "running");
     try {
-      await execAction(chat, key, a);
+      await execAction(chat, key, a, anyway);
     } catch (e) {
       mark(chat, key, "error", String(e));
     } finally {
@@ -1292,7 +1327,21 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     }
   };
 
+  // Send what waited, once its time has come. A chat that is not open sends its own
+  // when you go back to it, as its projects may be closed.
+  const sendWaiting = useRef(() => {});
+  sendWaiting.current = () => {
+    for (const [doing, w] of waitingRef.current) {
+      if (doing.startsWith(`${chatId}/`) && w.until * 1000 <= Date.now()) void runAction(doing.slice(chatId.length + 1), w.action);
+    }
+  };
+  useEffect(() => {
+    const t = setInterval(() => sendWaiting.current(), 5000);
+    return () => clearInterval(t);
+  }, []);
+
   const dismissAction = useCallback((key: string) => {
+    waitingRef.current.delete(`${chatIdRef.current}/${key}`);
     setActionState((s) => ({ ...s, [key]: "dismissed" }));
   }, []);
 
@@ -2142,7 +2191,9 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                         action={a}
                         state={actionState[key]}
                         reason={actionErr[key]}
-                        onConfirm={() => runAction(key, a)}
+                        choice={settings.taskChoice.enabled && a.kind === "dispatch" ? choices[key] ?? a.choice ?? NO_CHOICE : undefined}
+                        onChoice={(c) => setChoices((all) => ({ ...all, [key]: c }))}
+                        onConfirm={(anyway) => runAction(key, chosen(key, a), anyway)}
                         onDismiss={() => dismissAction(key)}
                       />
                     );
@@ -2152,7 +2203,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                       onClick={() =>
                         actions.forEach((a, j) => {
                           const key = `${i}:${j}`;
-                          if (!actionState[key]) runAction(key, a);
+                          if (!actionState[key]) runAction(key, chosen(key, a));
                         })
                       }
                       className="w-full rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
@@ -2425,20 +2476,34 @@ function WatchTick({ content }: { content: string }) {
   );
 }
 
+const PICK = "rounded-sm border border-edge bg-well px-1.5 py-0.5 text-[11px] text-gray-300 outline-none";
+const NO_CHOICE: TaskChoice = { model: null, effort: null, why: "" };
+
+function clockTime(epochSec: number): string {
+  const at = new Date(epochSec * 1000);
+  const time = fmtTime(epochSec * 1000);
+  return at.toDateString() === new Date().toDateString() ? time : `${at.toLocaleDateString([], { weekday: "long" })} ${time}`;
+}
+
 /** A single proposed orchestration action — a confirm/dismiss card, or its
  *  resolved outcome. Nothing runs until the user clicks Confirm. */
 function ActionCard({
   action,
   state,
   reason,
+  choice,
+  onChoice,
   onConfirm,
   onDismiss,
 }: {
   action: OrchestratorAction;
+  /** The model and effort of a task, when they are chosen for each. */
+  choice?: TaskChoice;
+  onChoice: (c: TaskChoice) => void;
   state?: ActionState;
   /** Why it failed, when known — shown verbatim so a dead dispatch is diagnosable. */
   reason?: string;
-  onConfirm: () => void;
+  onConfirm: (anyway?: boolean) => void;
   onDismiss: () => void;
 }) {
   const isDispatch = action.kind === "dispatch";
@@ -2460,6 +2525,23 @@ function ActionCard({
         <span>
           {isDispatch ? "Dispatching to" : isReview ? "Starting review on" : "Stopping"} <b>{target}</b>…
         </span>
+      </div>
+    );
+  }
+  if (state === "waiting") {
+    return (
+      <div className="rounded-sm border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-200">
+        <div>
+          The task for <b>{target}</b> waits until {reason}, when a plan has room again.
+        </div>
+        <div className="mt-1.5 flex gap-2">
+          <button onClick={() => onConfirm(true)} className="rounded-sm border border-amber-500/40 px-2 py-0.5 hover:bg-amber-500/20">
+            Send now
+          </button>
+          <button onClick={onDismiss} className="rounded-sm border border-edge px-2 py-0.5 text-muted hover:bg-edge/50">
+            Dismiss
+          </button>
+        </div>
       </div>
     );
   }
@@ -2500,9 +2582,20 @@ function ActionCard({
           {action.prompt}
         </div>
       )}
+      {choice && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+          <select aria-label="Model for this task" value={choice.model ?? ""} onChange={(e) => onChoice({ ...choice, model: e.target.value || null, why: "" })} className={PICK}>
+            {CLAUDE_MODELS.map((m) => <option key={m.label} value={m.value ?? ""}>{m.value ? m.label : "Project's model"}</option>)}
+          </select>
+          <select aria-label="Effort for this task" value={choice.effort ?? ""} onChange={(e) => onChoice({ ...choice, effort: e.target.value || null })} className={PICK}>
+            {EFFORT_LEVELS.map((l) => <option key={l.label} value={l.value ?? ""}>{l.value ? `${l.label} effort` : "Project's effort"}</option>)}
+          </select>
+          {choice.why && <span className="min-w-0 flex-1 truncate" title={choice.why}>{choice.why}</span>}
+        </div>
+      )}
       <div className="mt-2 flex gap-2">
         <button
-          onClick={onConfirm}
+          onClick={() => onConfirm()}
           className="rounded-sm bg-accentfill px-2.5 py-1 text-xs font-medium text-onaccent hover:bg-accent/80"
         >
           ✓ Confirm

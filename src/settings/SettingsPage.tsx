@@ -213,7 +213,7 @@ function AiTab({
   onApplyProfileToAll?: (profileId: string | null) => void;
 }) {
   const [applied, setApplied] = useState(false);
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, orchestratorReadonly } = useSettings();
+  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, taskChoice, orchestratorReadonly } = useSettings();
 
   const addProfile = async () => {
     const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
@@ -363,6 +363,37 @@ function AiTab({
       <OrchestratorMcpSection cwds={projects.map((p) => p.cwd)} />
 
       <MemorySection />
+
+      <Section
+        title="Model and account for each task"
+        desc="For the tasks the orchestrator sends to Claude agents."
+      >
+        <ToggleRow
+          label="Let the orchestrator choose"
+          desc="It proposes a model and an effort for each task: a cheaper one for simple work, a stronger one for hard work. You see them on the card and can change them before you confirm. They count for that task only. When the plan is at its limit, tasks wait until it resets."
+          checked={taskChoice.enabled}
+          onChange={(v) => settingsStore.setTaskChoice({ enabled: v })}
+        />
+        {taskChoice.enabled && profiles.length > 0 && (
+          <div className="mt-3">
+          <Field label="Accounts that may take over">
+            <p className="mb-1.5 text-xs text-muted">
+              When a project's account is at its limit, its tasks go on with one of these. The project stays on that account, in a new conversation. Pick only accounts you may use for this work.
+            </p>
+            {[{ id: "", name: "Default login" }, ...profiles].map((p) => (
+              <label key={p.id} className="flex cursor-pointer items-center gap-2 py-0.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={taskChoice.accounts.includes(p.id)}
+                  onChange={(e) => settingsStore.setTaskChoice({ accounts: e.target.checked ? [...taskChoice.accounts, p.id] : taskChoice.accounts.filter((x) => x !== p.id) })}
+                />
+                {p.name}
+              </label>
+            ))}
+          </Field>
+          </div>
+        )}
+      </Section>
 
       <Section
         title="Checks when a task ends"

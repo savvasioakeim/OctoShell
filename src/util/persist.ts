@@ -51,6 +51,7 @@ export const KEY = {
   systemSettings: "octoshell.settings.system",
   dictationLanguage: "octoshell.settings.dictationLanguage",
   reviewAgent: "octoshell.settings.reviewAgent",
+  taskChoice: "octoshell.settings.taskChoice",
   ollamaSettings: "octoshell.settings.ollama",
   orchestratorMcp: "octoshell.settings.orchestratorMcp",
   skillsOff: "octoshell.settings.skillsOff",

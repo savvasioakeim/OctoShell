@@ -10,6 +10,7 @@
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
 //! `[mcp]` has MCP servers that are down or signed out, less those it is told to deny.
+//! `[as?]` answers its model, effort and account, and whether it takes over from another.
 //! `[folders?]` answers which extra folders it was given.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[commit a.txt]` writes that file and commits it, after a wait. As the review agent it keeps its prompt in
@@ -165,7 +166,15 @@ fn main() {
             };
             // `[send red: fix it (commit a.txt)]`: the same with that text, its marks in round brackets.
             let reply = match mark(last, "send").and_then(|t| t.split_once(": ")) {
-                Some((project, text)) => quoted(&format!("stub: {n}\n```octo-actions\n[{{\"action\":\"dispatch\",\"project\":\"{project}\",\"prompt\":\"{}\"}}]\n```", text.replace('(', "[").replace(')', "]"))),
+                Some((to, text)) => {
+                    // `[send red as opus low: …]` proposes that model and effort.
+                    let (project, choice) = match to.split_once(" as ").and_then(|(p, c)| Some((p, c.split_once(' ')?))) {
+                        Some((p, (model, effort))) => (p, format!(r#","model":"{model}","effort":"{effort}","why":"small change""#)),
+                        None => (to, String::new()),
+                    };
+                    let text = text.replace('(', "[").replace(')', "]");
+                    quoted(&format!("stub: {n}\n```octo-actions\n[{{\"action\":\"dispatch\",\"project\":\"{project}\",\"prompt\":\"{text}\"{choice}}}]\n```"))
+                }
                 None => reply,
             };
             let tokens = mark(last, "context").unwrap_or("10");
@@ -236,6 +245,14 @@ fn main() {
             std::process::Command::new("git").args(args).status().unwrap();
         }
     }
+    // An account is at its limit while the file `full` in its folder holds a time to come.
+    let account = env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
+    let full = std::fs::read_to_string(std::path::Path::new(&account).join("full")).ok().and_then(|t| t.trim().parse::<u64>().ok());
+    if let Some(until) = full.filter(|t| !account.is_empty() && *t > SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()) {
+        println!(r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":{until},"unifiedWindows":{{"five_hour":{{"utilization":1,"resetsAt":{until}}}}}}}}}"#);
+        println!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"You've hit your session limit"}}]}},"error":"rate_limit"}}"#);
+        exit(1);
+    }
     if last.contains("[signed out]") {
         println!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"Failed to authenticate"}}]}},"error":"authentication_failed"}}"#);
         exit(1);
@@ -261,6 +278,11 @@ fn main() {
         format!("stub: rules {}", if prompt.contains("<<GLOBAL RULES") { "given" } else { "not given" })
     } else if last.contains("[steps?]") {
         format!("stub: steps {}", if prompt.contains("EVERY task") { "always" } else if prompt.contains("TASK STEPS") { "bigger" } else { "off" })
+    } else if last.contains("[as?]") {
+        let given = |flag: &str| args.windows(2).find(|w| w[0] == flag).map_or("none", |w| w[1].as_str());
+        let account = account.rsplit(['/', '\\']).next().unwrap();
+        let taking_over = if prompt.contains("You take over from an agent") { ", takes over" } else { "" };
+        format!("stub: {last} model {}, effort {}, account {account}{taking_over}", given("--model"), given("--effort"))
     } else if last.contains("[folders?]") {
         let names = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].rsplit(['/', '\\']).next().unwrap());
         format!("stub: folders {}", names.collect::<Vec<_>>().join(" "))
