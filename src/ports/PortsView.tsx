@@ -6,6 +6,8 @@
 import { useState } from "react";
 import { usePorts, portsStore, type PortInfo } from "./portsStore";
 import { useSettings } from "../settings/settingsStore";
+import { useServices } from "../services/serviceStore";
+import { ConfirmRemove } from "../ui/ConfirmRemove";
 
 interface Row {
   port: number;
@@ -18,6 +20,8 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
   const ports = usePorts();
   const { trackedPorts } = useSettings().workspace;
   const [killing, setKilling] = useState<number | null>(null);
+  const [asking, setAsking] = useState<Row | null>(null);
+  const services = useServices();
 
   // Merge live listeners with tracked ports: group listeners by port, then union
   // with the tracked set so pinned-but-free ports still show. Tracked ports first
@@ -39,20 +43,35 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
     .sort((a, b) => a - b)
     .map((port) => ({ port, procs: byPort.get(port) ?? [], tracked: false }));
 
-  const kill = async (port: number) => {
+  const kill = async ({ port, procs }: Row) => {
+    setAsking(null);
     setKilling(port);
     try {
-      await portsStore.kill(port);
+      await portsStore.kill(port, procs.map((p) => p.pid));
     } finally {
       setKilling(null);
     }
   };
 
+  /** A server from the Services panel goes with one click. The rest can be anything,
+   *  Docker or a system service too. */
+  const askKill = (r: Row) =>
+    services.some((s) => s.status === "running" && s.port === r.port) ? void kill(r) : setAsking(r);
+
   return (
     <div className="flex-1 overflow-y-auto p-2">
+      {asking && (
+        <ConfirmRemove
+          title={`Stop what is using port ${asking.port}?`}
+          message={`OctoShell did not start ${namesOf(asking)}. Work it has not saved is lost.`}
+          confirmLabel="Stop it"
+          onCancel={() => setAsking(null)}
+          onConfirm={() => void kill(asking)}
+        />
+      )}
       <Group label="Tracked">
         {trackedRows.map((r) => (
-          <PortRow key={`t-${r.port}`} row={r} killing={killing === r.port} onKill={() => kill(r.port)} />
+          <PortRow key={`t-${r.port}`} row={r} killing={killing === r.port} onKill={() => askKill(r)} />
         ))}
         <button
           onClick={onOpenSettings}
@@ -65,13 +84,17 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
       {otherRows.length > 0 && (
         <Group label={`Other listening (${otherRows.length})`}>
           {otherRows.map((r) => (
-            <PortRow key={`o-${r.port}`} row={r} killing={killing === r.port} onKill={() => kill(r.port)} />
+            <PortRow key={`o-${r.port}`} row={r} killing={killing === r.port} onKill={() => askKill(r)} />
           ))}
         </Group>
       )}
     </div>
   );
 }
+
+/** Labelled explicitly: a bare number next to a process name reads as a version
+ *  or a count as easily as a process id. */
+const namesOf = (row: Row) => row.procs.map((p) => `${p.process} (PID: ${p.pid})`).join(", ");
 
 function Group({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -84,9 +107,7 @@ function Group({ label, children }: { label: string; children: React.ReactNode }
 
 function PortRow({ row, killing, onKill }: { row: Row; killing: boolean; onKill: () => void }) {
   const inUse = row.procs.length > 0;
-  // Labelled explicitly: a bare number next to a process name reads as a version
-  // or a count as easily as a process id.
-  const proc = row.procs.map((p) => `${p.process} (PID: ${p.pid})`).join(", ");
+  const proc = namesOf(row);
   return (
     <div
       className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${
@@ -103,6 +124,7 @@ function PortRow({ row, killing, onKill }: { row: Row; killing: boolean; onKill:
           onClick={onKill}
           disabled={killing}
           title={`Kill the process on :${row.port}`}
+          aria-label={`Kill the process on :${row.port}`}
           className="shrink-0 rounded-sm border border-red-400/40 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-medium text-red-300 hover:bg-red-500/20 disabled:opacity-50"
         >
           {killing ? "…" : "Kill"}

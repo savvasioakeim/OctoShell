@@ -1527,7 +1527,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             const cwd = tab.controller.getCwd();
             // A user-pinned dev command wins over the orchestrator's guess.
             const command = projectConfigStore.get(cwd).dev || item.backend.command;
-            const { url } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command });
+            const { url, error } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command });
+            if (error) throw new Error(`${error} The Services panel can stop it.`);
             // LOUD fallback: a branch was expected but we resolved to a base checkout.
             const warning =
               wantBranch && !isWorktreeCwd(cwd)
@@ -1550,7 +1551,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               `No start command for "${item.title}". Set a dev script (right-click the project → Project scripts) or add startCommand to the QA block.`,
             );
           }
-          const { url } = await serviceStore.start({ name: tab.name, cwd, command });
+          const { url, error } = await serviceStore.start({ name: tab.name, cwd, command });
+          if (error) throw new Error(`${error} The Services panel can stop it.`);
           const warning =
             item.branch && !isWorktreeCwd(cwd)
               ? `⚠️ Started from the BASE checkout (${tab.name}), not a worktree for "${item.branch}". You may be testing stale code — open the feature's worktree, then restart this server.`

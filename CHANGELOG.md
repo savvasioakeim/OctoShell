@@ -153,6 +153,11 @@ in a release; it becomes the next version's heading when that release is cut.
 - With that on, a task whose Claude account reaches its limit goes on with another
   of your profiles, if you have allowed one there. When all are at their limit, the
   tasks wait and go by themselves when one has room again.
+- Starting a dev server no longer stops whatever else is on its port, such as a
+  server of yours in another window or of another worktree. OctoShell says what it
+  is, and stops it only if you say so. An older copy from the same folder is still
+  replaced. The Ports panel also asks before it stops something OctoShell did not
+  start, and both now see servers that listen on IPv6 only.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 
