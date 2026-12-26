@@ -86,7 +86,7 @@ await scenario(async () => {
   await starts("red");
   await task("blue", "never");
   await appears("It waits for its turn");
-  await call("click", { role: "button", text: "Stop", exact: true });
+  await call("click", { role: "button", name: "Stop everything" });
   check("the orchestrator's Stop holds what waits too", await appears("You stopped the work, so it waits for you."));
   await until("red to stop", (x) => !tab(x, "red").agent.busy);
   await sleep(2500);
