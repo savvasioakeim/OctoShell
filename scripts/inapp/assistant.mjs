@@ -8,7 +8,7 @@ import { appears, check, scenario } from "./lib.mjs";
 
 const ASKED = path.join(STUB_DIR, "asked");
 const seen = () => (fs.existsSync(ASKED) ? fs.readdirSync(ASKED).filter((f) => f.endsWith(".txt")).sort() : []);
-const box = { role: "textbox", name: "Ask about all your projects…" };
+const box = { role: "textbox", name: "Ask about the projects of this chat…" };
 const active = (s) => s.tabs.find((t) => t.active);
 
 /** Ask the assistant, and answer how it was sent, to which conversation, and what. */
@@ -144,5 +144,5 @@ await scenario(async () => {
   await call("type", { ...box, text: "/compact", submit: true });
   check("/compact says so when there is nothing to go on with", await appears("There is nothing to compact"));
   await call("type", { ...box, text: "/clear", submit: true });
-  check("/clear opens a new chat, and none of the three asked the CLI", (await appears("Ask me about any project")) && seen().length === sentBefore, seen().length - sentBefore);
+  check("/clear opens a new chat, and none of the three asked the CLI", (await appears("Ask me about the projects of this chat")) && seen().length === sentBefore, seen().length - sentBefore);
 }, removeStub);

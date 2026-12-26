@@ -38,7 +38,6 @@ export const KEY = {
   assistantSessions: "octoshell.assistant.sessions",
   orchestrator: "octoshell.orchestrator",
   orchestratorCommands: "octoshell.orchestrator.commands",
-  watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",
   aiModel: "octoshell.ai.model",
   aiProfiles: "octoshell.ai.profiles",
@@ -89,6 +88,7 @@ export const KEY = {
   /** What a project's input was left with: see ShellController.saveLeft. */
   left: (id: string) => `octoshell.left.${id}`,
   activeProject: "octoshell.activeProject",
+  chatProjects: "octoshell.chat.projects",
   assistantUnsent: "octoshell.assistant.unsent",
   declSeen: (id: string) => `octoshell.declseen.${id}`,
 };

@@ -123,6 +123,16 @@ in a release; it becomes the next version's heading when that release is cut.
   to change it without opening Settings.
 - If you open another orchestrator chat while an answer is on its way, the answer
   goes to the chat that asked. It used to replace the messages of the open one.
+- Each orchestrator chat has its own projects. The project list shows those of
+  the open chat, and the orchestrator knows only about them. The chats you
+  already have keep every project that is open now. A new one starts with none,
+  and you pick from the open ones or add a folder.
+- Changing chat closes nothing: terminals and agents go on, and a project can be
+  in several chats. The list of chats says which have agents at work. What an
+  agent finishes while another chat is open, its own chat takes up when you go
+  back to it.
+- You can write in one chat while the orchestrator still answers in another.
+- With Auto on, opening an old chat no longer runs what it had proposed back then.
 
 ## 0.4.1 (2026-11-03)
 

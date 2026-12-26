@@ -11,6 +11,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import type { GitStat, Group, WorktreeRef } from "../App";
 import { ClosedList } from "./ClosedList";
+import { OtherList } from "./OtherList";
 import type { ClosedProject } from "./closedProjects";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
@@ -35,7 +36,16 @@ export interface ProjectTab {
 }
 
 interface Props {
+  /** The projects of the open chat. */
   tabs: ProjectTab[];
+  /** The other open ones. */
+  others: ProjectTab[];
+  chat: string | null;
+  onAdd: (id: string) => void;
+  /** Close it in every chat. */
+  onCloseAll: (id: string) => void;
+  /** Another chat has it too, so closing it here leaves it running there. */
+  isShared: (id: string) => boolean;
   activeId: string;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
@@ -172,7 +182,7 @@ export function ProjectSidebar(props: Props) {
   const {
     tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, stats,
     groups: rawGroups, assign, onAssign, onReorder, onReorderGroup, unopened, onOpenWorktree,
-    onRemoveWorktree, closed, onOpenClosed, onRemoveClosed,
+    onRemoveWorktree, closed, onOpenClosed, onRemoveClosed, others, chat, onAdd, onCloseAll, isShared,
   } = props;
 
   // A group is told apart by its colour, and those eight colours were picked
@@ -189,7 +199,7 @@ export function ProjectSidebar(props: Props) {
     [rawGroups, adapt],
   );
 
-  const snaps = useAllSnapshots(tabs);
+  const snaps = useAllSnapshots([...tabs, ...others]);
 
   const [wtInput, setWtInput] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -376,15 +386,13 @@ export function ProjectSidebar(props: Props) {
             </button>
           )}
           <span className="flex-1" />
-          {tabs.length > 1 && (
-            <button
-              onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
-              className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
-              title={isWt ? "Close worktree…" : "Close project (its history is kept)"}
-            >
-              ×
-            </button>
-          )}
+          <button
+            onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
+            className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
+            title={isShared(t.id) ? "Take it out of this chat (another chat has it too)" : isWt ? "Close worktree…" : "Close project (its history is kept)"}
+          >
+            ×
+          </button>
         </div>
         {stat && (
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
@@ -578,8 +586,9 @@ export function ProjectSidebar(props: Props) {
               // Without this the panel is a bare trace line hanging in the dark,
               // which reads as broken rather than empty.
               <p className="px-3 py-2 text-[11px] leading-relaxed text-muted/80">
-                No projects yet. Add a folder below and it appears here, with its branches and
-                worktrees underneath it.
+                {others.length
+                  ? "No projects in this chat yet. Pick from the ones below, or add a folder."
+                  : "No projects yet. Add a folder below and it appears here, with its branches and worktrees underneath it."}
               </p>
             )}
             {ungrouped.map((t) => renderProject(t, 1))}
@@ -611,6 +620,7 @@ export function ProjectSidebar(props: Props) {
         </div>
       </div>
 
+      {leftTab === "projects" && <OtherList key={chat} list={others} empty={!tabs.length} onAdd={onAdd} onClose={onCloseAll} />}
       {leftTab === "projects" && <ClosedList list={closed} onOpen={onOpenClosed} onRemove={onRemoveClosed} />}
 
       <div className="m-2 space-y-1.5">
@@ -890,7 +900,7 @@ function Board({
 /** Right-click menu — content depends on what was clicked. */
 function ContextMenu({
   ctx, close, groups, assign, onAssign, onCreateGroup, onSetGroupColor, onRenameGroup,
-  onDeleteGroup, onClose, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts,
+  onDeleteGroup, onClose, onCloseAll, isShared, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts,
 }: Props & {
   ctx: Ctx;
   close: () => void;
@@ -1104,15 +1114,23 @@ function ContextMenu({
                 No group
               </button>
             )}
-            {tabs.length > 1 && (
               <>
                 <div className="my-1 border-t border-edge" />
+                {isShared(ctx.id!) && (
+                  <button
+                    className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                    title="Another chat has it too, and it goes on running there."
+                    onClick={() => { onClose(ctx.id!); close(); }}
+                  >
+                    Take out of this chat
+                  </button>
+                )}
                 <button
                   className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
                   title={projTab?.parentId ? undefined : "Its history is kept. Open it again from Closed, or by its folder."}
-                  onClick={() => { onClose(ctx.id!); close(); }}
+                  onClick={() => { onCloseAll(ctx.id!); close(); }}
                 >
-                  {projTab?.parentId ? "Close worktree…" : "Close project"}
+                  {projTab?.parentId ? "Close worktree…" : isShared(ctx.id!) ? "Close in every chat" : "Close project"}
                 </button>
                 {!projTab?.parentId && (
                   <button className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge" onClick={() => { onRemove(ctx.id!); close(); }}>
@@ -1120,7 +1138,6 @@ function ContextMenu({
                   </button>
                 )}
               </>
-            )}
           </>
         )}
 

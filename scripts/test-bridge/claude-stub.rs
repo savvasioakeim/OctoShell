@@ -156,6 +156,11 @@ fn main() {
             if let Some((five, week)) = mark(last, "limits").and_then(|l| l.split_once(' ')) {
                 println!(r#"{{"type":"rate_limit_event","rate_limit_info":{{"unifiedWindows":{{"five_hour":{{"utilization":0.{five}}},"seven_day":{{"utilization":0.{week}}}}}}}}}"#);
             }
+            // `[task red 3000]`: an answer that sends the project red a task of 3 seconds.
+            let reply = match mark(last, "task").and_then(|t| t.split_once(' ')) {
+                Some((project, ms)) => quoted(&format!("stub: {n}\n```octo-actions\n[{{\"action\":\"dispatch\",\"project\":\"{project}\",\"prompt\":\"sent [wait {ms}]\"}}]\n```")),
+                None => reply,
+            };
             let tokens = mark(last, "context").unwrap_or("10");
             println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":{tokens},"cache_creation":{{"ephemeral_1h_input_tokens":9}}}},"modelUsage":{{"stub":{{"contextWindow":200000}}}}}}"#);
             return;
