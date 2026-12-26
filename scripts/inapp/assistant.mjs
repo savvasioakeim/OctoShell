@@ -123,7 +123,7 @@ await scenario(async () => {
   check("so does the row, whose menu then closes", (await model())?.includes("sonnet") && !(await see("Opus")), await model());
   await row("Orchestrator account");
   console.log(`      ${screenshot("assistant-account")}`);
-  await call("key", { ...box, key: "Escape" });
+  await call("key", { ...box, key: "Escape", force: true }); // the menu covers it
   check("Escape closes the account's menu", !(await see("Default (home)")));
   await call("type", { ...box, text: "/compact", submit: true });
   check("/compact says so when there is nothing to go on with", await appears("There is nothing to compact"));
