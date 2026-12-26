@@ -46,7 +46,10 @@ export function ProjectPicker({ fresh, list: known, current, groups, assign, onA
   /** The folder that was added last. */
   const [show, setShow] = useState<string | null>(null);
   const shownRow = useRef<HTMLLIElement>(null);
-  useEffect(() => shownRow.current?.scrollIntoView({ block: "nearest" }), [show]);
+  useEffect(() => {
+    // In a body of its own: newer engines answer with a promise, which is no cleanup.
+    void shownRow.current?.scrollIntoView({ block: "nearest" });
+  }, [show]);
   const [picked, setPicked] = useState(() => new Set(fresh ? [] : current));
   const [query, setQuery] = useState("");
   /** Groups opened or shut by hand. The rest show their projects while there are few. */

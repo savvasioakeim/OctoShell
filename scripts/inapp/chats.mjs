@@ -169,6 +169,26 @@ await scenario(async () => {
   await call("type", { text: "echo here", submit: true });
   await until("its terminal", (x) => active(x).blocks.some((b) => b.command === "echo here" && b.status === "success"));
   check("a closed project opens when it is picked, terminal and all", (await mine()) === "chats-green", await mine());
+
+  // A folder that is new here, and one that is not.
+  const rows = async (name) => (await call("find", { role: "checkbox", name, exact: true })).matches.length;
+  const add = async (cwd) => {
+    await call("next_folder", { cwd });
+    await call("click", { role: "button", name: "New project" });
+    await call("click", { role: "button", name: "Add a project that is not in OctoShell yet" });
+    await sleep(400);
+  };
+  const grey = sandbox("chats-grey");
+  await add(grey);
+  await click("Cancel");
+  check("a new folder is nothing until it is saved", !tab(await call("state"), "chats-grey"));
+  await add(grey);
+  check("a new folder is ticked, next to what the chat has", (await ticked("chats-grey")) && (await ticked("chats-green")));
+  await click("Save");
+  await front("chats-grey");
+  check("saved, it is open and in front", await there({ text: "chats-green", exact: true }));
+  await add(grey);
+  check("the same folder again is not added twice", (await rows("chats-grey")) === 1 && (await ticked("chats-grey")));
 }, () => {
   removeStub();
   fs.rmSync(ASKED, { recursive: true, force: true });

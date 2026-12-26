@@ -57,6 +57,7 @@ An element is named by `id` (from `snapshot` or `find`) or by any of `role`,
 | `select_tab`, `close_tab` | `tab` (id or name) | `close_tab` refuses a worktree, whose dialog can delete its folder |
 | `settings_get` | `path` like `agent.model` | Secrets come back blanked |
 | `settings_set` | `section`, `value` | |
+| `next_folder` | `cwd` | What the next folder window answers, once and without showing it. No `cwd` is Cancel |
 | `storage_set` | `key`, `value` | Writes one `octoshell.` key, for seeding a profile before a relaunch |
 | `come_back` | `minutes` | As if the window got the focus back after that long |
 | `logs` | `since_seq` | Warnings, errors and uncaught exceptions from the page |
