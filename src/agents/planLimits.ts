@@ -13,6 +13,8 @@ export interface LimitWindow {
 export interface PlanLimits {
   session: LimitWindow | null;
   week: LimitWindow | null;
+  /** A turn was refused for a limit, which may be one of a single model: until when. */
+  refusedUntil?: number;
 }
 
 function toWindow(w: any): LimitWindow | null {
@@ -29,7 +31,8 @@ export function parseLimits(info: any): PlanLimits | null {
   const type = String(info?.rateLimitType ?? "five_hour");
   const session = all ? toWindow(all.five_hour) : type === "five_hour" ? toWindow(info) : null;
   const week = all ? toWindow(all.seven_day) : type === "seven_day" ? toWindow(info) : null;
-  return session || week ? { session, week } : null;
+  const refusedUntil = info?.status === "rejected" && typeof info.resetsAt === "number" ? info.resetsAt : null;
+  return session || week || refusedUntil ? { session, week, ...(refusedUntil && { refusedUntil }) } : null;
 }
 
 /** The same two windows, as `/usage` gives them. */
@@ -73,7 +76,7 @@ export function accountKey(configDir: string | null, sandboxed: boolean): string
 }
 export function noteLimits(account: string, l: PlanLimits): void {
   const old = readings.get(account);
-  readings.set(account, { session: l.session ?? old?.session ?? null, week: l.week ?? old?.week ?? null });
+  readings.set(account, { session: l.session ?? old?.session ?? null, week: l.week ?? old?.week ?? null, ...(l.refusedUntil && { refusedUntil: l.refusedUntil }) });
   listeners.forEach((fn) => fn());
 }
 export function limitsOf(account: string): PlanLimits | null {

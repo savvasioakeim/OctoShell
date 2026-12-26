@@ -11,13 +11,14 @@ import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { keepPictures } from "../util/pictures";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
-import { acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { EFFORT_LEVELS, acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
 import { stepRules } from "../agents/taskSteps";
 import { agentFolders } from "../projects/projectConfig";
 import { mcpOff, noteMcp, setMcpOff } from "../projects/projectMcp";
 import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
-import { accountKey, noteLimits } from "../agents/planLimits";
+import { accountKey, limitsOf, noteLimits } from "../agents/planLimits";
+import { fullUntil, pickAccount, usable, type Account, type TaskChoice } from "../agents/taskChoice";
 import { effectiveShell, isWindows } from "../platform/platform";
 import { settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
@@ -118,6 +119,8 @@ export interface AgentTextBlock extends BaseBlock {
    *  task that arrived over the network is never indistinguishable from one the
    *  person at the keyboard typed. */
   via?: "phone";
+  /** What a task from the orchestrator ran with, when that was chosen for it. */
+  choice?: string;
   /** The CLI answered this itself, to a slash command: not a reply of the agent. */
   command?: { name: string; context?: ContextUsage };
 }
@@ -346,6 +349,12 @@ export class ShellController {
    *  the NEXT turn — `claude --model` can't change a turn already in flight. */
   private agentModel: string | null = null;
   private agentEffort: string | null = null;
+  /** What the orchestrator chose for the turn that runs. The project keeps its own. */
+  private turnChoice: TaskChoice | null = null;
+  /** The model of the last turn: another one has to read the conversation again. */
+  private turnModel: string | null = null;
+  /** What to tell an agent that takes over from another account, once. */
+  private takingOver = "";
   private agentThought = "";
   /** Which agent CLI drives this project (claude / gemini). */
   private agentProvider: AgentProvider = "claude";
@@ -1580,7 +1589,7 @@ export class ShellController {
     this.emit();
   }
 
-  runAgent(prompt: string, opts?: { orchestrated?: boolean; via?: "phone"; now?: boolean }): boolean {
+  runAgent(prompt: string, opts?: { orchestrated?: boolean; via?: "phone"; now?: boolean; choice?: TaskChoice }): boolean {
     const text = prompt.trim();
     if (!text) return false;
     if (this.agentBusy || this.errand?.holdsSession) {
@@ -1601,7 +1610,60 @@ export class ShellController {
     const more = opts?.orchestrated ? "Then:" : "Then the user added:";
     this.reviewTask = owed ? `${owed}\n\n${more}\n${text}` : opts?.orchestrated ? text : null;
     if (opts?.orchestrated && !owed) this.workStart = this.checksOn() ? startOfWork(this.cwd) : null;
+    if (opts?.orchestrated) {
+      const next = this.accountForTask();
+      if ("account" in next) this.moveTo(next.account);
+    }
     this.startTurn(text, opts);
+    return true;
+  }
+
+  private accounts(): { own: Account; others: Account[] } {
+    const { profiles, taskChoice, system } = settingsStore.getSnapshot();
+    const as = (dir: string | null, name: string): Account => ({ dir, name, limits: limitsOf(accountKey(dir, system.sandboxAgentCommands)) });
+    const all = [as(null, "the default login"), ...profiles.map((p) => as(p.configDir, p.name))];
+    const allowed = ["", ...profiles.map((p) => p.id)].map((id) => taskChoice.accounts.includes(id));
+    return {
+      own: all.find((a) => a.dir === this.agentConfigDir) ?? as(this.agentConfigDir, "its own account"),
+      // The sandbox has one login of its own.
+      others: system.sandboxAgentCommands ? [] : all.filter((_, i) => allowed[i]),
+    };
+  }
+
+  private choosing(): boolean {
+    return settingsStore.getSnapshot().taskChoice.enabled && this.agentProvider === "claude";
+  }
+
+  /** The account a task from the orchestrator would run on, or when one has room. */
+  accountForTask(): { account: Account } | { until: number } {
+    const { own, others } = this.accounts();
+    return this.choosing() ? pickAccount(own, others, Date.now() / 1000) : { account: own };
+  }
+
+  /** Go on with another account. The conversation stays with the one that had it. */
+  private moveTo(to: Account): void {
+    if (to.dir === this.agentConfigDir) return;
+    const { own } = this.accounts();
+    if (this.agentSessionId) this.takingOver = "You take over from an agent on another account and do not have its conversation. Its work is in this folder: look at `git status`, `git diff` and `git log` before you start, and do not do again what is done.";
+    this.setAgentConfigDir(to.dir);
+    this.blocks.push({
+      id: crypto.randomUUID(), kind: "agentText", role: "assistant", startedAt: Date.now(), provider: this.agentProvider,
+      text: `The plan of **${own.name}** has too little left. This project goes on with **${to.name}**, in a new conversation.`,
+    });
+  }
+
+  /** The task that runs was cut off by its account's limit: finish it on another one. */
+  private goOnElsewhere(): boolean {
+    if (!this.agentOrchestrated || this.turnCancelled || !this.lastAgentPrompt || !this.choosing()) return false;
+    const now = Date.now() / 1000;
+    if (fullUntil(limitsOf(this.turnAccount), now) === null) return false;
+    const next = this.accountForTask();
+    if (!("account" in next) || next.account.dir === this.agentConfigDir) return false;
+    this.settleOpenBlocks();
+    this.moveTo(next.account);
+    this.resumeRetried = false;
+    this.emit();
+    this.sendToAgent(this.lastAgentPrompt, null);
     return true;
   }
 
@@ -1720,7 +1782,10 @@ export class ShellController {
     return true;
   }
 
-  private startTurn(text: string, opts?: { orchestrated?: boolean; via?: "phone" }): void {
+  private startTurn(text: string, opts?: { orchestrated?: boolean; via?: "phone"; choice?: TaskChoice }): void {
+    this.turnChoice = opts?.choice && settingsStore.getSnapshot().taskChoice.enabled && !isAcp(this.agentProvider)
+      ? usable(opts.choice, PROVIDER_DEFS[this.agentProvider].models.map((m) => m.value), supportsEffort(this.agentProvider) ? EFFORT_LEVELS.map((e) => e.value) : [], this.agentContext?.used ?? 0)
+      : null;
     this.touched = true;
     this.turnCancelled = false;
     this.takeOver = false;
@@ -1733,6 +1798,7 @@ export class ShellController {
       text,
       startedAt: Date.now(),
       via: opts?.via,
+      ...(this.turnChoice && { choice: this.choiceLabel(this.turnChoice) }),
     });
     // Every prompt this agent runs goes in the project's task journal: it is what
     // "QA this worktree" hands the orchestrator as "what was this work".
@@ -1757,6 +1823,17 @@ export class ShellController {
     this.emit();
 
     this.sendToAgent(text, this.agentSessionId);
+  }
+
+  private choiceLabel(c: TaskChoice): string {
+    const model = PROVIDER_DEFS[this.agentProvider].models.find((m) => m.value === c.model && c.model)?.label;
+    const effort = EFFORT_LEVELS.find((e) => e.value === c.effort && c.effort)?.label.toLowerCase();
+    return [model, effort && `${effort} effort`, c.why].filter(Boolean).join(" · ");
+  }
+
+  /** The model its conversation is used to: the last turn's, else the project's. */
+  modelInUse(): string | null {
+    return (this.agentSessionId && this.turnModel) || this.agentModel;
   }
 
   /** Spawn one agent turn. Split out so a failed `--resume` can be retried as a
@@ -1786,7 +1863,9 @@ export class ShellController {
     // change that lands mid-task is exactly the one that breaks an assumption.
     const peerBlock = opening && this.peers.length ? this.peerRoster() : "";
     const newsBlock = bare ? "" : this.contractNews(); // reading it marks it as told
-    const preamble = [rulesBlock, stepRule, devRule, peerBlock, newsBlock].filter(Boolean).join("\n\n");
+    const model = this.turnChoice?.model ?? this.agentModel;
+    if (!bare) this.turnModel = model;
+    const preamble = [this.takingOver, rulesBlock, stepRule, devRule, peerBlock, newsBlock].filter(Boolean).join("\n\n");
     const full = preamble && !bare ? `${preamble}\n\n${prompt}` : prompt;
 
     // ACP path: one long-lived session drives the chosen ACP agent over the
@@ -1831,11 +1910,11 @@ export class ShellController {
         prompt: full,
         cwd: this.cwd,
         resume,
-        model: this.agentModel,
+        model,
         provider: this.agentProvider,
         approval: this.agentApproval,
         configDir: this.agentConfigDir,
-        effort: supportsEffort(this.agentProvider) ? this.agentEffort : null,
+        effort: supportsEffort(this.agentProvider) ? this.turnChoice?.effort ?? this.agentEffort : null,
         // Read at dispatch time, not cached: toggling a skill in Settings should
         // apply to the next turn without restarting anything.
         skillsOff: settingsStore.getSnapshot().skillsOff,
@@ -2028,6 +2107,16 @@ export class ShellController {
     }));
   }
 
+  /** Any tool still "running" — or approval still pending — means the turn ended
+   *  (or was cancelled) before resolving; settle them so the UI isn't stuck. */
+  private settleOpenBlocks(): void {
+    for (const b of this.blocks) {
+      if (b.kind === "agentTool" && b.status === "running") b.status = "error";
+      if (b.kind === "agentApproval" && b.status === "pending") b.status = "denied";
+    }
+    this.agentTools.clear();
+  }
+
   private onAgentDone(error?: string, code = 0): void {
     // A stale `--resume` (the stored session vanished — e.g. the profile/account
     // was switched, or tokens ran out under the old account) fails with "No
@@ -2051,17 +2140,14 @@ export class ShellController {
       return;
     }
 
+    if (code !== 0 && this.goOnElsewhere()) return;
+
     this.agentBusy = false;
+    this.takingOver = "";
     if (!this.upkeepTurn) this.agentTurns++;
     this.agentOrchestrated = false;
     this.streamingTextId = null;
-    // Any tool still "running" — or approval still pending — means the turn ended
-    // (or was cancelled) before resolving; settle them so the UI isn't stuck.
-    for (const b of this.blocks) {
-      if (b.kind === "agentTool" && b.status === "running") b.status = "error";
-      if (b.kind === "agentApproval" && b.status === "pending") b.status = "denied";
-    }
-    this.agentTools.clear();
+    this.settleOpenBlocks();
     // Only surface stderr as an error block on a real failure — many CLIs (e.g.
     // gemini) print harmless warnings to stderr while exiting 0.
     const failed = code !== 0;

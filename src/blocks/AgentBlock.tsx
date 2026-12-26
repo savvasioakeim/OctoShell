@@ -52,6 +52,7 @@ export function AgentTextBlockView({ block }: { block: AgentTextBlock }) {
           </span>
         )}
         <span className="text-muted">{fmtTime(block.startedAt)}</span>
+        {block.choice && <span className="truncate text-muted" title={`Chosen by the orchestrator for this task: ${block.choice}`}>{block.choice}</span>}
       </div>
       <Markdown text={text} />
       {long && (

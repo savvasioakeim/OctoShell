@@ -62,7 +62,7 @@ function wireKind(b: Block): Reply {
     case "command":
       return { kind: b.kind, command: b.command, status: b.status, exitCode: b.exitCode ?? null, output: cap(b.outputText, 2000) };
     case "agentText":
-      return { kind: b.kind, role: b.role, text: cap(b.text, 2000), ...(b.command && { command: b.command.name }) };
+      return { kind: b.kind, role: b.role, text: cap(b.text, 2000), ...(b.command && { command: b.command.name }), ...(b.choice && { choice: b.choice }) };
     case "agentTool":
       return { kind: b.kind, tool: b.toolName, input: cap(b.toolInput, 400), status: b.status, isError: !!b.isError };
     case "agentApproval":
@@ -137,6 +137,8 @@ const SETTERS: Record<string, (v: never) => unknown> = {
   appearance: (v: Patch<typeof settingsStore.setAppearance>) => settingsStore.setAppearance(v),
   system: (v: Patch<typeof settingsStore.setSystem>) => settingsStore.setSystem(v),
   reviewAgent: (v: Patch<typeof settingsStore.setReviewAgent>) => settingsStore.setReviewAgent(v),
+  taskChoice: (v: Patch<typeof settingsStore.setTaskChoice>) => settingsStore.setTaskChoice(v),
+  profile: (v: { name: string; configDir: string }) => settingsStore.addProfile(v.name, v.configDir),
   notifications: (v: Patch<typeof settingsStore.setNotifications>) => settingsStore.setNotifications(v),
   memory: (v: Patch<typeof settingsStore.setMemory>) => settingsStore.setMemory(v),
   globalRules: (v: string) => settingsStore.setGlobalRules(v),

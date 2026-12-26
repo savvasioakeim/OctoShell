@@ -3,6 +3,8 @@
 // JSON block in its reply; we parse that out, hide it from the rendered text, and
 // surface each action as a confirmation card. Only the user's click runs them.
 
+import { readChoice, type TaskChoice } from "../agents/taskChoice";
+
 /** A worktree (or base checkout) whose work this task depends on, or which
  *  depends on it. Several, because one backend can feed many frontends. */
 export interface PeerRef {
@@ -12,7 +14,7 @@ export interface PeerRef {
 }
 
 export type OrchestratorAction =
-  | { kind: "dispatch"; project: string; prompt: string; branch?: string; peers?: PeerRef[] }
+  | { kind: "dispatch"; project: string; prompt: string; branch?: string; peers?: PeerRef[]; choice?: TaskChoice }
   // `branch` disambiguates: one ticket can have same-named worktrees in several
   // repos, so project alone can't say which agent to hit.
   | { kind: "cancel"; project: string; branch?: string }
@@ -86,10 +88,8 @@ function normalize(item: any): OrchestratorAction | null {
     const prompt = typeof item.prompt === "string" ? item.prompt.trim() : "";
     if (!prompt) return null;
     const peers = normalizePeers(item.peers ?? item.related);
-    const base = branch
-      ? { kind: "dispatch" as const, project, prompt, branch }
-      : { kind: "dispatch" as const, project, prompt };
-    return peers.length ? { ...base, peers } : base;
+    const choice = readChoice(item);
+    return { kind: "dispatch", project, prompt, ...(branch && { branch }), ...(peers.length && { peers }), ...(choice && { choice }) };
   }
   if (verb === "cancel" || verb === "stop") {
     return branch ? { kind: "cancel", project, branch } : { kind: "cancel", project };

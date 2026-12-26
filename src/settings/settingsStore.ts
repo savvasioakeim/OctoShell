@@ -35,6 +35,15 @@ export interface OrchestratorDefaults {
   profileId: string | null;
 }
 
+/** What the orchestrator may choose for each task it sends. */
+export interface TaskChoiceSettings {
+  /** The model and effort. */
+  enabled: boolean;
+  /** Profiles that may take a task when the project's own account is full. "" is the
+   *  default login. */
+  accounts: string[];
+}
+
 /** When OctoShell auto-removes a worktree (and its local folder). */
 export type AutoCleanMode = "off" | "onApprove" | "onMerge";
 /** Which native shell the PTY launches — an id from the backend's shell table
@@ -188,6 +197,7 @@ export interface SettingsState {
   system: SystemSettings;
   /** Automated pre-QA review agent (global). */
   reviewAgent: ReviewAgentSettings;
+  taskChoice: TaskChoiceSettings;
   /** Local LLM (Ollama) connection + inference defaults. */
   ollama: OllamaSettings;
   /** MCP server names the ORCHESTRATOR is allowed to use (from the user's Claude
@@ -298,6 +308,7 @@ const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, top
 // it keeps the behaviour it already had.
 const DEFAULT_NOTIFY: NotifySettings = { scope: "all", awayCard: true };
 const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { checkTests: false, enabled: false, provider: "claude", model: null, profileId: null };
+const DEFAULT_TASK_CHOICE: TaskChoiceSettings = { enabled: false, accounts: [] };
 const DEFAULT_OLLAMA: OllamaSettings = {
   baseUrl: "http://localhost:11434",
   contextWindow: 8192,
@@ -367,6 +378,7 @@ class SettingsStore {
       })(),
       system: { ...DEFAULT_SYSTEM, ...loadJSON<Partial<SystemSettings>>(KEY.systemSettings, {}) },
       reviewAgent: { ...DEFAULT_REVIEW_AGENT, ...loadJSON<Partial<ReviewAgentSettings>>(KEY.reviewAgent, {}) },
+      taskChoice: { ...DEFAULT_TASK_CHOICE, ...loadJSON<Partial<TaskChoiceSettings>>(KEY.taskChoice, {}) },
       ollama: { ...DEFAULT_OLLAMA, ...loadJSON<Partial<OllamaSettings>>(KEY.ollamaSettings, {}) },
       orchestratorMcp: loadJSON<string[]>(KEY.orchestratorMcp, []),
       skillsOff: loadJSON<string[]>(KEY.skillsOff, []),
@@ -416,6 +428,7 @@ class SettingsStore {
     saveJSON(KEY.appearanceSettings, next.appearance);
     saveJSON(KEY.systemSettings, next.system);
     saveJSON(KEY.reviewAgent, next.reviewAgent);
+    saveJSON(KEY.taskChoice, next.taskChoice);
     saveJSON(KEY.ollamaSettings, next.ollama);
     saveJSON(KEY.orchestratorMcp, next.orchestratorMcp);
     saveJSON(KEY.skillsOff, next.skillsOff);
@@ -515,6 +528,9 @@ class SettingsStore {
   }
   setReviewAgent(patch: Partial<ReviewAgentSettings>): void {
     this.commit({ ...this.state, reviewAgent: { ...this.state.reviewAgent, ...patch } });
+  }
+  setTaskChoice(patch: Partial<TaskChoiceSettings>): void {
+    this.commit({ ...this.state, taskChoice: { ...this.state.taskChoice, ...patch } });
   }
   setOllama(patch: Partial<OllamaSettings>): void {
     this.commit({ ...this.state, ollama: { ...this.state.ollama, ...patch } });
