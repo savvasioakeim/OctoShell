@@ -808,6 +808,19 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     return false;
   };
 
+  /** Put an answer in the chat that asked, which may not be the open one any more. */
+  const land = (chat: string, content: ChatMessage[]) => {
+    if (chatIdRef.current === chat) {
+      setMessages(content);
+      return;
+    }
+    const asked = sessionsRef.current.find((s) => s.id === chat);
+    if (!asked) return; // deleted meanwhile
+    const next = { ...asked, messages: content, updatedAt: Date.now(), title: chatTitle(content) };
+    setSessions((prev) => prev.map((s) => (s.id === chat ? next : s)));
+    void saveChatDb(next);
+  };
+
   const ask = useCallback(
     async (userText: string) => {
       const command = aiProvider === "claude" && isCommand(userText);
@@ -860,7 +873,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         conversations.current.delete(chatId);
         if (command) {
           const on = goesOn(before, { as, rules: context.rules, messages: next, now: since }) ? before! : null;
-          const reply = (content: string, more?: Partial<ChatMessage>) => setMessages([...next, { role: "assistant", content, ...(upkeep && { aside: true }), ...more }]);
+          const reply = (content: string, more?: Partial<ChatMessage>) => land(chatId, [...next, { role: "assistant", content, ...(upkeep && { aside: true }), ...more }]);
           if (isCompact(userText) && !on) {
             reply("There is nothing to compact: the next message starts a new conversation, with this chat so far.");
             return;
@@ -894,10 +907,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
         learn(got, opts.configDir ?? null);
         if (conversation) conversations.current.set(chatId, conversation);
-        setMessages([...next, { role: "assistant", content: reply }]);
+        land(chatId, [...next, { role: "assistant", content: reply }]);
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
-        setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
+        land(chatId, [...next, { role: "assistant", content: `⚠️ ${err}` }]);
       } finally {
         cancelledReqRef.current.delete(reqId);
         if (!conversations.current.has(chatId)) setHeld((h) => ({ ...h, [chatId]: undefined }));

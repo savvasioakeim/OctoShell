@@ -73,6 +73,20 @@ await scenario(async () => {
   const back = await ask("ninth question");
   check("and going back to the first goes on with its own", back.how === "on" && back.id === next.id && !back.sent.includes("another subject"), [back.how, back.id, next.id]);
 
+  // Moving to another chat while the answer is on its way.
+  const open = async (text) => {
+    await call("click", { role: "button", name: "Chats — new chat + switch/search existing" });
+    await call("click", { role: "button", text });
+  };
+  const slow = seen().length;
+  await call("type", { ...box, text: "slow question [wait 3000]", submit: true });
+  await open("another subject");
+  await new Promise((r) => setTimeout(r, 5000));
+  const shown = async (text) => (await call("find", { text })).matches.length > 0;
+  check("an answer that comes while another chat is open leaves that one alone", (await shown("another subject")) && !(await shown("slow question")), seen().length - slow);
+  await open("first question");
+  check("and is in the chat that asked", (await shown("slow question")) && (await shown(`stub: ${slow}`)) && (await shown("ninth question")));
+
   // Slash commands.
   const options = async () => (await call("find", { role: "option" })).matches.map((m) => m.name.split(" ")[0]);
   await call("type", { ...box, text: "/" });

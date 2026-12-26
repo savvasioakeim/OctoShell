@@ -136,6 +136,9 @@ fn main() {
             let id = resumed.unwrap_or(format!("s{n}"));
             std::fs::write(dir.join(format!("{n:03}.{how}.{id}.txt")), &asked).unwrap();
             let last = asked.lines().last().unwrap_or("");
+            if let Some(ms) = mark(last, "wait").and_then(|n| n.parse().ok()) {
+                sleep(Duration::from_millis(ms));
+            }
             if last.contains("[fail]") {
                 println!(r#"{{"type":"result","is_error":true,"result":"stub: told to fail"}}"#);
                 exit(1);
