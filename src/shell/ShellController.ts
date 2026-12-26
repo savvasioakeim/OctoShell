@@ -650,6 +650,12 @@ export class ShellController {
     this.hydrate();
   }
 
+  /** Which of the terminals opened under this id is ours. */
+  private shellSpawn: number | null = null;
+  private endShell(): void {
+    if (this.shellSpawn !== null) invoke("close_tab", { id: this.sessionId, generation: this.shellSpawn }).catch(() => {});
+  }
+
   private opening: Promise<void> | null = null;
   /** Start the terminal, once, the first time something needs it. Answers when it
    *  can be written to. Never rejects: a shell that can't start says so in the feed. */
@@ -670,8 +676,6 @@ export class ShellController {
     if (this.disposed) return;
     try {
       await this.spawnShell(cwd);
-      // Closed meanwhile, when there was no terminal to end yet.
-      if (this.disposed) await invoke("close_tab", { id: this.sessionId });
     } catch (e) {
       if (!this.disposed) this.shellFailed(`Could not start the shell: ${e}`);
     }
@@ -728,12 +732,14 @@ export class ShellController {
       }
     };
 
-    await invoke("open_new_tab", {
+    this.shellSpawn = await invoke<number>("open_new_tab", {
       id: this.sessionId,
       cwd,
       shell: this.shell,
       onOutput: stream,
     });
+    // Closed meanwhile, when there was no terminal to end yet.
+    if (this.disposed) this.endShell();
   }
 
   /** The shell process ended (`exit`, a crash, `kill`). Before this, the tab
@@ -2137,7 +2143,7 @@ export class ShellController {
     clearTimeout(this.leftTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());
-    invoke("close_tab", { id: this.sessionId }).catch(() => {});
+    this.endShell();
     this.cancelAgent();
     this.review.dispose();
     this.offPalette();

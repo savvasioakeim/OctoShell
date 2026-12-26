@@ -7,7 +7,7 @@ const active = (s) => s.tabs.find((t) => t.active);
 const now = async () => active(await call("state"));
 const type = (text, more = {}) => call("type", { text, ...more });
 const mode = (name) => call("click", { role: "button", name, exact: true });
-const ASSISTANT = "Ask about all your projects";
+const ASSISTANT = "Ask about the projects of this chat";
 const typingRests = () => new Promise((r) => setTimeout(r, 1500));
 const again = async () => {
   await typingRests();

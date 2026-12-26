@@ -11,6 +11,9 @@ import { AwayCard } from "./away/AwayCard";
 import { AiSidebar } from "./ai/AiSidebar";
 import { TraceProgress } from "./blocks/TraceProgress";
 import { addClosed, closedAt, dropClosed, listedClosed, samePath, type ClosedProject, type SavedProject } from "./projects/closedProjects";
+import { addTo, alsoIn, dropChat, dropProject, give, leftOn, projectsOf, readChatProjects, startChat, takeFrom, type ChatProjects } from "./projects/chatProjects";
+import { orchestratorControl } from "./strategy/orchestratorBridge";
+import { ProjectPicker } from "./projects/ProjectPicker";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { serviceStore } from "./services/serviceStore";
@@ -328,16 +331,60 @@ export function App({ initial }: { initial: ShellController }) {
     return () => cancelAnimationFrame(raf);
   }, [hydrated, preloading]);
 
-  const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
+  // Which projects each orchestrator chat has. The ref is ahead of the state, for
+  // what has to know at once (a chat can change while a folder is opening).
+  const [book, setBook] = useState<ChatProjects>(() =>
+    readChatProjects(loadJSON(KEY.chatProjects, null), loadJSON<SavedProject[]>(KEY.projects, []).map((p) => p.id)),
+  );
+  const bookRef = useRef(book);
+  const edit = (change: (b: ChatProjects) => ChatProjects) => {
+    bookRef.current = change(bookRef.current);
+    setBook(bookRef.current);
+  };
+  useEffect(() => { saveJSON(KEY.chatProjects, book); }, [book]);
+
   // Everything except the scratch session that exists before any project is
   // opened. It points at the home folder and leads nowhere, so it is not a
   // project and is never shown as one.
-  const projects = tabs.filter((t) => t.id !== initial.sessionId);
-  // Land on a real project as soon as there is one, so the scratch session is
-  // never what the user is looking at.
+  const all = tabs.filter((t) => t.id !== initial.sessionId);
+  const inChat = new Set(projectsOf(book, book.open));
+  const projects = all.filter((t) => inChat.has(t.id));
+  const others = all.filter((t) => !inChat.has(t.id));
+  // The project in front: the one picked, or where this chat was left. The scratch
+  // session stands in only while the chat has none.
+  const active =
+    projects.find((t) => t.id === activeId) ??
+    projects.find((t) => t.id === book.last[book.open ?? ""]) ??
+    projects[0] ??
+    tabs[0];
   useEffect(() => {
-    if (projects.length && activeId === initial.sessionId) setActiveId(projects[0].id);
-  }, [projects, activeId, initial.sessionId]);
+    if (active.id !== activeId) setActiveId(active.id);
+    else if (active.id !== initial.sessionId) edit((b) => leftOn(b, b.open, active.id));
+  }, [active.id, activeId, initial.sessionId]);
+
+  /** Another chat is on screen. */
+  const openChat = (chat: string) => {
+    edit((b) => ({ ...b, open: chat }));
+    const on = bookRef.current.last[chat];
+    if (on) setActiveId(on);
+  };
+  /** The projects of a chat are being chosen: a new one, or the one on screen. */
+  const [picking, setPicking] = useState<"new" | "open" | null>(null);
+  /** Put a project in a chat, and in front there. */
+  const bring = (id: string, chat = bookRef.current.open) => {
+    edit((b) => leftOn(addTo(b, chat, id), chat, id));
+    if (chat === bookRef.current.open) setActiveId(id);
+  };
+  /** Go to a project, in this chat or in one that has it. */
+  const reveal = (id: string) => {
+    const b = bookRef.current;
+    const chat = projectsOf(b, b.open).includes(id) ? null : alsoIn(b, id);
+    if (chat) {
+      edit((x) => leftOn(x, chat, id));
+      if (orchestratorControl()?.switchChat(chat)) return;
+    }
+    bring(id);
+  };
 
   // Keep each controller's display name in sync (used in agent notifications).
   useEffect(() => {
@@ -485,8 +532,9 @@ export function App({ initial }: { initial: ShellController }) {
   /** Folders being opened now, so a second click does not open a second tab. */
   const opening = useRef(new Map<string, Promise<Tab>>());
 
-  /** The tab of a folder: the open one, the closed one with its history, or a new one. */
-  const tabFor = (want: Omit<SavedProject, "id">): Promise<Tab> => {
+  /** The tab of a folder: the open one, the closed one with its history, or a new one.
+   *  `later` leaves its terminal for the caller to start. */
+  const tabFor = (want: Omit<SavedProject, "id"> & { id?: string }, later = false): Promise<Tab> => {
     const existing = tabsRef.current.find((t) => samePath(t.cwd, want.cwd));
     if (existing) return Promise.resolve(existing);
     const key = normPath(want.cwd);
@@ -495,9 +543,9 @@ export function App({ initial }: { initial: ShellController }) {
     const run = (async () => {
       const was = closedAt(closedRef.current, want.cwd);
       if (was) await keeping.current.get(was.id);
-      const controller = new ShellController(was?.id ?? crypto.randomUUID());
+      const controller = new ShellController(was?.id ?? want.id ?? crypto.randomUUID());
       await controller.init(want.cwd);
-      void controller.openShell();
+      if (!later) void controller.openShell();
       const tab: Tab = {
         id: controller.sessionId,
         name: was?.name ?? want.name,
@@ -522,17 +570,26 @@ export function App({ initial }: { initial: ShellController }) {
   };
 
   const openClosed = async (p: ClosedProject) => {
-    if (await invoke<boolean>("dir_exists", { path: p.cwd })) setActiveId((await tabFor(p)).id);
+    const chat = bookRef.current.open;
+    if (await invoke<boolean>("dir_exists", { path: p.cwd })) bring((await tabFor(p)).id, chat);
     else setPendingRemove({ kind: "forget", project: p, missing: true });
   };
 
-  const newProject = async () => {
+  const pickFolder = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
-    if (typeof folder === "string") await openProject(folder);
+    return typeof folder === "string" ? { id: crypto.randomUUID(), name: basename(folder), cwd: folder } : null;
+  };
+  /** The window has the projects that are here already, and adds new ones. With none
+   *  here there is only the folder to ask for. */
+  const newProject = async () => {
+    if (all.length || closed.length) return setPicking("open");
+    const folder = await pickFolder();
+    if (folder) await openProject(folder.cwd);
   };
 
   const openProject = async (folder: string) => {
-    setActiveId((await tabFor({ name: basename(folder), cwd: folder })).id);
+    const chat = bookRef.current.open;
+    bring((await tabFor({ name: basename(folder), cwd: folder })).id, chat);
   };
 
   /** Core worktree creation: branch a git worktree off `srcId`, register it as a
@@ -681,13 +738,14 @@ export function App({ initial }: { initial: ShellController }) {
   /** Sidebar "New worktree" button: branch off the active project, focus the new
    *  tab, and on failure echo the git error into the source project's input. */
   const newWorktree = async (branch: string) => {
-    const src = tabs.find((t) => t.id === activeId) ?? tabs[0];
-    const result = await createWorktree(src?.id ?? "", branch);
+    const src = active;
+    const chat = bookRef.current.open;
+    const result = await createWorktree(src.id, branch);
     if ("error" in result) {
-      src?.controller.setInput(`# Worktree error: ${result.error}`);
+      src.controller.setInput(`# Worktree error: ${result.error}`);
       return;
     }
-    setActiveId(result.id);
+    bring(result.id, chat);
   };
 
   /** Orchestrator worktree-dispatch: branch off `srcId`, focus it, and hand the
@@ -697,10 +755,11 @@ export function App({ initial }: { initial: ShellController }) {
   const createWorktreeForAgent = async (
     srcId: string,
     branch: string,
+    chat: string,
   ): Promise<{ id: string; name: string; controller: ShellController } | { error: string }> => {
     const result = await createWorktree(srcId, branch);
     if ("error" in result) return result;
-    setActiveId(result.id);
+    bring(result.id, chat);
     return { id: result.id, name: result.name, controller: result.controller };
   };
 
@@ -726,8 +785,44 @@ export function App({ initial }: { initial: ShellController }) {
     closeProjectNow(id);
   };
 
+  /** Close a project in this chat. It goes on running if another chat has it too. */
+  const closeHere = (id: string) => {
+    if (alsoIn(bookRef.current, id)) edit((b) => takeFrom(b, b.open, id));
+    else closeProject(id);
+  };
+
+  /** Not at work, so closing it stops nothing. */
+  const atRest = (t: Tab) => {
+    const s = t.controller.getSnapshot();
+    return !s.agentBusy && !s.busy;
+  };
+  /** Close what no chat has any more, unless it is working. */
+  const closeUnused = (ids: string[]) => {
+    for (const t of tabsRef.current)
+      if (ids.includes(t.id) && !projectsOf(bookRef.current, bookRef.current.open).includes(t.id) && !alsoIn(bookRef.current, t.id) && atRest(t)) closeProjectNow(t.id);
+  };
+
+  /** Give the projects that were picked to the chat on screen, or to a new one. The
+   *  closed ones open behind it, their terminals one after another as at a start. */
+  const applyPick = async (ids: string[], added: SavedProject[]) => {
+    const had = projectsOf(bookRef.current, bookRef.current.open);
+    if (picking === "new") orchestratorControl()?.newChat();
+    edit((b) => give(b, b.open, ids));
+    if (picking === "open") closeUnused(had.filter((id) => !ids.includes(id)));
+    setPicking(null);
+    const opened: Tab[] = [];
+    for (const { id, name, cwd } of added) opened.push(await tabFor({ id, name, cwd }, true));
+    if (opened.length) setActiveId(opened[0].id);
+    for (const p of closedRef.current.filter((x) => ids.includes(x.id))) {
+      if (await invoke<boolean>("dir_exists", { path: p.cwd })) opened.push(await tabFor(p, true));
+      else setPendingRemove({ kind: "forget", project: p, missing: true });
+    }
+    for (const t of opened) await t.controller.shellReady();
+  };
+
   /** Drop a project that is not open, and all that is stored for it. */
   const forgetClosed = (p: SavedProject) => {
+    edit((b) => dropProject(b, p.id));
     forgetSession(p.id);
     assignGroup(p.id, null);
     setClosed((list) => dropClosed(list, p));
@@ -768,19 +863,14 @@ export function App({ initial }: { initial: ShellController }) {
     if (tab && forget) {
       tab.controller.forget();
       assignGroup(id, null);
+      edit((b) => dropProject(b, id));
     } else if (tab) {
       keeping.current.set(id, tab.controller.keep());
       setClosed((list) => addClosed(list, tab, Date.now()));
     }
     tab?.controller.dispose();
-    setTabs((prev) => {
-      if (prev.length <= 1) return prev;
-      const remaining = prev.filter((t) => t.id !== id);
-      if (id === activeId && !remaining.some((t) => t.id === activeId)) {
-        setActiveId(remaining[remaining.length - 1].id);
-      }
-      return remaining;
-    });
+    setTabs((prev) => prev.filter((t) => t.id !== id));
+    if (id === activeId) setActiveId(projects.filter((t) => t.id !== id).pop()?.id ?? initial.sessionId);
   };
 
   // Auto-clean (Settings → Workspace = "onMerge"): periodically ask GitHub whether
@@ -794,7 +884,7 @@ export function App({ initial }: { initial: ShellController }) {
   // The test driver, only in a test build (see src/testbridge). It starts once
   // the saved projects are back, so it never opens a folder restore is about to.
   const bridgeHost = useRef<BridgeHost>(null!);
-  bridgeHost.current = { tabs, activeId, select: setActiveId, open: openProject, close: closeProject };
+  bridgeHost.current = { tabs, activeId, select: reveal, open: openProject, close: closeProject };
   useEffect(() => {
     if (!__TEST_BRIDGE__ || !hydrated || !isTestBuild()) return;
     let stop: (() => void) | undefined;
@@ -869,17 +959,17 @@ export function App({ initial }: { initial: ShellController }) {
     const onKey = (e: KeyboardEvent) => {
       if (!hasModKey(e)) return;
       if (e.key === "t") { e.preventDefault(); void newProject(); }
-      else if (e.key === "w") { e.preventDefault(); closeProject(activeId); }
+      else if (e.key === "w") { e.preventDefault(); if (projects.length) closeHere(activeId); }
       else if (e.shiftKey && (e.key === "K" || e.key === "k")) { e.preventDefault(); active.controller.clear(); }
       else if (/^[1-9]$/.test(e.key)) {
         const i = Number(e.key) - 1;
-        if (i < tabs.length) { e.preventDefault(); setActiveId(tabs[i].id); }
+        if (i < projects.length) { e.preventDefault(); setActiveId(projects[i].id); }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, activeId]);
+  }, [tabs, book, activeId]);
 
   // Attach the managed-services event stream once, so the bottom ServiceBar shows
   // any server OctoShell starts (from the shell offer or, later, QA mode).
@@ -895,18 +985,23 @@ export function App({ initial }: { initial: ShellController }) {
 
   // Each column's content, by id. Built here rather than inline in the loop so
   // the JSX below is the layout and nothing else.
+  const asTab = (t: Tab) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller });
   const panels: Record<ColumnId, React.ReactNode> = {
     projects: (
       <ProjectSidebar
-        tabs={projects.map((t) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller }))}
+        tabs={projects.map(asTab)}
+        others={others.map(asTab)}
+        onPick={() => setPicking("open")}
+        onCloseAll={closeProject}
+        isShared={(id) => !!alsoIn(book, id)}
         activeId={active.id}
         onSelect={setActiveId}
-        onClose={closeProject}
+        onClose={closeHere}
         onRemove={(id) => {
           const project = tabs.find((t) => t.id === id);
           if (project) setPendingRemove({ kind: "forget", project });
         }}
-        closed={listedClosed(closed, tabs.map((t) => t.id))}
+        closed={listedClosed(closed, projects.map((t) => t.id))}
         onOpenClosed={(p) => void openClosed(p)}
         onRemoveClosed={(project) => setPendingRemove({ kind: "forget", project })}
         onNew={newProject}
@@ -915,8 +1010,9 @@ export function App({ initial }: { initial: ShellController }) {
         onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
         unopened={unopened}
         onOpenWorktree={async (w) => {
+          const chat = bookRef.current.open;
           const tab = await adoptWorktree(w.path, w.name, w.repoRoot, w.parentId);
-          setActiveId(tab.id);
+          bring(tab.id, chat);
         }}
         onRemoveWorktree={(w) =>
           setPendingRemove({
@@ -928,7 +1024,8 @@ export function App({ initial }: { initial: ShellController }) {
           })
         }
         stats={gitStats}
-        groups={groupsState.groups}
+        // Not the groups whose projects are all closed or in other chats.
+        groups={groupsState.groups.filter((g) => projects.some((t) => groupsState.assign[t.id] === g.id) || ![...others, ...closed].some((t) => groupsState.assign[t.id] === g.id))}
         assign={groupsState.assign}
         onAssign={assignGroup}
         onCreateGroup={createGroup}
@@ -948,19 +1045,28 @@ export function App({ initial }: { initial: ShellController }) {
     // live laid-out DOM stays ≈ one viewport.
     work: (
       <div className="relative flex-1 overflow-hidden rounded-xl border border-edge bg-panel">
-        {projects.length === 0 ? (
-          <EmptyWorkspace onNew={newProject} />
-        ) : (
-          projects.map((t) => (
-            <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
-          ))
-        )}
-        <AwayCard tabs={() => tabsRef.current} onOpen={setActiveId} />
+        {projects.length === 0 && <EmptyWorkspace onNew={newProject} onPick={others.length || closed.length ? () => setPicking("open") : undefined} />}
+        {/* Those of other chats too, so changing chat only shows and hides. */}
+        {all.map((t) => (
+          <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
+        ))}
+        <AwayCard tabs={() => tabsRef.current} onOpen={reveal} />
       </div>
     ),
     orchestrator: (
       <AiSidebar
-        tabs={projects.map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+        tabs={projects.map(asTab)}
+        all={all.map(asTab)}
+        lastChat={book.open}
+        projectsIn={(chat) => bookRef.current.chats[chat] ?? []}
+        onOpenChat={openChat}
+        onNewChat={(chat) => edit((b) => startChat(b, chat))}
+        onPickNew={() => setPicking("new")}
+        onDeleteChat={(chat) => {
+          const had = bookRef.current.chats[chat] ?? [];
+          edit((b) => dropChat(b, chat));
+          closeUnused(had);
+        }}
         activeId={active.id}
         onSelect={setActiveId}
         onCreateWorktree={createWorktreeForAgent}
@@ -1026,9 +1132,7 @@ export function App({ initial }: { initial: ShellController }) {
           ))}
         {strategyOpen && (
           <StrategyPanel
-            projects={tabs
-              .filter((t) => t.id !== initial.sessionId)
-              .map((t) => ({ id: t.id, name: t.name, controller: t.controller }))}
+            projects={projects.map(asTab)}
             inset={strategyInset}
             onClose={() => setStrategyOpen(false)}
           />
@@ -1066,6 +1170,25 @@ export function App({ initial }: { initial: ShellController }) {
           </div>
         )}
         <UpdatePrompt />
+        {picking && (
+          <ProjectPicker
+            fresh={picking === "new"}
+            list={[
+              ...all.map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, parentId: t.worktree?.parentId, open: true, working: t.controller.getSnapshot().agentBusy })),
+              ...closed.filter((p) => !p.worktree).map((p) => ({ id: p.id, name: p.name, cwd: p.cwd, open: false, working: false })),
+            ]}
+            current={projects.map((t) => t.id)}
+            groups={groupsState.groups}
+            assign={groupsState.assign}
+            onAssign={assignGroup}
+            onCreateGroup={createGroup}
+            onRenameGroup={renameGroup}
+            onDeleteGroup={deleteGroup}
+            onFolder={pickFolder}
+            onDone={(ids, added) => void applyPick(ids, added)}
+            onCancel={() => setPicking(null)}
+          />
+        )}
         {pendingRemove?.kind === "tab" && (
           <WorktreeDialog
             open
@@ -1189,26 +1312,34 @@ function ThemeApplier() {
 
 /** What the workspace looks like before the first project: an invitation, not a
  *  terminal sitting in the home folder that leads nowhere. */
-function EmptyWorkspace({ onNew }: { onNew: () => void }) {
+function EmptyWorkspace({ onNew, onPick }: { onNew: () => void; onPick?: () => void }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-5 p-8 text-center">
-      <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-edge bg-card text-2xl">
+    <div className="flex h-full flex-col items-center justify-center gap-5 overflow-y-auto p-8 text-center">
+      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-edge bg-card text-2xl">
         📁
       </div>
       <div>
-        <h2 className="text-lg font-semibold text-gray-100">No projects yet</h2>
+        <h2 className="text-lg font-semibold text-gray-100">{onPick ? "This chat has no projects" : "No projects yet"}</h2>
         <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted">
-          Add a folder and OctoShell opens a terminal in it, follows its git branches, and gives it
-          its own coding agent. Add a few and the orchestrator can work across all of them.
+          {onPick
+            ? "The orchestrator sees only the projects you add here. What other chats have stays open there, and its agents go on working."
+            : "Add a folder and OctoShell opens a terminal in it, follows its git branches, and gives it its own coding agent. Add a few and the orchestrator can work across all of them."}
         </p>
       </div>
-      <button
-        onClick={onNew}
-        className="rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
-      >
-        ＋ Add your first project
-      </button>
-      <p className="text-xs text-muted/70">Any folder works. A git repository gets worktrees too.</p>
+      {onPick && (
+        <button onClick={onPick} className="rounded-lg border border-edge bg-card px-4 py-2 text-sm font-semibold text-gray-100 hover:border-accent">
+          Choose projects
+        </button>
+      )}
+      {!onPick && (
+        <button
+          onClick={onNew}
+          className="rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
+        >
+          ＋ Add your first project
+        </button>
+      )}
+      {!onPick && <p className="text-xs text-muted/70">Any folder works. A git repository gets worktrees too.</p>}
     </div>
   );
 }

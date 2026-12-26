@@ -56,7 +56,7 @@ try {
     // One agent has worked since the last message, as when you follow a plan.
     await call("type", { text: `Step ${i}. ${words(REPORT)}`, submit: true });
     await until("the agent's turn", (s) => !active(s).agent.busy && active(s).blocks.at(-1)?.text?.startsWith(`stub: Step ${i}.`) && active(s).blocks.at(-1).role === "assistant");
-    await call("type", { role: "textbox", name: "Ask about all your projects…", text: `${words(ASK)} ${i} [reply ${REPLY}]`, submit: true });
+    await call("type", { role: "textbox", name: "Ask about the projects of this chat…", text: `${words(ASK)} ${i} [reply ${REPLY}]`, submit: true });
     for (const end = Date.now() + 20_000; seen().length <= i; await new Promise((r) => setTimeout(r, 100)))
       if (Date.now() > end) throw new Error("the assistant did not ask the stub");
     await new Promise((r) => setTimeout(r, 400)); // its reply lands

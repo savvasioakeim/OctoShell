@@ -85,6 +85,19 @@ function loadSessions(): ChatSession[] {
 
 const client = new AiClient();
 
+/** What live watch follows for one chat. */
+interface Run {
+  /** The projects it sent work to. */
+  watched: Set<string>;
+  /** Which of them were busy when last looked at. A chat that is not open does not
+   *  look, so what ended meanwhile is taken up when it opens again. */
+  busy: Map<string, boolean>;
+  /** Automatic steps since the last message of the user's own. */
+  steps: number;
+  /** An automatic step was asked for and its answer has not been read yet. */
+  asked: boolean;
+}
+
 /** Max consecutive auto-continuations in live watch before pausing — a backstop
  *  against an agent/assistant ping-pong that never settles. Reset by any manual
  *  message. */
@@ -105,7 +118,20 @@ export interface ProjectRef {
 }
 
 interface Props {
+  /** The projects of the open chat. The orchestrator knows of no others. */
   tabs: ProjectRef[];
+  /** Every open project, in whichever chat. */
+  all: ProjectRef[];
+  /** The chat that was open last time. */
+  lastChat: string | null;
+  /** The projects of a chat that was given its own. */
+  projectsIn: (chat: string) => string[];
+  onOpenChat: (chat: string) => void;
+  /** A new chat is on screen, with the projects of the one before it. */
+  onNewChat: (chat: string) => void;
+  /** Ask which projects a new chat gets, and then start it. */
+  onPickNew: () => void;
+  onDeleteChat: (chat: string) => void;
   activeId: string;
   onSelect: (id: string) => void;
   /** Branch a fresh worktree off `sourceProjectId` and return it as its own
@@ -115,6 +141,7 @@ interface Props {
   onCreateWorktree?: (
     sourceProjectId: string,
     branch: string,
+    chat: string,
   ) => Promise<ProjectRef | { error: string } | null>;
   /** Close + git-remove a project/worktree by id (used by QA auto-clean). */
   onCloseProject?: (id: string) => void;
@@ -242,12 +269,12 @@ function useAllReviews(projects: ProjectRef[]): Map<string, ReviewSnapshot> {
  * about and coordinate work across all of them from one place. The "Agents"
  * overview lets the user jump to a project or cancel a running agent.
  */
-export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
+export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewChat, onPickNew, onDeleteChat, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
   // The status colours are drawn through inline styles, so they are adapted
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
-  const snaps = useAllSnapshots(tabs);
-  const reviews = useAllReviews(tabs);
+  const snaps = useAllSnapshots(all);
+  const reviews = useAllReviews(all);
   // Chat sessions: the active session's content IS the live messages/actionState,
   // so "New chat" clears the view without losing history.
   const [sessions, setSessions] = useState<ChatSession[]>(loadSessions);
@@ -256,11 +283,18 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // render must never overwrite a richer stored chat.
   const hydrated = useRef(false);
   const [chatId, setChatId] = useState<string>(() => sessions[0].id);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const chatIdRef = useRef(chatId);
+  chatIdRef.current = chatId;
   const [sessionMenu, setSessionMenu] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(() => sessions[0].messages);
   const [input, setInput] = useUnsent(KEY.assistantUnsent);
-  const [thinking, setThinking] = useState(false);
+  // The turn each chat waits for, by its request id. Chats do not wait for each other.
+  const asksRef = useRef(new Map<string, string>());
+  const [asking, setAsking] = useState<string[]>([]);
+  const thinking = asking.includes(chatId);
   // Files dropped onto the composer. Every orchestrator transport is text-only
   // (the claude/gemini CLIs and the ACP one-shot all take a single prompt
   // string), so an attachment rides along as its scratch-file PATH — which those
@@ -338,31 +372,26 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   /** The picked line of the command list, or null while it is closed. */
   const [pick, setPick] = useState<number | null>(null);
   const listId = useId();
-  // Project ids the orchestrator dispatched to and is now watching.
-  const watchedRef = useRef<Set<string>>(new Set());
-  // Last-seen agentBusy per project, to detect a busy→idle (turn finished) edge.
-  const prevBusyRef = useRef<Map<string, boolean>>(new Map());
-  // Action keys already auto-run, so the auto-run effect fires each once.
-  const autoRanRef = useRef<Set<string>>(new Set());
+  const runsRef = useRef(new Map<string, Run>());
+  const runOf = (chat: string): Run => {
+    let run = runsRef.current.get(chat);
+    if (!run) runsRef.current.set(chat, (run = { watched: new Set(), busy: new Map(), steps: 0, asked: false }));
+    return run;
+  };
+  const run = runOf(chatId);
+  // Answers that arrived since the app started, as `chat:index`, until Auto has run
+  // their actions. An older chat that is only opened again starts nothing.
+  const freshRef = useRef<Set<string>>(new Set());
   // Action keys currently executing. This ref, not the `running` state, is the
   // real double-fire guard: setState only lands on the next render, so two clicks
   // inside one tick (a double-click, or "Run all" pressed twice) both read the
   // stale map and both pass. A ref is written and read synchronously, so the
   // second caller sees the first immediately.
   const inFlightRef = useRef<Set<string>>(new Set());
-  // Auto-continuation steps since the last manual message — a runaway backstop.
-  const autoStepsRef = useRef(0);
-  // True between firing a watch continuation and consuming its reply (so a reply
-  // with no actions can end the watch — "plan complete").
-  const consumedContinuationRef = useRef(false);
   // Latest liveWatch, read inside the stable runAction callback.
   const liveWatchRef = useRef(liveWatch);
   liveWatchRef.current = liveWatch;
-  // Guards the one-shot reconcile so it runs once per mount, after tabs exist.
-  const reconciledRef = useRef(false);
-  // The in-flight orchestrator turn's id (so Stop can cancel it), and the set of
-  // ids the user cancelled (so their late-arriving result/error is discarded).
-  const currentReqRef = useRef<string | null>(null);
+  // The turns the user stopped, so what still arrives from them is dropped.
   const cancelledReqRef = useRef<Set<string>>(new Set());
   // Latest "over the spend limit" flag, read inside the stable runAction to block
   // new dispatches once the brake has tripped.
@@ -370,58 +399,21 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // One-shot guard so the spend brake fires stopAll once (re-arms when back under).
   const spendTrippedRef = useRef(false);
 
-  // Persist the live-watch set + step counter so a dev-server reload or crash
-  // doesn't silently drop the agents we're following (the refs themselves are
-  // ephemeral). Call after every mutation of watchedRef/autoStepsRef.
-  const saveWatch = useCallback(() => {
-    saveJSON(KEY.watch, { ids: [...watchedRef.current], steps: autoStepsRef.current });
-  }, []);
-
   useEffect(() => {
     saveJSON(KEY.orchestrator, { autoRun, liveWatch });
     if (!liveWatch) {
-      watchedRef.current.clear();
-      prevBusyRef.current.clear();
-      autoStepsRef.current = 0;
-    } else {
-      // Turning watch on mid-flight: adopt any agent that's already running, so a
-      // task dispatched before flipping the toggle still gets followed.
-      for (const p of tabs) {
-        if (p.controller.getSnapshot().agentBusy) {
-          watchedRef.current.add(p.id);
-          prevBusyRef.current.set(p.id, true);
-        }
-      }
+      runsRef.current.clear();
+      return;
     }
-    saveWatch();
+    // Turning watch on mid-flight: adopt any agent that's already running, so a
+    // task dispatched before flipping the toggle still gets followed.
+    for (const p of tabs) {
+      if (!p.controller.getSnapshot().agentBusy) continue;
+      run.watched.add(p.id);
+      run.busy.set(p.id, true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun, liveWatch]);
-
-  // Reconcile after a reload/crash: the busy→idle edge the watcher relies on can
-  // be lost if the component remounts while a watched agent runs (or finishes
-  // while we're gone). Restore the persisted watch set, re-seed prevBusy from the
-  // agents' REAL current state, and if a watched agent already went idle while we
-  // were away, resume the plan now instead of stalling silently.
-  useEffect(() => {
-    if (reconciledRef.current || !tabs.length) return;
-    reconciledRef.current = true;
-    if (!liveWatch) return;
-    const saved = loadJSON<{ ids: string[]; steps: number }>(KEY.watch, { ids: [], steps: 0 });
-    if (!saved.ids.length) return;
-    autoStepsRef.current = saved.steps;
-    let finished: ProjectRef | undefined;
-    for (const p of tabs) {
-      if (!saved.ids.includes(p.id)) continue;
-      const busy = !!p.controller.getSnapshot().agentBusy;
-      watchedRef.current.add(p.id);
-      prevBusyRef.current.set(p.id, busy);
-      // Idle + still in the watch set = its completion was never consumed.
-      if (!busy && !finished) finished = p;
-    }
-    saveWatch();
-    if (finished && !thinking) continueAfterAgent(finished.name);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, liveWatch]);
 
   // Keep the newest orchestrator message in view. Markdown/code highlighting can
   // grow the content a frame or two AFTER this runs, so scroll now and again on
@@ -457,6 +449,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       if (!live) return;
       if (rows === null) {
         hydrated.current = true; // database unavailable — carry on with what we have
+        onOpenChat(chatIdRef.current);
         return;
       }
       const stored: ChatSession[] = [];
@@ -483,8 +476,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // Clear out the empty chats earlier versions left behind. An empty chat
         // holds nothing to lose, and leaving them means the chat list is mostly
         // "New chat". Keep one if that is all there is, so the list is never bare.
-        const empty = merged.filter((s) => !s.messages.length);
-        const kept = merged.length > empty.length ? merged.filter((s) => s.messages.length) : merged;
+        // One that was given projects is in use, with its agents only.
+        const used = merged.filter((s) => s.messages.length || projectsIn(s.id).length);
+        const kept = used.length ? used : merged;
         for (const dead of merged.filter((s) => !kept.includes(s))) void deleteChatDb(dead.id);
         setSessions(kept);
         // Write every chat back, then drop the localStorage copy. Without this the
@@ -500,8 +494,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         })();
         // The chat that was open, or else the one used last: a restart lands back
         // where the work was left rather than on an empty composer.
-        const active = kept.find((s) => s.id === chatIdRef.current) ?? kept[0];
+        const active = kept.find((s) => s.id === chatIdRef.current) ?? kept.find((s) => s.id === lastChat) ?? kept[0];
         if (active) {
+          chatIdRef.current = active.id;
           setChatId(active.id);
           // Only adopt the stored messages when this chat is still untouched, so a
           // message typed during the read is never thrown away.
@@ -517,6 +512,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         if (ok.every(Boolean)) removeKey(KEY.assistantSessions);
       }
       hydrated.current = true;
+      onOpenChat(chatIdRef.current);
     })();
     return () => {
       live = false;
@@ -553,59 +549,79 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     });
   }, [settings.memory.enabled, settings.memory.retentionMonths]);
 
+  /** Put a chat on screen. The one that was there is already in storage. */
+  const show = (s: ChatSession) => {
+    chatIdRef.current = s.id; // at once: an answer can land before the next render
+    setChatId(s.id);
+    setMessages(s.messages);
+    // What still runs is not stored as running (see the sync effect).
+    const running = [...inFlightRef.current].filter((k) => k.startsWith(`${s.id}/`)).map((k) => [k.slice(s.id.length + 1), "running" as const]);
+    setActionState({ ...s.actionState, ...Object.fromEntries(running) });
+    setActionErr({});
+    setSessionMenu(false);
+  };
+
   /** Start a fresh conversation (the current one stays saved in the list). */
-  const newChat = useCallback(() => {
+  const newChat = () => {
     const s: ChatSession = { id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} };
     void saveChatDb(s);
     setSessions((prev) => [s, ...prev]);
-    setChatId(s.id);
-    setMessages([]);
-    setActionState({});
-    setSessionMenu(false);
-    // Reset orchestration runtime state so the fresh chat starts clean.
-    autoStepsRef.current = 0;
-    watchedRef.current.clear();
-    prevBusyRef.current.clear();
-    consumedContinuationRef.current = false;
-    saveWatch();
-  }, [saveWatch]);
+    show(s);
+    onNewChat(s.id);
+  };
 
   /** Switch to an existing session (the current one is already synced to storage). */
-  const switchChat = useCallback(
-    (id: string) => {
-      setSessionMenu(false);
-      if (id === chatId) return;
-      const target = sessions.find((s) => s.id === id);
-      if (!target) return;
-      setChatId(id);
-      setMessages(target.messages);
-      setActionState(target.actionState);
-    },
-    [chatId, sessions],
-  );
+  const switchChat = (id: string) => {
+    setSessionMenu(false);
+    const target = sessions.find((s) => s.id === id);
+    if (!target || id === chatId) return;
+    show(target);
+    onOpenChat(id);
+  };
 
   /** Delete a session; if it was active, fall back to the newest remaining one. */
-  const deleteChat = useCallback(
-    (id: string) => {
-      void deleteChatDb(id);
-      setSessions((prev) => {
-        let next = prev.filter((s) => s.id !== id);
-        if (next.length === 0) {
-          next = [{ id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} }];
-          void saveChatDb(next[0]);
-        }
-        if (id === chatId) {
-          const f = next[0];
-          setChatId(f.id);
-          setMessages(f.messages);
-          setActionState(f.actionState);
-        }
+  const deleteChat = (id: string) => {
+    stopTurn(id);
+    runsRef.current.delete(id);
+    void deleteChatDb(id);
+    const next = sessions.find((s) => s.id !== id);
+    setSessions((prev) => prev.filter((s) => s.id !== id));
+    if (id === chatId) {
+      if (next) {
+        show(next);
+        onOpenChat(next.id);
+      } else newChat();
+    }
+    onDeleteChat(id);
+    setSessionMenu(false);
+  };
+
+  /** Change a chat that is not the open one. */
+  const store = (chat: string, change: (s: ChatSession) => ChatSession) =>
+    setSessions((prev) =>
+      prev.map((s) => {
+        if (s.id !== chat) return s;
+        const next = change(s);
+        void saveChatDb(next);
         return next;
-      });
-      setSessionMenu(false);
-    },
-    [chatId],
-  );
+      }),
+    );
+
+  /** Add to a chat, open or not. */
+  const append = (chat: string, more: ChatMessage[]) => {
+    if (chatIdRef.current === chat) setMessages((m) => [...m, ...more]);
+    else store(chat, (s) => ({ ...s, messages: [...s.messages, ...more], updatedAt: Date.now() }));
+  };
+
+  /** Say how an action of a chat went, open or not. */
+  const mark = (chat: string, key: string, state: ActionState, why?: string) => {
+    if (chatIdRef.current !== chat) {
+      store(chat, (s) => ({ ...s, actionState: { ...s.actionState, [key]: state } }));
+      return;
+    }
+    setActionState((s) => ({ ...s, [key]: state }));
+    if (why) setActionErr((e) => ({ ...e, [key]: why }));
+  };
 
   /** Render recalled memories as a prompt section.
    *
@@ -810,15 +826,26 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   /** Put an answer in the chat that asked, which may not be the open one any more. */
   const land = (chat: string, content: ChatMessage[]) => {
-    if (chatIdRef.current === chat) {
-      setMessages(content);
-      return;
-    }
-    const asked = sessionsRef.current.find((s) => s.id === chat);
-    if (!asked) return; // deleted meanwhile
-    const next = { ...asked, messages: content, updatedAt: Date.now(), title: chatTitle(content) };
-    setSessions((prev) => prev.map((s) => (s.id === chat ? next : s)));
-    void saveChatDb(next);
+    freshRef.current.add(`${chat}:${content.length - 1}`);
+    if (chatIdRef.current === chat) setMessages(content);
+    else store(chat, (s) => ({ ...s, messages: content, updatedAt: Date.now(), title: chatTitle(content) }));
+  };
+
+  /** The end of a chat's turn. The taskbar shows it, and a notification: the agents
+   *  finishing one by one is not worth leaving another window for, this is. Stopping
+   *  a turn yourself is no news. */
+  const ended = (chat: string, how: "done" | "error" | "none") => {
+    asksRef.current.delete(chat);
+    setAsking([...asksRef.current.keys()]);
+    if (!asksRef.current.size) setTaskbarDot(how);
+    if (how === "none") return;
+    // `notify` keeps quiet when the window is in front, and when the setting says
+    // the orchestrator may not interrupt.
+    void notify(
+      how === "error" ? "🐙 OctoShell: the orchestrator stopped" : "🐙 OctoShell: the orchestrator is done",
+      how === "error" ? "The turn ended early — open OctoShell to see why." : "Open OctoShell to read the answer.",
+      "orchestrator",
+    );
   };
 
   const ask = useCallback(
@@ -828,9 +855,11 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       const upkeep = command && isUpkeep(userText);
       const next: ChatMessage[] = [...messages, { role: "user", content: userText, ...(upkeep && { aside: true }) }];
       setMessages(next);
-      setThinking(true);
       const reqId = crypto.randomUUID();
-      currentReqRef.current = reqId;
+      asksRef.current.set(chatId, reqId);
+      setAsking([...asksRef.current.keys()]);
+      setTaskbarDot("working");
+      let how: "done" | "error" = "done";
       // Recall BEFORE the turn: every orchestrator transport takes one flattened
       // prompt string (see AiClient), so there is no tool the model could call
       // mid-turn to look something up. Pre-retrieval is what makes memory work
@@ -910,14 +939,12 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         land(chatId, [...next, { role: "assistant", content: reply }]);
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
+        how = "error";
         land(chatId, [...next, { role: "assistant", content: `⚠️ ${err}` }]);
       } finally {
         cancelledReqRef.current.delete(reqId);
         if (!conversations.current.has(chatId)) setHeld((h) => ({ ...h, [chatId]: undefined }));
-        if (currentReqRef.current === reqId) {
-          currentReqRef.current = null;
-          setThinking(false);
-        }
+        if (asksRef.current.get(chatId) === reqId) ended(chatId, how);
       }
     },
     [messages, chatId, buildContext, memorySection, aiProvider, aiModel, profileId, profiles, tabs, activeId, settings.memory.enabled, settings.memory.topK],
@@ -930,10 +957,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   useEffect(
     () =>
       registerOrchestrator(({ text, newChat: fresh }) => {
-        if (fresh) newChat();
+        if (fresh) newChatRef.current();
         setPendingPlan(text);
       }),
-    [newChat],
+    [],
   );
 
   /** Cancel just the orchestrator's in-flight turn, leaving every agent alone.
@@ -942,16 +969,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  press: stopping a turn you started is undoing your own action, while
    *  stopping every agent in the workspace is not, and the two should not share
    *  a button on a small screen. */
-  const stopTurn = useCallback(() => {
-    const id = currentReqRef.current;
-    if (id) {
-      cancelledReqRef.current.add(id);
-      void client.cancel(id);
-      currentReqRef.current = null;
-    }
-    turnCancelledRef.current = true;
-    setThinking(false);
-  }, []);
+  const stopTurn = (chat: string) => {
+    const id = asksRef.current.get(chat);
+    if (!id) return;
+    cancelledReqRef.current.add(id);
+    void client.cancel(id);
+    ended(chat, "none");
+  };
 
   // Let outside drivers (the phone) read and steer this conversation. Refs, not
   // the state values: the control object is registered once, so closing over
@@ -962,41 +986,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const thinkingRef = useRef(thinking);
   thinkingRef.current = thinking;
 
-  // The taskbar dot. The agents finishing one by one is not the event worth
-  // leaving the window for; the orchestrator landing is, so that is what the
-  // app icon reports: pulsing blue while it thinks, a green dot when the turn
-  // lands, red when it failed. Stopping a turn yourself is not a result, so it
-  // clears instead (the flag is a ref because `stopTurn` runs before the
-  // effect below sees `thinking` go false, and would otherwise be overwritten).
-  const turnCancelledRef = useRef(false);
-  const wasThinkingRef = useRef(false);
-  useEffect(() => {
-    if (thinking) {
-      setTaskbarDot("working");
-    } else if (wasThinkingRef.current) {
-      const last = messages[messages.length - 1];
-      // The turn reports its own failure as an assistant message (see `ask`).
-      const failed = last?.role === "assistant" && last.content.startsWith("⚠️");
-      setTaskbarDot(turnCancelledRef.current ? "none" : failed ? "error" : "done");
-      // On a fanned-out run this is the one event worth coming back for, so it
-      // gets a notification of its own rather than only the dot. Stopping the
-      // turn yourself is not news. `notify` keeps quiet when the window is in
-      // front, and when the setting says the orchestrator may not interrupt.
-      if (!turnCancelledRef.current) {
-        void notify(
-          failed ? "🐙 OctoShell: the orchestrator stopped" : "🐙 OctoShell: the orchestrator is done",
-          failed ? "The turn ended early — open OctoShell to see why." : "Open OctoShell to read the answer.",
-          "orchestrator",
-        );
-      }
-    }
-    turnCancelledRef.current = false;
-    wasThinkingRef.current = thinking;
-  }, [thinking, messages]);
-  const sessionsRef = useRef(sessions);
-  sessionsRef.current = sessions;
-  const chatIdRef = useRef(chatId);
-  chatIdRef.current = chatId;
   const switchChatRef = useRef(switchChat);
   switchChatRef.current = switchChat;
   const newChatRef = useRef(newChat);
@@ -1022,7 +1011,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           return true;
         },
         newChat: () => newChatRef.current(),
-        stop: () => stopTurnRef.current(),
+        stop: () => stopTurnRef.current(chatIdRef.current),
       }),
     [],
   );
@@ -1030,33 +1019,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     if (pendingPlan == null) return;
     const text = pendingPlan;
     setPendingPlan(null);
-    autoStepsRef.current = 0;
-    saveWatch();
+    run.steps = 0;
     void ask(text);
-  }, [pendingPlan, ask, saveWatch]);
+  }, [pendingPlan, ask, run]);
 
-  /** Emergency stop — like hitting Escape on the whole workspace. Cancels the
-   *  orchestrator's in-flight turn AND every running agent, and stops the live-
-   *  watch loop so nothing auto-continues. */
-  const stopAll = useCallback(() => {
-    const id = currentReqRef.current;
-    if (id) {
-      cancelledReqRef.current.add(id);
-      void client.cancel(id);
-      currentReqRef.current = null;
-    }
-    turnCancelledRef.current = true;
-    setThinking(false);
-    // Halt the autonomy loop so a finished agent can't re-ping the orchestrator.
-    watchedRef.current.clear();
-    autoStepsRef.current = 0;
-    consumedContinuationRef.current = false;
-    saveWatch();
-    // Stop every agent that's currently working.
-    for (const p of tabs) {
+  /** Emergency stop: the orchestrator's turn, every running agent of this chat and
+   *  its live watch, so nothing auto-continues. The spend limit stops every chat. */
+  const stopAll = (everywhere = false) => {
+    for (const chat of everywhere ? [...asksRef.current.keys()] : [chatId]) stopTurn(chat);
+    if (everywhere) runsRef.current.clear();
+    else runsRef.current.delete(chatId);
+    for (const p of everywhere ? all : tabs) {
       if (p.controller.getSnapshot().agentBusy) p.controller.cancelAgent();
     }
-  }, [tabs, saveWatch]);
+  };
 
 
   /** Resolve a project the model named. Exact (case-insensitive) name first, then
@@ -1117,28 +1093,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   );
 
   /** Start watching a freshly-dispatched agent in live watch (follow to finish). */
-  const watchDispatched = useCallback(
-    (id: string) => {
-      if (!liveWatchRef.current) return;
-      watchedRef.current.add(id);
-      prevBusyRef.current.set(id, true); // it's about to be busy
-      saveWatch();
-    },
-    [saveWatch],
-  );
+  const watchDispatched = (id: string, chat: string) => {
+    if (!liveWatchRef.current) return;
+    runOf(chat).watched.add(id);
+    runOf(chat).busy.set(id, true); // it's about to be busy
+  };
 
   /** Execute a confirmed action against the resolved project's controller. Never
    *  call this directly — `runAction` wraps it with the in-flight guard. */
-  const execAction = useCallback(
-    async (key: string, a: OrchestratorAction) => {
+  const execAction = async (chat: string, key: string, a: OrchestratorAction) => {
       // Spend brake: refuse NEW agent work once the session cost limit is hit
       // (cancels still go through).
       // Every failure path records WHY (rendered on the card) — a dispatch that
       // doesn't land must never look like a no-op.
-      const fail = (reason: string) => {
-        setActionErr((e) => ({ ...e, [key]: reason }));
-        setActionState((s) => ({ ...s, [key]: "error" }));
-      };
+      const fail = (reason: string) => mark(chat, key, "error", reason);
       /** Record what was asked for. The agent's own report (stored separately when
        *  its turn ends) says what happened; this says what the intent was — which
        *  is what "why did we do this?" questions are actually asking about. */
@@ -1219,22 +1187,22 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             fail(`the agent in worktree "${open.name}" is still busy — stop it, then retry.`);
             return;
           }
-          watchDispatched(open.id);
+          watchDispatched(open.id, chat);
           onSelect(open.id);
           rememberDispatch(open.name, open.controller.getCwd());
-          setActionState((s) => ({ ...s, [key]: "done" }));
+          mark(chat, key, "done");
           return;
         }
         const src = resolveProject(a.project, "idle");
         if (!src) {
-          fail(`no open project matches "${a.project}" — open the repo, then retry.`);
+          fail(`no project in this chat matches "${a.project}" — add the repo, then retry.`);
           return;
         }
         if (!onCreateWorktree) {
           fail("worktree creation is unavailable in this window.");
           return;
         }
-        const wt = await onCreateWorktree(src.id, a.branch);
+        const wt = await onCreateWorktree(src.id, a.branch, chat);
         if (!wt || "error" in wt) {
           fail(`couldn't create worktree "${a.branch}" in ${src.name}: ${wt ? wt.error : "unknown error"}`);
           return;
@@ -1243,10 +1211,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         wt.controller.setMode("agent");
         linkPeers(wt);
         wt.controller.runAgent(a.prompt, { orchestrated: true });
-        watchDispatched(wt.id);
+        watchDispatched(wt.id, chat);
         onSelect(wt.id);
         rememberDispatch(wt.name, wt.controller.getCwd());
-        setActionState((s) => ({ ...s, [key]: "done" }));
+        mark(chat, key, "done");
         return;
       }
 
@@ -1261,7 +1229,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       }
       const p = byBranch ?? resolveProject(a.project, a.kind === "cancel" ? "running" : "idle");
       if (!p) {
-        fail(`no open project matches "${a.project}" — open it, then retry.`);
+        fail(`no project in this chat matches "${a.project}" — add it, then retry.`);
         return;
       }
       if (a.kind === "dispatch") {
@@ -1275,7 +1243,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           fail(`the agent in "${p.name}" is still busy — stop it, then retry.`);
           return;
         }
-        watchDispatched(p.id);
+        watchDispatched(p.id, chat);
         rememberDispatch(p.name, p.controller.getCwd());
       } else if (a.kind === "review") {
         // Fire the independent built-in review agent on this project's diff.
@@ -1288,10 +1256,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         for (const t of targets.length ? targets : [p]) t.controller.cancelAgent();
       }
       onSelect(p.id);
-      setActionState((s) => ({ ...s, [key]: "done" }));
-    },
-    [resolveProject, findWorktreeTab, findAllTabs, onSelect, onCreateWorktree, watchDispatched],
-  );
+      mark(chat, key, "done");
+  };
 
   /** Run a confirmed action exactly once. The guard is the whole point: worktree
    *  dispatch is async, so between the click and the result there is a window in
@@ -1299,25 +1265,20 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  start a second, third, … dispatch of the same task — each one adopting the
    *  same worktree as a fresh tab with its own agent, so eight agents ended up
    *  editing one directory. */
-  const runAction = useCallback(
-    async (key: string, a: OrchestratorAction) => {
-      if (inFlightRef.current.has(key)) return;
-      inFlightRef.current.add(key);
-      setActionState((s) => ({ ...s, [key]: "running" }));
-      try {
-        await execAction(key, a);
-      } catch (e) {
-        setActionErr((prev) => ({ ...prev, [key]: String(e) }));
-        setActionState((s) => ({ ...s, [key]: "error" }));
-      } finally {
-        inFlightRef.current.delete(key);
-        // Belt and braces: an exec path that returned without settling would
-        // otherwise leave the card spinning with no way back.
-        setActionState((s) => (s[key] === "running" ? { ...s, [key]: "error" } : s));
-      }
-    },
-    [execAction],
-  );
+  const runAction = async (key: string, a: OrchestratorAction) => {
+    const chat = chatId;
+    const doing = `${chat}/${key}`;
+    if (inFlightRef.current.has(doing)) return;
+    inFlightRef.current.add(doing);
+    mark(chat, key, "running");
+    try {
+      await execAction(chat, key, a);
+    } catch (e) {
+      mark(chat, key, "error", String(e));
+    } finally {
+      inFlightRef.current.delete(doing);
+    }
+  };
 
   const dismissAction = useCallback((key: string) => {
     setActionState((s) => ({ ...s, [key]: "dismissed" }));
@@ -1363,7 +1324,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
    *  approvals that carry a note) become a fix task on that feature's branch agent;
    *  clean approvals and skips do nothing. Then post a summary to the chat. */
   const finishQa = useCallback(
-    (results: QaResult[], items: QaItem[]) => {
+    (results: QaResult[], items: QaItem[], chat: string) => {
       const byId = new Map(items.map((i) => [i.id, i]));
       const cleaned: string[] = [];
       const failed: string[] = [];
@@ -1421,7 +1382,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               prompts.map((p, i) => `${i + 1}. ${p}`).join("\n\n");
         tab.controller.setMode("agent");
         if (tab.controller.runAgent(prompt, { orchestrated: true })) {
-          watchDispatched(tab.id);
+          watchDispatched(tab.id, chat);
           dispatched.push(...titles);
         } else {
           failed.push(...titles.map((t) => `${t} (the agent in "${tab.name}" was busy)`));
@@ -1445,9 +1406,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         (dispatched.length ? `\n\n🚀 Dispatched fixes: ${dispatched.join(", ")}.` : "") +
         (failed.length ? `\n\n⚠️ NOT dispatched: ${failed.join(", ")}.` : "") +
         (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "");
-      setMessages((m) => [...m, { role: "assistant", content: summary }]);
+      append(chat, [{ role: "assistant", content: summary }]);
     },
-    [resolveByBranch, watchDispatched, settings.workspace.autoClean, onCloseProject],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers read refs
+    [resolveByBranch, settings.workspace.autoClean, onCloseProject],
   );
 
   /** Resolve which open project a feature's BACKEND should run from: prefer a
@@ -1536,40 +1498,35 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         },
         onClosed: (results) => {
           qaHistory.setResults(sid, results);
-          finishQa(results, items);
+          finishQa(results, items, chatId);
         },
       }, session?.results ?? undefined);
     },
-    [resolveByBranch, resolveBackend, finishQa],
+    [resolveByBranch, resolveBackend, finishQa, chatId],
   );
 
-  /** A watched agent finished a turn — ping the assistant to continue the plan. */
-  const continueAfterAgent = useCallback(
-    (name: string) => {
-      if (autoStepsRef.current >= MAX_AUTO_STEPS) {
-        watchedRef.current.clear();
-        saveWatch();
-        setMessages((m) => [
-          ...m,
-          {
-            role: "assistant",
-            content: `⏹️ Stopped live watch (limit of ${MAX_AUTO_STEPS} automatic steps). Say "continue" if you want more.`,
-          },
-        ]);
-        return;
-      }
-      autoStepsRef.current += 1;
-      saveWatch();
-      consumedContinuationRef.current = true;
-      // Keep this message SHORT — the agent's actual report lives in the freshly
-      // rebuilt system digest below (which never accumulates), so embedding it
-      // here would bloat the thread every turn (and overflow the CLI prompt).
-      void ask(
-        `👁 (live watch) The agent in "${name}" finished a turn. Read its latest report in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
-      );
-    },
-    [ask, saveWatch],
-  );
+  /** Watched agents finished a turn — ping the assistant to continue the plan. */
+  const continueAfterAgents = (names: string[]) => {
+    if (run.steps >= MAX_AUTO_STEPS) {
+      run.watched.clear();
+      append(chatId, [
+        {
+          role: "assistant",
+          content: `⏹️ Stopped live watch (limit of ${MAX_AUTO_STEPS} automatic steps). Say "continue" if you want more.`,
+        },
+      ]);
+      return;
+    }
+    run.steps += 1;
+    run.asked = true;
+    // Keep this message SHORT — the agent's actual report lives in the freshly
+    // rebuilt system digest below (which never accumulates), so embedding it
+    // here would bloat the thread every turn (and overflow the CLI prompt).
+    const who = names.length === 1 ? `The agent in "${names[0]}" finished a turn. Read its latest report` : `The agents in ${names.map((n) => `"${n}"`).join(", ")} finished a turn. Read their latest reports`;
+    void ask(
+      `👁 (live watch) ${who} in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
+    );
+  };
 
   // "QA this worktree" from a project's right-click menu. The orchestrator gets the
   // worktree's task journal and answers with a one-item octo-qa block, which lands
@@ -1612,20 +1569,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   }, [messages]);
 
   // Auto-run proposed actions (when enabled) and detect plan completion. Runs on
-  // every new assistant message; each action fires at most once (autoRanRef).
+  // every new assistant message; each action fires at most once (freshRef).
   useEffect(() => {
     const i = messages.length - 1;
     const m = messages[i];
     if (!m || m.role !== "assistant") return;
     const { actions } = parseActions(m.content);
 
-    if (autoRun) {
+    if (autoRun && freshRef.current.delete(`${chatId}:${i}`)) {
       actions.forEach((a, j) => {
-        const key = `${i}:${j}`;
-        if (!actionState[key] && !autoRanRef.current.has(key)) {
-          autoRanRef.current.add(key);
-          runAction(key, a);
-        }
+        if (!actionState[`${i}:${j}`]) void runAction(`${i}:${j}`, a);
       });
     }
 
@@ -1634,27 +1587,26 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     // agent is still running — otherwise the agents still in flight must stay in
     // the watch set so their completion re-pings us. (Clearing it unconditionally
     // here was the bug where remaining parallel agents finished into silence.)
-    if (consumedContinuationRef.current) {
-      consumedContinuationRef.current = false;
+    if (run.asked && !thinking) {
+      run.asked = false;
       if (actions.length === 0) {
-        const stillRunning = [...watchedRef.current].some(
-          (id) => !!tabs.find((t) => t.id === id)?.controller.getSnapshot().agentBusy,
-        );
+        const stillRunning = [...run.watched].some((id) => !!tabs.find((t) => t.id === id)?.controller.getSnapshot().agentBusy);
         if (!stillRunning) {
-          watchedRef.current.clear();
-          autoStepsRef.current = 0;
-          saveWatch();
+          run.watched.clear();
+          run.steps = 0;
         }
       }
     }
-  }, [messages, autoRun, actionState, runAction, saveWatch, tabs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers read refs
+  }, [messages, thinking, autoRun, actionState, tabs]);
 
   // Live watch: when a watched agent goes busy→idle, continue the plan. No dep
   // array — it inspects the freshest snapshots on each render (the snapshot store
   // re-renders us whenever an agent's busy state flips).
   useEffect(() => {
+    const finished: string[] = [];
     for (const p of tabs) {
-      if (!watchedRef.current.has(p.id)) continue;
+      if (!run.watched.has(p.id)) continue;
       // Read the controller LIVE, not the render-time `snaps` map. A dispatch is
       // fired from the auto-run effect in THIS SAME commit, and runAgent flips
       // agentBusy synchronously — but `snaps` was captured before that and still
@@ -1664,18 +1616,16 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // turn ("the dispatch didn't execute, re-sending" → "couldn't dispatch:
       // agent busy"). The orchestrator was permanently one step behind.
       const busy = !!p.controller.getSnapshot().agentBusy;
-      const prev = prevBusyRef.current.get(p.id) ?? false;
+      const prev = run.busy.get(p.id) ?? false;
       // Preserve a busy→idle edge we can't act on yet: while the orchestrator is
       // mid-turn (thinking) we can't fire a continuation, so DON'T overwrite prev
       // — otherwise the edge is lost and that agent's completion goes unnoticed.
       // When thinking clears, this effect re-runs and the edge fires then.
       if (prev && !busy && thinking) continue;
-      prevBusyRef.current.set(p.id, busy);
-      if (prev && !busy && liveWatch && !thinking) {
-        continueAfterAgent(p.name);
-        break; // one continuation per settle
-      }
+      run.busy.set(p.id, busy);
+      if (prev && !busy && liveWatch) finished.push(p.name);
     }
+    if (finished.length) continueAfterAgents(finished); // one for all that settled
   });
 
   // Record every finished agent turn into workspace memory. Separate from live
@@ -1687,7 +1637,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const memSeenRef = useRef(new Set<string>());
   useEffect(() => {
     if (!settings.memory.enabled) return;
-    for (const p of tabs) {
+    for (const p of all) {
       const snap = snaps.get(p.id);
       if (!snap) continue;
       const prev = memTurnsRef.current.get(p.id) ?? snap.agentTurns;
@@ -1718,7 +1668,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   const memVerdictRef = useRef(new Set<string>());
   useEffect(() => {
     if (!settings.memory.enabled) return;
-    for (const p of tabs) {
+    for (const p of all) {
       const rev = p.controller.review.getSnapshot();
       if (!rev.active || rev.busy || !rev.verdict) continue;
       const summary = rev.verdict.summary?.trim();
@@ -1743,29 +1693,30 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // offer QA. A blocking finding (or a review still running) holds the gate — the
   // user resolves it in the project's Review view first. No dep array: it reads the
   // freshest review snapshots (the review store re-renders us on every change).
-  const reviewReadyRef = useRef(false);
+  const offeredRef = useRef(new Set<string>());
   useEffect(() => {
     if (!settings.reviewAgent.enabled) return;
-    const agg = aggregateReviews([...reviews.values()]);
-    if (agg.readyForQa && !reviewReadyRef.current && !thinking) {
-      reviewReadyRef.current = true;
-      void ask(
-        "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
-      );
-    } else if (!agg.anyActive || agg.pending > 0 || agg.blocking.length > 0) {
-      reviewReadyRef.current = false; // re-arm once reviews are running/gone/blocking
-    }
+    const of = (id: string) => reviews.get(id)!;
+    // One that runs again, is gone or blocks can be offered again when it passes.
+    for (const p of all) if (!aggregateReviews([of(p.id)]).readyForQa) offeredRef.current.delete(p.id);
+    const passed = tabs.filter((p) => of(p.id).active).map((p) => p.id);
+    if (thinking || !aggregateReviews(tabs.map((p) => of(p.id))).readyForQa || passed.every((id) => offeredRef.current.has(id))) return;
+    passed.forEach((id) => offeredRef.current.add(id));
+    void ask(
+      "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
+    );
   });
 
   // Route every project's per-block "Ask AI" button to this one assistant.
   useEffect(() => {
-    for (const p of tabs) {
+    for (const p of all) {
       // Stop pressed on this agent → drop it from live watch so the busy→idle edge
       // the cancel produces doesn't fire a continuation that re-drives it.
       p.controller.onUserStopped = () => {
-        watchedRef.current.delete(p.id);
-        prevBusyRef.current.set(p.id, false); // consume the pending edge
-        saveWatch();
+        for (const r of runsRef.current.values()) {
+          r.watched.delete(p.id);
+          r.busy.set(p.id, false); // consume the pending edge
+        }
       };
       p.controller.onAskAi = (block: CommandBlock) => {
         onSelect(p.id);
@@ -1773,18 +1724,17 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           block.status === "error"
             ? `In project "${p.name}" this command failed (exit ${block.exitCode}). What went wrong and how do I fix it?\n\n$ ${block.command}\n${truncate(block.outputText)}`
             : `In project "${p.name}", explain this output:\n\n$ ${block.command}\n${truncate(block.outputText)}`;
-        autoStepsRef.current = 0;
-        saveWatch();
+        runOf(chatIdRef.current).steps = 0;
         void ask(q);
       };
     }
-  }, [tabs, ask, onSelect, saveWatch]);
+  }, [all, ask, onSelect]);
 
   // How many watched agents are currently working — the compact live status.
   const watchingNow = liveWatch
-    ? tabs.filter((p) => watchedRef.current.has(p.id) && snaps.get(p.id)?.agentBusy).length
+    ? tabs.filter((p) => run.watched.has(p.id) && snaps.get(p.id)?.agentBusy).length
     : 0;
-  const watchStep = autoStepsRef.current;
+  const watchStep = run.steps;
   // Anything in flight to stop: the orchestrator is thinking or any agent is busy.
   const anyAgentBusy = tabs.some((p) => snaps.get(p.id)?.agentBusy);
   const canStop = thinking || anyAgentBusy;
@@ -1792,14 +1742,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // Session spend brake. Costs accumulate per agent only when billed per-token
   // (API key); on a subscription costUsd stays 0, so the brake is effectively
   // inert there (documented in Settings).
-  const totalCostUsd = tabs.reduce((sum, p) => sum + (snaps.get(p.id)?.agentTokens?.costUsd ?? 0), 0);
+  const totalCostUsd = all.reduce((sum, p) => sum + (snaps.get(p.id)?.agentTokens?.costUsd ?? 0), 0);
   const spendLimit = settings.spendLimitUsd;
   const overSpend = spendLimit != null && totalCostUsd >= spendLimit;
   overSpendRef.current = overSpend;
   useEffect(() => {
     if (overSpend && !spendTrippedRef.current) {
       spendTrippedRef.current = true;
-      stopAll();
+      stopAll(true);
       setMessages((m) => [
         ...m,
         {
@@ -1810,7 +1760,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     } else if (!overSpend) {
       spendTrippedRef.current = false; // re-arm when back under (e.g. limit raised)
     }
-  }, [overSpend, spendLimit, totalCostUsd, stopAll]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers read refs
+  }, [overSpend, spendLimit, totalCostUsd]);
 
   // Agents panel: tag each project with its status, count per status (for the
   // filter tabs), then filter + float the important ones up (active → error →
@@ -1882,7 +1833,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           <div className="w-px self-stretch bg-edge" />
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1">
           <button
-            onClick={stopAll}
+            onClick={() => stopAll()}
             disabled={!canStop}
             title="Stop everything — orchestrator + all agents (like Escape)"
             className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-semibold ${
@@ -1969,7 +1920,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               </button>
             </div>
             <button
-              onClick={newChat}
+              onClick={() => { setSessionMenu(false); onPickNew(); }}
               className="flex items-center gap-2 border-b border-edge px-3 py-2.5 text-left text-sm font-medium text-accent hover:bg-edge/50"
             >
               <span className="text-base leading-none">✚</span> New chat
@@ -1986,7 +1937,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             <ul className="min-h-0 flex-1 overflow-y-auto py-1">
               {sessions
                 .filter((s) => (s.title || "New chat").toLowerCase().includes(chatSearch.toLowerCase().trim()))
-                .map((s) => (
+                .map((s) => {
+                  const ids = s.id === chatId ? tabs.map((p) => p.id) : projectsIn(s.id);
+                  const working = ids.filter((id) => snaps.get(id)?.agentBusy).length;
+                  return (
                   <li key={s.id} className="flex items-center hover:bg-edge/50">
                     <button
                       onClick={() => switchChat(s.id)}
@@ -1995,6 +1949,12 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                       {s.id === chatId && "● "}
                       {s.title || "New chat"}
                     </button>
+                    {(working > 0 || asking.includes(s.id)) && (
+                      <span className="flex shrink-0 items-center gap-1.5 text-[11px]" style={{ color: adapt(STATUS_COLOR.active, 4.5) }}>
+                        <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+                        {working > 0 ? `${working} working` : "thinking"}
+                      </span>
+                    )}
                     <button
                       onClick={() => deleteChat(s.id)}
                       title="Delete chat"
@@ -2003,7 +1963,8 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                       ✕
                     </button>
                   </li>
-                ))}
+                  );
+                })}
               {sessions.filter((s) => (s.title || "New chat").toLowerCase().includes(chatSearch.toLowerCase().trim())).length === 0 && (
                 <li className="px-3 py-6 text-center text-xs text-muted">No matching chats.</li>
               )}
@@ -2067,7 +2028,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 <button onClick={() => onSelect(p.id)} className="flex-1 truncate text-left text-gray-200">
                   {p.name}
                 </button>
-                {watchedRef.current.has(p.id) && (
+                {run.watched.has(p.id) && (
                   <span title="Being watched (live watch)" className="text-[10px] text-emerald-300/80">
                     👁
                   </span>
@@ -2118,7 +2079,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
         {messages.length === 0 && (
           <div className="text-muted">
-            Ask me about any project — I can see what's running in every terminal and agent.
+            Ask me about the projects of this chat — I can see what's running in every terminal and agent.
           </div>
         )}
         {messages.map((m, i) => {
@@ -2277,10 +2238,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
                 // A command waits for the turn to end: it is about that conversation.
                 if (thinking && aiProvider === "claude" && isCommand(v)) return;
                 setPick(null);
-                if (v) { autoStepsRef.current = 0; saveWatch(); void ask(v); setInput(""); setDrops([]); }
+                if (v) { run.steps = 0; void ask(v); setInput(""); setDrops([]); }
               }
             }}
-            placeholder="Ask about all your projects…"
+            placeholder="Ask about the projects of this chat…"
             className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
           />
         </div>

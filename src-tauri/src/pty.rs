@@ -71,7 +71,7 @@ impl PtyManager {
         cwd: String,
         shell: String,
         on_output: Channel<InvokeResponseBody>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         // Replace any existing session with this id (e.g. after a dev hot-reload),
         // so we never leave an orphaned shell + reader thread behind.
         if let Some(mut old) = self.sessions.lock().unwrap().remove(&id) {
@@ -153,7 +153,7 @@ impl PtyManager {
 
         let sessions = self.sessions.clone();
         thread::spawn(move || run_reader(app, sessions, id, generation, reader, on_output));
-        Ok(())
+        Ok(generation)
     }
 
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
@@ -192,11 +192,14 @@ impl PtyManager {
         Ok(())
     }
 
-    pub fn close(&self, id: &str) -> Result<(), String> {
-        if let Some(mut s) = self.sessions.lock().unwrap().remove(id) {
-            let _ = s.child.kill();
+    /// Only that spawn: a project reopened meanwhile has a newer one under this id.
+    pub fn close(&self, id: &str, generation: u64) {
+        let mut map = self.sessions.lock().unwrap();
+        if map.get(id).is_some_and(|s| s.generation == generation) {
+            if let Some(mut s) = map.remove(id) {
+                let _ = s.child.kill();
+            }
         }
-        Ok(())
     }
 }
 
@@ -360,21 +363,18 @@ fn run_reader(
         }
     }
 
-    // Only OUR session: if the id was already reopened by a newer spawn, that
-    // one is live and must stay registered — and its owner must not hear an
-    // exit that isn't theirs.
-    let superseded = {
+    // Only OUR session, ended by itself. One that was closed is no news, and the
+    // id may be a reopened project's by now: that one took the exit for its own
+    // and started its shell again, losing what was typed meanwhile.
+    let ended = {
         let mut map = sessions.lock().unwrap();
-        match map.get(&id) {
-            Some(s) if s.generation == generation => {
-                map.remove(&id);
-                false
-            }
-            Some(_) => true,
-            None => false, // closed via close_tab: still announce the end
+        let ours = map.get(&id).is_some_and(|s| s.generation == generation);
+        if ours {
+            map.remove(&id);
         }
+        ours
     };
-    if !superseded {
+    if ended {
         let _ = app.emit("pty://exit", IdPayload { id });
     }
 }
@@ -604,7 +604,8 @@ fn hex(b: Option<&u8>) -> Option<u8> {
 // ---------------------------------------------------------------------------
 
 /// Async, because starting a shell takes a few hundred milliseconds and a plain
-/// command would hold the window still for that long.
+/// command would hold the window still for that long. Answers which spawn it is,
+/// for `close_tab`.
 #[tauri::command]
 pub async fn open_new_tab(
     app: AppHandle,
@@ -613,7 +614,7 @@ pub async fn open_new_tab(
     cwd: String,
     shell: Option<String>,
     on_output: Channel<InvokeResponseBody>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let m = manager.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         m.open(app, id, cwd, shell.unwrap_or_else(|| shells::default_id().into()), on_output)
@@ -652,8 +653,8 @@ pub async fn kill_foreground(manager: State<'_, PtyManager>, id: String) -> Resu
 }
 
 #[tauri::command]
-pub fn close_tab(manager: State<'_, PtyManager>, id: String) -> Result<(), String> {
-    manager.close(&id)
+pub fn close_tab(manager: State<'_, PtyManager>, id: String, generation: u64) {
+    manager.close(&id, generation);
 }
 
 /// What a one-shot script produced. The two streams stay APART.

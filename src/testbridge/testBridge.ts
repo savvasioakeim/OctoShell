@@ -280,6 +280,18 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
       localStorage.setItem(key, JSON.stringify(a.value ?? null));
       return {};
     }
+    case "next_folder": {
+      // The system's folder window cannot be driven, so its answer is given here.
+      const cwd = str(a.cwd) ?? null;
+      const real = window.fetch;
+      window.fetch = (...args) => {
+        const url = String(args[0] instanceof Request ? args[0].url : args[0]);
+        if (!decodeURIComponent(url).includes("plugin:dialog|open")) return real(...args);
+        window.fetch = real;
+        return Promise.resolve(new Response(JSON.stringify(cwd), { headers: { "content-type": "application/json", "Tauri-Response": "ok" } }));
+      };
+      return {};
+    }
     case "come_back": {
       leftAgo((typeof a.minutes === "number" ? a.minutes : 0) * 60_000);
       window.dispatchEvent(new Event("focus"));
