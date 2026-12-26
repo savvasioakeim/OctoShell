@@ -136,6 +136,8 @@ in a release; it becomes the next version's heading when that release is cut.
   back to it.
 - You can write in one chat while the orchestrator still answers in another.
 - With Auto on, opening an old chat no longer runs what it had proposed back then.
+- Closing a project and opening it again no longer starts its terminal twice, which
+  could lose a command typed right away.
 
 ## 0.4.1 (2026-11-03)
 
