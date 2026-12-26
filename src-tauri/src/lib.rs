@@ -4,6 +4,7 @@ mod ai;
 mod approval;
 mod badge;
 mod capture;
+mod checks;
 mod completion;
 mod docker;
 mod embed;
@@ -235,6 +236,8 @@ pub fn run() {
             pty::close_tab,
             pty::kill_foreground,
             pty::run_capture,
+            checks::run_check,
+            checks::stop_check,
             pty::dir_exists,
             platform::adopt_env_vars,
             pty::shell_complete,

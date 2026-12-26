@@ -25,6 +25,8 @@ import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
 import { contractStore, formatChanges, normCwd } from "../agents/contracts";
 import { projectConfigStore } from "../projects/projectConfig";
+import { markWork, runTests, startOfWork, stopTests, takeNewCommits, testsOf, whyFailed, type NewCommits } from "../review/afterTask";
+import { changed, type TaskCheck, type WorkMark } from "../review/newWork";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
 
 /** Keep at most this many historical blocks per session in storage. */
@@ -166,6 +168,10 @@ export interface ShellSnapshot {
   agentOrchestrated: boolean;
   /** Messages waiting for the turn in flight, in the order they will run. */
   agentQueue: readonly QueuedPrompt[];
+  /** The task that just ended is being checked, with this command once it is known. */
+  agentChecking: { command: string } | null;
+  /** How that went. Null once the next turn starts. */
+  agentChecked: TaskCheck | null;
   /** How many turns have ended here since the app started. A queued message
    *  starts the moment a turn ends, so `agentBusy` alone can hide the end. */
   agentTurns: number;
@@ -302,6 +308,12 @@ export class ShellController {
   /** The dispatched task whose review is still owed. Messages queued behind it
    *  run first and join it: the reviewer reads the work as they left it. */
   private reviewTask: string | null = null;
+  /** The state of the folder when that task began. */
+  private workStart: Promise<WorkMark | null> | null = null;
+  private checking: { id: string; task: string; command: string } | null = null;
+  private checked: TaskCheck | null = null;
+  /** The last tests failed or never ended, so they run again whatever changed. */
+  private testsOwed = false;
   /** Worktrees this task is tied to (from the orchestrator's dispatch). */
   private peers: PeerLink[] = [];
   /** The newest contract change already shown to this session. */
@@ -414,6 +426,8 @@ export class ShellController {
     touched: false,
     mode: "shell",
     agentBusy: false,
+    agentChecking: null,
+    agentChecked: null,
     agentOrchestrated: false,
     agentQueue: [],
     agentTurns: 0,
@@ -558,6 +572,8 @@ export class ShellController {
       touched: this.touched,
       mode: this.mode,
       agentBusy: this.agentBusy,
+      agentChecking: this.checking && { command: this.checking.command },
+      agentChecked: this.checked,
       agentOrchestrated: this.agentOrchestrated,
       agentQueue: this.agentQueue,
       agentTurns: this.agentTurns,
@@ -1580,7 +1596,11 @@ export class ShellController {
       return true;
     }
     if (this.answerHere(text, opts?.via)) return true;
-    this.reviewTask = opts?.orchestrated ? text : null;
+    // A check cut short by more work is owed for all of it.
+    const owed = isUpkeep(text) ? null : this.dropCheck();
+    const more = opts?.orchestrated ? "Then:" : "Then the user added:";
+    this.reviewTask = owed ? `${owed}\n\n${more}\n${text}` : opts?.orchestrated ? text : null;
+    if (opts?.orchestrated && !owed) this.workStart = this.checksOn() ? startOfWork(this.cwd) : null;
     this.startTurn(text, opts);
     return true;
   }
@@ -1722,7 +1742,10 @@ export class ShellController {
     // A new turn starts with no reasoning of its own.
     this.agentThought = "";
     this.agentOrchestrated = !!opts?.orchestrated;
-    if (!this.upkeepTurn) this.lastAgentPrompt = text;
+    if (!this.upkeepTurn) {
+      this.lastAgentPrompt = text;
+      this.checked = null;
+    }
     this.resumeRetried = false;
     // Each turn is a fresh task: clear the step counters so the trace bar tracks
     // THIS prompt's plan (the agent re-plans per dispatch), not stale ones.
@@ -1829,6 +1852,10 @@ export class ShellController {
   }
 
   cancelAgent(): void {
+    if (this.dropCheck()) {
+      this.checked = { tests: "stopped", command: "", why: "", review: "held" };
+      this.emit();
+    }
     this.turnCancelled = true;
     this.takeOver = false;
     const cmd = isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
@@ -1839,7 +1866,7 @@ export class ShellController {
    *  orchestrator's live-watch hold on this agent, so stopping means stopped — no
    *  auto-continuation kicks it off again. Queued messages stay, but wait for you. */
   stop(): void {
-    if (!this.agentBusy) return;
+    if (!this.agentBusy && !this.checking) return;
     this.onUserStopped();
     this.cancelAgent();
   }
@@ -2059,13 +2086,11 @@ export class ShellController {
 
     if (this.runNextQueued()) return;
 
-    // A dispatched task just finished cleanly — kick off the automated review pass
-    // (when enabled). The review agent vets the diff before QA is ever offered.
+    // A dispatched task just finished cleanly: check it. It starts in this same
+    // call, so whoever watches this agent never sees it idle in between.
     const reviewTask = this.reviewTask;
     this.reviewTask = null;
-    if (reviewTask && this.cwd && settingsStore.getSnapshot().reviewAgent.enabled) {
-      void this.startReviewPass(reviewTask);
-    }
+    if (reviewTask && this.cwd && this.checksOn()) void this.checkWork(reviewTask, this.workStart);
 
     // Ping the user if they've tabbed away — "fan out & walk away".
     const where = this.displayName || "OctoShell";
@@ -2104,13 +2129,88 @@ export class ShellController {
     };
   }
 
+  private checksOn(): boolean {
+    const { checkTests, enabled } = settingsStore.getSnapshot().reviewAgent;
+    return checkTests || enabled;
+  }
+
+  /** End the check that is running, and answer the task it was for. */
+  private dropCheck(): string | null {
+    const was = this.checking;
+    if (!was) return null;
+    this.checking = null;
+    this.testsOwed = true;
+    stopTests(was.id);
+    return was.task;
+  }
+
+  /** Check a finished task: the project's tests when it changed code, then the
+   *  review agent when they pass and there is a new commit. */
+  private async checkWork(task: string, start: Promise<WorkMark | null> | null): Promise<void> {
+    const mine = { id: crypto.randomUUID(), task, command: "" };
+    const wanted = () => this.checking === mine;
+    const cwd = this.cwd;
+    const { checkTests, enabled } = settingsStore.getSnapshot().reviewAgent;
+    const result: TaskCheck = { tests: checkTests ? "skipped" : "off", command: "", why: "", review: enabled ? "no commit" : "off" };
+    this.checking = mine;
+    this.emit();
+    try {
+      const before = await start;
+      const now = await markWork(cwd);
+      if (!wanted()) return;
+      if (checkTests && (this.testsOwed || !now || changed(before, now))) {
+        const command = await testsOf(cwd).catch(() => null);
+        if (!wanted()) return;
+        result.tests = "none";
+        if (command) {
+          mine.command = result.command = command;
+          this.emit();
+          const at = Date.now();
+          const end = await runTests(mine.id, cwd, command, wanted).catch((e) => ({ output: String(e), code: 1, timedOut: false }));
+          if (!end || !wanted()) return;
+          const text = stripAnsi(end.output);
+          const passed = end.code === 0;
+          this.blocks.push({
+            id: mine.id, kind: "command", command, cwd, startedAt: at,
+            status: passed ? "success" : "error", exitCode: end.code ?? undefined,
+            outputText: text, frozenHtml: ansiToHtml(end.output),
+          });
+          this.testsOwed = !passed;
+          result.tests = passed ? "passed" : "failed";
+          if (!passed) {
+            result.why = whyFailed(end, text);
+            if (enabled) result.review = "held";
+            notify(`🐙 ${this.displayName || "OctoShell"}: the tests failed`, `The agent finished, but ${command} did not pass.`);
+            return;
+          }
+        }
+      }
+      const fresh = enabled && now ? await takeNewCommits(cwd, now.head) : null;
+      if (!fresh) return;
+      if (!wanted()) return fresh.release();
+      result.review = "started";
+      await this.startReviewPass(task, fresh, result.tests === "passed" ? result.command : null);
+    } catch (e) {
+      console.error("checking a finished task", e);
+    } finally {
+      if (wanted()) {
+        this.checking = null;
+        this.checked = result;
+        this.emit();
+      }
+    }
+  }
+
   /** Assemble and launch a review pass for the work just completed: the
    *  orchestrator's task prompt as context + a compact git orientation. Best-effort;
    *  an orientation-fetch failure still starts the review (the agent inspects git). */
-  private async startReviewPass(context: string): Promise<void> {
-    const overview = await fetchReviewOverview(this.cwd);
-    const prompt = buildReviewPrompt(context, overview);
-    await this.review.start({ contextPrompt: context, prompt, cwd: this.cwd });
+  private async startReviewPass(context: string, fresh: NewCommits | null, tested: string | null): Promise<void> {
+    const overview = [
+      await fetchReviewOverview(this.cwd),
+      fresh?.range && `NOT REVIEWED YET: the commits ${fresh.range}`,
+      tested && `TESTS: \`${tested}\` just passed on this. Don't run it again.`,
+    ].filter(Boolean).join("\n");
+    await this.review.start({ contextPrompt: context, prompt: buildReviewPrompt(context, overview), cwd: this.cwd, onFailed: fresh?.release });
   }
 
   /** Manually (re)start the independent review agent on this session's diff — used
@@ -2118,7 +2218,9 @@ export class ShellController {
    *  Same pass as the automatic one; no-op without a cwd (nothing to inspect). */
   async requestReview(): Promise<void> {
     if (!this.cwd) return;
-    await this.startReviewPass(this.lastAgentPrompt ?? "");
+    // Asked for, so it runs without a new commit too: on what is not committed.
+    const now = await markWork(this.cwd);
+    await this.startReviewPass(this.lastAgentPrompt ?? "", now && (await takeNewCommits(this.cwd, now.head)), null);
   }
 
   getBlocks(): Block[] {
@@ -2138,6 +2240,7 @@ export class ShellController {
 
   dispose(): void {
     this.disposed = true;
+    this.dropCheck();
     this.atPrompt();
     this.agentQueue = [];
     clearTimeout(this.leftTimer);

@@ -83,7 +83,10 @@ export async function until(what, fn, { ms = 30_000, blocks = 20 } = {}) {
     const s = await call("state", { blocks });
     const v = await fn(s);
     if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+    if (Date.now() > end) {
+      const { name, mode, busy, input, blocks: b = [] } = s.tabs.find((t) => t.active) ?? {};
+      throw new Error(`timed out after ${ms} ms waiting for ${what}. In front: ${JSON.stringify({ name, mode, busy, input, last: b.slice(-2) }).slice(0, 700)}`);
+    }
   }
 }
 

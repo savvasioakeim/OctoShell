@@ -6,11 +6,16 @@ import type { ShellSnapshot } from "./ShellController";
 
 export type AgentStatus = "idle" | "active" | "done" | "error";
 
+/** Its agent is working, or the work it just handed in is being checked. */
+export function atWork(s?: ShellSnapshot): boolean {
+  return !!s && (s.agentBusy || !!s.agentChecking);
+}
+
 /** Derive a project's status from its latest snapshot: running now → active,
  *  otherwise the outcome of the last finished command/tool block. */
 export function statusOf(s?: ShellSnapshot): AgentStatus {
   if (!s) return "idle";
-  if (s.agentBusy || s.busy) return "active";
+  if (atWork(s) || s.busy) return "active";
   // Restored history is not this session's outcome. A project you have not
   // worked in since the app started is idle, whatever its last block says: the
   // alternative paints every project red on launch, because quitting the app

@@ -365,12 +365,18 @@ function AiTab({
       <MemorySection />
 
       <Section
-        title="Review agent"
-        desc="An automated agent that reviews each coding agent's diff (with the orchestrator's task context) BEFORE it's offered for QA. Findings appear in the project's Review view; the orchestrator only offers QA once all reviews pass."
+        title="Checks when a task ends"
+        desc="For the tasks the orchestrator sends. It goes on with its plan once these have ended."
       >
         <ToggleRow
+          label="Run the project's tests"
+          desc="A task counts as done only when they pass. OctoShell finds the command (npm test, cargo test and so on), or takes the one under Project scripts. One project runs at a time, for up to 10 minutes. A task that changed no code is not tested."
+          checked={reviewAgent.checkTests}
+          onChange={(v) => settingsStore.setReviewAgent({ checkTests: v })}
+        />
+        <ToggleRow
           label="Use a review agent"
-          desc="When on, each dispatched coding agent's work is auto-reviewed before QA. Off = straight to QA as before."
+          desc="A second agent reads the new commits before QA is offered. Without a new commit, or when the tests fail, it does not run. What it finds is in the project's Review view."
           checked={reviewAgent.enabled}
           onChange={(v) => settingsStore.setReviewAgent({ enabled: v })}
         />

@@ -194,6 +194,9 @@ export class ReviewAgentController {
   private startedAt: number | null = null;
   private verdict: ReviewVerdict | null = null;
 
+  /** Told once when the first turn of a pass fails: nothing was reviewed. */
+  private onFailed?: () => void;
+
   private agentSessionId: string | null = null; // for resume across replies
   private streamingTextId: string | null = null;
   private readonly agentTools = new Map<string, string>(); // tool_use id → block id
@@ -232,7 +235,7 @@ export class ReviewAgentController {
 
   /** Kick off (or restart) the review: the orchestrator task context + the coding
    *  agent's diff become the first prompt. Called by the lifecycle wiring (Phase 3). */
-  async start(opts: { contextPrompt: string; prompt: string; cwd: string }): Promise<void> {
+  async start(opts: { contextPrompt: string; prompt: string; cwd: string; onFailed?: () => void }): Promise<void> {
     await this.wire();
     const snap = settingsStore.getSnapshot();
     const ra = snap.reviewAgent;
@@ -242,6 +245,7 @@ export class ReviewAgentController {
     this.configDir = snap.profiles.find((p) => p.id === ra.profileId)?.configDir ?? null;
     this.cwd = opts.cwd;
     this.contextPrompt = opts.contextPrompt;
+    this.onFailed = opts.onFailed;
 
     // Fresh pass: clear the prior conversation & verdict.
     this.blocks = [];
@@ -355,7 +359,10 @@ export class ReviewAgentController {
   private onDone(error?: string, code = 0): void {
     this.busy = false;
     this.streamingTextId = null;
+    const failed = this.onFailed;
+    this.onFailed = undefined;
     if (error && code !== 0) {
+      failed?.();
       this.blocks.push({
         id: crypto.randomUUID(),
         kind: "agentText",

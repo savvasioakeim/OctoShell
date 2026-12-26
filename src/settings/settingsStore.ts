@@ -147,6 +147,8 @@ export interface SystemSettings {
  *  (with the orchestrator's task context) BEFORE QA is ever offered. Distinct from
  *  QA mode (the human acceptance window). */
 export interface ReviewAgentSettings {
+  /** Run the project's tests when a dispatched task ends, before it counts as done. */
+  checkTests: boolean;
   /** Master switch — when off, no review agents ever spawn. */
   enabled: boolean;
   /** Which CLI backs the review agent (same provider list as coding agents). */
@@ -295,7 +297,7 @@ const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, top
 // Everything, as before this setting existed: a workspace that never touches
 // it keeps the behaviour it already had.
 const DEFAULT_NOTIFY: NotifySettings = { scope: "all", awayCard: true };
-const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { enabled: false, provider: "claude", model: null, profileId: null };
+const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { checkTests: false, enabled: false, provider: "claude", model: null, profileId: null };
 const DEFAULT_OLLAMA: OllamaSettings = {
   baseUrl: "http://localhost:11434",
   contextWindow: 8192,

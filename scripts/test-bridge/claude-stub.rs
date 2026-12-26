@@ -12,6 +12,8 @@
 //! `[mcp]` has MCP servers that are down or signed out, less those it is told to deny.
 //! `[folders?]` answers which extra folders it was given.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
+//! `[commit a.txt]` writes that file and commits it, after a wait. As the review agent it keeps its prompt in
+//! `reviews/` and passes the work, or blocks it when the task has `[block]`.
 //! `[edit a.txt]` writes that file with a tool. Without a prompt, as when OctoShell asks for a commit
 //! message, it reads its input and answers one line.
 //! Asked by the workspace assistant, it keeps the whole prompt in `asked/` next to itself.
@@ -161,6 +163,11 @@ fn main() {
                 Some((project, ms)) => quoted(&format!("stub: {n}\n```octo-actions\n[{{\"action\":\"dispatch\",\"project\":\"{project}\",\"prompt\":\"sent [wait {ms}]\"}}]\n```")),
                 None => reply,
             };
+            // `[send red: fix it (commit a.txt)]`: the same with that text, its marks in round brackets.
+            let reply = match mark(last, "send").and_then(|t| t.split_once(": ")) {
+                Some((project, text)) => quoted(&format!("stub: {n}\n```octo-actions\n[{{\"action\":\"dispatch\",\"project\":\"{project}\",\"prompt\":\"{}\"}}]\n```", text.replace('(', "[").replace(')', "]"))),
+                None => reply,
+            };
             let tokens = mark(last, "context").unwrap_or("10");
             println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":{tokens},"cache_creation":{{"ephemeral_1h_input_tokens":9}}}},"modelUsage":{{"stub":{{"contextWindow":200000}}}}}}"#);
             return;
@@ -176,6 +183,17 @@ fn main() {
         .map(|(name, status, source)| format!(r#"{{"name":"{name}","status":"{status}","source":"{source}"}}"#))
         .collect::<Vec<_>>().join(",");
     println!(r#"{{"type":"system","subtype":"init","mcp_servers":[{mcp}],"apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
+    if prompt.starts_with("You are a REVIEW AGENT") {
+        let dir = env::current_exe().unwrap().with_file_name("reviews");
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::write(dir.join(format!("{n:03}.txt")), prompt).unwrap();
+        sleep(Duration::from_millis(1500));
+        let verdict = quoted(&format!("```octo-review-verdict\n{{\"blocking\": {}, \"summary\": \"review {n}\"}}\n```", prompt.contains("[block]")));
+        println!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":{verdict}}}}}}}"#);
+        println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
+        return;
+    }
     if prompt == "/compact" {
         println!(r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"manual","pre_tokens":260000,"post_tokens":8000}}}}"#);
         println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
@@ -211,6 +229,12 @@ fn main() {
     }
     if let Some(ms) = mark(last, "wait").and_then(|n| n.parse().ok()) {
         sleep(Duration::from_millis(ms));
+    }
+    if let Some(file) = mark(last, "commit") {
+        std::fs::write(file, prompt).unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-qm", file]] {
+            std::process::Command::new("git").args(args).status().unwrap();
+        }
     }
     if last.contains("[signed out]") {
         println!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"Failed to authenticate"}}]}},"error":"authentication_failed"}}"#);

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { modStore, useMods } from "../mods/modStore";
 import { shellLabel } from "../platform/platform";
-import { buildProbe, parseProbe, testCommandFor, testableStackLabels } from "../projects/stacks";
+import { testableStackLabels } from "../projects/stacks";
+import { testsOf } from "../review/afterTask";
 import type { ShellController } from "../shell/ShellController";
-import { captureOut } from "../util/capture";
 import { smartCommit } from "./smartCommit";
 import { SmartPr, type BranchPr } from "./SmartPr";
 
@@ -17,10 +17,10 @@ interface Outcome {
 /** Run the project's tests: npm, cargo, pytest and whatever mods add. */
 async function runTests(controller: ShellController): Promise<Outcome> {
   if (controller.getSnapshot().busy) return { note: "The terminal is busy." };
-  const hit = testCommandFor(parseProbe(await captureOut(controller.getCwd(), buildProbe())));
-  if (!hit) return { note: `No tests found. Looked for ${testableStackLabels()}.` };
+  const command = await testsOf(controller.getCwd());
+  if (!command) return { note: `No tests found. Looked for ${testableStackLabels()}.` };
   controller.setMode("shell");
-  controller.submit(hit.command);
+  controller.submit(command);
   return { show: true };
 }
 

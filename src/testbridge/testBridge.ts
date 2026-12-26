@@ -84,6 +84,10 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
     agent: {
       status: statusOf(s),
       busy: s.agentBusy,
+      checking: s.agentChecking,
+      checked: s.agentChecked,
+      reviewing: t.controller.review.getSnapshot().busy,
+      review: t.controller.review.getSnapshot().verdict,
       needsInput: s.agentNeedsInput,
       provider: s.agentProvider,
       model: s.agentModel,

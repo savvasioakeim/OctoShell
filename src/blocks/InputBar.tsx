@@ -36,6 +36,8 @@ interface Props {
   mode: Mode;
   /** An agent turn is in flight. */
   agentBusy: boolean;
+  /** The task that just ended is being checked, with this command. */
+  agentChecking: { command: string } | null;
   /** The in-flight turn was dispatched by the orchestrator (not the user typing). */
   agentOrchestrated: boolean;
   /** Messages waiting for that turn to end. */
@@ -87,7 +89,7 @@ const INPUT_MAX_PX = 308;
  * Enter queues the message and Ctrl/⌘+Enter interrupts, or the other way round
  * (Settings → Workspace & Git).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentInTerminal, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentChecking, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentInTerminal, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const pendingCursor = useRef<number | null>(null);
   const historyKey = KEY.history(controller.sessionId, mode);
@@ -751,9 +753,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         )}
         <span className="flex-1" />
         {agent ? (
-          agentBusy && (
-            <span className="flex shrink-0 items-center gap-2">
-              <span className="text-accent">● {prov.label} is thinking…</span>
+          (agentBusy || agentChecking) && (
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-accent" title={agentBusy ? undefined : agentChecking?.command}>
+                ● {agentBusy ? `${prov.label} is thinking…` : agentChecking?.command ? `Testing the work: ${agentChecking.command}` : "Checking the work…"}
+              </span>
               {/* The reasoning itself, when the provider streams it. Folded away
                   by default: it is long, it arrives faster than anyone reads,
                   and it is working-out rather than an answer — useful when you
@@ -769,8 +773,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               )}
               <button
                 onClick={() => controller.stop()}
-                title="Stop the agent (also releases the orchestrator's live-watch hold)"
-                className="flex items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
+                title={agentBusy ? "Stop the agent (also releases the orchestrator's live-watch hold)" : "Stop the check. The task stays unverified."}
+                className="flex shrink-0 items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
               >
                 ■ Stop
               </button>
