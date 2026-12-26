@@ -138,6 +138,14 @@ in a release; it becomes the next version's heading when that release is cut.
 - With Auto on, opening an old chat no longer runs what it had proposed back then.
 - Closing a project and opening it again no longer starts its terminal twice, which
   could lose a command typed right away.
+- OctoShell can run a project's tests when a task from the orchestrator ends, and
+  the task counts as done only when they pass. If they fail, the orchestrator gets
+  the end of what they printed. It is off until you turn it on in Settings, under
+  Checks when a task ends.
+- The review agent runs only when a task made a new commit, reads what it has not
+  read yet, and does not start when the tests failed. The orchestrator goes on once
+  the tests and the review have both ended, with one message where it used two.
+- Run tests in a project's menu uses the test command you set for that project.
 
 ## 0.4.1 (2026-11-03)
 

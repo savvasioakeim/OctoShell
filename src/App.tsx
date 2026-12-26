@@ -5,6 +5,7 @@ import { forgetSession, ShellController } from "./shell/ShellController";
 import { sandboxLoginCommandFor } from "./agents/providers";
 import { useShell } from "./shell/useShell";
 import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
+import { atWork } from "./shell/agentStatus";
 import { ReviewPanel, ReviewSwitch, useReview, type CenterView } from "./review/ReviewView";
 import { InputBar } from "./blocks/InputBar";
 import { AwayCard } from "./away/AwayCard";
@@ -794,7 +795,7 @@ export function App({ initial }: { initial: ShellController }) {
   /** Not at work, so closing it stops nothing. */
   const atRest = (t: Tab) => {
     const s = t.controller.getSnapshot();
-    return !s.agentBusy && !s.busy;
+    return !atWork(s) && !s.busy && !t.controller.review.getSnapshot().busy;
   };
   /** Close what no chat has any more, unless it is working. */
   const closeUnused = (ids: string[]) => {
@@ -941,8 +942,7 @@ export function App({ initial }: { initial: ShellController }) {
         const finished = parseFinishedWorktrees(out);
         for (const t of group) {
           const prHead = finished.get(normPath(t.cwd));
-          const { busy, agentBusy } = t.controller.getSnapshot();
-          if (!prHead || busy || agentBusy) continue;
+          if (!prHead || !atRest(t)) continue;
           // One with work of its own stays, for the user to decide.
           if (await invoke<boolean>("worktree_is_spent", { path: t.cwd, prHead })) cleanRef.current(t.id, false);
         }
@@ -1174,7 +1174,7 @@ export function App({ initial }: { initial: ShellController }) {
           <ProjectPicker
             fresh={picking === "new"}
             list={[
-              ...all.map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, parentId: t.worktree?.parentId, open: true, working: t.controller.getSnapshot().agentBusy })),
+              ...all.map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, parentId: t.worktree?.parentId, open: true, working: atWork(t.controller.getSnapshot()) })),
               ...closed.filter((p) => !p.worktree).map((p) => ({ id: p.id, name: p.name, cwd: p.cwd, open: false, working: false })),
             ]}
             current={projects.map((t) => t.id)}
@@ -1355,7 +1355,7 @@ const CenterPanel = memo(function CenterPanel({
   active: boolean;
 }) {
   const { taskSteps } = useSettings().workspace;
-  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentOrchestrated, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentProgress, agentApiKey, agentMcp, agentInTerminal, agentApproval } = useShell(controller);
+  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentChecking, agentOrchestrated, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentProgress, agentApiKey, agentMcp, agentInTerminal, agentApproval } = useShell(controller);
   const reviewSnap = useReview(controller);
   const [view, setView] = useState<CenterView>("coding");
   // The Review view only exists while a review agent is active; fall back to Coding
@@ -1398,6 +1398,7 @@ const CenterPanel = memo(function CenterPanel({
         interacting={interacting}
         mode={mode}
         agentBusy={agentBusy}
+        agentChecking={agentChecking}
         agentOrchestrated={agentOrchestrated}
         agentQueue={agentQueue}
         agentModel={agentModel}

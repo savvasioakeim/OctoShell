@@ -22,6 +22,7 @@ import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { openQaWindow } from "../qa/qaHost";
 import type { QaItem, QaResult } from "../qa/qaTypes";
 import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
+import { checkLines } from "../review/newWork";
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
 import { PROVIDER_DEFS, supportsProfile } from "../agents/providers";
@@ -40,6 +41,7 @@ import {
   STATUS_SHORT,
   STATUS_ORDER,
   type AgentStatus,
+  atWork,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
 
@@ -180,6 +182,11 @@ function isWorktreeOf(p: ProjectRef, project: string, branch: string): boolean {
   return (n === b || n.includes(b)) && isWorktreeCwd(cwd) && cwd.includes(proj);
 }
 
+/** An agent at work, its tests running or its review being written. */
+const working = (p: ProjectRef): boolean => atWork(p.controller.getSnapshot()) || p.controller.review.getSnapshot().busy;
+
+const OFFER_QA = "All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.";
+
 /** A compact, model-readable digest of a project's recent activity. */
 function summarizeBlocks(blocks: Block[], max = 8): string {
   const recent = blocks.slice(-max).map((b) => {
@@ -274,7 +281,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
   const snaps = useAllSnapshots(all);
-  const reviews = useAllReviews(all);
+  useAllReviews(all); // draws again as they go on
   // Chat sessions: the active session's content IS the live messages/actionState,
   // so "New chat" clears the view without losing history.
   const [sessions, setSessions] = useState<ChatSession[]>(loadSessions);
@@ -408,7 +415,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     // Turning watch on mid-flight: adopt any agent that's already running, so a
     // task dispatched before flipping the toggle still gets followed.
     for (const p of tabs) {
-      if (!p.controller.getSnapshot().agentBusy) continue;
+      if (!working(p)) continue;
       run.watched.add(p.id);
       run.busy.set(p.id, true);
     }
@@ -667,7 +674,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     });
     const projects = relevant.map((p) => {
       const snap = snaps.get(p.id);
-      const status = `agent: ${snap?.agentBusy ? "running" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
+      const status = `agent: ${snap?.agentBusy ? "running" : snap?.agentChecking ? "finished, its work is being checked (not done yet)" : "idle"}, shell: ${snap?.busy ? "busy" : "idle"}`;
       const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
       // The agent's last written report in full — the authoritative outcome the
       // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
@@ -691,7 +698,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       // The independent review agent's verdict — so the orchestrator TRUSTS it
       // instead of re-inspecting the diff itself (its report doesn't otherwise
       // reach here). PASS/BLOCKED gates whether QA should be offered.
-      let reviewLine = "";
+      let reviewLine = checkLines(snap?.agentChecked ?? null);
       const rev = p.controller.review.getSnapshot();
       if (rev.active) {
         const state = rev.busy
@@ -700,8 +707,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             ? rev.verdict.blocking
               ? "❌ BLOCKED"
               : "✅ PASS"
-            : "pending";
-        reviewLine = `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
+            : "ended without a verdict";
+        reviewLine += `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
       }
       const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]\n${body}${reportLine}${reviewLine}`;
       // Cap each project's digest so one chatty project can't dominate the budget.
@@ -758,10 +765,15 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               "- LIVE WATCH is on: after an agent finishes a turn you'll automatically be pinged to continue. Drive the whole task to completion across turns — each ping, evaluate the latest result and dispatch the NEXT concrete step (e.g. for a PR flow: make the change & open the PR, then on the next turn review/fix, then verify). When everything is truly complete, say so plainly and emit NO actions block — that ends the loop.",
             ]
           : []),
+        ...(settings.reviewAgent.checkTests
+          ? [
+              "- TESTS: when a dispatched task ends, OctoShell runs the project's own tests, and pings you after they end. The 🧪 line says how it went. If they FAILED the task is not done: dispatch the fix to the same agent with what they printed, and never offer QA or call it complete.",
+            ]
+          : []),
         ...(settings.reviewAgent.enabled
           ? [
-              "- REVIEW AGENT is enabled: after a coding agent finishes a dispatched task, OctoShell automatically runs an independent review agent over its diff BEFORE any QA. Therefore do NOT emit an ```octo-qa block on your own initiative. When every review has passed with no blocking issues, OctoShell pings you with `👁 (review agents)` — ONLY then offer QA. If a review finds a blocking problem, the user resolves it with the review agent first; just keep driving the plan and don't offer QA.",
-              '- You can ALSO trigger that review agent yourself when the automatic pass didn\'t run (e.g. a finished task whose review never started): {"action":"review","project":"<name>"}. It launches the SAME independent reviewer (its own fresh agent, not the coding agent) on that project\'s current diff. Use it sparingly — normally the automatic pass covers it.',
+              "- REVIEW AGENT is enabled: after a coding agent finishes a dispatched task with a NEW COMMIT, OctoShell automatically runs an independent review agent over it BEFORE any QA, and pings you when it has ended. Without a commit there is no review, so tell agents to commit their work. Therefore do NOT emit an ```octo-qa block on your own initiative. When every review has passed with no blocking issues, OctoShell pings you with `👁 (review agents)` — ONLY then offer QA. If a review finds a blocking problem, the user resolves it with the review agent first; just keep driving the plan and don't offer QA.",
+              '- You can ALSO trigger that review agent yourself when the automatic pass didn\'t run (e.g. work that is not committed): {"action":"review","project":"<name>"}. It launches the SAME independent reviewer (its own fresh agent, not the coding agent) on that project\'s current diff. Use it sparingly — normally the automatic pass covers it.',
             ]
           : []),
       ].join("\n"),
@@ -772,7 +784,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         : []),
     ].join("\n\n");
     return { rules, names, active: tabs.find((p) => p.id === activeId)?.name ?? "", projects };
-  }, [tabs, snaps, activeId, autoRun, liveWatch, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.orchestratorReadonly]);
+  }, [tabs, snaps, activeId, autoRun, liveWatch, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.reviewAgent.checkTests, settings.orchestratorReadonly]);
 
   // The `claude` conversation behind each chat. Kept only while the app runs: by
   // the next start its cache has mostly expired.
@@ -1030,7 +1042,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     if (everywhere) runsRef.current.clear();
     else runsRef.current.delete(chatId);
     for (const p of everywhere ? all : tabs) {
-      if (p.controller.getSnapshot().agentBusy) p.controller.cancelAgent();
+      if (atWork(p.controller.getSnapshot())) p.controller.cancelAgent();
     }
   };
 
@@ -1045,7 +1057,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const pool = exact.length ? exact : tabs.filter((p) => p.name.toLowerCase().includes(lc));
       if (!pool.length) return undefined;
       const byState = pool.find((p) => {
-        const busy = !!snaps.get(p.id)?.agentBusy;
+        const busy = atWork(snaps.get(p.id));
         return want === "running" ? busy : !busy;
       });
       return byState ?? pool[0];
@@ -1506,7 +1518,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   );
 
   /** Watched agents finished a turn — ping the assistant to continue the plan. */
-  const continueAfterAgents = (names: string[]) => {
+  const continueAfterAgents = (names: string[], offerQa: boolean) => {
     if (run.steps >= MAX_AUTO_STEPS) {
       run.watched.clear();
       append(chatId, [
@@ -1524,7 +1536,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     // here would bloat the thread every turn (and overflow the CLI prompt).
     const who = names.length === 1 ? `The agent in "${names[0]}" finished a turn. Read its latest report` : `The agents in ${names.map((n) => `"${n}"`).join(", ")} finished a turn. Read their latest reports`;
     void ask(
-      `👁 (live watch) ${who} in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.`,
+      `👁 (live watch) ${who} in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.${offerQa ? ` 👁 (review agents) ${OFFER_QA}` : ""}`,
     );
   };
 
@@ -1590,7 +1602,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     if (run.asked && !thinking) {
       run.asked = false;
       if (actions.length === 0) {
-        const stillRunning = [...run.watched].some((id) => !!tabs.find((t) => t.id === id)?.controller.getSnapshot().agentBusy);
+        const stillRunning = [...run.watched].some((id) => tabs.some((t) => t.id === id && working(t)));
         if (!stillRunning) {
           run.watched.clear();
           run.steps = 0;
@@ -1615,7 +1627,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       // dispatch was immediately followed by a continuation about the PREVIOUS
       // turn ("the dispatch didn't execute, re-sending" → "couldn't dispatch:
       // agent busy"). The orchestrator was permanently one step behind.
-      const busy = !!p.controller.getSnapshot().agentBusy;
+      // Its tests and its review are part of the task: one message for all of it.
+      const busy = working(p);
       const prev = run.busy.get(p.id) ?? false;
       // Preserve a busy→idle edge we can't act on yet: while the orchestrator is
       // mid-turn (thinking) we can't fire a continuation, so DON'T overwrite prev
@@ -1625,7 +1638,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       run.busy.set(p.id, busy);
       if (prev && !busy && liveWatch) finished.push(p.name);
     }
-    if (finished.length) continueAfterAgents(finished); // one for all that settled
+    if (finished.length) continueAfterAgents(finished, takeOffer()); // one for all that settled
   });
 
   // Record every finished agent turn into workspace memory. Separate from live
@@ -1694,17 +1707,21 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   // user resolves it in the project's Review view first. No dep array: it reads the
   // freshest review snapshots (the review store re-renders us on every change).
   const offeredRef = useRef(new Set<string>());
-  useEffect(() => {
-    if (!settings.reviewAgent.enabled) return;
-    const of = (id: string) => reviews.get(id)!;
+  /** Whether QA is to be offered now. Answers yes once for the same reviews. */
+  const takeOffer = (): boolean => {
+    if (!settings.reviewAgent.enabled) return false;
+    // Live, like the watch: it may ask in the same breath as the last one ends.
+    const of = (p: ProjectRef) => p.controller.review.getSnapshot();
     // One that runs again, is gone or blocks can be offered again when it passes.
-    for (const p of all) if (!aggregateReviews([of(p.id)]).readyForQa) offeredRef.current.delete(p.id);
-    const passed = tabs.filter((p) => of(p.id).active).map((p) => p.id);
-    if (thinking || !aggregateReviews(tabs.map((p) => of(p.id))).readyForQa || passed.every((id) => offeredRef.current.has(id))) return;
+    for (const p of all) if (!aggregateReviews([of(p)]).readyForQa) offeredRef.current.delete(p.id);
+    const passed = tabs.filter((p) => of(p).active).map((p) => p.id);
+    const unproven = tabs.some((p) => { const s = p.controller.getSnapshot(); return !!s.agentChecking || s.agentChecked?.tests === "failed"; });
+    if (thinking || unproven || !aggregateReviews(tabs.map(of)).readyForQa || passed.every((id) => offeredRef.current.has(id))) return false;
     passed.forEach((id) => offeredRef.current.add(id));
-    void ask(
-      "👁 (review agents) All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.",
-    );
+    return true;
+  };
+  useEffect(() => {
+    if (takeOffer()) void ask(`👁 (review agents) ${OFFER_QA}`);
   });
 
   // Route every project's per-block "Ask AI" button to this one assistant.
@@ -1732,11 +1749,11 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
 
   // How many watched agents are currently working — the compact live status.
   const watchingNow = liveWatch
-    ? tabs.filter((p) => run.watched.has(p.id) && snaps.get(p.id)?.agentBusy).length
+    ? tabs.filter((p) => run.watched.has(p.id) && working(p)).length
     : 0;
   const watchStep = run.steps;
   // Anything in flight to stop: the orchestrator is thinking or any agent is busy.
-  const anyAgentBusy = tabs.some((p) => snaps.get(p.id)?.agentBusy);
+  const anyAgentBusy = tabs.some((p) => atWork(snaps.get(p.id)));
   const canStop = thinking || anyAgentBusy;
 
   // Session spend brake. Costs accumulate per agent only when billed per-token
@@ -1939,7 +1956,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 .filter((s) => (s.title || "New chat").toLowerCase().includes(chatSearch.toLowerCase().trim()))
                 .map((s) => {
                   const ids = s.id === chatId ? tabs.map((p) => p.id) : projectsIn(s.id);
-                  const working = ids.filter((id) => snaps.get(id)?.agentBusy).length;
+                  const working = ids.filter((id) => atWork(snaps.get(id))).length;
                   return (
                   <li key={s.id} className="flex items-center hover:bg-edge/50">
                     <button

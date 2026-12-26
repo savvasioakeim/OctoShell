@@ -13,7 +13,7 @@ import type { GitStat, Group, WorktreeRef } from "../App";
 import { ClosedList } from "./ClosedList";
 import type { ClosedProject } from "./closedProjects";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
-import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
+import { atWork, statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
 import { useAdapt, usePalette } from "../util/usePalette";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { ServicesView } from "../services/ServicesView";
@@ -96,7 +96,7 @@ function useAllSnapshots(tabs: ProjectTab[]): Map<string, ShellSnapshot> {
       let s = "";
       for (const t of tabs) {
         const x = t.controller.getSnapshot();
-        s += `${t.id}:${x.busy ? 1 : 0}${x.agentBusy ? 1 : 0}${x.agentOrchestrated ? 1 : 0};`;
+        s += `${t.id}:${x.busy ? 1 : 0}${atWork(x) ? 1 : 0}${x.agentOrchestrated ? 1 : 0};`;
       }
       return s;
     };
@@ -199,7 +199,7 @@ export function ProjectSidebar(props: Props) {
   );
 
   const snaps = useAllSnapshots([...tabs, ...others]);
-  const othersWorking = others.filter((t) => snaps.get(t.id)?.agentBusy).length;
+  const othersWorking = others.filter((t) => atWork(snaps.get(t.id))).length;
 
   const [wtInput, setWtInput] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);

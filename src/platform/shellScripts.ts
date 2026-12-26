@@ -79,6 +79,19 @@ export function reviewOverviewScript(): string {
   );
 }
 
+/** The commit checked out, then one hash of everything not committed. */
+export function workMarkScript(): string {
+  return pick(
+    '"$(git rev-parse --verify -q HEAD 2>$null)"; & { git status --porcelain 2>$null; git diff HEAD 2>$null } | git hash-object --stdin',
+    `printf '%s\\n' "$(git rev-parse --verify -q HEAD 2>/dev/null)"; { git status --porcelain; git diff HEAD; } 2>/dev/null | git hash-object --stdin`,
+  );
+}
+
+/** How many commits `to` has that `from` has not. */
+export function commitsSinceScript(from: string, to: string): string {
+  return `git rev-list --count ${from}..${to}`;
+}
+
 // ───────────────────────────── worktrees ─────────────────────────────
 
 /** Resolve the MAIN worktree, ignore the managed folder locally, create the
