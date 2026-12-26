@@ -73,10 +73,12 @@ export interface ChatReply {
   reply: string;
   sessionId?: string | null;
   contextTokens?: number | null;
+  contextWindow?: number | null;
   cacheSecs?: number | null;
   /** The CLI's events, as slash.ts reads them. */
   init?: unknown;
-  report?: { context_usage?: unknown } | null;
+  report?: { context_usage?: unknown; usage_report?: unknown } | null;
+  limits?: unknown;
   compacted?: boolean;
 }
 

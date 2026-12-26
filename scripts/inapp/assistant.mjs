@@ -99,7 +99,18 @@ await scenario(async () => {
   next = await ask("eleventh question");
   check("a command of your own is part of the conversation", own.sent === "/team:docs please" && own.how === "on" && next.how === "on" && next.sent.trim().endsWith("User: eleventh question") && !next.sent.includes("/team:docs"), next.sent);
 
-  await ask("/compact");
+  // The row under the input.
+  const see = async (text) => (await call("find", { text })).matches.length > 0;
+  const row = (name) => call("click", { role: "button", name, exact: true });
+  await ask("how full [context 44000] [limits 40 62]");
+  check("the row shows how full the chat is and what is left of the plan", (await see("44k/200k")) && (await see("week 38% left")));
+  await row("Context window");
+  console.log(`      ${screenshot("assistant-row")}`);
+  check("its reading opens, with a way to compact", await see("44,000 of 200,000 tokens"));
+  const compacting = seen().length;
+  await call("click", { role: "button", text: "Compact now" });
+  await until("the compaction", async () => seen().length > compacting && (await see("was compacted")));
+  check("Compact now compacts, and the old reading goes", fs.readFileSync(path.join(ASKED, seen().at(-1)), "utf8") === "/compact" && !(await see("44k/200k")));
   next = await ask("twelfth question");
   check("after /compact it goes on, told the rules and projects again but not the chat", next.how === "on" && next.sent.includes("# Orchestration") && next.sent.includes("paint it red") && !next.sent.includes("eleventh question"), next.sent.slice(-600));
 
@@ -107,6 +118,13 @@ await scenario(async () => {
   const sentBefore = seen().length;
   await call("type", { ...box, text: "/model haiku", submit: true });
   check("/model sets the orchestrator's model", (await appears("Model set to Haiku")) && (await model())?.includes("haiku"), await model());
+  await row("Orchestrator model");
+  await call("click", { role: "button", name: "Sonnet", exact: true });
+  check("so does the row, whose menu then closes", (await model())?.includes("sonnet") && !(await see("Opus")), await model());
+  await row("Orchestrator account");
+  console.log(`      ${screenshot("assistant-account")}`);
+  await call("key", { ...box, key: "Escape" });
+  check("Escape closes the account's menu", !(await see("Default (home)")));
   await call("type", { ...box, text: "/compact", submit: true });
   check("/compact says so when there is nothing to go on with", await appears("There is nothing to compact"));
   await call("type", { ...box, text: "/clear", submit: true });

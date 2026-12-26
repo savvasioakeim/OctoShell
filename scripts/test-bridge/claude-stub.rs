@@ -150,7 +150,11 @@ fn main() {
             }
             let kept_out = if args.iter().any(|a| a == "--no-session-persistence") { "kept out " } else { "" };
             let reply = quoted(&format!("stub: {n} {kept_out}{}", "The next step is ready. ".chars().cycle().take(size).collect::<String>()));
-            println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":9}}}}}}"#);
+            if let Some((five, week)) = mark(last, "limits").and_then(|l| l.split_once(' ')) {
+                println!(r#"{{"type":"rate_limit_event","rate_limit_info":{{"unifiedWindows":{{"five_hour":{{"utilization":0.{five}}},"seven_day":{{"utilization":0.{week}}}}}}}}}"#);
+            }
+            let tokens = mark(last, "context").unwrap_or("10");
+            println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":{tokens},"cache_creation":{{"ephemeral_1h_input_tokens":9}}}},"modelUsage":{{"stub":{{"contextWindow":200000}}}}}}"#);
             return;
         }
         println!("```\nfeat: it's \"{}\" ’; exit\n```", if asked.contains("+from the stub") { "read" } else { "blind" });

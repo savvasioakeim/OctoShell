@@ -118,6 +118,9 @@ in a release; it becomes the next version's heading when that release is cut.
   list. /context, /usage and /recap answer in a card and stay out of the chat,
   /compact shortens the conversation, /clear opens a new chat, and /model and
   /login are for the account and model the orchestrator uses.
+- Under the orchestrator's input you see its model, its account, how full the
+  conversation is and how much of your plan is left. Click the model or the account
+  to change it without opening Settings.
 
 ## 0.4.1 (2026-11-03)
 

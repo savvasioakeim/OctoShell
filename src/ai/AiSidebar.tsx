@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AiClient, type ChatMessage, type ChatOpts } from "./AiClient";
+import { AiClient, type ChatMessage, type ChatOpts, type ChatReply } from "./AiClient";
+import { OrchestratorRow } from "./OrchestratorRow";
+import { accountKey, noteLimits, parseLimits, parseUsageReport } from "../agents/planLimits";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { useUnsent } from "../util/unsent";
@@ -760,10 +762,17 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // the next start its cache has mostly expired.
   const conversations = useRef(new Map<string, Conversation>());
 
+  /** How full each chat's conversation is, for as long as there is one to go on with. */
+  const [held, setHeld] = useState<Record<string, { used: number; window: number } | undefined>>({});
+
   // What the CLI offered on the last turn, for the list that `/` opens.
   const commandsRef = useRef<string[]>(loadJSON(KEY.orchestratorCommands, []));
-  const learnCommands = (init: unknown) => {
-    const found = offered(init);
+  /** Keep what a turn says besides its answer. */
+  const learn = (got: ChatReply, configDir: string | null) => {
+    const limits = parseLimits(got.limits) ?? parseUsageReport(got.report?.usage_report);
+    if (limits) noteLimits(accountKey(configDir, false), limits);
+    if (got.contextTokens && got.contextWindow) setHeld((h) => ({ ...h, [chatId]: { used: got.contextTokens!, window: got.contextWindow! } }));
+    const found = offered(got.init);
     if (!found || found.join() === commandsRef.current.join()) return;
     commandsRef.current = found;
     saveJSON(KEY.orchestratorCommands, found);
@@ -859,9 +868,10 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           const report = isReport(userText);
           const got = await client.turn([{ role: "user", content: userText.trim() }], undefined, { ...opts, resume: on?.id, command: true, keepOut: report });
           if (cancelledReqRef.current.has(reqId)) return;
-          learnCommands(got.init);
+          learn(got, opts.configDir ?? null);
           const after = !on ? null : got.compacted ? compacted(on, got.sessionId ?? on.id, Date.now()) : upkeep ? on : afterCommand(on, got, next, since);
           if (after) conversations.current.set(chatId, after);
+          if (got.compacted) setHeld((h) => ({ ...h, [chatId]: undefined })); // read again with the next message
           if (got.compacted) reply("🗜 The conversation was compacted. The orchestrator goes on from a summary of it.");
           else reply(got.reply, report ? { command: { name: userText.trim().slice(1), context: parseContextUsage(got.report?.context_usage) } } : undefined);
           return;
@@ -882,7 +892,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         });
         const { reply } = got;
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
-        learnCommands(got.init);
+        learn(got, opts.configDir ?? null);
         if (conversation) conversations.current.set(chatId, conversation);
         setMessages([...next, { role: "assistant", content: reply }]);
       } catch (err) {
@@ -890,6 +900,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         setMessages([...next, { role: "assistant", content: `⚠️ ${err}` }]);
       } finally {
         cancelledReqRef.current.delete(reqId);
+        if (!conversations.current.has(chatId)) setHeld((h) => ({ ...h, [chatId]: undefined }));
         if (currentReqRef.current === reqId) {
           currentReqRef.current = null;
           setThinking(false);
@@ -2252,6 +2263,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
           />
         </div>
+        <OrchestratorRow
+          context={held[chatId]}
+          idle={!thinking}
+          onCompact={() => {
+            void ask("/compact");
+            inputRef.current?.focus();
+          }}
+        />
       </div>
       </div>
     </aside>

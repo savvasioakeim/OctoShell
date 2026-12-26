@@ -734,7 +734,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </button>
         )}
         {agent && agentProvider === "claude" && !agentApiKey && (
-          <LimitsMeter {...meter("limits")} configDir={agentConfigDir} />
+          <LimitsMeter {...meter("limits")} configDir={agentConfigDir} sandboxed={settings.system.sandboxAgentCommands} />
         )}
         {agent && agentProvider === "claude" && (
           <McpMeter
