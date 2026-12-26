@@ -31,7 +31,7 @@ function when(epoch: number): string {
 
 const TONE = { amber: "text-amber-400", red: "text-red-400" };
 
-interface MenuProps {
+export interface MenuProps {
   open: boolean;
   onToggle: () => void;
 }
@@ -39,7 +39,7 @@ interface MenuProps {
 /** A reading that opens upward. The menu hangs off the ROW (its nearest
  *  positioned ancestor) and is held inside it, because the row wraps and a menu
  *  tied to the last chip would run off a narrow column. */
-function Meter({ open, onToggle, name, label, children }: MenuProps & { name: string; label: ReactNode; children: ReactNode }) {
+export function Meter({ open, onToggle, name, label, children }: MenuProps & { name: string; label: ReactNode; children: ReactNode }) {
   const [left, setLeft] = useState(0);
   return (
     <div data-menu className="shrink-0">
@@ -103,7 +103,7 @@ export function ContextMeter({ context, canCompact, idle, onCompact, ...menu }: 
       </div>
       <Bar pct={pct} tone={tone} />
       <p className="mt-2 text-muted">
-        The agent reads the whole conversation again with every step, so a long one is slower and uses up more of your plan.
+        The whole conversation is read again with every step, so a long one is slower and uses up more of your plan.
       </p>
       {canCompact && (
         <>
@@ -144,8 +144,8 @@ function LimitRow({ title, w }: { title: string; w: LimitWindow | null }) {
 const limitTone = (used: number) => (used >= 90 ? TONE.red : used >= 75 ? TONE.amber : "");
 
 /** What is left of the subscription. Absent until the account's first turn. */
-export function LimitsMeter({ configDir, ...menu }: MenuProps & { configDir: string | null }) {
-  const account = accountKey(configDir, useSettings().system.sandboxAgentCommands);
+export function LimitsMeter({ configDir, sandboxed, ...menu }: MenuProps & { configDir: string | null; sandboxed: boolean }) {
+  const account = accountKey(configDir, sandboxed);
   const reading = useSyncExternalStore(subscribeLimits, () => limitsOf(account));
   const limits = current(reading, Date.now() / 1000);
   if (!limits) return null;

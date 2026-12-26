@@ -46,6 +46,8 @@ pub struct ChatReply {
     pub session_id: Option<String>,
     /// What the conversation holds by now.
     pub context_tokens: Option<u64>,
+    /// How much it can hold.
+    pub context_window: Option<u64>,
     /// How long the service keeps it cached. Once that has passed, going on costs
     /// more than starting over.
     pub cache_secs: Option<u64>,
@@ -53,6 +55,7 @@ pub struct ChatReply {
     /// and what it answered to a command such as /context.
     pub init: Option<serde_json::Value>,
     pub report: Option<serde_json::Value>,
+    pub limits: Option<serde_json::Value>,
     pub compacted: bool,
 }
 
@@ -66,12 +69,13 @@ impl From<String> for ChatReply {
 /// in it (Gemini, an older CLI) the text is the reply itself.
 fn parse_reply(out: &str) -> Result<ChatReply, String> {
     let out = out.trim();
-    let (mut v, mut init, mut report, mut compacted) = (serde_json::Value::Null, None, None, false);
+    let (mut v, mut init, mut report, mut limits, mut compacted) = (serde_json::Value::Null, None, None, None, false);
     for e in out.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
         match (e["type"].as_str(), e["subtype"].as_str()) {
             (Some("system"), Some("init")) => init = Some(e),
             (Some("system"), Some("compact_boundary")) => compacted = true,
             (Some("assistant"), _) if e["local_command_run"].is_object() => report = Some(e),
+            (Some("rate_limit_event"), _) => limits = Some(e["rate_limit_info"].clone()),
             (Some("result"), _) => v = e,
             _ => {}
         }
@@ -98,9 +102,11 @@ fn parse_reply(out: &str) -> Result<ChatReply, String> {
         reply: reply.trim().to_string(),
         session_id: v["session_id"].as_str().map(String::from),
         context_tokens: Some(tokens),
+        context_window: v["modelUsage"].as_object().and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max()),
         cache_secs: Some(if an_hour { 3600 } else { 300 }),
         init,
         report,
+        limits,
         compacted,
     })
 }
@@ -803,6 +809,12 @@ mod reply_tests {
     fn an_error_is_not_a_reply() {
         assert_eq!(parse_reply(r#"{"type":"result","is_error":true,"result":"limit reached"}"#).unwrap_err(), "limit reached");
         assert_eq!(parse_reply(r#"{"type":"result","is_error":true,"errors":["No conversation found"]}"#).unwrap_err(), "No conversation found");
+    }
+
+    #[test]
+    fn a_turn_brings_the_readings() {
+        let r = parse_reply("{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\"}}\n{\"type\":\"result\",\"result\":\"x\",\"modelUsage\":{\"a\":{\"contextWindow\":200000},\"b\":{\"contextWindow\":1000000}}}").unwrap();
+        assert_eq!((r.context_window, r.limits.unwrap()["status"].as_str()), (Some(1_000_000), Some("allowed")));
     }
 
     #[test]
