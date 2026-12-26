@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AiClient, type ChatMessage, type ChatOpts } from "./AiClient";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
@@ -6,10 +6,12 @@ import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { useUnsent } from "../util/unsent";
 import { deleteChatDb, loadChatsDb, saveChatDb } from "../util/db";
 import { Markdown } from "../blocks/Markdown";
+import { CommandBlockView } from "../blocks/CommandBlock";
+import { OptionList } from "../blocks/OptionList";
 import { WorkingNode } from "../blocks/WorkingNode";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
-import { carryOver, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
+import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
 import type { PeerLink } from "../shell/ShellController";
 import { normCwd } from "../agents/contracts";
 import { parseQa, stepsOf } from "../qa/parseQa";
@@ -20,11 +22,11 @@ import type { QaItem, QaResult } from "../qa/qaTypes";
 import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
-import { supportsProfile } from "../agents/providers";
-import { isUpkeep } from "../agents/slash";
+import { PROVIDER_DEFS, supportsProfile } from "../agents/providers";
+import { isCommand, isCompact, isReport, isUpkeep, matchCommands, offered, parseContextUsage, pickModel } from "../agents/slash";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
-import { useSettings } from "../settings/settingsStore";
+import { settingsStore, useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
 import { platform, shellLabel } from "../platform/platform";
@@ -66,7 +68,7 @@ function osName(): string {
 
 /** First real user line → a short title (skips internal live-watch breadcrumbs). */
 function chatTitle(messages: ChatMessage[]): string {
-  const first = messages.find((m) => m.role === "user" && !m.content.startsWith("👁"));
+  const first = messages.find((m) => m.role === "user" && !m.aside && !m.content.startsWith("👁"));
   return first ? first.content.replace(/\s+/g, " ").slice(0, 40) : "New chat";
 }
 
@@ -331,6 +333,9 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** The picked line of the command list, or null while it is closed. */
+  const [pick, setPick] = useState<number | null>(null);
+  const listId = useId();
   // Project ids the orchestrator dispatched to and is now watching.
   const watchedRef = useRef<Set<string>>(new Set());
   // Last-seen agentBusy per project, to detect a busy→idle (turn finished) edge.
@@ -755,9 +760,51 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
   // the next start its cache has mostly expired.
   const conversations = useRef(new Map<string, Conversation>());
 
+  // What the CLI offered on the last turn, for the list that `/` opens.
+  const commandsRef = useRef<string[]>(loadJSON(KEY.orchestratorCommands, []));
+  const learnCommands = (init: unknown) => {
+    const found = offered(init);
+    if (!found || found.join() === commandsRef.current.join()) return;
+    commandsRef.current = found;
+    saveJSON(KEY.orchestratorCommands, found);
+  };
+
+  /** Commands that are OctoShell's to answer, as an agent's tab does: each message is
+   *  a new CLI process, with no model to switch and no chat of its own to clear. */
+  const answerHere = (text: string): boolean => {
+    if (text === "/clear") {
+      newChat();
+      return true;
+    }
+    const say = (said: string) =>
+      setMessages((m) => [...m, { role: "user", content: text, aside: true }, { role: "assistant", content: said, aside: true }]);
+    const picked = pickModel(text, PROVIDER_DEFS.claude.models);
+    if (picked) {
+      if ("model" in picked) settingsStore.setOrchestratorDefaults({ model: picked.model });
+      say(picked.said);
+      return true;
+    }
+    if (text === "/login") {
+      const tab = tabs.find((p) => p.id === activeId);
+      const began = tab?.controller.signInTo(activeProfile?.configDir ?? null);
+      say(
+        !tab
+          ? "Open a project first: the sign-in runs in its terminal."
+          : began
+            ? `The sign-in is running in the terminal of ${tab.name}.`
+            : `The terminal of ${tab.name} is running a command. Send /login again when it ends.`,
+      );
+      return true;
+    }
+    return false;
+  };
+
   const ask = useCallback(
     async (userText: string) => {
-      const next = [...messages, { role: "user" as const, content: userText }];
+      const command = aiProvider === "claude" && isCommand(userText);
+      if (command && answerHere(userText.trim())) return;
+      const upkeep = command && isUpkeep(userText);
+      const next: ChatMessage[] = [...messages, { role: "user", content: userText, ...(upkeep && { aside: true }) }];
       setMessages(next);
       setThinking(true);
       const reqId = crypto.randomUUID();
@@ -769,7 +816,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
       // Internal live-watch continuations are skipped — they're machine pings,
       // not questions, and recalling against them would be noise.
       let recalled: Recalled[] = [];
-      if (settings.memory.enabled && !userText.startsWith("👁")) {
+      if (settings.memory.enabled && !command && !userText.startsWith("👁")) {
         const active = tabs.find((p) => p.id === activeId)?.name;
         recalled = await memoryStore.recall(userText, active, settings.memory.topK);
       }
@@ -802,11 +849,29 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         // Taken away while it is used, so a turn that fails or is stopped starts over.
         const before = conversations.current.get(chatId);
         conversations.current.delete(chatId);
+        if (command) {
+          const on = goesOn(before, { as, rules: context.rules, messages: next, now: since }) ? before! : null;
+          const reply = (content: string, more?: Partial<ChatMessage>) => setMessages([...next, { role: "assistant", content, ...(upkeep && { aside: true }), ...more }]);
+          if (isCompact(userText) && !on) {
+            reply("There is nothing to compact: the next message starts a new conversation, with this chat so far.");
+            return;
+          }
+          const report = isReport(userText);
+          const got = await client.turn([{ role: "user", content: userText.trim() }], undefined, { ...opts, resume: on?.id, command: true, keepOut: report });
+          if (cancelledReqRef.current.has(reqId)) return;
+          learnCommands(got.init);
+          const after = !on ? null : got.compacted ? compacted(on, got.sessionId ?? on.id, Date.now()) : upkeep ? on : afterCommand(on, got, next, since);
+          if (after) conversations.current.set(chatId, after);
+          if (got.compacted) reply("🗜 The conversation was compacted. The orchestrator goes on from a summary of it.");
+          else reply(got.reply, report ? { command: { name: userText.trim().slice(1), context: parseContextUsage(got.report?.context_usage) } } : undefined);
+          return;
+        }
         const send = async (on: Conversation | null) => {
           const news = on ? recalled.filter((m) => !on.memories.has(m.id)) : recalled;
           const memory = memorySection(news);
-          const chat = on ? next.slice(on.count) : aiProvider === "claude" ? carryOver(next) : next;
-          const system = on ? updateContext(on, context, memory) : fullContext(context, memory, next.length - chat.length);
+          const said = (on ? next.slice(on.count) : next).filter((m) => !m.aside);
+          const chat = on || aiProvider !== "claude" ? said : carryOver(said);
+          const system = on && !on.retell ? updateContext(on, context, memory) : fullContext(context, memory, said.length - chat.length);
           const got = await client.turn(chat, system, { ...opts, resume: on?.id });
           return { got, conversation: started(on, got, { as, context, system, memories: news.map((m) => m.id), since, count: next.length + 1 }) };
         };
@@ -817,6 +882,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         });
         const { reply } = got;
         if (cancelledReqRef.current.has(reqId)) return; // user pressed Stop
+        learnCommands(got.init);
         if (conversation) conversations.current.set(chatId, conversation);
         setMessages([...next, { role: "assistant", content: reply }]);
       } catch (err) {
@@ -1741,6 +1807,25 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
     { id: "idle", label: "Idle", count: agentCounts.idle },
   ];
 
+  const commands = pick !== null && aiProvider === "claude" ? matchCommands(input, commandsRef.current) : [];
+  const picked = commands.length ? Math.min(pick!, commands.length - 1) : -1;
+  const accept = (i: number) => {
+    setInput(commands[i].name);
+    setPick(null);
+  };
+  /** Keys the open command list takes, as in an agent's input. */
+  const listKey = (e: React.KeyboardEvent): boolean => {
+    if (picked < 0) return false;
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (step) setPick((picked + step + commands.length) % commands.length);
+    // A command typed in full is sent; one picked from the list is written first.
+    else if (e.key === "Tab" || (e.key === "Enter" && commands[picked].name !== input)) accept(picked);
+    else if (e.key === "Escape") setPick(null);
+    else return false;
+    e.preventDefault();
+    return true;
+  };
+
   return (
     <aside
       className="flex shrink-0 flex-col gap-2 overflow-hidden rounded-xl border border-edge bg-panel p-2"
@@ -2028,6 +2113,7 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
               </div>
             );
           }
+          if (m.command) return <CommandBlockView key={i} text={m.content} command={m.command} />;
           const parsed = parseActions(m.content);
           const qa = parseQa(parsed.clean);
           const clean = qa.clean;
@@ -2128,10 +2214,13 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
           </div>
         )}
         <div
-          className={`flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
+          className={`relative flex items-start gap-2 rounded-lg border bg-panel px-3 py-2.5 focus-within:border-accent ${
             dropping ? "border-accent bg-accent/5" : "border-accent/40"
           }`}
         >
+          {picked >= 0 && (
+            <OptionList id={listId} commands items={commands.map((c) => ({ label: c.name, note: c.what }))} index={picked} onPick={accept} />
+          )}
           {/* Same font-size + line-height as the textarea: the icon's line box
               equals the text's first line, so they align by construction
               instead of by a hand-tuned offset (which drifted between WebView2
@@ -2141,11 +2230,21 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             ref={inputRef}
             rows={1}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              setPick(0);
+            }}
+            onBlur={() => setPick(null)}
+            aria-controls={picked >= 0 ? listId : undefined}
+            aria-activedescendant={picked >= 0 ? `${listId}-${picked}` : undefined}
             onKeyDown={(e) => {
+              if (listKey(e)) return;
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 const v = withDrops(input.trim());
+                // A command waits for the turn to end: it is about that conversation.
+                if (thinking && aiProvider === "claude" && isCommand(v)) return;
+                setPick(null);
                 if (v) { autoStepsRef.current = 0; saveWatch(); void ask(v); setInput(""); setDrops([]); }
               }
             }}

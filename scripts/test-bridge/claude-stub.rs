@@ -123,7 +123,7 @@ fn main() {
         // The workspace assistant: keep what it was sent, and answer with a reply as
         // long as `[reply N]` asks for. A file named `lost` in there loses the
         // conversations, as when the CLI has cleaned them up.
-        if asked.contains("\n# Open projects\n") || asked.contains("\n# Workspace update\n") {
+        if asked.contains("\n# Open projects\n") || asked.contains("\n# Workspace update\n") || asked.starts_with('/') {
             let dir = env::current_exe().unwrap().with_file_name("asked");
             std::fs::create_dir_all(&dir).unwrap();
             let resumed = args.windows(2).find(|w| w[0] == "--resume").map(|w| w[1].clone());
@@ -137,12 +137,20 @@ fn main() {
             std::fs::write(dir.join(format!("{n:03}.{how}.{id}.txt")), &asked).unwrap();
             let last = asked.lines().last().unwrap_or("");
             if last.contains("[fail]") {
-                println!(r#"{{"is_error":true,"result":"stub: told to fail"}}"#);
+                println!(r#"{{"type":"result","is_error":true,"result":"stub: told to fail"}}"#);
                 exit(1);
             }
             let size = mark(last, "reply").and_then(|n| n.parse().ok()).unwrap_or(0);
-            let reply = quoted(&format!("stub: {n} {}", "The next step is ready. ".chars().cycle().take(size).collect::<String>()));
-            println!(r#"{{"is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":9}}}}}}"#);
+            println!(r#"{{"type":"system","subtype":"init","slash_commands":["compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
+            if asked.starts_with("/compact") {
+                println!(r#"{{"type":"system","subtype":"compact_boundary"}}"#);
+            }
+            if asked == "/context" {
+                println!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","content":[]}},"local_command_run":{{"command":"context"}},"context_usage":{{"total_tokens":61698,"raw_max_tokens":400000,"categories":[]}}}}"#);
+            }
+            let kept_out = if args.iter().any(|a| a == "--no-session-persistence") { "kept out " } else { "" };
+            let reply = quoted(&format!("stub: {n} {kept_out}{}", "The next step is ready. ".chars().cycle().take(size).collect::<String>()));
+            println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":9}}}}}}"#);
             return;
         }
         println!("```\nfeat: it's \"{}\" ’; exit\n```", if asked.contains("+from the stub") { "read" } else { "blind" });

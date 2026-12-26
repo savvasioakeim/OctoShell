@@ -37,6 +37,7 @@ export const KEY = {
   actions: "octoshell.actions",
   assistantSessions: "octoshell.assistant.sessions",
   orchestrator: "octoshell.orchestrator",
+  orchestratorCommands: "octoshell.orchestrator.commands",
   watch: "octoshell.watch",
   agentsPanelH: "octoshell.agents.panelH",
   aiModel: "octoshell.ai.model",

@@ -29,6 +29,8 @@ export interface Conversation {
   count: number;
   last: string;
   until: number;
+  /** A summary took its place, which may have lost what it was told. */
+  retell?: true;
 }
 
 /** Ceiling on what goes along with the chat, in characters (about 22K tokens). */
@@ -104,4 +106,18 @@ export function started(
     count: turn.count, last: got.reply,
     until: turn.since + got.cacheSecs * 1000 - MARGIN_MS,
   };
+}
+
+/** After /compact: the next message tells it everything again, on top of the summary.
+ *  That is short, so it pays even though nothing of it is cached yet. */
+export function compacted(before: Conversation, id: string, now: number): Conversation {
+  return { ...before, id, sent: new Map(), memories: new Set(), retell: true, until: now + 3_600_000 };
+}
+
+/** After a command of your own, which went out as typed. Null when the chat had
+ *  something else to tell it too: then it starts over, with all of it. */
+export function afterCommand(before: Conversation, got: ChatReply, messages: ChatMessage[], since: number): Conversation | null {
+  if (!got.sessionId || !got.cacheSecs || (got.contextTokens ?? 0) > MAX_TOKENS) return null;
+  if (before.retell || messages.slice(before.count, -1).some((m) => !m.aside)) return null;
+  return { ...before, id: got.sessionId, count: messages.length + 1, last: got.reply, until: since + got.cacheSecs * 1000 - MARGIN_MS };
 }

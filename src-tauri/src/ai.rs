@@ -49,6 +49,11 @@ pub struct ChatReply {
     /// How long the service keeps it cached. Once that has passed, going on costs
     /// more than starting over.
     pub cache_secs: Option<u64>,
+    /// The CLI's own events, for src/agents/slash.ts to read: what it started with,
+    /// and what it answered to a command such as /context.
+    pub init: Option<serde_json::Value>,
+    pub report: Option<serde_json::Value>,
+    pub compacted: bool,
 }
 
 impl From<String> for ChatReply {
@@ -57,17 +62,26 @@ impl From<String> for ChatReply {
     }
 }
 
-/// Read what `claude --print --output-format json` answered. Anything that is not
-/// its JSON (Gemini, an older CLI) is the reply itself.
+/// Read what `claude --print --output-format stream-json` answered. Without a result
+/// in it (Gemini, an older CLI) the text is the reply itself.
 fn parse_reply(out: &str) -> Result<ChatReply, String> {
     let out = out.trim();
-    let v: serde_json::Value = serde_json::from_str(out).unwrap_or_default();
+    let (mut v, mut init, mut report, mut compacted) = (serde_json::Value::Null, None, None, false);
+    for e in out.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        match (e["type"].as_str(), e["subtype"].as_str()) {
+            (Some("system"), Some("init")) => init = Some(e),
+            (Some("system"), Some("compact_boundary")) => compacted = true,
+            (Some("assistant"), _) if e["local_command_run"].is_object() => report = Some(e),
+            (Some("result"), _) => v = e,
+            _ => {}
+        }
+    }
+    if v.is_null() {
+        return Ok(out.to_string().into());
+    }
     let Some(reply) = v["result"].as_str() else {
         // It can name what went wrong without a result.
-        return match v["errors"][0].as_str() {
-            Some(e) => Err(e.to_string()),
-            None => Ok(out.to_string().into()),
-        };
+        return Err(v["errors"][0].as_str().unwrap_or("it ended without an answer").to_string());
     };
     if v["is_error"] == true {
         return Err(reply.trim().to_string());
@@ -85,6 +99,9 @@ fn parse_reply(out: &str) -> Result<ChatReply, String> {
         session_id: v["session_id"].as_str().map(String::from),
         context_tokens: Some(tokens),
         cache_secs: Some(if an_hour { 3600 } else { 300 }),
+        init,
+        report,
+        compacted,
     })
 }
 
@@ -145,6 +162,10 @@ pub async fn ai_chat(
     // The `claude` conversation to go on with. `messages` and `system` then hold
     // only what it has not seen.
     resume: Option<String>,
+    // The last message is a slash command: the CLI takes one only as it was typed.
+    command: Option<bool>,
+    // Leave this turn out of the conversation, for a command that only reports on it.
+    keep_out: Option<bool>,
 ) -> Result<ChatReply, String> {
     let provider = provider.as_deref().unwrap_or("claude").to_string();
     let has_profile = config_dir.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
@@ -152,7 +173,7 @@ pub async fn ai_chat(
     // it talks straight to Ollama's HTTP chat API — no OpenCode/ACP needed.
     if provider == "acp-ollama" {
         chat_via_ollama(messages, system, model, base_url, num_ctx, temperature).await.map(Into::into)
-    } else if provider == "claude" && !has_profile && std::env::var("ANTHROPIC_API_KEY").is_ok() {
+    } else if provider == "claude" && !has_profile && command != Some(true) && std::env::var("ANTHROPIC_API_KEY").is_ok() {
         // The Anthropic API path is claude-only; gemini always shells out to its CLI.
         chat_via_api(messages, system, model).await.map(Into::into)
     } else {
@@ -160,7 +181,7 @@ pub async fn ai_chat(
         // child is registered under `request_id` so `ai_cancel` can kill it.
         let runs = manager.runs.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume)
+            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, command == Some(true), keep_out == Some(true))
         })
         .await
         .map_err(|e| e.to_string())?
@@ -525,6 +546,8 @@ fn chat_via_cli(
     mod_mcp: Option<serde_json::Value>,
     readonly: Option<bool>,
     resume: Option<String>,
+    command: bool,
+    keep_out: bool,
 ) -> Result<ChatReply, String> {
     use std::io::Write;
 
@@ -542,6 +565,7 @@ fn chat_via_cli(
         Some(sys) if !sys.is_empty() => format!(
             "<<WORKSPACE CONTEXT (treat as system)>>\n{sys}\n<</WORKSPACE CONTEXT>>\n\n{transcript}"
         ),
+        _ if command => messages.last().map(|m| m.content.clone()).unwrap_or_default(),
         _ => transcript,
     };
 
@@ -594,8 +618,11 @@ fn chat_via_cli(
         if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--model").arg(m);
         }
-        // JSON names the conversation and says what it holds.
-        cmd.arg("--output-format").arg("json");
+        // Its events name the conversation and say what it holds.
+        cmd.args(["--output-format", "stream-json", "--verbose"]);
+        if keep_out {
+            cmd.arg("--no-session-persistence");
+        }
         if let Some(id) = resume {
             cmd.arg("--resume").arg(id);
         }
@@ -755,26 +782,33 @@ mod reply_tests {
     #[test]
     fn json_gives_the_conversation_and_what_it_holds() {
         let r = parse_reply(
-            r#"{"is_error":false,"result":" ok ","session_id":"s1","usage":{"input_tokens":20,"cache_read_input_tokens":60000,
-            "cache_creation":{"ephemeral_1h_input_tokens":1109,"ephemeral_5m_input_tokens":0},
-            "iterations":[{"input_tokens":9,"output_tokens":9},{"input_tokens":10,"cache_read_input_tokens":32832,"cache_creation_input_tokens":1109,"output_tokens":49}]}}"#,
+            r#"{"type":"system","subtype":"init","slash_commands":["x"]}
+{"type":"assistant","message":{}}
+{"type":"result","is_error":false,"result":" ok ","session_id":"s1","usage":{"input_tokens":20,"cache_read_input_tokens":60000,"cache_creation":{"ephemeral_1h_input_tokens":1109,"ephemeral_5m_input_tokens":0},"iterations":[{"input_tokens":9,"output_tokens":9},{"input_tokens":10,"cache_read_input_tokens":32832,"cache_creation_input_tokens":1109,"output_tokens":49}]}}"#,
         )
         .unwrap();
         assert_eq!((r.reply.as_str(), r.session_id.as_deref()), ("ok", Some("s1")));
         assert_eq!((r.context_tokens, r.cache_secs), (Some(34000), Some(3600)));
+        assert!(r.init.is_some() && r.report.is_none() && !r.compacted);
     }
 
     #[test]
     fn a_short_cache_is_not_taken_for_an_hour() {
-        let r = parse_reply(r#"{"result":"ok","session_id":"s","usage":{"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":7}}}"#).unwrap();
+        let r = parse_reply(r#"{"type":"result","result":"ok","session_id":"s","usage":{"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":7}}}"#).unwrap();
         assert_eq!(r.cache_secs, Some(300));
-        assert_eq!(parse_reply(r#"{"result":"ok"}"#).unwrap().cache_secs, Some(300));
+        assert_eq!(parse_reply(r#"{"type":"result","result":"ok"}"#).unwrap().cache_secs, Some(300));
     }
 
     #[test]
     fn an_error_is_not_a_reply() {
-        assert_eq!(parse_reply(r#"{"is_error":true,"result":"limit reached"}"#).unwrap_err(), "limit reached");
-        assert_eq!(parse_reply(r#"{"is_error":true,"errors":["No conversation found"]}"#).unwrap_err(), "No conversation found");
+        assert_eq!(parse_reply(r#"{"type":"result","is_error":true,"result":"limit reached"}"#).unwrap_err(), "limit reached");
+        assert_eq!(parse_reply(r#"{"type":"result","is_error":true,"errors":["No conversation found"]}"#).unwrap_err(), "No conversation found");
+    }
+
+    #[test]
+    fn a_command_brings_its_report() {
+        let r = parse_reply("{\"type\":\"assistant\",\"local_command_run\":{\"command\":\"context\"}}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n{\"type\":\"result\",\"result\":\"x\"}").unwrap();
+        assert!(r.report.is_some() && r.compacted);
     }
 
     #[test]

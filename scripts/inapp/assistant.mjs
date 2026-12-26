@@ -3,7 +3,7 @@
 // sent, so no account is used. Needs `npm run test:build`.
 import fs from "node:fs";
 import path from "node:path";
-import { STUB_DIR, call, installStub, launch, removeStub, sandbox, until } from "../test-bridge/client.mjs";
+import { STUB_DIR, call, installStub, launch, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
 import { appears, check, scenario } from "./lib.mjs";
 
 const ASKED = path.join(STUB_DIR, "asked");
@@ -18,7 +18,8 @@ async function ask(text) {
   for (const end = Date.now() + 20_000; seen().length === n; await new Promise((r) => setTimeout(r, 100)))
     if (Date.now() > end) throw new Error(`"${text}" was not sent`);
   const file = seen().at(-1);
-  if (!(await appears(text.includes("[fail]") ? "told to fail" : `stub: ${n}`))) throw new Error(`no reply to "${text}"`);
+  const card = text === "/context" ? "62k of 400k tokens, 15%" : text === "/compact" ? "was compacted" : null;
+  if (!(await appears(card ?? (text.includes("[fail]") ? "told to fail" : `stub: ${n}`)))) throw new Error(`no reply to "${text}"`);
   await new Promise((r) => setTimeout(r, 300));
   const [, how, id] = file.split(".");
   return { how, id, sent: fs.readFileSync(path.join(ASKED, file), "utf8") };
@@ -71,4 +72,43 @@ await scenario(async () => {
   await call("click", { role: "button", text: "first question" });
   const back = await ask("ninth question");
   check("and going back to the first goes on with its own", back.how === "on" && back.id === next.id && !back.sent.includes("another subject"), [back.how, back.id, next.id]);
+
+  // Slash commands.
+  const options = async () => (await call("find", { role: "option" })).matches.map((m) => m.name.split(" ")[0]);
+  await call("type", { ...box, text: "/" });
+  let list = await options();
+  check("/ lists the commands, the CLI's own too, without those of its screen", list.includes("/context") && list.includes("/team:docs") && !list.includes("/color"), list);
+  console.log(`      ${screenshot("assistant-commands")}`);
+  await call("type", { ...box, text: "/co" });
+  await call("key", { ...box, key: "ArrowDown" });
+  await call("key", { ...box, key: "Enter" });
+  const count = seen().length;
+  const value = (await call("type", { ...box, text: "", replace: false })).value;
+  check("Enter writes the picked one without sending it", value === "/compact" && seen().length === count, value);
+  await call("type", { ...box, text: "/" });
+  await call("key", { ...box, key: "Escape" });
+  check("Escape closes the list", !(await options()).length);
+
+  const report = await ask("/context");
+  check("/context goes out as typed, to this conversation, and shows a card", report.sent === "/context" && report.how === "on" && report.id === back.id, report);
+  console.log(`      ${screenshot("assistant-context")}`);
+  next = await ask("tenth question");
+  check("and stays out of the chat", next.how === "on" && next.id === back.id && !next.sent.includes("/context") && !next.sent.includes("# Orchestration"), next.sent);
+
+  const own = await ask("/team:docs please");
+  next = await ask("eleventh question");
+  check("a command of your own is part of the conversation", own.sent === "/team:docs please" && own.how === "on" && next.how === "on" && next.sent.trim().endsWith("User: eleventh question") && !next.sent.includes("/team:docs"), next.sent);
+
+  await ask("/compact");
+  next = await ask("twelfth question");
+  check("after /compact it goes on, told the rules and projects again but not the chat", next.how === "on" && next.sent.includes("# Orchestration") && next.sent.includes("paint it red") && !next.sent.includes("eleventh question"), next.sent.slice(-600));
+
+  const model = async () => (await call("settings_get", { path: "orchestrator.model" })).value;
+  const sentBefore = seen().length;
+  await call("type", { ...box, text: "/model haiku", submit: true });
+  check("/model sets the orchestrator's model", (await appears("Model set to Haiku")) && (await model())?.includes("haiku"), await model());
+  await call("type", { ...box, text: "/compact", submit: true });
+  check("/compact says so when there is nothing to go on with", await appears("There is nothing to compact"));
+  await call("type", { ...box, text: "/clear", submit: true });
+  check("/clear opens a new chat, and none of the three asked the CLI", (await appears("Ask me about any project")) && seen().length === sentBefore, seen().length - sentBefore);
 }, removeStub);

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { carryOver, fullContext, goesOn, isLost, started, updateContext } from "../../src/ai/conversation.ts";
+import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, started, updateContext } from "../../src/ai/conversation.ts";
 
 const msg = (content, role = "user") => ({ role, content });
 const project = (id, news = "") => ({ id, key: `## ${id} ${news}`, text: `## ${id} ${news}` });
@@ -72,4 +72,19 @@ test("a long chat keeps its first message and its last ones", () => {
 test("a lost conversation is told from other errors", () => {
   assert.ok(isLost("claude CLI exited with 1: No conversation found with session ID: x"));
   assert.ok(!isLost("You've hit your session limit"));
+});
+
+test("after /compact it is told everything again, in the same conversation", () => {
+  const c = compacted(begin(), "s2", 1000);
+  assert.ok(c.retell && c.id === "s2" && !c.sent.size && c.count === 2);
+  assert.ok(goesOn(c, now));
+  assert.equal(started(c, got(), { as: "x", context: context(), system: "", memories: [], since: 0, count: 4 }).retell, undefined);
+});
+
+test("a command of your own goes on, unless the chat had more to tell", () => {
+  const c = begin();
+  const after = afterCommand(c, got({ reply: "done" }), [...chat.slice(0, 2), { ...msg("/usage"), aside: true }, msg("/docs")], 0);
+  assert.deepEqual([after.count, after.last], [5, "done"]);
+  assert.equal(afterCommand(c, got(), [...chat.slice(0, 2), msg("QA passed", "assistant"), msg("/docs")], 0), null);
+  assert.equal(afterCommand(compacted(c, "s1", 0), got(), [...chat.slice(0, 2), msg("/docs")], 0), null);
 });
