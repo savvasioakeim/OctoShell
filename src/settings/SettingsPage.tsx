@@ -213,7 +213,7 @@ function AiTab({
   onApplyProfileToAll?: (profileId: string | null) => void;
 }) {
   const [applied, setApplied] = useState(false);
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, taskChoice, orchestratorReadonly } = useSettings();
+  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, taskChoice, orchestratorReadonly, workspace } = useSettings();
 
   const addProfile = async () => {
     const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
@@ -393,6 +393,20 @@ function AiTab({
           </Field>
           </div>
         )}
+      </Section>
+
+      <Section
+        title="Agents at work at once"
+        desc="Each agent takes memory and processor time, more so while it builds or runs tests."
+      >
+        <Field label="Tasks from the orchestrator wait when this many are at work">
+          <Select
+            value={String(workspace.maxAgents)}
+            onChange={(v) => settingsStore.setWorkspace({ maxAgents: Number(v) })}
+            options={[{ label: "No limit", value: "0" }, ...[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => ({ label: String(n), value: String(n) }))]}
+          />
+        </Field>
+        <p className="mt-1.5 text-xs text-muted">The agents of every chat count. What you send yourself never waits.</p>
       </Section>
 
       <Section

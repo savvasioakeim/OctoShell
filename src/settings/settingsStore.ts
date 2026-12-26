@@ -101,6 +101,8 @@ export interface WorkspaceSettings {
   orchestratorWorktrees: boolean;
   /** When to auto-delete a finished worktree. */
   autoClean: AutoCleanMode;
+  /** Tasks from the orchestrator wait while this many agents are at work. 0 is no limit. */
+  maxAgents: number;
   /** Branch new worktrees are created from ("" = the main worktree's HEAD). */
   baseBranch: string;
   /** Copy `.env*` files into a freshly-created worktree. */
@@ -262,6 +264,7 @@ const DEFAULT_MOBILE: MobileSettings = {
 const DEFAULT_WORKSPACE: WorkspaceSettings = {
   orchestratorWorktrees: true,
   autoClean: "off",
+  maxAgents: 0,
   baseBranch: "",
   copyEnv: true,
   copyDeps: true,
