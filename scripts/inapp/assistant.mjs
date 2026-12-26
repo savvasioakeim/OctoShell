@@ -66,6 +66,8 @@ await scenario(async () => {
 
   await call("click", { role: "button", name: "Chats — new chat + switch/search existing" });
   await call("click", { role: "button", text: "New chat" });
+  await call("click", { role: "button", name: "Same as this chat" });
+  await call("click", { role: "button", name: "Start with 2" });
   const other = await ask("another subject");
   check("a new chat has a conversation of its own", other.how === "new" && !other.sent.includes("first question"), other.sent.slice(-300));
   await call("click", { role: "button", name: "Chats — new chat + switch/search existing" });
