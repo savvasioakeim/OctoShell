@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Group } from "../App";
 import { useAdapt } from "../util/usePalette";
+import { samePath } from "./closedProjects";
 
 export interface Pickable {
   id: string;
@@ -26,7 +27,10 @@ interface Props {
   onCreateGroup: (name: string) => string;
   onRenameGroup: (groupId: string, name: string) => void;
   onDeleteGroup: (groupId: string) => void;
-  onDone: (ids: string[]) => void;
+  /** Ask for a folder: one that is new here, or null. */
+  onFolder: () => Promise<{ id: string; name: string; cwd: string } | null>;
+  /** What was picked, and which of it is new here. */
+  onDone: (ids: string[], added: Pickable[]) => void;
   onCancel: () => void;
 }
 
@@ -34,8 +38,11 @@ const quiet = "rounded-sm px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hov
 
 /** Which projects a chat has: whole groups with one click, or one by one. The groups
  *  are the ones of the project list, and can be put in order here too. */
-export function ProjectPicker({ fresh, list, current, groups, assign, onAssign, onCreateGroup, onRenameGroup, onDeleteGroup, onDone, onCancel }: Props) {
+export function ProjectPicker({ fresh, list: known, current, groups, assign, onAssign, onCreateGroup, onRenameGroup, onDeleteGroup, onFolder, onDone, onCancel }: Props) {
   const adapt = useAdapt();
+  /** Folders added here. They become projects when the window is saved. */
+  const [added, setAdded] = useState<Pickable[]>([]);
+  const list = [...added, ...known];
   const [picked, setPicked] = useState(() => new Set(fresh ? [] : current));
   const [query, setQuery] = useState("");
   /** Groups opened or shut by hand. The rest show their projects while there are few. */
@@ -72,7 +79,16 @@ export function ProjectPicker({ fresh, list, current, groups, assign, onAssign, 
       return next;
     });
   const count = list.filter((p) => picked.has(p.id)).length;
-  const done = () => onDone(list.filter((p) => picked.has(p.id)).map((p) => p.id));
+  const done = () => onDone(list.filter((p) => picked.has(p.id)).map((p) => p.id), added.filter((p) => picked.has(p.id)));
+  const addFolder = async () => {
+    const folder = await onFolder();
+    if (!folder) return;
+    const have = list.find((p) => samePath(p.cwd, folder.cwd));
+    if (!have) setAdded((was) => [{ ...folder, open: false, working: false }, ...was]);
+    toggle([have?.id ?? folder.id], true);
+    // In sight, wherever it is in the list.
+    setQuery(have?.name ?? folder.name);
+  };
   const dropped = !fresh && current.some((id) => !picked.has(id) && list.some((p) => p.id === id && p.open));
 
   return (
@@ -181,7 +197,7 @@ export function ProjectPicker({ fresh, list, current, groups, assign, onAssign, 
                         <label title={p.cwd} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-[13px] text-gray-200">
                           <input type="checkbox" aria-label={p.name} checked={picked.has(p.id)} onChange={(e) => toggle([p.id], e.target.checked)} className="accent-accent" />
                           <span className="truncate">{p.name}</span>
-                          {p.working ? <span className="shrink-0 text-[10px] text-accent">working</span> : !p.open && <span className="shrink-0 text-[10px] text-muted">closed</span>}
+                          {p.working ? <span className="shrink-0 text-[10px] text-accent">working</span> : !p.open && <span className="shrink-0 text-[10px] text-muted">{added.includes(p) ? "new" : "closed"}</span>}
                         </label>
                         {!p.parentId && groups.length > 0 && (
                           <select
@@ -202,12 +218,15 @@ export function ProjectPicker({ fresh, list, current, groups, assign, onAssign, 
             );
           })}
           {q && !found.length && <p className="py-6 text-center text-xs text-muted">No project or group matches.</p>}
-          {!list.length && <p className="py-6 text-center text-xs text-muted">No projects yet. Start the chat, then add a folder.</p>}
+          {!list.length && <p className="py-6 text-center text-xs text-muted">No projects yet. Add a folder below.</p>}
         </div>
 
         <div className="border-t border-edge p-3">
           {dropped && <p className="mb-2 text-[11px] leading-relaxed text-muted">The ones you took out close, and keep their history. One that is working, or that another chat has, stays open.</p>}
           <div className="flex items-center gap-2">
+            <button onClick={() => void addFolder()} title="Add a project that is not in OctoShell yet" className="rounded-lg border border-edge px-3 py-1.5 text-sm text-gray-200 hover:bg-edge">
+              + Add folder…
+            </button>
             <button onClick={() => { setQuery(""); setNaming(onCreateGroup(`Group ${groups.length + 1}`)); }} className="rounded-lg px-2 py-1.5 text-sm text-muted hover:bg-edge hover:text-gray-200">
               + New group
             </button>

@@ -534,7 +534,7 @@ export function App({ initial }: { initial: ShellController }) {
 
   /** The tab of a folder: the open one, the closed one with its history, or a new one.
    *  `later` leaves its terminal for the caller to start. */
-  const tabFor = (want: Omit<SavedProject, "id">, later = false): Promise<Tab> => {
+  const tabFor = (want: Omit<SavedProject, "id"> & { id?: string }, later = false): Promise<Tab> => {
     const existing = tabsRef.current.find((t) => samePath(t.cwd, want.cwd));
     if (existing) return Promise.resolve(existing);
     const key = normPath(want.cwd);
@@ -543,7 +543,7 @@ export function App({ initial }: { initial: ShellController }) {
     const run = (async () => {
       const was = closedAt(closedRef.current, want.cwd);
       if (was) await keeping.current.get(was.id);
-      const controller = new ShellController(was?.id ?? crypto.randomUUID());
+      const controller = new ShellController(was?.id ?? want.id ?? crypto.randomUUID());
       await controller.init(want.cwd);
       if (!later) void controller.openShell();
       const tab: Tab = {
@@ -575,9 +575,16 @@ export function App({ initial }: { initial: ShellController }) {
     else setPendingRemove({ kind: "forget", project: p, missing: true });
   };
 
-  const newProject = async () => {
+  const pickFolder = async () => {
     const folder = await open({ directory: true, multiple: false, title: "Pick a project folder" });
-    if (typeof folder === "string") await openProject(folder);
+    return typeof folder === "string" ? { id: crypto.randomUUID(), name: basename(folder), cwd: folder } : null;
+  };
+  /** The window has the projects that are here already, and adds new ones. With none
+   *  here there is only the folder to ask for. */
+  const newProject = async () => {
+    if (all.length || closed.length) return setPicking("open");
+    const folder = await pickFolder();
+    if (folder) await openProject(folder.cwd);
   };
 
   const openProject = async (folder: string) => {
@@ -797,13 +804,15 @@ export function App({ initial }: { initial: ShellController }) {
 
   /** Give the projects that were picked to the chat on screen, or to a new one. The
    *  closed ones open behind it, their terminals one after another as at a start. */
-  const applyPick = async (ids: string[]) => {
+  const applyPick = async (ids: string[], added: SavedProject[]) => {
     const had = projectsOf(bookRef.current, bookRef.current.open);
     if (picking === "new") orchestratorControl()?.newChat();
     edit((b) => give(b, b.open, ids));
     if (picking === "open") closeUnused(had.filter((id) => !ids.includes(id)));
     setPicking(null);
     const opened: Tab[] = [];
+    for (const { id, name, cwd } of added) opened.push(await tabFor({ id, name, cwd }, true));
+    if (opened.length) setActiveId(opened[0].id);
     for (const p of closedRef.current.filter((x) => ids.includes(x.id))) {
       if (await invoke<boolean>("dir_exists", { path: p.cwd })) opened.push(await tabFor(p, true));
       else setPendingRemove({ kind: "forget", project: p, missing: true });
@@ -1175,7 +1184,8 @@ export function App({ initial }: { initial: ShellController }) {
             onCreateGroup={createGroup}
             onRenameGroup={renameGroup}
             onDeleteGroup={deleteGroup}
-            onDone={(ids) => void applyPick(ids)}
+            onFolder={pickFolder}
+            onDone={(ids, added) => void applyPick(ids, added)}
             onCancel={() => setPicking(null)}
           />
         )}
@@ -1321,12 +1331,14 @@ function EmptyWorkspace({ onNew, onPick }: { onNew: () => void; onPick?: () => v
           Choose projects
         </button>
       )}
-      <button
-        onClick={onNew}
-        className="rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
-      >
-        {onPick ? "＋ Add another folder" : "＋ Add your first project"}
-      </button>
+      {!onPick && (
+        <button
+          onClick={onNew}
+          className="rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
+        >
+          ＋ Add your first project
+        </button>
+      )}
       {!onPick && <p className="text-xs text-muted/70">Any folder works. A git repository gets worktrees too.</p>}
     </div>
   );

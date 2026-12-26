@@ -128,7 +128,8 @@ in a release; it becomes the next version's heading when that release is cut.
   already have keep every project that is open now. For a new one you pick them in
   a window: whole groups with one click, or one by one with a search. Closed
   projects are there too and open when you pick them. The same window, from the
-  button above the project list, changes them later and arranges your groups.
+  button above the project list or from New project, changes them later, adds new
+  folders and arranges your groups.
 - Changing chat closes nothing: terminals and agents go on, and a project can be
   in several chats. The list of chats says which have agents at work. What an
   agent finishes while another chat is open, its own chat takes up when you go

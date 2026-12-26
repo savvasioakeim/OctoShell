@@ -155,7 +155,7 @@ await scenario(async () => {
 
   // Changing the projects of a chat, and closed ones.
   await call("open_tab", { cwd: sandbox("chats-green") });
-  await call("click", { role: "button", name: "Choose the projects of this chat" });
+  await call("click", { role: "button", name: "New project" });
   check("the window shows what the chat has", (await ticked("chats-green")) && (await ticked("chats-red")));
   await tick("chats-green");
   await click("Save");
