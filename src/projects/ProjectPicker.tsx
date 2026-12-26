@@ -1,0 +1,223 @@
+import { useEffect, useRef, useState } from "react";
+import type { Group } from "../App";
+import { useAdapt } from "../util/usePalette";
+
+export interface Pickable {
+  id: string;
+  name: string;
+  cwd: string;
+  /** A worktree is listed right under its project, in the same group. */
+  parentId?: string;
+  /** Closed ones open when they are picked. */
+  open: boolean;
+  working: boolean;
+}
+
+interface Props {
+  /** For a chat about to start, or for the one on screen. */
+  fresh: boolean;
+  /** Every project there is, open or closed. */
+  list: Pickable[];
+  /** What the chat on screen has. */
+  current: string[];
+  groups: Group[];
+  assign: Record<string, string>;
+  onAssign: (projectId: string, groupId: string | null) => void;
+  onCreateGroup: (name: string) => string;
+  onRenameGroup: (groupId: string, name: string) => void;
+  onDeleteGroup: (groupId: string) => void;
+  onDone: (ids: string[]) => void;
+  onCancel: () => void;
+}
+
+const quiet = "rounded-sm px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200";
+
+/** Which projects a chat has: whole groups with one click, or one by one. The groups
+ *  are the ones of the project list, and can be put in order here too. */
+export function ProjectPicker({ fresh, list, current, groups, assign, onAssign, onCreateGroup, onRenameGroup, onDeleteGroup, onDone, onCancel }: Props) {
+  const adapt = useAdapt();
+  const [picked, setPicked] = useState(() => new Set(fresh ? [] : current));
+  const [query, setQuery] = useState("");
+  /** Groups opened or shut by hand. The rest show their projects while there are few. */
+  const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
+  const [naming, setNaming] = useState<string | null>(null);
+  const [drag, setDrag] = useState<string | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      cancel.current();
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  const groupOf = (p: Pickable) => assign[p.parentId && list.some((x) => x.id === p.parentId) ? p.parentId : p.id];
+  const q = query.trim().toLowerCase();
+  const sections = [...groups, null].map((group) => {
+    const all = list.filter((p) => (group ? groupOf(p) === group.id : !groups.some((g) => g.id === groupOf(p))));
+    const whole = !q || group?.name.toLowerCase().includes(q);
+    return { group, all, shown: whole ? all : all.filter((p) => p.name.toLowerCase().includes(q)) };
+  });
+  const found = q ? sections.flatMap((s) => s.shown) : [];
+
+  const toggle = (ids: string[], on: boolean) =>
+    setPicked((was) => {
+      const next = new Set(was);
+      for (const id of ids) on ? next.add(id) : next.delete(id);
+      return next;
+    });
+  const count = list.filter((p) => picked.has(p.id)).length;
+  const done = () => onDone(list.filter((p) => picked.has(p.id)).map((p) => p.id));
+  const dropped = !fresh && current.some((id) => !picked.has(id) && list.some((p) => p.id === id && p.open));
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onCancel}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Projects of the chat"
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-edge bg-panel shadow-2xl"
+      >
+        <div className="border-b border-edge p-3">
+          <h2 className="text-sm font-semibold text-gray-100">{fresh ? "New chat: pick its projects" : "Projects of this chat"}</h2>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted">The orchestrator sees only these. Closed projects open when you pick them.</p>
+          <div className="mt-2 flex gap-2">
+            <input
+              ref={search}
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                if (!q) return done();
+                if (!found.length) return;
+                toggle([found[0].id], !picked.has(found[0].id));
+                setQuery("");
+              }}
+              aria-label="Search projects"
+              placeholder="Search… (Enter picks the first)"
+              className="min-w-0 flex-1 rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+            />
+            {fresh && current.length > 0 && (
+              <button onClick={() => setPicked(new Set(current))} className="shrink-0 rounded-lg border border-edge px-3 text-xs text-gray-200 hover:bg-edge">
+                Same as this chat
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+          {sections.map(({ group, all, shown }) => {
+            const key = group?.id ?? "";
+            if (q ? !shown.length : !group && !all.length) return null;
+            const on = shown.filter((p) => picked.has(p.id)).length;
+            const open = q ? true : (unfolded[key] ?? (list.length <= 15 || (on > 0 && on < shown.length)));
+            const name = group?.name ?? "No group";
+            return (
+              <section
+                key={key}
+                aria-label={name}
+                onDragOver={(e) => { if (drag) e.preventDefault(); }}
+                onDrop={(e) => { e.preventDefault(); if (drag) onAssign(drag, group?.id ?? null); setDrag(null); }}
+                className="rounded-lg border border-edge bg-card"
+              >
+                <div className="group flex items-center gap-2 px-2.5 py-1.5">
+                  <input
+                    type="checkbox"
+                    aria-label={`All of ${name}`}
+                    disabled={!shown.length}
+                    checked={on > 0 && on === shown.length}
+                    ref={(el) => { if (el) el.indeterminate = on > 0 && on < shown.length; }}
+                    onChange={() => toggle(shown.map((p) => p.id), on < shown.length)}
+                    className="accent-accent"
+                  />
+                  {group && naming === group.id ? (
+                    <input
+                      autoFocus
+                      aria-label="Group name"
+                      defaultValue={group.name}
+                      onFocus={(e) => e.target.select()}
+                      onBlur={(e) => { onRenameGroup(group.id, e.target.value); setNaming(null); }}
+                      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                      className="min-w-0 flex-1 rounded-sm bg-ink px-2 py-0.5 text-sm text-gray-100 outline-hidden"
+                    />
+                  ) : (
+                    <button
+                      onClick={() => setUnfolded((u) => ({ ...u, [key]: !open }))}
+                      aria-expanded={open}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-medium text-gray-100"
+                    >
+                      {group && <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: adapt(group.color, 2.2) }} />}
+                      <span className="truncate">{name}</span>
+                      <span className="shrink-0 text-[11px] font-normal text-muted">{on ? `${on} of ${shown.length}` : shown.length}</span>
+                      <span aria-hidden className={`text-muted transition-transform ${open ? "rotate-90" : ""}`}>›</span>
+                    </button>
+                  )}
+                  {group && naming !== group.id && (
+                    <span className="flex shrink-0 opacity-0 focus-within:opacity-100 group-hover:opacity-100">
+                      <button onClick={() => setNaming(group.id)} aria-label={`Rename ${name}`} className={quiet}>Rename</button>
+                      <button onClick={() => onDeleteGroup(group.id)} aria-label={`Delete the group ${name}`} title="Its projects stay, with no group" className={quiet}>Delete</button>
+                    </span>
+                  )}
+                </div>
+                {open && (
+                  <ul className="pb-1.5">
+                    {!all.length && <li className="px-9 py-1 text-[11px] text-muted">Empty. Drag projects here, or use the menu next to each one.</li>}
+                    {shown.map((p) => (
+                      <li
+                        key={p.id}
+                        draggable={!p.parentId}
+                        onDragStart={(e) => { setDrag(p.id); e.dataTransfer.effectAllowed = "move"; }}
+                        onDragEnd={() => setDrag(null)}
+                        className={`group/row flex items-center gap-2 pr-2.5 hover:bg-edge/50 ${p.parentId ? "pl-12" : "pl-7"} ${p.id === found[0]?.id ? "bg-edge/40" : ""}`}
+                      >
+                        <label title={p.cwd} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-[13px] text-gray-200">
+                          <input type="checkbox" aria-label={p.name} checked={picked.has(p.id)} onChange={(e) => toggle([p.id], e.target.checked)} className="accent-accent" />
+                          <span className="truncate">{p.name}</span>
+                          {p.working ? <span className="shrink-0 text-[10px] text-accent">working</span> : !p.open && <span className="shrink-0 text-[10px] text-muted">closed</span>}
+                        </label>
+                        {!p.parentId && groups.length > 0 && (
+                          <select
+                            value={group?.id ?? ""}
+                            onChange={(e) => onAssign(p.id, e.target.value || null)}
+                            aria-label={`Group of ${p.name}`}
+                            className="max-w-32 shrink-0 rounded-sm border border-edge bg-panel text-[11px] text-muted opacity-0 focus:opacity-100 group-hover/row:opacity-100"
+                          >
+                            <option value="">No group</option>
+                            {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                          </select>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            );
+          })}
+          {q && !found.length && <p className="py-6 text-center text-xs text-muted">No project or group matches.</p>}
+          {!list.length && <p className="py-6 text-center text-xs text-muted">No projects yet. Start the chat, then add a folder.</p>}
+        </div>
+
+        <div className="border-t border-edge p-3">
+          {dropped && <p className="mb-2 text-[11px] leading-relaxed text-muted">The ones you took out close, and keep their history. One that is working, or that another chat has, stays open.</p>}
+          <div className="flex items-center gap-2">
+            <button onClick={() => { setQuery(""); setNaming(onCreateGroup(`Group ${groups.length + 1}`)); }} className="rounded-lg px-2 py-1.5 text-sm text-muted hover:bg-edge hover:text-gray-200">
+              + New group
+            </button>
+            <button onClick={onCancel} className="ml-auto rounded-lg border border-edge px-3 py-1.5 text-sm text-gray-200 hover:bg-edge">Cancel</button>
+            <button onClick={done} className="rounded-lg bg-accent/25 px-3 py-1.5 text-sm font-semibold text-gray-100 hover:bg-accent/35">
+              {fresh ? (count ? `Start with ${count}` : "Start with none") : "Save"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -11,7 +11,6 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import type { GitStat, Group, WorktreeRef } from "../App";
 import { ClosedList } from "./ClosedList";
-import { OtherList } from "./OtherList";
 import type { ClosedProject } from "./closedProjects";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 import { statusOf, STATUS_COLOR as COLOR, STATUS_LABEL as LABEL } from "../shell/agentStatus";
@@ -40,8 +39,8 @@ interface Props {
   tabs: ProjectTab[];
   /** The other open ones. */
   others: ProjectTab[];
-  chat: string | null;
-  onAdd: (id: string) => void;
+  /** Choose the projects of the open chat. */
+  onPick: () => void;
   /** Close it in every chat. */
   onCloseAll: (id: string) => void;
   /** Another chat has it too, so closing it here leaves it running there. */
@@ -182,7 +181,7 @@ export function ProjectSidebar(props: Props) {
   const {
     tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, stats,
     groups: rawGroups, assign, onAssign, onReorder, onReorderGroup, unopened, onOpenWorktree,
-    onRemoveWorktree, closed, onOpenClosed, onRemoveClosed, others, chat, onAdd, onCloseAll, isShared,
+    onRemoveWorktree, closed, onOpenClosed, onRemoveClosed, others, onPick, isShared,
   } = props;
 
   // A group is told apart by its colour, and those eight colours were picked
@@ -200,6 +199,7 @@ export function ProjectSidebar(props: Props) {
   );
 
   const snaps = useAllSnapshots([...tabs, ...others]);
+  const othersWorking = others.filter((t) => snaps.get(t.id)?.agentBusy).length;
 
   const [wtInput, setWtInput] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -548,6 +548,21 @@ export function ProjectSidebar(props: Props) {
         ))}
       </div>
 
+      {leftTab === "projects" && (
+        <button
+          onClick={onPick}
+          title={`Choose the projects of this chat${others.length ? `. ${others.length} more open in other chats` : ""}`}
+          className="mx-2 mt-2 flex items-center gap-1.5 rounded-md border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
+        >
+          <span className="truncate">Projects of this chat…</span>
+          {othersWorking > 0 && (
+            <span title={`${othersWorking} working in other chats`} className="ml-auto flex shrink-0 items-center gap-1 text-accent">
+              <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+              {othersWorking}
+            </span>
+          )}
+        </button>
+      )}
       {leftTab === "services" && <ServicesView />}
       {leftTab === "ports" && <PortsView onOpenSettings={onOpenSettings} />}
 
@@ -587,7 +602,7 @@ export function ProjectSidebar(props: Props) {
               // which reads as broken rather than empty.
               <p className="px-3 py-2 text-[11px] leading-relaxed text-muted/80">
                 {others.length
-                  ? "No projects in this chat yet. Pick from the ones below, or add a folder."
+                  ? "No projects in this chat yet. Choose them above, or add a folder."
                   : "No projects yet. Add a folder below and it appears here, with its branches and worktrees underneath it."}
               </p>
             )}
@@ -620,7 +635,6 @@ export function ProjectSidebar(props: Props) {
         </div>
       </div>
 
-      {leftTab === "projects" && <OtherList key={chat} list={others} empty={!tabs.length} onAdd={onAdd} onClose={onCloseAll} />}
       {leftTab === "projects" && <ClosedList list={closed} onOpen={onOpenClosed} onRemove={onRemoveClosed} />}
 
       <div className="m-2 space-y-1.5">

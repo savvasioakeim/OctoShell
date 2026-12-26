@@ -25,7 +25,8 @@ export function projectsOf(b: ChatProjects, chat: string | null): string[] {
   return (chat !== null && b.chats[chat]) || b.before;
 }
 
-const give = (b: ChatProjects, chat: string | null, ids: string[]): ChatProjects =>
+/** The whole set of a chat at once. */
+export const give = (b: ChatProjects, chat: string | null, ids: string[]): ChatProjects =>
   chat === null ? { ...b, before: ids } : { ...b, chats: { ...b.chats, [chat]: ids } };
 
 export function addTo(b: ChatProjects, chat: string | null, id: string): ChatProjects {
@@ -47,10 +48,10 @@ export function leftOn(b: ChatProjects, chat: string | null, id: string): ChatPr
   return chat === null || b.last[chat] === id ? b : { ...b, last: { ...b.last, [chat]: id } };
 }
 
-/** Put a new chat on screen, with the same projects or none. */
-export function startChat(b: ChatProjects, chat: string, same: boolean): ChatProjects {
-  const next = { ...give(b, chat, same ? projectsOf(b, b.open) : []), open: chat };
-  const on = b.open !== null && same ? b.last[b.open] : undefined;
+/** Put a new chat on screen, with the projects of the one before it. */
+export function startChat(b: ChatProjects, chat: string): ChatProjects {
+  const next = { ...give(b, chat, projectsOf(b, b.open)), open: chat };
+  const on = b.open !== null ? b.last[b.open] : undefined;
   return on ? leftOn(next, chat, on) : next;
 }
 

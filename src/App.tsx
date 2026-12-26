@@ -11,8 +11,9 @@ import { AwayCard } from "./away/AwayCard";
 import { AiSidebar } from "./ai/AiSidebar";
 import { TraceProgress } from "./blocks/TraceProgress";
 import { addClosed, closedAt, dropClosed, listedClosed, samePath, type ClosedProject, type SavedProject } from "./projects/closedProjects";
-import { addTo, alsoIn, dropChat, dropProject, leftOn, projectsOf, readChatProjects, startChat, takeFrom, type ChatProjects } from "./projects/chatProjects";
+import { addTo, alsoIn, dropChat, dropProject, give, leftOn, projectsOf, readChatProjects, startChat, takeFrom, type ChatProjects } from "./projects/chatProjects";
 import { orchestratorControl } from "./strategy/orchestratorBridge";
+import { ProjectPicker } from "./projects/ProjectPicker";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { serviceStore } from "./services/serviceStore";
@@ -367,6 +368,8 @@ export function App({ initial }: { initial: ShellController }) {
     const on = bookRef.current.last[chat];
     if (on) setActiveId(on);
   };
+  /** The projects of a chat are being chosen: a new one, or the one on screen. */
+  const [picking, setPicking] = useState<"new" | "open" | null>(null);
   /** Put a project in a chat, and in front there. */
   const bring = (id: string, chat = bookRef.current.open) => {
     edit((b) => leftOn(addTo(b, chat, id), chat, id));
@@ -529,8 +532,9 @@ export function App({ initial }: { initial: ShellController }) {
   /** Folders being opened now, so a second click does not open a second tab. */
   const opening = useRef(new Map<string, Promise<Tab>>());
 
-  /** The tab of a folder: the open one, the closed one with its history, or a new one. */
-  const tabFor = (want: Omit<SavedProject, "id">): Promise<Tab> => {
+  /** The tab of a folder: the open one, the closed one with its history, or a new one.
+   *  `later` leaves its terminal for the caller to start. */
+  const tabFor = (want: Omit<SavedProject, "id">, later = false): Promise<Tab> => {
     const existing = tabsRef.current.find((t) => samePath(t.cwd, want.cwd));
     if (existing) return Promise.resolve(existing);
     const key = normPath(want.cwd);
@@ -541,7 +545,7 @@ export function App({ initial }: { initial: ShellController }) {
       if (was) await keeping.current.get(was.id);
       const controller = new ShellController(was?.id ?? crypto.randomUUID());
       await controller.init(want.cwd);
-      void controller.openShell();
+      if (!later) void controller.openShell();
       const tab: Tab = {
         id: controller.sessionId,
         name: was?.name ?? want.name,
@@ -780,6 +784,33 @@ export function App({ initial }: { initial: ShellController }) {
     else closeProject(id);
   };
 
+  /** Not at work, so closing it stops nothing. */
+  const atRest = (t: Tab) => {
+    const s = t.controller.getSnapshot();
+    return !s.agentBusy && !s.busy;
+  };
+  /** Close what no chat has any more, unless it is working. */
+  const closeUnused = (ids: string[]) => {
+    for (const t of tabsRef.current)
+      if (ids.includes(t.id) && !projectsOf(bookRef.current, bookRef.current.open).includes(t.id) && !alsoIn(bookRef.current, t.id) && atRest(t)) closeProjectNow(t.id);
+  };
+
+  /** Give the projects that were picked to the chat on screen, or to a new one. The
+   *  closed ones open behind it, their terminals one after another as at a start. */
+  const applyPick = async (ids: string[]) => {
+    const had = projectsOf(bookRef.current, bookRef.current.open);
+    if (picking === "new") orchestratorControl()?.newChat();
+    edit((b) => give(b, b.open, ids));
+    if (picking === "open") closeUnused(had.filter((id) => !ids.includes(id)));
+    setPicking(null);
+    const opened: Tab[] = [];
+    for (const p of closedRef.current.filter((x) => ids.includes(x.id))) {
+      if (await invoke<boolean>("dir_exists", { path: p.cwd })) opened.push(await tabFor(p, true));
+      else setPendingRemove({ kind: "forget", project: p, missing: true });
+    }
+    for (const t of opened) await t.controller.shellReady();
+  };
+
   /** Drop a project that is not open, and all that is stored for it. */
   const forgetClosed = (p: SavedProject) => {
     edit((b) => dropProject(b, p.id));
@@ -951,8 +982,7 @@ export function App({ initial }: { initial: ShellController }) {
       <ProjectSidebar
         tabs={projects.map(asTab)}
         others={others.map(asTab)}
-        chat={book.open}
-        onAdd={(id) => bring(id)}
+        onPick={() => setPicking("open")}
         onCloseAll={closeProject}
         isShared={(id) => !!alsoIn(book, id)}
         activeId={active.id}
@@ -985,8 +1015,8 @@ export function App({ initial }: { initial: ShellController }) {
           })
         }
         stats={gitStats}
-        // Not the groups whose projects are all in other chats.
-        groups={groupsState.groups.filter((g) => projects.some((t) => groupsState.assign[t.id] === g.id) || !others.some((t) => groupsState.assign[t.id] === g.id))}
+        // Not the groups whose projects are all closed or in other chats.
+        groups={groupsState.groups.filter((g) => projects.some((t) => groupsState.assign[t.id] === g.id) || ![...others, ...closed].some((t) => groupsState.assign[t.id] === g.id))}
         assign={groupsState.assign}
         onAssign={assignGroup}
         onCreateGroup={createGroup}
@@ -1006,7 +1036,7 @@ export function App({ initial }: { initial: ShellController }) {
     // live laid-out DOM stays ≈ one viewport.
     work: (
       <div className="relative flex-1 overflow-hidden rounded-xl border border-edge bg-panel">
-        {projects.length === 0 && <EmptyWorkspace onNew={newProject} others={others} onAdd={bring} />}
+        {projects.length === 0 && <EmptyWorkspace onNew={newProject} onPick={others.length || closed.length ? () => setPicking("open") : undefined} />}
         {/* Those of other chats too, so changing chat only shows and hides. */}
         {all.map((t) => (
           <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />
@@ -1021,8 +1051,13 @@ export function App({ initial }: { initial: ShellController }) {
         lastChat={book.open}
         projectsIn={(chat) => bookRef.current.chats[chat] ?? []}
         onOpenChat={openChat}
-        onNewChat={(chat, same) => edit((b) => startChat(b, chat, same))}
-        onDeleteChat={(chat) => edit((b) => dropChat(b, chat))}
+        onNewChat={(chat) => edit((b) => startChat(b, chat))}
+        onPickNew={() => setPicking("new")}
+        onDeleteChat={(chat) => {
+          const had = bookRef.current.chats[chat] ?? [];
+          edit((b) => dropChat(b, chat));
+          closeUnused(had);
+        }}
         activeId={active.id}
         onSelect={setActiveId}
         onCreateWorktree={createWorktreeForAgent}
@@ -1126,6 +1161,24 @@ export function App({ initial }: { initial: ShellController }) {
           </div>
         )}
         <UpdatePrompt />
+        {picking && (
+          <ProjectPicker
+            fresh={picking === "new"}
+            list={[
+              ...all.map((t) => ({ id: t.id, name: t.name, cwd: t.cwd, parentId: t.worktree?.parentId, open: true, working: t.controller.getSnapshot().agentBusy })),
+              ...closed.filter((p) => !p.worktree).map((p) => ({ id: p.id, name: p.name, cwd: p.cwd, open: false, working: false })),
+            ]}
+            current={projects.map((t) => t.id)}
+            groups={groupsState.groups}
+            assign={groupsState.assign}
+            onAssign={assignGroup}
+            onCreateGroup={createGroup}
+            onRenameGroup={renameGroup}
+            onDeleteGroup={deleteGroup}
+            onDone={(ids) => void applyPick(ids)}
+            onCancel={() => setPicking(null)}
+          />
+        )}
         {pendingRemove?.kind === "tab" && (
           <WorktreeDialog
             open
@@ -1249,36 +1302,32 @@ function ThemeApplier() {
 
 /** What the workspace looks like before the first project: an invitation, not a
  *  terminal sitting in the home folder that leads nowhere. */
-function EmptyWorkspace({ onNew, others, onAdd }: { onNew: () => void; others: Tab[]; onAdd: (id: string) => void }) {
+function EmptyWorkspace({ onNew, onPick }: { onNew: () => void; onPick?: () => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 overflow-y-auto p-8 text-center">
       <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-edge bg-card text-2xl">
         📁
       </div>
       <div>
-        <h2 className="text-lg font-semibold text-gray-100">{others.length ? "Pick the projects of this chat" : "No projects yet"}</h2>
+        <h2 className="text-lg font-semibold text-gray-100">{onPick ? "This chat has no projects" : "No projects yet"}</h2>
         <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted">
-          {others.length
-            ? "The orchestrator sees only the projects you add here. The others stay open in their own chats, and their agents go on working."
+          {onPick
+            ? "The orchestrator sees only the projects you add here. What other chats have stays open there, and its agents go on working."
             : "Add a folder and OctoShell opens a terminal in it, follows its git branches, and gives it its own coding agent. Add a few and the orchestrator can work across all of them."}
         </p>
       </div>
-      {others.length > 0 && (
-        <div className="flex max-w-lg flex-wrap justify-center gap-2">
-          {others.map((t) => (
-            <button key={t.id} onClick={() => onAdd(t.id)} title={t.cwd} className="max-w-60 truncate rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-200 hover:border-accent">
-              {t.name}
-            </button>
-          ))}
-        </div>
+      {onPick && (
+        <button onClick={onPick} className="rounded-lg border border-edge bg-card px-4 py-2 text-sm font-semibold text-gray-100 hover:border-accent">
+          Choose projects
+        </button>
       )}
       <button
         onClick={onNew}
         className="rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
       >
-        {others.length ? "＋ Add another folder" : "＋ Add your first project"}
+        {onPick ? "＋ Add another folder" : "＋ Add your first project"}
       </button>
-      {!others.length && <p className="text-xs text-muted/70">Any folder works. A git repository gets worktrees too.</p>}
+      {!onPick && <p className="text-xs text-muted/70">Any folder works. A git repository gets worktrees too.</p>}
     </div>
   );
 }

@@ -127,8 +127,10 @@ interface Props {
   /** The projects of a chat that was given its own. */
   projectsIn: (chat: string) => string[];
   onOpenChat: (chat: string) => void;
-  /** A new chat is on screen, with the projects of the one before it or with none. */
-  onNewChat: (chat: string, sameProjects: boolean) => void;
+  /** A new chat is on screen, with the projects of the one before it. */
+  onNewChat: (chat: string) => void;
+  /** Ask which projects a new chat gets, and then start it. */
+  onPickNew: () => void;
   onDeleteChat: (chat: string) => void;
   activeId: string;
   onSelect: (id: string) => void;
@@ -267,7 +269,7 @@ function useAllReviews(projects: ProjectRef[]): Map<string, ReviewSnapshot> {
  * about and coordinate work across all of them from one place. The "Agents"
  * overview lets the user jump to a project or cancel a running agent.
  */
-export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewChat, onDeleteChat, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
+export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewChat, onPickNew, onDeleteChat, activeId, onSelect, onCreateWorktree, onCloseProject, onOpenStrategy, width }: Props) {
   // The status colours are drawn through inline styles, so they are adapted
   // here rather than by the light-mode rules in styles.css.
   const adapt = useAdapt();
@@ -560,12 +562,12 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   };
 
   /** Start a fresh conversation (the current one stays saved in the list). */
-  const newChat = (sameProjects: boolean) => {
+  const newChat = () => {
     const s: ChatSession = { id: crypto.randomUUID(), title: "New chat", updatedAt: Date.now(), messages: [], actionState: {} };
     void saveChatDb(s);
     setSessions((prev) => [s, ...prev]);
     show(s);
-    onNewChat(s.id, sameProjects);
+    onNewChat(s.id);
   };
 
   /** Switch to an existing session (the current one is already synced to storage). */
@@ -588,7 +590,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       if (next) {
         show(next);
         onOpenChat(next.id);
-      } else newChat(true);
+      } else newChat();
     }
     onDeleteChat(id);
     setSessionMenu(false);
@@ -796,7 +798,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
    *  a new CLI process, with no model to switch and no chat of its own to clear. */
   const answerHere = (text: string): boolean => {
     if (text === "/clear") {
-      newChat(true);
+      newChat();
       return true;
     }
     const say = (said: string) =>
@@ -955,7 +957,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   useEffect(
     () =>
       registerOrchestrator(({ text, newChat: fresh }) => {
-        if (fresh) newChatRef.current(true);
+        if (fresh) newChatRef.current();
         setPendingPlan(text);
       }),
     [],
@@ -1008,7 +1010,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           switchChatRef.current(id);
           return true;
         },
-        newChat: () => newChatRef.current(true),
+        newChat: () => newChatRef.current(),
         stop: () => stopTurnRef.current(chatIdRef.current),
       }),
     [],
@@ -1918,7 +1920,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               </button>
             </div>
             <button
-              onClick={() => newChat(false)}
+              onClick={() => { setSessionMenu(false); onPickNew(); }}
               className="flex items-center gap-2 border-b border-edge px-3 py-2.5 text-left text-sm font-medium text-accent hover:bg-edge/50"
             >
               <span className="text-base leading-none">✚</span> New chat

@@ -19,7 +19,7 @@ const front = (name) => until(`${name} in front`, (s) => active(s)?.name === nam
 /** The rows of the project list: the ones of this chat. */
 const mine = async () => {
   const names = [];
-  for (const n of ["chats-red", "chats-blue"]) if (!(await there(button(`Add ${n} to this chat`))) && (await there({ text: n, exact: true }))) names.push(n);
+  for (const n of ["chats-red", "chats-blue", "chats-green"]) if (!(await there(button(`Open ${n} again`))) && (await there({ text: n, exact: true }))) names.push(n);
   return names.join();
 };
 const chats = () => call("click", { role: "button", name: "Chats — new chat + switch/search existing" });
@@ -31,6 +31,8 @@ const newChat = async () => {
   await chats();
   await call("click", { role: "button", name: "✚ New chat" });
 };
+const ticked = async (name) => (await call("find", { role: "checkbox", name, exact: true })).matches[0]?.flags.includes("checked");
+const tick = (name) => call("click", { role: "checkbox", name, exact: true });
 const send = (text) => call("type", { ...box, text, submit: true });
 const asks = async (n) => {
   for (const end = Date.now() + 20_000; seen().length < n; await sleep(100)) if (Date.now() > end) throw new Error(`message ${n} was not sent`);
@@ -60,28 +62,42 @@ await scenario(async () => {
   await call("type", { text: "long [wait 9000]", submit: true });
   const before = await until("the agent to start", (s) => tab(s, "chats-blue").agent.busy && s);
   await newChat();
-  check("a new chat starts with none", (await appears("Pick the projects of this chat")) && (await mine()) === "");
-  let s = await call("state");
-  check("the others stay open, with their agent at work", tab(s, "chats-red") && tab(s, "chats-blue").agent.busy, s.tabs.map((t) => t.name));
-  console.log(`      ${screenshot("chats-empty")}`);
+  check("a new chat asks for its projects, with none picked", !(await ticked("chats-red")) && !(await ticked("chats-blue")));
+  await call("key", { role: "textbox", name: "Search projects", key: "Escape" });
   await chats();
-  check("the list says which chat has an agent at work", await there({ text: "1 working" }));
+  check("cancelled, there is no new chat", (await call("find", { role: "button", name: "Delete chat" })).matches.length === 1);
+  await call("click", { role: "button", name: "✚ New chat" });
+  await click("+ New group");
+  await call("type", { role: "textbox", name: "Group name", text: "Colours" });
+  await call("key", { role: "textbox", name: "Group name", key: "Enter" });
+  await call("type", { role: "combobox", name: "Group of chats-red", text: "Colours", force: true });
+  await tick("All of Colours");
+  check("a group picks its projects with one click", (await ticked("chats-red")) && !(await ticked("chats-blue")));
+  await call("type", { role: "textbox", name: "Search projects", text: "blu" });
+  await call("key", { role: "textbox", name: "Search projects", key: "Enter" });
+  check("the search and Enter pick one", (await ticked("chats-blue")) && (await ticked("chats-red")));
+  await tick("chats-blue");
+  console.log(`      ${screenshot("chats-pick")}`);
+  await click("Start with 1");
+  let t = await front("chats-red");
+  check("the chat starts with what was picked, the same project that was open", t.id === tab(before, "chats-red").id && (await mine()) === "chats-red", await mine());
+  let s = await call("state");
+  check("the others stay open, with their agent at work", tab(s, "chats-blue").agent.busy, s.tabs.map((x) => x.name));
+  check("and the list says so", await there({ text: "Projects of this chat…" }));
+  await chats();
+  check("the list of chats says which has an agent at work", await there({ text: "1 working" }));
   console.log(`      ${screenshot("chats-list")}`);
   await call("click", { role: "button", text: "✕", exact: true });
-
-  await click("Add chats-red to this chat");
-  let t = await front("chats-red");
-  check("and the list stays open to pick more", await there(button("Add chats-blue to this chat")));
-  check("a project added is the one that was open", t.id === tab(before, "chats-red").id && (await mine()) === "chats-red", t.id);
   await ask("the second chat");
   check("the orchestrator knows only this chat's projects", sent().includes("chats-red") && !sent().includes("chats-blue"), sent().slice(-600));
 
   await menu("chats-red", "Take out of this chat");
+  check("with none left, the window offers them", await there({ text: "This chat has no projects" }));
   s = await call("state");
   check("taken out of this chat, it stays open for the other", tab(s, "chats-red") && (await mine()) === "", s.tabs.map((x) => x.name));
 
   await open("the first chat");
-  t = await front("chats-blue");
+  await front("chats-blue");
   check("back in a chat, its projects are there and the one it was left on", (await mine()) === "chats-red,chats-blue", await mine());
   await until("the agent to end", (x) => !tab(x, "chats-blue").agent.busy);
   check("and the turn that ended meanwhile", await appears("stub: long [wait 9000]"));
@@ -136,6 +152,23 @@ await scenario(async () => {
   await click("Open chats-blue again");
   await front("chats-blue");
   check("closed everywhere, it is back with its history when opened again", await appears("stub: long [wait 9000]"));
+
+  // Changing the projects of a chat, and closed ones.
+  await call("open_tab", { cwd: sandbox("chats-green") });
+  await call("click", { role: "button", name: "Choose the projects of this chat" });
+  check("the window shows what the chat has", (await ticked("chats-green")) && (await ticked("chats-red")));
+  await tick("chats-green");
+  await click("Save");
+  await until("it to close", (x) => !tab(x, "chats-green"));
+  check("one that no chat has any more closes", (await mine()) === "chats-red,chats-blue", await mine());
+  await newChat();
+  await tick("chats-green");
+  await click("Start with 1");
+  await front("chats-green");
+  await call("click", { role: "button", name: "Shell", exact: true });
+  await call("type", { text: "echo here", submit: true });
+  await until("its terminal", (x) => active(x).blocks.some((b) => b.command === "echo here" && b.status === "success"));
+  check("a closed project opens when it is picked, terminal and all", (await mine()) === "chats-green", await mine());
 }, () => {
   removeStub();
   fs.rmSync(ASKED, { recursive: true, force: true });

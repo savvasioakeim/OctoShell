@@ -125,8 +125,10 @@ in a release; it becomes the next version's heading when that release is cut.
   goes to the chat that asked. It used to replace the messages of the open one.
 - Each orchestrator chat has its own projects. The project list shows those of
   the open chat, and the orchestrator knows only about them. The chats you
-  already have keep every project that is open now. A new one starts with none,
-  and you pick from the open ones or add a folder.
+  already have keep every project that is open now. For a new one you pick them in
+  a window: whole groups with one click, or one by one with a search. Closed
+  projects are there too and open when you pick them. The same window, from the
+  button above the project list, changes them later and arranges your groups.
 - Changing chat closes nothing: terminals and agents go on, and a project can be
   in several chats. The list of chats says which have agents at work. What an
   agent finishes while another chat is open, its own chat takes up when you go
