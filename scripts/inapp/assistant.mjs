@@ -104,6 +104,8 @@ await scenario(async () => {
   const row = (name) => call("click", { role: "button", name, exact: true });
   await ask("how full [context 44000] [limits 40 62]");
   check("the row shows how full the chat is and what is left of the plan", (await see("44k/200k")) && (await see("week 38% left")));
+  const top = async (role, name) => (await call("find", { role, name, exact: true })).matches[0].box.y;
+  check("it sits above the input, as an agent's does", (await top("button", "Orchestrator model")) < (await top("textbox", box.name)));
   await row("Context window");
   console.log(`      ${screenshot("assistant-row")}`);
   check("its reading opens, with a way to compact", await see("44,000 of 200,000 tokens"));
@@ -123,7 +125,7 @@ await scenario(async () => {
   check("so does the row, whose menu then closes", (await model())?.includes("sonnet") && !(await see("Opus")), await model());
   await row("Orchestrator account");
   console.log(`      ${screenshot("assistant-account")}`);
-  await call("key", { ...box, key: "Escape", force: true }); // the menu covers it
+  await call("key", { ...box, key: "Escape" });
   check("Escape closes the account's menu", !(await see("Default (home)")));
   await call("type", { ...box, text: "/compact", submit: true });
   check("/compact says so when there is nothing to go on with", await appears("There is nothing to compact"));

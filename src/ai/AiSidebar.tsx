@@ -2196,6 +2196,14 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
         onDrop={(e) => void onDropFiles(e)}
         onPaste={onPasteFiles}
       >
+        <OrchestratorRow
+          context={held[chatId]}
+          idle={!thinking}
+          onCompact={() => {
+            void ask("/compact");
+            inputRef.current?.focus();
+          }}
+        />
         {dropErr && (
           <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
             <span className="flex-1">{dropErr}</span>
@@ -2263,14 +2271,6 @@ export function AiSidebar({ tabs, activeId, onSelect, onCreateWorktree, onCloseP
             className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
           />
         </div>
-        <OrchestratorRow
-          context={held[chatId]}
-          idle={!thinking}
-          onCompact={() => {
-            void ask("/compact");
-            inputRef.current?.focus();
-          }}
-        />
       </div>
       </div>
     </aside>

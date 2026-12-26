@@ -26,7 +26,7 @@ function Choices({ items, onPick }: { items: { label: string; title?: string; on
   );
 }
 
-/** Under the orchestrator's input: what it runs on, how full its conversation is and
+/** Over the orchestrator's input: what it runs on, how full its conversation is and
  *  what is left of the plan. The same readings as in an agent's row. */
 export function OrchestratorRow({ context, idle, onCompact }: {
   context?: { used: number; window: number };
@@ -45,7 +45,7 @@ export function OrchestratorRow({ context, idle, onCompact }: {
   const profile = profiles.find((p) => p.id === profileId);
   const accounts = [{ id: null, name: "Default (home)", configDir: undefined }, ...profiles];
   return (
-    <div ref={row} role="group" aria-label="The orchestrator" className="relative mt-1.5 flex flex-wrap items-center gap-1.5">
+    <div ref={row} role="group" aria-label="The orchestrator" className="relative mb-1.5 flex flex-wrap items-center gap-1.5">
       {models.length > 1 && (
         <Meter {...props("model")} name="Orchestrator model" label={<>⚙ {modelName}</>}>
           <Choices
