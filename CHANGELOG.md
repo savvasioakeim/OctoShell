@@ -121,6 +121,8 @@ in a release; it becomes the next version's heading when that release is cut.
 - Above the orchestrator's input you see its model, its account, how full the
   conversation is and how much of your plan is left. Click the model or the account
   to change it without opening Settings.
+- If you open another orchestrator chat while an answer is on its way, the answer
+  goes to the chat that asked. It used to replace the messages of the open one.
 
 ## 0.4.1 (2026-11-03)
 
