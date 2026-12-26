@@ -1057,7 +1057,7 @@ function ContextMenu({
                   // Same managed-service path as QA: pinned dev command (or a guess
                   // service.rs repairs), with the auto-install guard; shows in Services.
                   const command = projectConfigStore.get(cwd).dev || "npm run dev";
-                  void serviceStore.start({ name: projTab?.name ?? "service", cwd, command });
+                  void serviceStore.start({ name: projTab?.name ?? "service", cwd, command, ask: true });
                   onSelect(ctx.id!);
                 }
                 close();

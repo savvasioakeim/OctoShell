@@ -21,6 +21,7 @@ import { serviceStore } from "./services/serviceStore";
 import { SettingsPage } from "./settings/SettingsPage";
 import { UpdatePrompt } from "./updates/UpdatePrompt";
 import { ConfirmRemove } from "./ui/ConfirmRemove";
+import { PortBusyDialog } from "./services/PortBusyDialog";
 import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
@@ -1232,6 +1233,7 @@ export function App({ initial }: { initial: ShellController }) {
             }}
           />
         )}
+        <PortBusyDialog />
         {pendingRemove?.kind === "stuck" && (
           <ConfirmRemove
             title={`"${pendingRemove.name}" was not deleted`}

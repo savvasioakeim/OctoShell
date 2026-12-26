@@ -989,6 +989,19 @@ export class ShellController {
     };
   }
 
+  /** What an agent is told when something else has the port. Only you can stop it. */
+  private portTaken(e: ServiceEntry) {
+    const { port, by, guessed } = e.busy!;
+    return {
+      ok: false,
+      server: this.describeService(e),
+      error:
+        `port ${port} is in use by ${by}. OctoShell left it running, and only the user can stop it, from the Services panel. ` +
+        "Do not stop it yourself and do not start a copy on another port: tell the user." +
+        (guessed ? ` The project names no port, so ${port} is a guess: if its server uses another one, call start_dev_server again with that port.` : ""),
+    };
+  }
+
   /** Carry out one dev-server request from this project's agent.
    *
    *  Everything goes through serviceStore -- the same path as "Open dev server" in
@@ -1012,7 +1025,9 @@ export class ShellController {
         }
         if (live && args.restart) {
           await serviceStore.restart(live.id);
-          return { ok: true, restarted: true, server: this.describeService(await this.settle(live.id)) };
+          const again = await this.settle(live.id);
+          if (again.busy) return this.portTaken(again);
+          return { ok: true, restarted: true, server: this.describeService(again) };
         }
         const command =
           (typeof args.command === "string" && args.command.trim()) ||
@@ -1027,6 +1042,7 @@ export class ShellController {
           startedBy: this.serviceLabel(),
         });
         const settled = await this.settle(id);
+        if (settled.busy) return this.portTaken(settled);
         return {
           ok: settled.status !== "exited",
           server: this.describeService(settled),

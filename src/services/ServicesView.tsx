@@ -64,7 +64,7 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
           </span>
         )}
         <button
-          onClick={() => void serviceStore.restart(s.id)}
+          onClick={() => void serviceStore.restart(s.id, true)}
           title="Restart"
           className="shrink-0 text-muted hover:text-accent"
         >
@@ -106,6 +106,14 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
             </span>
           )}
         </div>
+      )}
+      {s.busy && (
+        <button
+          onClick={() => void serviceStore.restart(s.id, true)}
+          className="block w-full break-words px-2 pb-1.5 text-left text-[10px] leading-relaxed text-amber-300 hover:text-amber-200"
+        >
+          Port {s.busy.port} is in use by {s.busy.by}. <span className="underline">What to do</span>
+        </button>
       )}
       {open && <LogPanel service={s} />}
     </div>

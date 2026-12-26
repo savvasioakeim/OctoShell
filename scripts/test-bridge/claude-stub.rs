@@ -12,6 +12,7 @@
 //! `[mcp]` has MCP servers that are down or signed out, less those it is told to deny.
 //! `[as?]` answers its model, effort and account, and whether it takes over from another.
 //! `[folders?]` answers which extra folders it was given.
+//! `[server]` asks OctoShell for a dev server, and answers what it was told.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[commit a.txt]` writes that file and commits it, after a wait. As the review agent it keeps its prompt in
 //! `reviews/` and passes the work, or blocks it when the task has `[block]`.
@@ -23,7 +24,7 @@
 //! Asked for its hooks, as the Hooks tab does, it has one of a plugin.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
 //! as `claude --resume` does with the session. A report also says whether it was kept out of the session.
-use std::{env, io::Write, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{env, io::{BufRead, BufReader, Write}, net::TcpStream, process::exit, thread::sleep, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const PICTURES: &str = r#"![from the project](docs/my%20chart.svg)
@@ -283,6 +284,15 @@ fn main() {
         let account = account.rsplit(['/', '\\']).next().unwrap();
         let taking_over = if prompt.contains("You take over from an agent") { ", takes over" } else { "" };
         format!("stub: {last} model {}, effort {}, account {account}{taking_over}", given("--model"), given("--effort"))
+    } else if last.contains("[server]") {
+        // As the octo_services tool does, with what OctoShell gave it.
+        let config = args.windows(2).find(|w| w[0] == "--mcp-config").map_or("", |w| w[1].as_str());
+        let given = |key: &str| config.split(&format!(r#""{key}":""#)).nth(1).and_then(|r| r.split('"').next()).unwrap().to_string();
+        let mut to = TcpStream::connect(format!("127.0.0.1:{}", given("OCTO_PORT"))).unwrap();
+        writeln!(to, r#"{{"token":"{}","session":"{}","op":"start","args":{{}}}}"#, given("OCTO_TOKEN"), given("OCTO_SESSION")).unwrap();
+        let mut told = String::new();
+        BufReader::new(to).read_line(&mut told).unwrap();
+        format!("stub: told {told}")
     } else if last.contains("[folders?]") {
         let names = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].rsplit(['/', '\\']).next().unwrap());
         format!("stub: folders {}", names.collect::<Vec<_>>().join(" "))

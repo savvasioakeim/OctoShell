@@ -319,7 +319,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     setServerOffer(null);
     controller.setInput("");
     const name = controller.displayName || cwd.split(/[\\/]/).filter(Boolean).pop() || "service";
-    void serviceStore.start({ name, cwd, command: v });
+    void serviceStore.start({ name, cwd, command: v, ask: true });
   };
 
   /** Put a waiting message back in the input, before whatever is typed there. */

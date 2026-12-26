@@ -20,19 +20,49 @@ export interface ServiceLog {
 export interface ServiceExit {
   id: string;
   code: number;
+  /** Which run ended: a restart keeps the id. */
+  pid: number;
+}
+
+/** Something else has the port a server needs. */
+export interface PortBusy {
+  port: number;
+  /** Who has it: a server's folder, or a program and its PID. */
+  by: string;
+  /** What to stop to free it. Empty when it can't be stopped from here. */
+  pids: number[];
+  /** The project names no port, so this one is a guess. */
+  guessed: boolean;
+}
+export interface StartError {
+  message: string;
+  busy?: PortBusy | null;
+}
+/** What the user agreed to about a busy port. */
+export interface Consent {
+  stop?: number[];
+  anyway?: boolean;
 }
 
 /** Start a managed service. `id` is caller-chosen (one service per id; starting
  *  again replaces it). Returns the port OctoShell assigned (refined later via the
- *  `ready` event if the server reports a different one). `portHint` requests a
- *  specific port when free. */
+ *  `ready` event if the server reports a different one). `portHint` is the port it
+ *  needs, if it needs one. Rejects with a `StartError`. */
 export function startService(
   id: string,
   cwd: string,
   command: string,
   portHint?: number,
+  consent: Consent = {},
 ): Promise<number> {
-  return invoke<number>("service_start", { id, cwd, command, port: portHint ?? null });
+  return invoke<number>("service_start", {
+    id,
+    cwd,
+    command,
+    port: portHint ?? null,
+    stop: consent.stop ?? [],
+    anyway: consent.anyway ?? false,
+  });
 }
 
 /** Stop (kill) a managed service by id. No-op if it isn't running. */

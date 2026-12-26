@@ -43,7 +43,7 @@ Nothing in that sequence needs you to switch branches, find a free port, or expl
 
 ![The QA window over a running app, listing what to check, with a typed note and Approve and Decline buttons](docs/img/qa-review.png)
 
-**Managed dev servers and ports.** Agents do not start servers on their own; they ask OctoShell, which starts the server, keeps its log, and lists it next to the ones you started with a note of who asked. Starting one on a port that is taken replaces what was there instead of quietly moving elsewhere. The Ports panel shows what is listening and can kill it.
+**Managed dev servers and ports.** Agents do not start servers on their own; they ask OctoShell, which starts the server, keeps its log, and lists it next to the ones you started with a note of who asked. Starting one again replaces the copy from the same folder. If something else has the port, OctoShell says what it is and asks before it stops it, and never moves your server to another port. The Ports panel shows what is listening and can kill it.
 
 **A terminal made of command blocks.** Output is a feed of self contained blocks with exact boundaries and exit codes, read from OSC 133 shell integration in Rust rather than guessed from the prompt. Works the same in PowerShell, zsh and bash.
 

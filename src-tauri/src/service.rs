@@ -3,7 +3,7 @@
 //! Agents must NOT run blocking servers — a `npm run dev` never returns, so the
 //! agent's turn hangs forever (and the orchestrator can't move on). And a user
 //! juggling five Next apps shouldn't hand-pick ports. So OctoShell owns server
-//! processes itself: it allocates a free port, injects it (`PORT` env), captures
+//! processes itself: it gives each its project's port (`PORT` env), captures
 //! the combined log stream, detects the actually-bound URL from the output, and
 //! ties the process to the kill-on-close [`crate::jobctl`] job so it can't be
 //! orphaned. Review mode and a future "Services" panel drive this.
@@ -13,7 +13,7 @@
 //!   * `service://log`   — `{ id, line }` for each stdout/stderr line
 //!   * `service://exit`  — `{ id, code }` when the process ends
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
 use std::path::Path;
@@ -30,8 +30,32 @@ use crate::platform;
 /// A running managed service: its process plus the port we assigned it.
 struct Service {
     child: Child,
-    /// The port we injected/reserved for this service (released on stop/exit).
+    /// The port we injected. 0 when it started although another program held it.
     port: u16,
+    /// The port its log says it bound, 0 until it does.
+    detected: Arc<AtomicU16>,
+    cwd: String,
+}
+
+impl Service {
+    /// Whether `port` is this server's. Once its log names a port, only that one:
+    /// Vite ignores `PORT` and listens on 5173.
+    fn holds(&self, port: u16) -> bool {
+        match self.detected.load(Ordering::Relaxed) {
+            0 => self.port == port,
+            bound => bound == port,
+        }
+    }
+}
+
+/// A folder the way the file system compares it.
+fn same_dir(a: &str, b: &str) -> bool {
+    let n = |p: &str| {
+        let p = p.replace('\\', "/");
+        let p = p.trim_end_matches('/');
+        if cfg!(target_os = "linux") { p.to_string() } else { p.to_lowercase() }
+    };
+    n(a) == n(b)
 }
 
 /// Thread-safe registry of running services, keyed by a caller-chosen id (one
@@ -39,9 +63,8 @@ struct Service {
 #[derive(Default, Clone)]
 pub struct ServiceManager {
     services: Arc<Mutex<HashMap<String, Service>>>,
-    /// Ports handed out but not yet owned by a spawned child, so two concurrent
-    /// starts can't both grab the same "free" port between allocation and bind.
-    reserved: Arc<Mutex<HashSet<u16>>>,
+    /// Held for a whole `start`, so two at once can't both find the port free.
+    starting: Arc<Mutex<()>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -65,6 +88,41 @@ struct ServiceLog {
 struct ServiceExit {
     id: String,
     code: i32,
+    /// Which run ended: a restart keeps the id.
+    pid: u32,
+}
+
+/// Why a server did not start. `busy` is set when something else has its port.
+#[derive(Clone, Serialize, Debug)]
+pub struct StartError {
+    message: String,
+    busy: Option<Busy>,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct Busy {
+    port: u16,
+    /// Who has it, for a person: a server's folder, or a program and its PID.
+    by: String,
+    /// What to stop to free it. Empty when that is unknown, or OctoShell itself.
+    pids: Vec<u32>,
+    /// The project names no port, so ours is a guess it may not need.
+    guessed: bool,
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        StartError { message, busy: None }
+    }
+}
+
+/// What to do about a port that something else has.
+#[derive(Default)]
+pub struct Consent {
+    /// The processes the user agreed to stop, as `Busy` named them.
+    stop: Vec<u32>,
+    /// Start without the port being free.
+    anyway: bool,
 }
 
 /// The port a service gets: the project's OWN port, always. `hint` (explicit or
@@ -72,47 +130,46 @@ struct ServiceExit {
 ///
 /// We deliberately do NOT hunt for a free port. Shifting a busy 3000 to 3001 made
 /// every consumer guess which port a server actually landed on — QA opened the
-/// wrong URL, a frontend called an API that had moved, and the "free" bind-test
-/// raced the child's real bind anyway. A dev server is only useful on the port its
-/// project expects, so instead of moving ours out of the way we clear the port
-/// (see `free_port`): the newest start wins and the stale server dies.
+/// wrong URL, a frontend called an API that had moved. A dev server is only useful
+/// on the port its project expects. A stale server from the same folder is
+/// replaced; anything else on the port stays until the user says to stop it.
 fn service_port(hint: Option<u16>) -> u16 {
     hint.filter(|p| *p != 0).unwrap_or(3000)
 }
 
-/// Make `port` available by killing whatever still listens on it, and say so.
-/// Every kill is announced on the service log — silently taking a port from
-/// another process is exactly the kind of invisible action that costs debugging
-/// time later. Returns the log lines describing what was stopped.
-fn free_port(port: u16) -> Vec<String> {
-    let mut notes = Vec::new();
-    if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-        return notes; // already free
+/// Whether nothing listens on `port`. Every local address, because a server on
+/// `[::1]` leaves 127.0.0.1 free to bind, and one on 127.0.0.1 leaves 0.0.0.0.
+/// Windows lets all four bind beside a Node server, which listens on both kinds
+/// of address with one socket, so there the list of listeners is asked too.
+fn port_is_free(port: u16) -> bool {
+    use std::io::ErrorKind::{AddrNotAvailable, Unsupported};
+    if cfg!(windows) && !pids_on_port(port).is_empty() {
+        return false;
     }
-    for pid in pids_on_port(port) {
-        // The whole tree: a `npm run dev` holds the port via a grandchild.
-        platform::kill_tree(pid);
-        let killed = !pids_on_port(port).contains(&pid);
-        notes.push(if killed {
-            format!("octoshell: port {port} was in use by pid {pid} — stopped it to free the port")
-        } else {
-            format!("octoshell: port {port} is in use by pid {pid} and could NOT be freed — the server will likely fail to bind")
-        });
+    ["127.0.0.1", "0.0.0.0", "::1", "::"].iter().all(|a| match TcpListener::bind((*a, port)) {
+        Ok(_) => true,
+        // No IPv6 on this machine.
+        Err(e) => matches!(e.kind(), AddrNotAvailable | Unsupported),
+    })
+}
+
+/// A socket outlives its process for a moment.
+fn wait_until_free(port: u16) -> bool {
+    for _ in 0..30 {
+        if port_is_free(port) {
+            return true;
+        }
+        thread::sleep(std::time::Duration::from_millis(100));
     }
-    if notes.is_empty() {
-        notes.push(format!(
-            "octoshell: port {port} looks busy but no owning process was found — the server may fail to bind"
-        ));
-    }
-    notes
+    port_is_free(port)
 }
 
 /// The port a package.json script hard-codes, e.g. `"dev": "next dev -p 3001"`.
 ///
 /// Plenty of projects pin their port in the script rather than in .env, and a CLI
 /// flag BEATS the `PORT` env var we inject — so without reading this we'd assume
-/// the wrong port: report the wrong URL, and (worse) "free" a port this project
-/// never wanted, killing whatever legitimately owned it. Recognises `-p N`,
+/// the wrong port: report the wrong URL, and refuse to start over a port this
+/// project never wanted. Recognises `-p N`,
 /// `--port N`, `--port=N` and a leading `PORT=N`.
 fn script_port_hint(cwd: &str, command: &str) -> Option<u16> {
     let c = command.trim();
@@ -277,6 +334,25 @@ fn parse_port(line: &str) -> Option<u16> {
     None
 }
 
+/// The process on `port`, when it is not one of our servers.
+fn who_has(port: u16, guessed: bool) -> Busy {
+    let me = std::process::id();
+    let found: Vec<PortInfo> = list_ports().into_iter().filter(|p| p.port == port).collect();
+    let by = match found.as_slice() {
+        [] => "another program".to_string(),
+        some if some.iter().any(|p| p.pid == me) => "OctoShell itself".to_string(),
+        some => some.iter().map(|p| format!("{} (PID {})", p.process, p.pid)).collect::<Vec<_>>().join(", "),
+    };
+    let pids = if found.iter().any(|p| p.pid == me) { vec![] } else { found.iter().map(|p| p.pid).collect() };
+    Busy { port, by, pids, guessed }
+}
+
+impl From<Busy> for StartError {
+    fn from(b: Busy) -> Self {
+        StartError { message: format!("Port {} is in use by {}. OctoShell left it running.", b.port, b.by), busy: Some(b) }
+    }
+}
+
 impl ServiceManager {
     pub fn start(
         &self,
@@ -285,10 +361,9 @@ impl ServiceManager {
         cwd: String,
         command: String,
         port_hint: Option<u16>,
-    ) -> Result<u16, String> {
-        // One service per id: replace any existing run.
-        self.stop(&id);
-
+        consent: Consent,
+    ) -> Result<u16, StartError> {
+        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         // Repair a guessed npm script against the project's real package.json.
         let fixed = fix_npm_script(&cwd, &command);
         if fixed != command {
@@ -304,41 +379,16 @@ impl ServiceManager {
         // server would crash on its first import. Auto-install first when missing.
         let command = with_install_guard(&cwd, &fixed);
 
-        // The project's own port, always — then clear it, so starting a server
-        // replaces whatever was on that port instead of drifting to another one.
         // Port precedence: an explicit request, then the port the start script
         // pins (a CLI flag overrides our injected PORT, so it wins), then .env,
         // then the 3000 default.
-        let port = service_port(
-            port_hint
-                .or_else(|| script_port_hint(&cwd, &fixed))
-                .or_else(|| env_port_hint(&cwd)),
-        );
-        // Retire any MANAGED service already on this port through `stop`, so its
-        // bookkeeping (map entry, reservation) is cleaned up rather than leaving a
-        // zombie entry pointing at a process free_port would just kill.
-        let stale: Vec<String> = self
-            .services
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, s)| s.port == port)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for other in stale {
-            let _ = app.emit(
-                "service://log",
-                ServiceLog {
-                    id: id.clone(),
-                    line: format!("octoshell: stopping `{other}` — it was serving port {port}"),
-                },
-            );
-            self.stop(&other);
-        }
-        for line in free_port(port) {
-            let _ = app.emit("service://log", ServiceLog { id: id.clone(), line });
-        }
-        self.reserved.lock().unwrap().insert(port);
+        let hint = port_hint
+            .or_else(|| script_port_hint(&cwd, &fixed))
+            .or_else(|| env_port_hint(&cwd));
+        let port = service_port(hint);
+        self.make_room(&app, &id, &cwd, port, hint.is_none(), &consent)?;
+        // Started over someone else's port, it does not have it.
+        let owned = if consent.anyway && !port_is_free(port) { 0 } else { port };
 
         // The command is a shell line ("npm run dev"); npm/next are shims, so run
         // it through the platform shell rather than spawning the binary directly.
@@ -372,18 +422,16 @@ impl ServiceManager {
         let pid = child.id();
         // Tie it (and whatever it spawns) to OctoShell's lifetime.
         crate::jobctl::add(pid);
-        let stdout = child.stdout.take().ok_or("no stdout pipe")?;
-        let stderr = child.stderr.take().ok_or("no stderr pipe")?;
+        let stdout = child.stdout.take().ok_or("no stdout pipe".to_string())?;
+        let stderr = child.stderr.take().ok_or("no stderr pipe".to_string())?;
+        // Shared "detected bound port" (0 = not yet): BOTH stdout and stderr race
+        // to parse the first bound-URL line (many dev servers print their banner
+        // on stderr), and the first hit across either stream wins.
+        let port_detected = Arc::new(AtomicU16::new(0));
         self.services
             .lock()
             .unwrap()
-            .insert(id.clone(), Service { child, port });
-        // KEEP the reservation for the service's whole lifetime. A node dev server
-        // takes a second or two to actually bind, so dropping it here let a second
-        // start that fired in that window see the port as "free" and hand it out
-        // again — both children then got PORT=3000 and the second died with
-        // EADDRINUSE. The reservation is released in `stop` and when the process
-        // exits (the reaper below).
+            .insert(id.clone(), Service { child, port: owned, detected: port_detected.clone(), cwd });
 
         // Announce the injected port immediately so callers (review mode) have a
         // URL to hit; the stdout reader may refine it if the server prints another.
@@ -397,11 +445,6 @@ impl ServiceManager {
             },
         );
 
-        // Shared "detected bound port" (0 = not yet): BOTH stdout and stderr race
-        // to parse the first bound-URL line (many dev servers print their banner
-        // on stderr), the first hit across either stream wins, and stdout's
-        // reaper reads it back to release the refined port on exit.
-        let port_detected = Arc::new(AtomicU16::new(0));
         // stderr: stream as logs AND detect the bound port (banner often here).
         spawn_log_reader(
             app.clone(),
@@ -409,14 +452,53 @@ impl ServiceManager {
             Box::new(stderr),
             port_detected.clone(),
             port,
-            self.reserved.clone(),
         );
         // stdout: stream logs, refine the bound port, and reap the child on EOF.
         let services = self.services.clone();
-        let reserved = self.reserved.clone();
-        spawn_stdout_reader(app, id, Box::new(stdout), port_detected, port, services, reserved);
+        spawn_stdout_reader(app, id, Box::new(stdout), port_detected, port, pid, services);
 
         Ok(port)
+    }
+
+    /// Free `port` for a server in `cwd`: stop our own earlier ones from that
+    /// folder, and what the user agreed to. Anything else there is an error that
+    /// says who it is, and nothing of theirs is touched.
+    fn make_room(&self, app: &AppHandle, id: &str, cwd: &str, port: u16, guessed: bool, consent: &Consent) -> Result<(), StartError> {
+        let say = |line: String| {
+            let _ = app.emit("service://log", ServiceLog { id: id.to_string(), line });
+        };
+        let (mut ours, mut theirs) = (Vec::new(), None);
+        for (k, s) in self.services.lock().unwrap().iter() {
+            let agreed = consent.stop.contains(&s.child.id());
+            if k == id || agreed || (same_dir(&s.cwd, cwd) && (s.port == port || s.holds(port))) {
+                ours.push((k.clone(), s.cwd.clone()));
+            } else if s.holds(port) {
+                theirs = Some(Busy { port, by: format!("the server in {}", s.cwd), pids: vec![s.child.id()], guessed });
+            }
+        }
+        // Before anything is stopped, so a refused restart keeps what it had.
+        if let Some(busy) = theirs.filter(|_| !consent.anyway) {
+            return Err(busy.into());
+        }
+        let mut freed = !ours.is_empty();
+        for (other, dir) in ours {
+            if other != id {
+                say(format!("octoshell: stopping the server in {dir} — it was serving port {port}"));
+            }
+            self.stop(&other);
+        }
+        if !consent.stop.is_empty() {
+            // Still there, and still the ones that were named.
+            for pid in pids_on_port(port).into_iter().filter(|p| consent.stop.contains(p) && *p != std::process::id()) {
+                say(format!("octoshell: stopping pid {pid} — it was using port {port}"));
+                platform::kill_tree(pid);
+                freed = true;
+            }
+        }
+        if consent.anyway || port_is_free(port) || (freed && wait_until_free(port)) {
+            return Ok(());
+        }
+        Err(who_has(port, guessed).into())
     }
 
     pub fn stop(&self, id: &str) {
@@ -436,18 +518,16 @@ impl ServiceManager {
             platform::kill_tree(s.child.id());
             let _ = s.child.kill();
             let _ = s.child.wait();
-            self.reserved.lock().unwrap().remove(&s.port);
         }
     }
 }
 
 /// Try to pull a bound port out of one log line. On the first successful parse
-/// across EITHER stream (guarded by the shared `detected` flag), reserve the
-/// real port and emit `service://ready`. First hit wins; later lines are ignored.
+/// across EITHER stream (guarded by the shared `detected` flag), emit
+/// `service://ready` with the real port. First hit wins; later lines are ignored.
 fn maybe_emit_port(
     line: &str,
     detected: &AtomicU16,
-    reserved: &Mutex<HashSet<u16>>,
     app: &AppHandle,
     id: &str,
     announced_port: u16,
@@ -466,8 +546,7 @@ fn maybe_emit_port(
     }
     if p != announced_port {
         // The server bound a different port than we injected (it ignores PORT or
-        // auto-incremented). Reserve the real one too so we never hand it out.
-        reserved.lock().unwrap().insert(p);
+        // auto-incremented).
         let _ = app.emit(
             "service://ready",
             ServiceReady { id: id.to_string(), port: p, url: format!("http://localhost:{p}"), pid: None },
@@ -483,12 +562,11 @@ fn spawn_log_reader(
     stream: Box<dyn Read + Send>,
     port_detected: Arc<AtomicU16>,
     announced_port: u16,
-    reserved: Arc<Mutex<HashSet<u16>>>,
 ) {
     thread::spawn(move || {
         for line in BufReader::new(stream).lines() {
             let Ok(l) = line else { break };
-            maybe_emit_port(&l, &port_detected, &reserved, &app, &id, announced_port);
+            maybe_emit_port(&l, &port_detected, &app, &id, announced_port);
             if app
                 .emit("service://log", ServiceLog { id: id.clone(), line: l })
                 .is_err()
@@ -508,13 +586,13 @@ fn spawn_stdout_reader(
     stream: Box<dyn Read + Send>,
     port_detected: Arc<AtomicU16>,
     announced_port: u16,
+    pid: u32,
     services: Arc<Mutex<HashMap<String, Service>>>,
-    reserved: Arc<Mutex<HashSet<u16>>>,
 ) {
     thread::spawn(move || {
         for line in BufReader::new(stream).lines() {
             let Ok(l) = line else { break };
-            maybe_emit_port(&l, &port_detected, &reserved, &app, &id, announced_port);
+            maybe_emit_port(&l, &port_detected, &app, &id, announced_port);
             if app
                 .emit("service://log", ServiceLog { id: id.clone(), line: l })
                 .is_err()
@@ -522,23 +600,18 @@ fn spawn_stdout_reader(
                 return;
             }
         }
-        // stdout closed → process is finishing. Reap it (unless already stopped)
-        // and release every port it held (the injected one and any refined one).
+        // stdout closed → process is finishing. Reap it (unless already stopped, or
+        // replaced by a restart under the same id).
         // Same rule as `stop`: out of the map first, lock released, then wait.
-        let entry = services.lock().unwrap().remove(&id);
+        let entry = {
+            let mut map = services.lock().unwrap();
+            if map.get(&id).is_some_and(|s| s.child.id() == pid) { map.remove(&id) } else { None }
+        };
         let code = match entry {
-            Some(mut s) => {
-                reserved.lock().unwrap().remove(&s.port);
-                s.child.wait().ok().and_then(|st| st.code()).unwrap_or(-1)
-            }
+            Some(mut s) => s.child.wait().ok().and_then(|st| st.code()).unwrap_or(-1),
             None => -1,
         };
-        // Also release the refined port, if either stream detected a different one.
-        let refined = port_detected.load(Ordering::Relaxed);
-        if refined != 0 {
-            reserved.lock().unwrap().remove(&refined);
-        }
-        let _ = app.emit("service://exit", ServiceExit { id, code });
+        let _ = app.emit("service://exit", ServiceExit { id, code, pid });
     });
 }
 
@@ -554,8 +627,10 @@ pub async fn service_start(
     cwd: String,
     command: String,
     port: Option<u16>,
-) -> Result<u16, String> {
-    manager.start(app, id, cwd, command, port)
+    stop: Vec<u32>,
+    anyway: bool,
+) -> Result<u16, StartError> {
+    manager.start(app, id, cwd, command, port, Consent { stop, anyway })
 }
 
 #[tauri::command]
@@ -577,25 +652,33 @@ fn capture(program: &str, args: &[&str]) -> Option<String> {
     platform::capture(program, args)
 }
 
-/// PIDs currently LISTENING on `port` (Windows: parsed from `netstat -ano`).
+/// Every (port, pid) that listens, from `netstat -ano`. Without `-p tcp`, which
+/// leaves out IPv6, where most Node servers listen. A listener is known by its
+/// empty far end: the word for its state is in the language of Windows.
 #[cfg(windows)]
-fn pids_on_port(port: u16) -> Vec<u32> {
-    let Some(text) = capture("netstat", &["-ano", "-p", "tcp"]) else { return vec![] };
-    let mut pids = Vec::new();
+fn listeners() -> Vec<(u16, u32)> {
+    let text = capture("netstat", &["-ano"]).unwrap_or_default();
+    let mut out = Vec::new();
     for line in text.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
         // Proto Local Foreign State PID
-        if f.len() >= 5 && f[3].eq_ignore_ascii_case("LISTENING") {
-            if f[1].rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) == Some(port) {
-                if let Ok(pid) = f[4].parse::<u32>() {
-                    if pid != 0 && !pids.contains(&pid) {
-                        pids.push(pid);
-                    }
-                }
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 5 || f[0] != "TCP" || !f[2].ends_with(":0") {
+            continue;
+        }
+        let port = f[1].rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+        if let (Some(port), Ok(pid)) = (port, f[f.len() - 1].parse::<u32>()) {
+            if pid != 0 && !out.contains(&(port, pid)) {
+                out.push((port, pid));
             }
         }
     }
-    pids
+    out
+}
+
+/// PIDs currently LISTENING on `port`.
+#[cfg(windows)]
+fn pids_on_port(port: u16) -> Vec<u32> {
+    listeners().into_iter().filter(|(p, _)| *p == port).map(|(_, pid)| pid).collect()
 }
 
 /// PIDs currently LISTENING on `port` (Unix: `lsof`, which macOS ships in
@@ -610,7 +693,7 @@ fn pids_on_port(port: u16) -> Vec<u32> {
 /// Every LISTENING TCP port on the machine, with its owning process. Powers the
 /// Ports panel — so the user can see and kill whatever holds a port (e.g. a stale
 /// dev server on 3000). Deduped by (port, pid), sorted by port.
-#[tauri::command]
+#[tauri::command(async)] // asks other programs, so not on the window's thread
 pub fn list_ports() -> Vec<PortInfo> {
     #[cfg(windows)]
     {
@@ -627,29 +710,17 @@ pub fn list_ports() -> Vec<PortInfo> {
                 }
             }
         }
-        let Some(text) = capture("netstat", &["-ano", "-p", "tcp"]) else { return vec![] };
-        let mut seen: HashSet<(u16, u32)> = HashSet::new();
-        let mut out: Vec<PortInfo> = Vec::new();
-        for line in text.lines() {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() >= 5 && f[3].eq_ignore_ascii_case("LISTENING") {
-                let port = f[1].rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
-                let pid = f[4].parse::<u32>().ok();
-                if let (Some(port), Some(pid)) = (port, pid) {
-                    if pid != 0 && seen.insert((port, pid)) {
-                        let process = names.get(&pid).cloned().unwrap_or_else(|| "?".into());
-                        out.push(PortInfo { port, pid, process });
-                    }
-                }
-            }
-        }
+        let mut out: Vec<PortInfo> = listeners()
+            .into_iter()
+            .map(|(port, pid)| PortInfo { port, pid, process: names.get(&pid).cloned().unwrap_or_else(|| "?".into()) })
+            .collect();
         out.sort_by(|a, b| a.port.cmp(&b.port).then(a.pid.cmp(&b.pid)));
         out
     }
     #[cfg(not(windows))]
     {
         let Some(text) = capture("lsof", &["-nP", "-iTCP", "-sTCP:LISTEN"]) else { return vec![] };
-        let mut seen: HashSet<(u16, u32)> = HashSet::new();
+        let mut seen = std::collections::HashSet::new();
         let mut out: Vec<PortInfo> = Vec::new();
         for line in text.lines().skip(1) {
             let f: Vec<&str> = line.split_whitespace().collect();
@@ -668,11 +739,11 @@ pub fn list_ports() -> Vec<PortInfo> {
     }
 }
 
-/// Kill whatever process is LISTENING on `port` (all of them). Used by the Ports
-/// panel's per-port kill button. Returns the count killed.
-#[tauri::command]
-pub fn kill_port(port: u16) -> Result<u32, String> {
-    let pids = pids_on_port(port);
+/// Kill those of `pids` that still listen on `port`: the ones the Ports panel
+/// showed next to its button. Returns the count killed.
+#[tauri::command(async)]
+pub fn kill_port(port: u16, pids: Vec<u32>) -> Result<u32, String> {
+    let pids: Vec<u32> = pids_on_port(port).into_iter().filter(|p| pids.contains(p)).collect();
     if pids.is_empty() {
         return Ok(0);
     }
@@ -689,7 +760,7 @@ pub fn kill_port(port: u16) -> Result<u32, String> {
 mod tests {
     use super::*;
 
-    /// The Ports panel and `free_port` both rely on the platform's port→pid
+    /// The Ports panel and `make_room` both rely on the platform's port→pid
     /// lookup (`netstat` on Windows, `lsof` elsewhere). Bind a real socket and
     /// make sure both paths find THIS process on it.
     #[test]
@@ -706,6 +777,26 @@ mod tests {
             listed.iter().map(|p| (p.port, p.pid)).collect::<Vec<_>>()
         );
         drop(listener);
+    }
+
+    #[test]
+    fn a_port_is_busy_whichever_address_holds_it() {
+        for addr in ["127.0.0.1:0", "0.0.0.0:0", "[::1]:0", "[::]:0"] {
+            let Ok(held) = TcpListener::bind(addr) else { continue }; // no IPv6 here
+            let port = held.local_addr().unwrap().port();
+            assert!(!port_is_free(port), "{addr} went unseen");
+            assert!(pids_on_port(port).contains(&std::process::id()), "{addr} has no owner");
+            let busy = who_has(port, false);
+            assert!(busy.pids.is_empty(), "OctoShell must not offer to stop itself");
+            drop(held);
+            assert!(wait_until_free(port), "{addr} did not come free");
+        }
+    }
+
+    #[test]
+    fn a_folder_is_the_same_however_it_is_written() {
+        assert!(same_dir("C:\\x\\y", "C:/x/y/"));
+        assert!(!same_dir("/repo", "/repo/.octoshell/worktrees/a"));
     }
 
     #[test]

@@ -49,11 +49,11 @@ class PortsStore {
     }
   }
 
-  /** Kill whatever is listening on `port`, then refresh. Returns count killed. */
-  async kill(port: number): Promise<number> {
+  /** Kill those of `pids` that still listen on `port`, then refresh. Returns count killed. */
+  async kill(port: number, pids: number[]): Promise<number> {
     let n = 0;
     try {
-      n = await invoke<number>("kill_port", { port });
+      n = await invoke<number>("kill_port", { port, pids });
     } catch {
       /* ignore — refresh will show it's still there */
     }

@@ -10,6 +10,9 @@ import {
   onServiceReady,
   startService,
   stopService,
+  type Consent,
+  type PortBusy,
+  type StartError,
 } from "./ServiceClient";
 
 export type ServiceStatus = "starting" | "running" | "exited";
@@ -33,6 +36,13 @@ export interface ServiceEntry {
    *  for servers you started yourself. Shown on the row, and reported back to
    *  agents so they can tell their own servers from everyone else's. */
   startedBy?: string;
+  /** The port it was asked to use, for the next start. */
+  portHint?: number;
+  /** It did not start, because something else has its port. */
+  busy?: PortBusy;
+  /** `busy` waits for your answer in a window. Not for an agent's server: its row
+   *  says so, and nothing pops up over what you are doing. */
+  asking?: boolean;
 }
 
 /** Keep at most this many log lines per service (a dev server is chatty). */
@@ -65,43 +75,62 @@ class ServiceStore {
     );
     void onServiceExit((e) =>
       this.patch(e.id, (s) => {
+        if (s.pid !== e.pid) return; // the run a restart replaced
         s.status = "exited";
         s.exitCode = e.code;
       }),
     );
   }
 
-  /** Start a managed service and track it. Returns its id and (once the backend
-   *  assigns one) the base URL. */
-  async start(meta: { name: string; cwd: string; command: string; portHint?: number; startedBy?: string }): Promise<{ id: string; url?: string }> {
+  /** Start a managed service and track it. Returns its id, and its base URL or why
+   *  it did not start. With `ask`, a busy port opens a window that asks you. */
+  async start(meta: {
+    name: string;
+    cwd: string;
+    command: string;
+    portHint?: number;
+    startedBy?: string;
+    ask?: boolean;
+  }): Promise<{ id: string; url?: string; error?: string }> {
+    const { ask, ...rest } = meta;
     const id = crypto.randomUUID();
-    this.map.set(id, {
-      id,
-      name: meta.name,
-      command: meta.command,
-      cwd: meta.cwd,
-      status: "starting",
-      logs: [],
-      startedBy: meta.startedBy,
-    });
+    this.map.set(id, { id, ...rest, status: "exited", logs: [] });
+    return { id, ...(await this.run(id, { ask })) };
+  }
+
+  private async run(id: string, { ask, ...consent }: Consent & { ask?: boolean }): Promise<{ url?: string; error?: string }> {
+    const s = this.map.get(id);
+    if (!s) return { error: "that server is not in the list any more" };
+    const before = { ...s };
+    Object.assign(s, { status: "starting", exitCode: undefined, port: undefined, url: undefined, pid: undefined, busy: undefined, asking: false, logs: [] });
     this.emit();
     try {
-      const port = await startService(id, meta.cwd, meta.command, meta.portHint);
+      const port = await startService(id, s.cwd, s.command, s.portHint, consent);
       const url = `http://localhost:${port}`;
-      this.patch(id, (s) => {
-        if (s.status === "starting") {
-          s.port = port;
-          s.url = url;
+      this.patch(id, (e) => {
+        if (e.status === "starting") {
+          e.port = port;
+          e.url = url;
         }
       });
-      return { id, url };
-    } catch (e) {
-      this.patch(id, (s) => {
-        s.status = "exited";
-        s.logs.push(`⚠️ ${e}`);
+      return { url };
+    } catch (err) {
+      const { message, busy } = err as StartError;
+      this.patch(id, (e) => {
+        // Refused before anything was stopped, so what ran still runs.
+        if (busy && before.status !== "exited") Object.assign(e, before);
+        else e.status = "exited";
+        if (busy) Object.assign(e, { busy, asking: ask });
+        e.logs.push(`⚠️ ${message ?? err}`);
       });
-      return { id };
+      return { error: message ?? String(err) };
     }
+  }
+
+  /** Your answer about a busy port. */
+  answer(id: string, consent: Consent | null): void {
+    if (consent) void this.run(id, { ...consent, ask: true });
+    else this.patch(id, (s) => { s.asking = false; });
   }
 
   /** Stop a running service (the exit event flips it to "exited"). */
@@ -114,31 +143,8 @@ class ServiceStore {
 
   /** Stop (if needed) and start the same command again under the same id/row, so
    *  the user can retry a server that failed (e.g. a transient port clash). */
-  async restart(id: string): Promise<void> {
-    const s = this.map.get(id);
-    if (!s) return;
-    await stopService(id).catch(() => {});
-    this.patch(id, (e) => {
-      e.status = "starting";
-      e.exitCode = undefined;
-      e.port = undefined;
-      e.url = undefined;
-      e.logs = [];
-    });
-    try {
-      const port = await startService(id, s.cwd, s.command);
-      this.patch(id, (e) => {
-        if (e.status === "starting") {
-          e.port = port;
-          e.url = `http://localhost:${port}`;
-        }
-      });
-    } catch (e) {
-      this.patch(id, (e2) => {
-        e2.status = "exited";
-        e2.logs.push(`⚠️ ${e}`);
-      });
-    }
+  async restart(id: string, ask = false): Promise<void> {
+    await this.run(id, { ask });
   }
 
   /** Drop an entry from the list entirely (e.g. clearing an exited row). */
