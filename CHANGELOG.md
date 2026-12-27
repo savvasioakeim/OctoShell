@@ -169,6 +169,8 @@ in a release; it becomes the next version's heading when that release is cut.
 - When OctoShell opens, it offers to start the dev servers that were running when
   it closed. Settings, System & Database, can start them without asking or leave
   them stopped.
+- Settings has a search, Ctrl+F or Cmd+F. It shows the settings that match from
+  every tab, and you can change them right there.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 
