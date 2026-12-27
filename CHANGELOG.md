@@ -177,6 +177,8 @@ in a release; it becomes the next version's heading when that release is cut.
   the project, or a folder or file. Tab or the right arrow takes it, and Shift+Tab
   shows all the choices. The up arrow goes through the commands that start with what
   you typed. Looking for the choices no longer holds up the window.
+- A project whose shell was ended from outside opens a new one. On Windows it kept
+  saying that a command was running, in a shell that was gone.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 
