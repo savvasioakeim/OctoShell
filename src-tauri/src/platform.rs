@@ -202,6 +202,21 @@ pub fn capture(program: &str, args: &[&str]) -> Option<String> {
 
 // ───────────────────────────── killing ─────────────────────────────
 
+/// A process handle of our own, that outlives the one it was made from.
+#[cfg(windows)]
+pub fn own_handle(raw: std::os::windows::io::RawHandle) -> Option<std::os::windows::io::OwnedHandle> {
+    // Safe: the caller still holds the process that `raw` belongs to.
+    unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned().ok()
+}
+
+/// Sleep until that process has ended.
+#[cfg(windows)]
+pub fn wait_for_exit(process: &std::os::windows::io::OwnedHandle) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    unsafe { WaitForSingleObject(process.as_raw_handle() as _, INFINITE) };
+}
+
 /// Terminate a process AND its descendants.
 ///
 /// Windows: `taskkill /T /F`, the only reliable tree kill without extra job

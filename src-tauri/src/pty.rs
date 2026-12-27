@@ -141,6 +141,10 @@ impl PtyManager {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
+        // Before the session owns the child: the watch below needs its own handle.
+        #[cfg(windows)]
+        let ended = child.as_raw_handle().and_then(platform::own_handle);
+
         self.sessions.lock().unwrap().insert(
             id.clone(),
             PtySession {
@@ -150,6 +154,9 @@ impl PtyManager {
                 generation,
             },
         );
+
+        #[cfg(windows)]
+        watch_end(app.clone(), self.sessions.clone(), id.clone(), generation, ended);
 
         let sessions = self.sessions.clone();
         thread::spawn(move || run_reader(app, sessions, id, generation, reader, on_output));
@@ -201,6 +208,35 @@ impl PtyManager {
             }
         }
     }
+}
+
+/// The Windows terminal behind a shell can outlive it, and then the output never
+/// ends: the tab kept saying "running" to a shell that was gone. So wait for the
+/// process itself. Costs a sleeping thread, no polling.
+#[cfg(windows)]
+fn watch_end(
+    app: AppHandle,
+    sessions: Arc<Mutex<HashMap<String, PtySession>>>,
+    id: String,
+    generation: u64,
+    ended: Option<std::os::windows::io::OwnedHandle>,
+) {
+    let Some(ended) = ended else { return };
+    thread::spawn(move || {
+        platform::wait_for_exit(&ended);
+        // What it wrote last is still on its way to the reader.
+        thread::sleep(Duration::from_millis(300));
+        let gone = {
+            let mut map = sessions.lock().unwrap();
+            let ours = map.get(&id).is_some_and(|s| s.generation == generation);
+            if ours { map.remove(&id) } else { None }
+        };
+        // Closing the terminal waits for its output to be read, so not under the lock.
+        if gone.is_some() {
+            drop(gone);
+            let _ = app.emit("pty://exit", IdPayload { id });
+        }
+    });
 }
 
 /// One parsed item travelling from the blocking reader thread to the aggregator.
