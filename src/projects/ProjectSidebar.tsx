@@ -139,14 +139,14 @@ const PAD_X = [0, 40, 62, 84];
 const GROUP_R = 5;
 const NODE_R = 4.5;
 const WT_R = 3.5;
-const TRACE = "#3a3f58"; // neutral trace (ungrouped / spine)
+const TRACE = "var(--trace, #3a3f58)"; // neutral trace (ungrouped / spine)
 
 /** "#RRGGBB" → "rgba(r,g,b,a)" for soft tints of the group palette colors. */
 function hexToRgba(hex: string, a: number): string {
   const n = parseInt(hex.replace("#", ""), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
-const WT_TRACE = "#454b63"; // worktree branch — neutral gray, a notch above the spine
+const WT_TRACE = "var(--trace, #454b63)"; // worktree branch — neutral gray, a notch above the spine
 const FLOW = "#b794f6"; // orchestrator "tentacle reaching" current (accent)
 const ROOT_Y = 13; // the spine's root node sits here; items start below it
 const ROOT_R = 5;
@@ -807,7 +807,7 @@ function Board({
     const st = statusOf(snaps.get(t.id));
     const isActive = t.id === activeId;
     const orch = orchestrated(t.id);
-    const fill = adapt(COLOR[st], 2.2);
+    const fill = st === "idle" ? `var(--trace, ${adapt(COLOR[st], 2.2)})` : adapt(COLOR[st], 2.2);
     const g = groupOf(t.id);
     // Orchestrated nodes get an accent ring + strong glow (the tentacle's grip);
     // otherwise active = accent highlight, idle = group/neutral ring.
@@ -819,10 +819,9 @@ function Board({
         cx={cx}
         cy={cy}
         r={orch || isActive || menuOpen ? r + 1.5 : r}
-        fill={fill}
         strokeWidth={orch ? 2.5 : 2}
         className={st === "active" ? "octo-cable-pulse" : ""}
-        style={{ stroke: strokeColor, cursor: "pointer", pointerEvents: "auto" }}
+        style={{ fill, stroke: strokeColor, cursor: "pointer", pointerEvents: "auto" }}
         onClick={() => onSelect(t.id)}
         onContextMenu={(e) => openCtx(e, "project", t.id)}
       >
@@ -880,7 +879,7 @@ function Board({
         </linearGradient>
       </defs>
       {/* Root node + the spine descending from it to the bottom. */}
-      <line x1={SPINE_X} y1={ROOT_Y} x2={SPINE_X} y2={bottom} stroke={TRACE} strokeWidth={3} strokeLinecap="round" />
+      <line x1={SPINE_X} y1={ROOT_Y} x2={SPINE_X} y2={bottom} style={{ stroke: TRACE }} strokeWidth={3} strokeLinecap="round" />
       <circle
         cx={SPINE_X}
         cy={ROOT_Y}
@@ -892,7 +891,7 @@ function Board({
         <title>OctoShell</title>
       </circle>
       {traces.map((s) => (
-        <path key={s.key} d={s.d} fill="none" stroke={s.stroke} strokeWidth={s.w} strokeLinecap="round" strokeLinejoin="round" opacity={0.85} />
+        <path key={s.key} d={s.d} fill="none" style={{ stroke: s.stroke }} strokeWidth={s.w} strokeLinecap="round" strokeLinejoin="round" opacity={0.85} />
       ))}
       {/* Orchestrator "tentacle reaching" — a solid, softly gradient current that
           glows along the full route from the spine top to the driven agent. */}

@@ -151,7 +151,7 @@ function useCalm(text: string): string {
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   const shown = useCalm(text);
   return (
-    <div className={`break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0 ${className ?? "text-sm text-gray-100"}`}>
+    <div className={`font-chat break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0 ${className ?? "text-sm text-gray-100"}`}>
       <ReactMarkdown remarkPlugins={PLUGINS} urlTransform={address} components={signOf(shown) ? SIGNED : COMPONENTS}>{shown}</ReactMarkdown>
     </div>
   );

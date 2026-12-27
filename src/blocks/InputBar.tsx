@@ -781,7 +781,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <span className="select-none text-sm font-semibold leading-relaxed text-accent">
             {agent ? "✦" : "❯"}
           </span>
-          <div className={`relative flex min-w-0 flex-1 ${agent ? "" : "font-mono"}`}>
+          <div className={`relative flex min-w-0 flex-1 ${agent ? "font-chat" : "font-mono"}`}>
           {suggestion && (
             // The typed text again, unseen, so that the rest lands right after it.
             <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-sm leading-relaxed text-muted">

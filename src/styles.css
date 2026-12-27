@@ -34,6 +34,7 @@
   --color-onaccent: #ffffff;
 
   --font-sans: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --font-chat: var(--font-sans);
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 }
 
@@ -123,6 +124,8 @@ html {
      where they are used, as var(--violet, #...), and this takes their place. */
   --violet: var(--color-accent);
   --violet-end: var(--icon-to);
+  /* The lines of the project board, and the nodes where nothing runs. */
+  --trace: color-mix(in oklab, var(--color-accent) 45%, var(--color-card));
 }
 .only-themed,
 :root[data-look="themed"] .only-neon {

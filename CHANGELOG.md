@@ -17,7 +17,8 @@ in a release; it becomes the next version's heading when that release is cut.
 - Fewer buttons above the agent's input. The agent and its account share a menu, and so do
   the model and its effort. New session, Open in terminal and the tokens are under the three dots.
 - Menus, settings and replies are set in Inter, which is easier to read. Terminals and code
-  stay in JetBrains Mono. Settings, Appearance has the choice to use the code font everywhere.
+  stay in JetBrains Mono. Settings, Appearance has a font for menus, one for messages and one
+  for terminals and code.
 - The bar above the conversation is gone while there are no steps to show, and statuses that
   no agent has are no longer listed.
 - In a narrow column the buttons of the agent and of the orchestrator stay in order,

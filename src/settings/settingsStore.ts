@@ -148,8 +148,10 @@ export interface WorkspaceSettings {
 export interface AppearanceSettings {
   /** Monospace font family for terminals and code ("" = theme default). */
   fontFamily: string;
-  /** What menus, settings and replies are set in. "code" takes `fontFamily`. */
-  interfaceFont: "reading" | "code";
+  /** Font of menus and settings ("" = theme default). */
+  uiFont: string;
+  /** Font of what you and the agents write ("" = the same as menus). */
+  chatFont: string;
   /** Root font size in px. Every rem-based size in the app scales from it,
    *  so this is the one knob for "make the whole UI bigger". */
   fontSize: number;
@@ -307,7 +309,8 @@ export const DEFAULT_COLUMNS: ColumnOrder = ["projects", "work", "orchestrator"]
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   fontFamily: "",
-  interfaceFont: "reading",
+  uiFont: "",
+  chatFont: "",
   fontSize: FONT_SIZE_DEFAULT,
   theme: DEFAULT_THEME,
   traceSpeed: "normal",

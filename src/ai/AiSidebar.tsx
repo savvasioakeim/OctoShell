@@ -2302,7 +2302,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
 
       {/* Chat pane — log (scrolls) with the prompt pinned as its footer. */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-edge bg-card">
-      <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
+      <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 font-chat text-sm">
         {messages.length === 0 && (
           <div className="text-muted">
             Ask me about the projects of this chat — I can see what's running in every terminal and agent.
@@ -2481,7 +2481,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               }
             }}
             placeholder="Ask about the projects of this chat…"
-            className="max-h-[330px] min-h-[2.85rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
+            className="max-h-[330px] min-h-[2.85rem] flex-1 resize-none overflow-y-auto bg-transparent font-chat text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
       </div>

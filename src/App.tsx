@@ -15,6 +15,7 @@ import { addClosed, closedAt, dropClosed, listedClosed, samePath, type ClosedPro
 import { addTo, alsoIn, dropChat, dropProject, give, leftOn, projectsOf, readChatProjects, startChat, takeFrom, type ChatProjects } from "./projects/chatProjects";
 import { orchestratorControl } from "./strategy/orchestratorBridge";
 import { ProjectPicker } from "./projects/ProjectPicker";
+import { applyFonts } from "./util/fonts";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { serviceStore } from "./services/serviceStore";
@@ -1309,23 +1310,10 @@ function ThemeApplier() {
   const { appearance } = useSettings();
   useEffect(() => {
     const root = document.documentElement;
-    // `--font-mono` is the Tailwind theme key behind the `font-mono` class, and
-    // `--font-sans` the one behind <body>.
-    // Setting it on the root element beats the @theme declaration (same
-    // property, higher specificity), and removing it falls back to that.
-    if (appearance.fontFamily) {
-      root.style.setProperty(
-        "--font-mono",
-        `"${appearance.fontFamily}", "JetBrains Mono", "Cascadia Code", Consolas, monospace`,
-      );
-    } else {
-      root.style.removeProperty("--font-mono");
-    }
-    if (appearance.interfaceFont === "code") root.style.setProperty("--font-sans", "var(--font-mono)");
-    else root.style.removeProperty("--font-sans");
     root.classList.remove("trace-fast", "trace-normal", "trace-stealth", "trace-static");
     if (appearance.traceSpeed !== "normal") root.classList.add(`trace-${appearance.traceSpeed}`);
-  }, [appearance.fontFamily, appearance.interfaceFont, appearance.traceSpeed]);
+  }, [appearance.traceSpeed]);
+  useEffect(() => applyFonts(appearance), [appearance]);
 
   // The root font size: every rem in the app (and so nearly every size and gap
   // in it) is relative to this, which is why one number can resize the whole UI.
