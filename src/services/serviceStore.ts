@@ -4,6 +4,8 @@
 // the Rust ServiceManager via ServiceClient; subscribes to its event stream once.
 
 import { useSyncExternalStore } from "react";
+import { KEY, loadJSON, saveJSON } from "../util/persist";
+import { looksSecret } from "../util/secretFilter";
 import {
   onServiceExit,
   onServiceLog,
@@ -45,6 +47,13 @@ export interface ServiceEntry {
   asking?: boolean;
 }
 
+/** What it takes to start a server again after OctoShell has closed. */
+export type SavedServer = Pick<ServiceEntry, "id" | "name" | "cwd" | "command" | "portHint" | "startedBy">;
+
+/** How long a server that ended by itself still counts as running. When the
+ *  computer shuts down, the servers can end a moment before OctoShell does. */
+const LEAVING_MS = 10_000;
+
 /** Keep at most this many log lines per service (a dev server is chatty). */
 const MAX_LOG = 500;
 
@@ -53,11 +62,20 @@ class ServiceStore {
   private listeners = new Set<() => void>();
   private snap: ServiceEntry[] = [];
   private started = false;
+  /** Ran when OctoShell closed, and not taken back yet. */
+  private left: SavedServer[] = [];
+  private leaving = new Set<string>();
+  /** Being stopped by you or an agent, so not to be offered again. */
+  private stopping = new Set<string>();
+  private saved = "";
 
   /** Attach the backend event listeners once (call on app mount). */
   init(): void {
     if (this.started) return;
     this.started = true;
+    const left = loadJSON<SavedServer[]>(KEY.runningServers, []);
+    this.left = Array.isArray(left) ? left : [];
+    this.emit();
     void onServiceReady((e) =>
       this.patch(e.id, (s) => {
         s.status = "running";
@@ -76,6 +94,13 @@ class ServiceStore {
     void onServiceExit((e) =>
       this.patch(e.id, (s) => {
         if (s.pid !== e.pid) return; // the run a restart replaced
+        if (s.status !== "exited" && !this.stopping.has(e.id)) {
+          this.leaving.add(e.id);
+          setTimeout(() => {
+            this.leaving.delete(e.id);
+            this.save();
+          }, LEAVING_MS);
+        }
         s.status = "exited";
         s.exitCode = e.code;
       }),
@@ -135,7 +160,11 @@ class ServiceStore {
 
   /** Stop a running service (the exit event flips it to "exited"). */
   async stop(id: string): Promise<void> {
+    this.stopping.add(id);
+    this.leaving.delete(id);
+    this.save();
     await stopService(id).catch(() => {});
+    this.stopping.delete(id);
     this.patch(id, (s) => {
       if (s.status !== "exited") s.status = "exited";
     });
@@ -152,6 +181,27 @@ class ServiceStore {
     if (this.map.delete(id)) this.emit();
   }
 
+  /** Put the servers that ran when OctoShell closed back in the list, and start
+   *  these. They keep their ids, so one that still runs is replaced, not doubled. */
+  takeBack(start: string[], ask = false): void {
+    for (const s of this.left) if (!this.map.has(s.id)) this.map.set(s.id, { ...s, status: "exited", logs: [] });
+    this.left = [];
+    for (const id of start) void this.run(id, { ask });
+    this.emit();
+  }
+
+  /** Written as it changes, so a crash or a shutdown loses nothing. */
+  private save(): void {
+    const running = [...this.map.values()].filter(
+      (s) => (s.status !== "exited" || this.leaving.has(s.id)) && !this.stopping.has(s.id) && !looksSecret(s.command),
+    );
+    const list = [...running, ...this.left].map(({ id, name, cwd, command, portHint, startedBy }) => ({ id, name, cwd, command, portHint, startedBy }));
+    const now = JSON.stringify(list);
+    if (now === this.saved) return;
+    this.saved = now;
+    saveJSON(KEY.runningServers, list);
+  }
+
   private patch(id: string, fn: (s: ServiceEntry) => void): void {
     const s = this.map.get(id);
     if (!s) return; // event for an id we don't track — ignore
@@ -161,6 +211,7 @@ class ServiceStore {
 
   private emit(): void {
     this.snap = [...this.map.values()];
+    this.save();
     this.listeners.forEach((l) => l());
   }
 
@@ -169,6 +220,7 @@ class ServiceStore {
     return () => this.listeners.delete(cb);
   };
   getSnapshot = (): ServiceEntry[] => this.snap;
+  leftRunning = (): SavedServer[] => this.left;
 }
 
 export const serviceStore = new ServiceStore();
@@ -176,4 +228,9 @@ export const serviceStore = new ServiceStore();
 /** Subscribe a component to the live list of managed services. */
 export function useServices(): ServiceEntry[] {
   return useSyncExternalStore(serviceStore.subscribe, serviceStore.getSnapshot);
+}
+
+/** The servers that ran when OctoShell closed, until they are taken back. */
+export function useLeftRunning(): SavedServer[] {
+  return useSyncExternalStore(serviceStore.subscribe, serviceStore.leftRunning);
 }

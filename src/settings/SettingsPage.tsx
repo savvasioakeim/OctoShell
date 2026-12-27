@@ -1718,6 +1718,20 @@ function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () =>
 
   return (
     <>
+      <Section title="When OctoShell opens" desc="Closing OctoShell stops the dev servers in its Services panel.">
+        <Field label="Dev servers that were running">
+          <Select
+            value={system.devServers}
+            onChange={(v) => settingsStore.setSystem({ devServers: v as typeof system.devServers })}
+            options={[
+              { value: "ask", label: "Ask" },
+              { value: "restart", label: "Start them again" },
+              { value: "stop", label: "Leave them stopped" },
+            ]}
+          />
+        </Field>
+      </Section>
+
       <UpdatesSection />
       <ChangelogSection />
       <EnvVarsSection />

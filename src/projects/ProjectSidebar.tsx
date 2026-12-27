@@ -529,7 +529,7 @@ export function ProjectSidebar(props: Props) {
       <div className="flex items-center gap-1 border-b border-edge px-2 py-1.5">
         {([
           { id: "projects", label: "Projects" },
-          { id: "services", label: "Services", badge: services.length || undefined },
+          { id: "services", label: "Services", badge: services.filter((s) => s.status !== "exited" || s.busy).length || undefined },
           { id: "ports", label: "Ports" },
         ] as const).map((t) => (
           <button

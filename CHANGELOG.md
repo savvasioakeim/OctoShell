@@ -163,6 +163,9 @@ in a release; it becomes the next version's heading when that release is cut.
   is, and stops it only if you say so. An older copy from the same folder is still
   replaced. The Ports panel also asks before it stops something OctoShell did not
   start, and both now see servers that listen on IPv6 only.
+- When OctoShell opens, it offers to start the dev servers that were running when
+  it closed. Settings, System & Database, can start them without asking or leave
+  them stopped.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 
