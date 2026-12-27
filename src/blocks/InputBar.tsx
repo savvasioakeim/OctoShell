@@ -3,6 +3,8 @@ import type { Mode, ShellController } from "../shell/ShellController";
 import { matchCommands, type McpServer } from "../agents/slash";
 import { OptionList } from "./OptionList";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
+import { written } from "../shell/suggest";
+import { useSuggestion } from "./useSuggestion";
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
 import { isServerCommand } from "../projects/stacks";
@@ -10,7 +12,7 @@ import { serviceStore } from "../services/serviceStore";
 import { settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { QueuedPrompt } from "../agents/promptQueue";
-import { hasModKey, modKeyLabel } from "../platform/platform";
+import { hasModKey, isWindows, modKeyLabel } from "../platform/platform";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { KEY } from "../util/persist";
 import { NOT_BROWSING, historyItems, remember, step } from "../util/promptHistory";
@@ -84,7 +86,8 @@ const INPUT_MAX_PX = 308;
  * the line to its stdin. In **agent** mode Enter sends the prompt to the local
  * `claude` agent. **Tab** asks the backend's completion engine (PowerShell's on
  * Windows; commands + paths natively elsewhere): a unique/common-prefix match is
- * inserted inline, otherwise a candidate menu opens. Shift+Enter inserts a newline, Ctrl+C interrupts, ↑/↓
+ * inserted inline, otherwise a candidate menu opens. In shell mode the rest of the
+ * command shows faintly as you type, and Tab takes it. Shift+Enter inserts a newline, Ctrl+C interrupts, ↑/↓
  * navigate history (or the completion menu when open). While the agent works,
  * Enter queues the message and Ctrl/⌘+Enter interrupts, or the other way round
  * (Settings → Workspace & Git).
@@ -289,7 +292,16 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     if (agent && !/[\\/.~]/.test(tokenAt(value, cursor))) return;
 
     const res = await requestCompletion(cwd, value, cursor);
+    // Something was typed while it looked.
+    if (ref.current?.value !== value) return;
     if (res.m.length === 0) return;
+    if (!agent) {
+      const typed = value.slice(res.ri, res.ri + res.rl);
+      res.m = res.m.map((x) => ({ ...x, t: written(value, res.ri, typed, x) }));
+      // A folder that is written in full goes on into it.
+      const [only] = res.m;
+      if (res.m.length === 1 && only.t === typed && only.k === "ProviderContainer" && !/[\\/'"]$/.test(typed)) only.t += isWindows() ? "\\" : "/";
+    }
     if (res.m.length === 1) {
       applyText(res.m[0].t, res.ri, res.rl);
       return;
@@ -304,6 +316,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     }
     setMenu({ items: res.m, index: 0, ri: res.ri, rl: res.rl });
   };
+
+  const suggestion = useSuggestion(agent || busy || menu || value.includes("\n") ? null : value, cwd, historyItems(historyKey));
 
   /** Run `v` as a normal blocking shell command. */
   const runShell = (v: string) => {
@@ -405,6 +419,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       setMenu(null);
     }
 
+    const el = e.currentTarget;
+    const atEnd = el.selectionStart === value.length && el.selectionEnd === value.length;
+    const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+    if (suggestion && atEnd && plain && (e.key === "Tab" || e.key === "ArrowRight" || e.key === "End")) {
+      e.preventDefault();
+      setValueWithCaret(suggestion.value, suggestion.value.length);
+      return;
+    }
     if (e.key === "Tab") {
       e.preventDefault();
       void doComplete();
@@ -418,7 +440,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       controller.interrupt();
     } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       const dir = e.key === "ArrowUp" ? "up" : "down";
-      const to = step(dir, historyItems(historyKey), browse.current, value, e.currentTarget.selectionStart);
+      const to = step(dir, historyItems(historyKey), browse.current, value, e.currentTarget.selectionStart, !agent);
       if (!to) return;
       e.preventDefault();
       browse.current = to.browse;
@@ -930,6 +952,13 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <span className="select-none text-sm font-semibold leading-relaxed text-accent">
             {agent ? "✦" : "❯"}
           </span>
+          <div className="relative flex min-w-0 flex-1">
+          {suggestion && (
+            // The typed text again, unseen, so that the rest lands right after it.
+            <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-sm leading-relaxed text-muted">
+              <span className="invisible">{value}</span><span data-suggestion>{suggestion.rest}</span>
+            </div>
+          )}
           <textarea
             ref={ref}
             rows={5}
@@ -955,11 +984,12 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   : `Ask or delegate to the agent…  (Enter = send, Tab = path complete${agentProvider === "claude" ? ", / = commands" : ""})`
                 : busy
                   ? "Answer the running command…  (Enter = send it, empty too, Ctrl+C = interrupt)"
-                  : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"
+                  : "Type a command…  (Enter = run, Tab = complete, Shift+Tab = all choices, Shift+Enter = new line)"
             }
             className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
             autoFocus
           />
+          </div>
         </div>
       </div>
     </div>

@@ -21,14 +21,21 @@ export function step(
   b: Browse,
   value: string,
   caret: number,
+  /** Only the entries that start with the draft, as a shell does. */
+  byStart = false,
 ): { browse: Browse; value: string } | null {
+  const draft = b.at < 0 ? value : b.draft;
+  const fits = (x: string) => !byStart || x.toLowerCase().startsWith(draft.toLowerCase());
   if (dir === "up") {
     if (!items.length || value.slice(0, caret).includes("\n")) return null;
-    const at = b.at < 0 ? items.length - 1 : Math.max(0, b.at - 1);
-    return { browse: { at, draft: b.at < 0 ? value : b.draft }, value: items[at] };
+    let at = (b.at < 0 ? items.length : b.at) - 1;
+    while (at >= 0 && (!fits(items[at]) || items[at] === value)) at--;
+    if (at < 0) return b.at < 0 ? null : { browse: b, value: items[b.at] };
+    return { browse: { at, draft }, value: items[at] };
   }
   if (b.at < 0 || value.slice(caret).includes("\n")) return null;
-  const at = b.at + 1;
+  let at = b.at + 1;
+  while (at < items.length && !fits(items[at])) at++;
   if (at >= items.length) return { browse: { at: -1, draft: "" }, value: b.draft };
-  return { browse: { at, draft: b.draft }, value: items[at] };
+  return { browse: { at, draft }, value: items[at] };
 }
