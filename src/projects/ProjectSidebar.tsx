@@ -55,7 +55,10 @@ interface Props {
   onOpenClosed: (p: ClosedProject) => void;
   onRemoveClosed: (p: ClosedProject) => void;
   onNew: () => void;
-  onNewWorktree: (branch: string) => void;
+  /** Make a worktree of this project. */
+  onNewWorktree: (id: string) => void;
+  /** Put a project of another chat in this one too. */
+  onBring: (id: string) => void;
   onOpenSettings: () => void;
   /** Open Settings on the Project Scripts tab, focused on this project's cwd. */
   onOpenProjectScripts: (cwd: string) => void;
@@ -136,14 +139,14 @@ const PAD_X = [0, 40, 62, 84];
 const GROUP_R = 5;
 const NODE_R = 4.5;
 const WT_R = 3.5;
-const TRACE = "#3a3f58"; // neutral trace (ungrouped / spine)
+const TRACE = "var(--trace, #3a3f58)"; // neutral trace (ungrouped / spine)
 
 /** "#RRGGBB" → "rgba(r,g,b,a)" for soft tints of the group palette colors. */
 function hexToRgba(hex: string, a: number): string {
   const n = parseInt(hex.replace("#", ""), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
-const WT_TRACE = "#454b63"; // worktree branch — neutral gray, a notch above the spine
+const WT_TRACE = "var(--trace, #454b63)"; // worktree branch — neutral gray, a notch above the spine
 const FLOW = "#b794f6"; // orchestrator "tentacle reaching" current (accent)
 const ROOT_Y = 13; // the spine's root node sits here; items start below it
 const ROOT_R = 5;
@@ -182,7 +185,7 @@ function Chevron({ open }: { open: boolean }) {
  */
 export function ProjectSidebar(props: Props) {
   const {
-    tabs, activeId, onSelect, onClose, onNew, onNewWorktree, onOpenSettings, width, stats,
+    tabs: everyTab, activeId, onSelect, onClose, onNew, onBring, onOpenSettings, width, stats,
     groups: rawGroups, assign, onAssign, onReorder, onReorderGroup, unopened, onOpenWorktree,
     onRemoveWorktree, closed, onOpenClosed, onRemoveClosed, others, onPick, isShared,
   } = props;
@@ -201,10 +204,25 @@ export function ProjectSidebar(props: Props) {
     [rawGroups, adapt],
   );
 
-  const snaps = useAllSnapshots([...tabs, ...others]);
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  // A project is listed for its own name, its group's, or one of its worktrees'.
+  const hit = (name?: string) => !!name?.toLowerCase().includes(q);
+  const matches = useMemo(() => {
+    if (!q) return everyTab;
+    const own = (t: ProjectTab) => hit(t.name) || hit(rawGroups.find((g) => g.id === assign[t.id])?.name);
+    return everyTab.filter((t) => own(t) || everyTab.some((x) => (x.id === t.parentId && own(x)) || (x.parentId === t.id && hit(x.name))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `hit` is `q`
+  }, [everyTab, q, rawGroups, assign]);
+  const tabs = matches;
+  /** What the search finds outside this chat. */
+  const elsewhere = !q ? [] : [
+    ...others.filter((t) => hit(t.name)).map((t) => ({ id: t.id, name: t.name, where: "in another chat", open: () => onBring(t.id) })),
+    ...closed.filter((p) => hit(p.name)).map((p) => ({ id: p.id, name: p.name, where: "closed", open: () => onOpenClosed(p) })),
+  ];
+  const snaps = useAllSnapshots([...everyTab, ...others]);
   const othersWorking = others.filter((t) => atWork(snaps.get(t.id))).length;
 
-  const [wtInput, setWtInput] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [over, setOver] = useState<{ id: string; pos: "before" | "after" } | null>(null);
   const [dragGroup, setDragGroup] = useState<string | null>(null);
@@ -222,8 +240,9 @@ export function ProjectSidebar(props: Props) {
     loadJSON(KEY.collapsed, { groups: [], projects: [] }),
   );
   useEffect(() => { saveJSON(KEY.collapsed, collapsed); }, [collapsed]);
-  const gCollapsed = new Set(collapsed.groups);
-  const pCollapsed = new Set(collapsed.projects);
+  // A search shows what it finds, folded away or not.
+  const gCollapsed = new Set(q ? [] : collapsed.groups);
+  const pCollapsed = new Set(q ? [] : collapsed.projects);
   const toggleGroup = (id: string) =>
     setCollapsed((c) => ({
       ...c,
@@ -312,7 +331,7 @@ export function ProjectSidebar(props: Props) {
     const isWt = !!t.parentId; // a worktree row (not draggable, gets the 🌿)
     const style: React.CSSProperties = { paddingLeft: PAD_X[depth] ?? PAD_X[PAD_X.length - 1] };
     if (over?.id === t.id) {
-      style.boxShadow = over.pos === "before" ? "inset 0 2px 0 #7E57C2" : "inset 0 -2px 0 #7E57C2";
+      style.boxShadow = over.pos === "before" ? "inset 0 2px 0 var(--violet, #7E57C2)" : "inset 0 -2px 0 var(--violet, #7E57C2)";
     }
     return (
       <div
@@ -437,7 +456,7 @@ export function ProjectSidebar(props: Props) {
       style={{
         paddingLeft: PAD_X[1],
         ...(overGroup?.id === g.id
-          ? { boxShadow: overGroup.pos === "before" ? "inset 0 2px 0 #7E57C2" : "inset 0 -2px 0 #7E57C2" }
+          ? { boxShadow: overGroup.pos === "before" ? "inset 0 2px 0 var(--violet, #7E57C2)" : "inset 0 -2px 0 var(--violet, #7E57C2)" }
           : {}),
       }}
       className={`flex cursor-grab items-center gap-1 rounded-sm py-1 pr-1 ${dragGroup === g.id ? "opacity-50" : ""}`}
@@ -539,7 +558,7 @@ export function ProjectSidebar(props: Props) {
             key={t.id}
             onClick={() => setLeftTab(t.id)}
             title={t.label}
-            className={`flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
+            className={`flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] font-semibold transition-colors ${
               leftTab === t.id ? "bg-edge text-grad" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
@@ -552,19 +571,31 @@ export function ProjectSidebar(props: Props) {
       </div>
 
       {leftTab === "projects" && (
-        <button
-          onClick={onPick}
-          title={`Choose the projects of this chat${others.length ? `. ${others.length} more open in other chats` : ""}`}
-          className="mx-2 mt-2 flex items-center gap-1.5 rounded-md border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
-        >
-          <span className="truncate">Projects of this chat…</span>
+        <div className="mx-2 mt-2 flex items-center gap-1.5">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setQuery("");
+              else if (e.key === "Enter" && q) {
+                const first = matches.find((t) => t.name.toLowerCase().includes(q)) ?? matches[0];
+                if (first) onSelect(first.id);
+                else if (elsewhere[0]) elsewhere[0].open();
+                else return;
+                setQuery("");
+              }
+            }}
+            aria-label="Find a project"
+            placeholder="Find a project…"
+            className="min-w-0 flex-1 rounded-md border border-edge bg-card px-2 py-1 text-[12px] text-gray-200 outline-hidden placeholder:text-muted focus:border-accent"
+          />
           {othersWorking > 0 && (
-            <span title={`${othersWorking} working in other chats`} className="ml-auto flex shrink-0 items-center gap-1 text-accent">
+            <button onClick={onPick} title={`${othersWorking} working in other chats`} className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-accent hover:bg-edge/50">
               <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
               {othersWorking}
-            </span>
+            </button>
           )}
-        </button>
+        </div>
       )}
       {leftTab === "services" && <ServicesView />}
       {leftTab === "ports" && <PortsView onOpenSettings={onOpenSettings} />}
@@ -600,12 +631,12 @@ export function ProjectSidebar(props: Props) {
             >
               {groups.length > 0 ? "Ungrouped" : ""}
             </div>
-            {tabs.length === 0 && (
+            {everyTab.length === 0 && (
               // Without this the panel is a bare trace line hanging in the dark,
               // which reads as broken rather than empty.
               <p className="px-3 py-2 text-[11px] leading-relaxed text-muted">
                 {others.length
-                  ? "No projects in this chat yet. Choose them above, or add a folder."
+                  ? "No projects in this chat yet. Choose them with New project below."
                   : "No projects yet. Add a folder below and it appears here, with its branches and worktrees underneath it."}
               </p>
             )}
@@ -613,6 +644,7 @@ export function ProjectSidebar(props: Props) {
 
             {groups.map((g) => {
               const members = topLevel.filter((t) => assign[t.id] === g.id);
+              if (q && !members.length) return null;
               const isCollapsed = gCollapsed.has(g.id);
               return (
                 <div
@@ -638,53 +670,21 @@ export function ProjectSidebar(props: Props) {
         </div>
       </div>
 
-      {leftTab === "projects" && <ClosedList list={closed} onOpen={onOpenClosed} onRemove={onRemoveClosed} />}
+      {leftTab === "projects" && q && (elsewhere.length > 0 || !tabs.length) && (
+        <div className="max-h-48 overflow-y-auto border-t border-edge px-2 py-1.5">
+          {elsewhere.length === 0 && <p className="px-1 text-[11px] text-muted">No project matches.</p>}
+          {elsewhere.map((p) => (
+            <button key={p.id} onClick={() => { p.open(); setQuery(""); }} aria-label={`Open ${p.name} here`} className="flex w-full items-baseline gap-2 rounded-sm px-1 py-1 text-left text-[12px] text-gray-200 hover:bg-edge/60">
+              <span className="min-w-0 flex-1 truncate">{p.name}</span>
+              <span className="shrink-0 text-[10px] text-muted">{p.where}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {leftTab === "projects" && !q && <ClosedList list={closed} onOpen={onOpenClosed} onRemove={onRemoveClosed} />}
 
       <div className="m-2 space-y-1.5">
         {leftTab === "projects" && (<>
-        {wtInput !== null ? (
-          <input
-            autoFocus
-            value={wtInput}
-            onChange={(e) => setWtInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && wtInput.trim()) { onNewWorktree(wtInput); setWtInput(null); }
-              else if (e.key === "Escape") setWtInput(null);
-            }}
-            onBlur={() => setWtInput(null)}
-            placeholder="branch name… (Enter)"
-            className="w-full rounded-md border border-edge bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden focus:border-accent placeholder:text-muted"
-          />
-        ) : (
-          <button
-            onClick={() => setWtInput("")}
-            title="Create an isolated git worktree (new branch) off the active project"
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-gray-100"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="url(#wt-grad-btn)"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-4 w-4 shrink-0"
-              aria-hidden
-            >
-              <defs>
-                <linearGradient id="wt-grad-btn" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
-                  <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
-                </linearGradient>
-              </defs>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
-            New worktree
-          </button>
-        )}
         <button
           onClick={onNew}
           className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-accent/60 bg-accent/25 px-3 py-1.5 text-xs font-semibold text-gray-100 transition-colors hover:bg-accent/30"
@@ -800,30 +800,28 @@ function Board({
   const adapt = useAdapt();
   // The colour the nodes are outlined in: the reading surface itself, so a
   // node reads as cut out of it. An SVG presentation attribute cannot hold a
-  // CSS variable, which is why this is a value and not `var(--color-card)`.
+  // CSS variable, which is why this is a value and the violets below are styles.
   const surface = usePalette().card;
 
   function node(t: ProjectTab, cy: number, cx: number, r: number, ring: string) {
     const st = statusOf(snaps.get(t.id));
     const isActive = t.id === activeId;
     const orch = orchestrated(t.id);
-    const fill = adapt(COLOR[st], 2.2);
+    const fill = st === "idle" ? `var(--trace, ${adapt(COLOR[st], 2.2)})` : adapt(COLOR[st], 2.2);
     const g = groupOf(t.id);
     // Orchestrated nodes get an accent ring + strong glow (the tentacle's grip);
     // otherwise active = accent highlight, idle = group/neutral ring.
     const menuOpen = ctxId === t.id;
-    const strokeColor = menuOpen ? "#cdb4ff" : orch ? FLOW : isActive ? "#cdb4ff" : ring;
+    const strokeColor = menuOpen || (isActive && !orch) ? "var(--violet, #cdb4ff)" : orch ? `var(--violet, ${FLOW})` : ring;
     return (
       <circle
         key={`n-${t.id}`}
         cx={cx}
         cy={cy}
         r={orch || isActive || menuOpen ? r + 1.5 : r}
-        fill={fill}
-        stroke={strokeColor}
         strokeWidth={orch ? 2.5 : 2}
         className={st === "active" ? "octo-cable-pulse" : ""}
-        style={{ cursor: "pointer", pointerEvents: "auto" }}
+        style={{ fill, stroke: strokeColor, cursor: "pointer", pointerEvents: "auto" }}
         onClick={() => onSelect(t.id)}
         onContextMenu={(e) => openCtx(e, "project", t.id)}
       >
@@ -876,24 +874,24 @@ function Board({
             as the trace progress bar, so "orchestrator energy" reads as one hue
             everywhere. */}
         <linearGradient id="octo-flow-grad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#A855F7" />
-          <stop offset="100%" stopColor="#38BDF8" />
+          <stop offset="0%" style={{ stopColor: "var(--violet, #A855F7)" }} />
+          <stop offset="100%" style={{ stopColor: "var(--violet-end, #38BDF8)" }} />
         </linearGradient>
       </defs>
       {/* Root node + the spine descending from it to the bottom. */}
-      <line x1={SPINE_X} y1={ROOT_Y} x2={SPINE_X} y2={bottom} stroke={TRACE} strokeWidth={3} strokeLinecap="round" />
+      <line x1={SPINE_X} y1={ROOT_Y} x2={SPINE_X} y2={bottom} style={{ stroke: TRACE }} strokeWidth={3} strokeLinecap="round" />
       <circle
         cx={SPINE_X}
         cy={ROOT_Y}
         r={ROOT_R}
-        fill={FLOW}
+        style={{ fill: `var(--violet, ${FLOW})` }}
         stroke={surface}
         strokeWidth={2}
       >
         <title>OctoShell</title>
       </circle>
       {traces.map((s) => (
-        <path key={s.key} d={s.d} fill="none" stroke={s.stroke} strokeWidth={s.w} strokeLinecap="round" strokeLinejoin="round" opacity={0.85} />
+        <path key={s.key} d={s.d} fill="none" style={{ stroke: s.stroke }} strokeWidth={s.w} strokeLinecap="round" strokeLinejoin="round" opacity={0.85} />
       ))}
       {/* Orchestrator "tentacle reaching" — a solid, softly gradient current that
           glows along the full route from the spine top to the driven agent. */}
@@ -917,7 +915,7 @@ function Board({
 /** Right-click menu — content depends on what was clicked. */
 function ContextMenu({
   ctx, close, groups, assign, onAssign, onCreateGroup, onSetGroupColor, onRenameGroup,
-  onDeleteGroup, onClose, onCloseAll, isShared, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts, onTestTogether,
+  onDeleteGroup, onClose, onCloseAll, isShared, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts, onTestTogether, onNewWorktree,
 }: Props & {
   ctx: Ctx;
   close: () => void;
@@ -1096,6 +1094,13 @@ function ContextMenu({
                 <MergeIcon /> Test PRs together…
               </button>
             )}
+            <button
+              className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+              title="A folder of its own for a new branch of this project"
+              onClick={() => { onNewWorktree(projTab?.parentId ?? ctx.id!); close(); }}
+            >
+              <BranchIcon /> New worktree…
+            </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge disabled:cursor-default disabled:opacity-40"
               disabled={!orchestratorReady()}

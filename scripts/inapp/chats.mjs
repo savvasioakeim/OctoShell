@@ -71,6 +71,12 @@ await scenario(async () => {
   await call("type", { role: "textbox", name: "Group name", text: "Colours" });
   await call("key", { role: "textbox", name: "Group name", key: "Enter" });
   await call("type", { role: "combobox", name: "Group of chats-red", text: "Colours", force: true });
+  const pressed = async (n) => (await call("find", button(`Colour ${n}`))).matches[0]?.flags.includes("pressed");
+  await click("Colour of Colours");
+  await click("Colour 5");
+  await click("Colour of Colours");
+  check("a group takes the colour that is picked", await pressed(5));
+  await click("Colour of Colours");
   await tick("All of Colours");
   check("a group picks its projects with one click", (await ticked("chats-red")) && !(await ticked("chats-blue")));
   await call("type", { role: "textbox", name: "Search projects", text: "blu" });
@@ -83,7 +89,7 @@ await scenario(async () => {
   check("the chat starts with what was picked, the same project that was open", t.id === tab(before, "chats-red").id && (await mine()) === "chats-red", await mine());
   let s = await call("state");
   check("the others stay open, with their agent at work", tab(s, "chats-blue").agent.busy, s.tabs.map((x) => x.name));
-  check("and the list says so", await there({ text: "Projects of this chat…" }));
+  check("and the list says so", await there({ role: "button", name: "working in other chats" }));
   await chats();
   check("the list of chats says which has an agent at work", await there({ text: "1 working" }));
   console.log(`      ${screenshot("chats-list")}`);
@@ -161,6 +167,28 @@ await scenario(async () => {
   await click("Save");
   await until("it to close", (x) => !tab(x, "chats-green"));
   check("one that no chat has any more closes", (await mine()) === "chats-red,chats-blue", await mine());
+  await call("click", { text: "Colours", exact: true, button: "right" });
+  await click("#4ade80");
+  await click("New project");
+  await click("Colour of Colours");
+  check("a right-click on the group in the list changes it too", await pressed(3));
+  await click("Cancel");
+
+  // The search is of this chat first, then of the rest.
+  const find = (text) => call("type", { role: "textbox", name: "Find a project", text });
+  // The orchestrator's own list, on the right, has the names too.
+  const named = async (text) => (await call("find", { text, exact: true })).matches.length;
+  const was = [await named("chats-red"), await named("chats-blue")];
+  await find("blu");
+  const now = [await named("chats-red"), await named("chats-blue")];
+  check("the search leaves what matches", now[0] === was[0] - 1 && now[1] === was[1], { was, now });
+  await find("green");
+  check("and finds what this chat does not have", await there(button("Open chats-green here")) && await there({ text: "closed", exact: true }));
+  console.log(`      ${screenshot("chats-search")}`);
+  await find("nothing like it");
+  check("or says there is none", await there({ text: "No project matches." }));
+  await call("key", { key: "Escape" });
+  check("Escape brings the list back", (await mine()) === "chats-red,chats-blue", await mine());
   await newChat();
   await tick("chats-green");
   await click("Start with 1");

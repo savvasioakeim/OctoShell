@@ -41,18 +41,27 @@ export interface MenuProps {
 /** A reading that opens upward. The menu hangs off the ROW (its nearest
  *  positioned ancestor) and is held inside it, because the row wraps and a menu
  *  tied to the last chip would run off a narrow column. */
-export function Meter({ open, onToggle, name, label, children }: MenuProps & { name: string; label: ReactNode; children: ReactNode }) {
+export function Meter({ open, onToggle, name, says, whole, label, children }: MenuProps & {
+  name: string;
+  /** For the tooltip, where a narrow column shows only the icon. */
+  says?: string;
+  /** Never cut short, where the row is tight. */
+  whole?: boolean;
+  label: ReactNode;
+  children: ReactNode;
+}) {
   const [left, setLeft] = useState(0);
   return (
-    <div data-menu className="shrink-0">
+    <div data-menu className={whole ? "shrink-0" : "min-w-0"}>
       <button
         onClick={(e) => {
           setLeft(e.currentTarget.offsetLeft);
           onToggle();
         }}
-        title={name}
+        aria-label={says && name}
+        title={says ? `${name}: ${says}` : name}
         aria-expanded={open}
-        className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
+        className="flex max-w-full items-center gap-1 overflow-hidden whitespace-nowrap rounded-sm border border-edge px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
       >
         {label}
       </button>
@@ -60,7 +69,7 @@ export function Meter({ open, onToggle, name, label, children }: MenuProps & { n
         <div
           role="group"
           aria-label={name}
-          className="absolute bottom-full z-30 mb-1 w-64 max-w-full rounded-lg border border-edge bg-panel p-2.5 text-xs text-gray-200 shadow-lg"
+          className="absolute bottom-full z-30 mb-1 max-h-[60vh] w-64 max-w-full overflow-y-auto rounded-lg border border-edge bg-panel p-2.5 text-xs text-gray-200 shadow-lg"
           style={{ left: `max(0px, min(${left}px, 100% - 16rem))` }}
         >
           {children}
@@ -93,10 +102,11 @@ export function ContextMeter({ context, canCompact, idle, onCompact, ...menu }: 
     <Meter
       {...menu}
       name="Context window"
+      whole
       label={
         <>
-          <ContextIcon /> {fmtTokens(context.used)}/{fmtTokens(context.window)}
-          <span className={tone || "text-sky-300/80"}>· {pct}%{nudge && ` · ${nudge.word}`}</span>
+          <ContextIcon /> <span className="@max-[36rem]/bar:hidden @max-[28rem]/side:hidden">{fmtTokens(context.used)}/{fmtTokens(context.window)} ·</span>
+          <span className={tone || "text-sky-300/80"}>{pct}%{nudge && ` · ${nudge.word}`}</span>
         </>
       }
     >
@@ -156,6 +166,7 @@ export function LimitsMeter({ provider, configDir, sandboxed, ...menu }: MenuPro
     <Meter
       {...menu}
       name="Plan limits"
+      whole
       label={
         w.used !== null ? (
           <span className={limitTone(w.used)}>
@@ -191,7 +202,7 @@ export function McpMeter({ servers, busy, canSignIn, onSignIn, onDrop, ...menu }
     <Meter
       {...menu}
       name="MCP servers"
-      label={<span className={TONE.amber}>MCP {[failed && `${failed} failed`, out && `${out} signed out`].filter(Boolean).join(", ")}</span>}
+      label={<span className={`truncate ${TONE.amber}`}>MCP {[failed && `${failed} failed`, out && `${out} signed out`].filter(Boolean).join(", ")}</span>}
     >
       <div className="max-h-60 overflow-y-auto">
         {servers.map((s) => (

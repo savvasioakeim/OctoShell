@@ -17,6 +17,7 @@
     "check:models": "node scripts/check-local-models.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@tauri-apps/api": "^2.1.1",
     "@tauri-apps/plugin-dialog": "^2.0.1",

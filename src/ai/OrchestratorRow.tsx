@@ -47,9 +47,9 @@ export function OrchestratorRow({ context, idle, onCompact }: {
   const profile = profiles.find((p) => p.id === profileId);
   const accounts = [{ id: null, name: "Default (home)", configDir: undefined }, ...profiles];
   return (
-    <div ref={row} role="group" aria-label="The orchestrator" className="relative mb-1.5 flex flex-wrap items-center gap-1.5">
+    <div ref={row} role="group" aria-label="The orchestrator" className="@container/side relative mb-1.5 flex items-center gap-1">
       {models.length > 1 && (
-        <Meter {...props("model")} name="Orchestrator model" label={<><ModelIcon /> {modelName}</>}>
+        <Meter {...props("model")} name="Orchestrator model" whole says={modelName} label={<><ModelIcon /><span className="truncate @max-[17.5rem]/side:hidden">{modelName}</span></>}>
           <Choices
             items={models.map((m) => ({ label: m.label, on: m.value === model }))}
             onPick={(i) => {
@@ -60,7 +60,7 @@ export function OrchestratorRow({ context, idle, onCompact }: {
         </Meter>
       )}
       {supportsProfile(provider) && (
-        <Meter {...props("account")} name="Orchestrator account" label={<><AccountIcon /><span className="max-w-28 truncate">{profile?.name ?? "Default"}</span></>}>
+        <Meter {...props("account")} name="Orchestrator account" says={profile?.name ?? "Default"} label={<><AccountIcon /><span className="max-w-28 truncate @max-[17.5rem]/side:hidden">{profile?.name ?? "Default"}</span></>}>
           <Choices
             items={accounts.map((p) => ({ label: p.name, title: p.configDir, on: p.id === (profile?.id ?? null) }))}
             onPick={(i) => {

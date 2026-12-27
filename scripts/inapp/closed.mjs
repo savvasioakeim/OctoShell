@@ -105,8 +105,10 @@ await scenario(async () => {
   await click("Remove");
   check("and can be removed", !(await there({ text: "Closed (" })));
 
-  await call("click", { text: "New worktree", exact: true });
-  await call("type", { name: "branch name", text: "side", submit: true });
+  await click("New project");
+  await click("+ New worktree");
+  await call("type", { name: "Branch name", text: "side" });
+  await click("Create");
   await until("the worktree", (s) => active(s)?.name === "side");
   await click("Agent");
   const side = await say("from the side");

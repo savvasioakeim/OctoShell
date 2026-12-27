@@ -28,7 +28,7 @@ await scenario(async () => {
 
   tab = await send("work [context 120000] [limits 40 12]");
   check("the fuller limit is the one shown", await see("5h 60% left"), tab.agent.limits);
-  check("a short conversation has no warning", (await see("120k/1.0M")) && !(await see("large")), tab.agent.context);
+  check("a short conversation has no warning", (await see({ text: "12%", exact: true })) && !(await see("large")), tab.agent.context);
   await send("work [context 260000] [limits 40 80]");
   check("the week takes over when it is closer", await see("week 20% left"));
   check("at 250k the reading says so", await see("26% · large"));
@@ -60,7 +60,7 @@ await scenario(async () => {
   check("Compact now compacts, and no reading is shown until there is a real one", !(await see({ role: "button", name: "Context window", exact: true })), tab.agent.context);
   tab = await send("second [context 30000] [rules?]");
   check("the next message brings the rules again", said(tab).at(-1) === "stub: rules given", said(tab));
-  check("the next turn shows the new size", await see("30k/1.0M"), tab.agent.context);
+  check("the next turn shows the new size", await see({ text: "3%", exact: true }), tab.agent.context);
   tab = await send("third [rules?]");
   check("and only that one", said(tab).at(-1) === "stub: rules not given", said(tab));
 

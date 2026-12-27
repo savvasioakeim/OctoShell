@@ -1,4 +1,6 @@
-// JetBrains Mono, bundled so it renders identically offline (the app font).
+// Inter for reading and JetBrains Mono for code and terminals, bundled so that they
+// look the same offline and on every system.
+import "@fontsource-variable/inter/wght.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "@fontsource/jetbrains-mono/600.css";
@@ -11,6 +13,7 @@ import { QaWindow } from "./qa/QaWindow";
 import { ShellController } from "./shell/ShellController";
 import { initPlatform } from "./platform/platform";
 import { settingsStore } from "./settings/settingsStore";
+import { applyFonts } from "./util/fonts";
 import { applyCachedPalette } from "./util/theme";
 
 async function bootstrap() {
@@ -22,6 +25,7 @@ async function bootstrap() {
   // in localStorage, so they are already in hand). Without this the window opens
   // at the default size and resizes itself once React mounts.
   document.documentElement.style.fontSize = `${settingsStore.getSnapshot().appearance.fontSize}px`;
+  applyFonts(settingsStore.getSnapshot().appearance);
 
   // Which OS, which shells: everything platform-specific reads this synchronously
   // later, so it must be in place before the first render or the first PTY.

@@ -146,8 +146,12 @@ export interface WorkspaceSettings {
   taskSteps: TaskSteps;
 }
 export interface AppearanceSettings {
-  /** Monospace font family for the terminal/feed ("" = theme default). */
+  /** Monospace font family for terminals and code ("" = theme default). */
   fontFamily: string;
+  /** Font of menus and settings ("" = theme default). */
+  uiFont: string;
+  /** Font of what you and the agents write ("" = the same as menus). */
+  chatFont: string;
   /** Root font size in px. Every rem-based size in the app scales from it,
    *  so this is the one knob for "make the whole UI bigger". */
   fontSize: number;
@@ -305,6 +309,8 @@ export const DEFAULT_COLUMNS: ColumnOrder = ["projects", "work", "orchestrator"]
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   fontFamily: "",
+  uiFont: "",
+  chatFont: "",
   fontSize: FONT_SIZE_DEFAULT,
   theme: DEFAULT_THEME,
   traceSpeed: "normal",

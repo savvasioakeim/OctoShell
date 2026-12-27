@@ -5,7 +5,7 @@ import { OptionList } from "./OptionList";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { written } from "../shell/suggest";
 import { useSuggestion } from "./useSuggestion";
-import { PROVIDERS, EFFORT_LEVELS, configDirEnvFor, modelsFor, supportsProfile, supportsEffort, isAcp, steers, type AgentProvider } from "../agents/providers";
+import { PROVIDERS, configDirEnvFor, modelsFor, supportsProfile, supportsEffort, isAcp, steers, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
 import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
@@ -16,15 +16,16 @@ import { hasModKey, isWindows, modKeyLabel } from "../platform/platform";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { KEY } from "../util/persist";
 import { NOT_BROWSING, historyItems, remember, step } from "../util/promptHistory";
+import { AgentMenu, ModelMenu, MoreMenu } from "./AgentMenus";
 import { useDismiss } from "../util/useDismiss";
-import { ContextMeter, LimitsMeter, McpMeter, fmtTokens } from "./StatusMeters";
+import { ContextMeter, LimitsMeter, McpMeter } from "./StatusMeters";
 import { useDictation } from "../voice/useDictation";
 import { Neon } from "../ui/Neon";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
 import attachIcon from "../assets/attach.png";
 import micIcon from "../assets/mic.png";
-import { AccountIcon, ApproveIcon, AttachIcon, AutoIcon, CheckIcon, CloseIcon, CommentsIcon, DownIcon, EffortIcon, FolderIcon, KeyboardIcon, MicIcon, ModelIcon, NewSessionIcon, RightIcon, ServerIcon, ShellModeIcon, StopIcon, TokensIcon } from "../ui/icons";
+import { ApproveIcon, AttachIcon, AutoIcon, CheckIcon, CloseIcon, CommentsIcon, DownIcon, FolderIcon, KeyboardIcon, MicIcon, RightIcon, ServerIcon, ShellModeIcon, StopIcon } from "../ui/icons";
 
 interface Props {
   controller: ShellController;
@@ -110,32 +111,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   };
   const [menu, setMenu] = useState<MenuState | null>(null);
   const menuId = useId();
-  // The agent menus share ONE open slot: opening any of them closes whichever
-  // was open, instead of stacking the menus on top of each other. The setters
-  // keep the useState shape (a boolean or an updater) so every call site stays.
-  type PickerMenu = "model" | "effort" | "provider" | "profile" | "context" | "limits" | "mcp";
+  // The menus share ONE open slot: opening any of them closes whichever was open.
+  type PickerMenu = "agent" | "model" | "more" | "context" | "limits" | "mcp";
   const [openMenu, setOpenMenu] = useState<PickerMenu | null>(null);
-  const pickerSetter = (name: PickerMenu) => (v: boolean | ((open: boolean) => boolean)) =>
-    setOpenMenu((cur) => {
-      const next = typeof v === "function" ? v(cur === name) : v;
-      return next ? name : cur === name ? null : cur;
-    });
-  const modelMenu = openMenu === "model";
-  const setModelMenu = pickerSetter("model");
-  const effortMenu = openMenu === "effort";
-  const setEffortMenu = pickerSetter("effort");
   const [thoughtOpen, setThoughtOpen] = useState(false);
-  const providerMenu = openMenu === "provider";
-  const setProviderMenu = pickerSetter("provider");
-  const profileMenu = openMenu === "profile";
-  const setProfileMenu = pickerSetter("profile");
   const settings = useSettings();
   const accounts = profilesFor(settings.profiles, agentProvider);
-  const agentProfileName = !agentConfigDir ? "Default" : accounts.find((p) => p.configDir === agentConfigDir)?.name ?? agentConfigDir.split(/[\\/]/).filter(Boolean).pop();
+  const agentProfileName = !agentConfigDir ? "Default" : accounts.find((p) => p.configDir === agentConfigDir)?.name ?? agentConfigDir.split(/[\\/]/).filter(Boolean).pop() ?? agentConfigDir;
 
   const barRef = useRef<HTMLDivElement>(null);
   useDismiss(openMenu !== null, barRef, () => setOpenMenu(null));
-  const meter = (name: PickerMenu) => ({ open: openMenu === name, onToggle: () => pickerSetter(name)((o) => !o) });
+  const meter = (name: PickerMenu) => ({ open: openMenu === name, onToggle: () => setOpenMenu((cur) => (cur === name ? null : name)) });
   const [copied, setCopied] = useState(false);
   const copyPath = () => {
     if (!cwd) return;
@@ -206,7 +192,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     const name = dir.split(/[\\/]/).filter(Boolean).pop() || "profile";
     const p = settingsStore.addProfile(name, dir, agentProvider);
     controller.setAgentConfigDir(p.configDir);
-    setProfileMenu(false);
+    setOpenMenu(null);
   };
   // A submitted command that looks like a server: we pause to offer running it as
   // a managed service (own port, non-blocking) instead of in the blocking shell.
@@ -225,8 +211,6 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
     agentProvider === "acp-ollama"
       ? ollamaModelOptions(ollama.models)
       : modelsFor(agentProvider);
-  const modelLabel = models.find((m) => m.value === agentModel)?.label ?? "Default";
-  const effortLabel = EFFORT_LEVELS.find((e) => e.value === agentEffort)?.label ?? "Default";
 
   // Keep focus in the input as state changes — except while the keyboard belongs
   // to the embedded terminal (full-screen app, or the user clicked in).
@@ -469,11 +453,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       }}
       onDrop={(e) => void onDrop(e)}
       onPaste={onPaste}
-      className={`border-t bg-transparent px-3 py-2 transition-colors ${
+      className={`@container/bar border-t bg-transparent px-3 py-2 transition-colors ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}
     >
-      {/* Controls: Shell/Agent switch · attach · TTS · agent options · path · status. */}
       {/* The agent's live reasoning, opened from the "thinking" toggle in the
           status row below. Above the row rather than below it so it grows away
           from the composer instead of shoving it down the screen mid-sentence. */}
@@ -483,7 +466,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </div>
       )}
 
-      <div className="relative mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+      {/* One line where there is room, else two: how you type and what is going on,
+          then what the agent runs with. In a narrow column its chips keep the icon
+          or the number, so that they stay on that one line. */}
+      <div className="relative mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] text-muted">
         {/* Shell ⇄ Agent switch — tinted to the active mode (blue / purple). */}
         <div
           className={`inline-flex h-6 shrink-0 items-center rounded-full border p-0.5 text-[11px] font-medium transition-colors ${
@@ -496,7 +482,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               !agent ? "bg-sky-500/30 text-sky-100" : "text-muted hover:text-gray-200"
             }`}
           >
-            <ShellIcon /> Shell
+            <span className="contents @max-[26rem]/bar:hidden"><ShellIcon /></span> Shell
           </button>
           <button
             onClick={() => controller.setMode("agent")}
@@ -504,7 +490,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               agent ? "bg-accent/30 text-accent" : "text-muted hover:text-gray-200"
             }`}
           >
-            <AgentIcon /> Agent
+            <span className="contents @max-[26rem]/bar:hidden"><AgentIcon /></span> Agent
           </button>
         </div>
 
@@ -530,177 +516,39 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <Neon src={micIcon} Icon={MicIcon} tile className="h-6 w-6 rounded-md" />
         </button>
 
-
-        {agent && agentLent && (
+        {agent && (
+        <div className="flex min-w-0 items-center gap-1.5 @max-[48rem]/bar:order-last @max-[48rem]/bar:basis-full @max-[26rem]/bar:flex-wrap">
+        {agentLent && (
           <span className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted" title="The orchestrator gave this task to Codex. The project goes back to its own agent when it ends.">
             Codex, for this task
           </span>
         )}
-        {agent && !agentLent && (
-          <div data-menu className="relative">
-            <button
-              onClick={() => setProviderMenu((o) => !o)}
-              title="Agent provider (CLI)"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              {prov.label}
-            </button>
-            {providerMenu && (
-              <div
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-xl"
-                style={{ minWidth: "11rem" }}
-              >
-                {/* Native CLIs vs ACP adapters — two labelled sections, so it's
-                    clear which integration path each agent runs on. */}
-                {[
-                  { header: "Native CLI", items: PROVIDERS.filter((p) => !isAcp(p.value)) },
-                  { header: "ACP agents", items: PROVIDERS.filter((p) => isAcp(p.value)) },
-                ].map((sec) => (
-                  <div key={sec.header} className="border-b border-edge/60 py-1 last:border-b-0">
-                    <div className="px-2.5 pb-0.5 pt-1 text-[9px] font-semibold uppercase tracking-widest text-muted">
-                      {sec.header}
-                    </div>
-                    <ul>
-                      {sec.items.map((p) => (
-                        <li key={p.value}>
-                          <button
-                            onClick={() => { controller.setAgentProvider(p.value); setProviderMenu(false); }}
-                            className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
-                              p.value === agentProvider
-                                ? "bg-accent/15 font-medium text-accent"
-                                : "text-gray-200 hover:bg-edge"
-                            }`}
-                          >
-                            <span className="flex-1">{p.label.replace(" (ACP)", "")}</span>
-                            {p.value === agentProvider && <CheckIcon />}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        {!agentLent && (
+          <>
+            <AgentMenu
+              {...meter("agent")}
+              provider={agentProvider}
+              onProvider={(p) => { controller.setAgentProvider(p); setOpenMenu(null); }}
+              accounts={supportsProfile(agentProvider) ? {
+                list: accounts,
+                current: agentConfigDir,
+                name: agentProfileName,
+                onPick: (dir) => { controller.setAgentConfigDir(dir); setOpenMenu(null); },
+                onAdd: () => void addAgentProfile(),
+              } : undefined}
+            />
+            <ModelMenu
+              {...meter("model")}
+              models={models}
+              model={agentModel}
+              onModel={(m) => { controller.setAgentModel(m); setOpenMenu(null); }}
+              effort={supportsEffort(agentProvider) ? agentEffort : undefined}
+              onEffort={(e) => { controller.setAgentEffort(e); setOpenMenu(null); }}
+            />
+          </>
         )}
 
-        {agent && !agentLent && (
-          <div data-menu className="relative">
-            <button
-              onClick={() => setModelMenu((o) => !o)}
-              title="Agent model (applies from the next turn)"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              <ModelIcon /> {modelLabel}
-            </button>
-            {modelMenu && (
-              <ul
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg"
-                style={{ minWidth: "8rem" }}
-              >
-                {models.map((m) => (
-                  <li key={m.label}>
-                    <button
-                      onClick={() => { controller.setAgentModel(m.value); setModelMenu(false); }}
-                      className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                        m.value === agentModel ? "text-accent" : "text-gray-200"
-                      }`}
-                    >
-                      {m.label}
-                      {m.value === agentModel && <CheckIcon />}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-
-        {agent && !agentLent && supportsEffort(agentProvider) && (
-          <div data-menu className="relative">
-            <button
-              onClick={() => setEffortMenu((o) => !o)}
-              title="How hard the agent thinks (applies from the next turn)"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              <EffortIcon /> {effortLabel}
-            </button>
-            {effortMenu && (
-              <ul
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg"
-                style={{ minWidth: "8rem" }}
-              >
-                {EFFORT_LEVELS.map((e) => (
-                  <li key={e.label}>
-                    <button
-                      onClick={() => { controller.setAgentEffort(e.value); setEffortMenu(false); }}
-                      className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                        e.value === agentEffort ? "text-accent" : "text-gray-200"
-                      }`}
-                    >
-                      {e.label}
-                      {e.value === agentEffort && <CheckIcon />}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-
-        {agent && !agentLent && supportsProfile(agentProvider) && (
-          <div data-menu className="relative">
-            <button
-              onClick={() => setProfileMenu((o) => !o)}
-              title="Profile (account/config dir) — applies from the next turn"
-              className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
-            >
-              <AccountIcon /> {agentProfileName}
-            </button>
-            {profileMenu && (
-              <ul
-                className="absolute bottom-full left-0 z-30 mb-1 overflow-hidden rounded-lg border border-edge bg-panel shadow-lg"
-                style={{ minWidth: "11rem" }}
-              >
-                <li>
-                  <button
-                    onClick={() => { controller.setAgentConfigDir(null); setProfileMenu(false); }}
-                    className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                      !agentConfigDir ? "text-accent" : "text-gray-200"
-                    }`}
-                  >
-                    Default (home)
-                    {!agentConfigDir && <CheckIcon />}
-                  </button>
-                </li>
-                {accounts.map((p) => (
-                  <li key={p.id}>
-                    <button
-                      onClick={() => { controller.setAgentConfigDir(p.configDir); setProfileMenu(false); }}
-                      title={p.configDir}
-                      className={`flex w-full items-center justify-between px-2 py-1 text-left text-xs hover:bg-edge ${
-                        p.configDir === agentConfigDir ? "text-accent" : "text-gray-200"
-                      }`}
-                    >
-                      <span className="truncate">{p.name}</span>
-                      {p.configDir === agentConfigDir && <CheckIcon />}
-                    </button>
-                  </li>
-                ))}
-                <li className="border-t border-edge">
-                  <button
-                    onClick={() => void addAgentProfile()}
-                    className="w-full px-2 py-1 text-left text-xs text-accent hover:bg-edge"
-                  >
-                    + Add profile…
-                  </button>
-                </li>
-              </ul>
-            )}
-          </div>
-        )}
-
-        {agent && (agentProvider === "claude" || isAcp(agentProvider)) && (
+        {(agentProvider === "claude" || isAcp(agentProvider)) && (
           <button
             onClick={() => controller.setAgentApproval(!agentApproval)}
             title={
@@ -708,31 +556,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 ? "Approval: the agent asks before Bash/Edit/Write"
                 : "Auto: the agent runs without approval"
             }
-            className={`flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] ${
+            className={`flex shrink-0 items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] ${
               agentApproval
                 ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
                 : "border-edge text-muted hover:bg-edge hover:text-gray-200"
             }`}
           >
-            {agentApproval ? <><ApproveIcon /> Approve</> : <><AutoIcon /> Auto</>}
+            {agentApproval ? <><ApproveIcon /><span className="@max-[26rem]/bar:hidden">Approve</span></> : <><AutoIcon /><span className="@max-[26rem]/bar:hidden">Auto</span></>}
           </button>
         )}
 
-        {agent && agentTokens && (agentTokens.input > 0 || agentTokens.output > 0) && (
-          <span
-            className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
-            title="Session token totals (sent / received)"
-          >
-            <TokensIcon /> ↑{fmtTokens(agentTokens.input)} ↓{fmtTokens(agentTokens.output)}
-            {/* Cost is meaningful only on per-token (API key) billing. */}
-            {agentApiKey && agentTokens.costUsd > 0 && (
-              <span className="text-accent">
-                · ${agentTokens.costUsd.toFixed(agentTokens.costUsd < 1 ? 3 : 2)}
-              </span>
-            )}
-          </span>
-        )}
-        {agent && agentContext && agentContext.used > 0 && agentContext.window > 0 && (
+        {agentContext && agentContext.used > 0 && agentContext.window > 0 && (
           <ContextMeter
             {...meter("context")}
             context={agentContext}
@@ -745,32 +579,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             }}
           />
         )}
-        {/* Sits next to the occupancy meter on purpose: this button is what the
-            meter makes you want when it climbs. Hidden until there IS a session
-            to reset, so it can't imply an action that would do nothing. */}
-        {agent && agentSessionId && !agentBusy && (
-          <button
-            onClick={() => controller.newAgentSession()}
-            title="New agent session — the next task starts with an empty context window. Your visible history is kept."
-            className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200"
-          >
-            <NewSessionIcon /> New session
-          </button>
-        )}
-        {agent && agentSessionId && !agentBusy && controller.canOpenInTerminal() && (
-          <button
-            onClick={() => controller.openInTerminal()}
-            disabled={busy}
-            title={busy ? "The terminal of this project is running a command." : "Carry on this conversation in Claude's own screen, in this project's terminal. Quit it there to come back."}
-            className="shrink-0 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
-          >
-            Open in terminal
-          </button>
-        )}
-        {agent && (agentProvider === "acp-codex" || (agentProvider === "claude" && !agentApiKey)) && (
+        {(agentProvider === "acp-codex" || (agentProvider === "claude" && !agentApiKey)) && (
           <LimitsMeter {...meter("limits")} provider={agentProvider} configDir={agentConfigDir} sandboxed={settings.system.sandboxAgentCommands} />
         )}
-        {agent && agentProvider === "claude" && (
+        {agentProvider === "claude" && (
           <McpMeter
             {...meter("mcp")}
             servers={agentMcp}
@@ -783,12 +595,19 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             }}
           />
         )}
-        <span className="flex-1" />
+          <MoreMenu
+            {...meter("more")}
+            onNewSession={agentSessionId && !agentBusy ? () => { setOpenMenu(null); controller.newAgentSession(); } : undefined}
+            terminal={agentSessionId && !agentBusy && controller.canOpenInTerminal() ? { busy, open: () => { setOpenMenu(null); controller.openInTerminal(); } } : undefined}
+            tokens={agentTokens && (agentTokens.input > 0 || agentTokens.output > 0) ? { ...agentTokens, costUsd: agentApiKey ? agentTokens.costUsd : 0 } : null}
+          />
+        </div>
+        )}
         {agent ? (
           (agentBusy || agentChecking) && (
-            <span className="flex min-w-0 items-center gap-2">
+            <span className="ml-auto flex min-w-0 items-center gap-2">
               <span className="truncate text-accent" title={agentBusy ? undefined : agentChecking?.command}>
-                ● {agentBusy ? `${prov.label} is thinking…` : agentChecking?.command ? `Testing the work: ${agentChecking.command}` : "Checking the work…"}
+                ● <span className="@max-[26rem]/bar:hidden">{agentBusy ? `${prov.label} is thinking…` : agentChecking?.command ? `Testing the work: ${agentChecking.command}` : "Checking the work…"}</span>
               </span>
               {/* The reasoning itself, when the provider streams it. Folded away
                   by default: it is long, it arrives faster than anyone reads,
@@ -800,7 +619,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   title="Show what the agent is reasoning about"
                   className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
                 >
-                  {thoughtOpen ? <DownIcon /> : <RightIcon />} thinking
+                  {thoughtOpen ? <DownIcon /> : <RightIcon />}<span className="@max-[26rem]/bar:hidden"> thinking</span>
                 </button>
               )}
               <button
@@ -813,11 +632,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             </span>
           )
         ) : altScreen || interacting ? (
-          <span className="shrink-0 text-accent"><KeyboardIcon /> click for a new command</span>
+          <span className="ml-auto min-w-0 truncate text-accent"><KeyboardIcon /> click for a new command</span>
         ) : (
           busy && (
-            <span className="flex shrink-0 items-center gap-2">
-              <span className="text-yellow-400">● running…</span>
+            <span className="ml-auto flex shrink-0 items-center gap-2">
+              <span className="text-yellow-400">● <span className="@max-[26rem]/bar:hidden">running…</span></span>
               <button
                 onClick={() => void controller.killCommand()}
                 title="Kill the running command (use when Ctrl+C won't stop it — e.g. a dev server)"
@@ -834,7 +653,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       <button
         onClick={copyPath}
         title="Click to copy the path"
-        className="mb-1.5 flex min-w-0 max-w-full items-center gap-1 text-[11px] text-muted hover:text-gray-200"
+        className="mb-1.5 flex min-w-0 max-w-full items-center gap-1 font-mono text-[11px] text-muted hover:text-gray-200"
       >
         <FolderIcon />
         <span className="truncate">{cwd || "~"}</span>
@@ -962,7 +781,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <span className="select-none text-sm font-semibold leading-relaxed text-accent">
             {agent ? "✦" : "❯"}
           </span>
-          <div className="relative flex min-w-0 flex-1">
+          <div className={`relative flex min-w-0 flex-1 ${agent ? "font-chat" : "font-mono"}`}>
           {suggestion && (
             // The typed text again, unseen, so that the rest lands right after it.
             <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-sm leading-relaxed text-muted">

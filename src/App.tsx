@@ -15,6 +15,7 @@ import { addClosed, closedAt, dropClosed, listedClosed, samePath, type ClosedPro
 import { addTo, alsoIn, dropChat, dropProject, give, leftOn, projectsOf, readChatProjects, startChat, takeFrom, type ChatProjects } from "./projects/chatProjects";
 import { orchestratorControl } from "./strategy/orchestratorBridge";
 import { ProjectPicker } from "./projects/ProjectPicker";
+import { applyFonts } from "./util/fonts";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { serviceStore } from "./services/serviceStore";
@@ -380,6 +381,8 @@ export function App({ initial }: { initial: ShellController }) {
   };
   /** The projects of a chat are being chosen: a new one, or the one on screen. */
   const [picking, setPicking] = useState<"new" | "open" | null>(null);
+  /** The projects window opens to make a worktree of this one. */
+  const [worktreeOf, setWorktreeOf] = useState<string | null>(null);
   /** Put a project in a chat, and in front there. */
   const bring = (id: string, chat = bookRef.current.open) => {
     edit((b) => leftOn(addTo(b, chat, id), chat, id));
@@ -748,19 +751,6 @@ export function App({ initial }: { initial: ShellController }) {
     };
   }, [tabs]);
 
-  /** Sidebar "New worktree" button: branch off the active project, focus the new
-   *  tab, and on failure echo the git error into the source project's input. */
-  const newWorktree = async (branch: string) => {
-    const src = active;
-    const chat = bookRef.current.open;
-    const result = await createWorktree(src.id, branch);
-    if ("error" in result) {
-      src.controller.setInput(`# Worktree error: ${result.error}`);
-      return;
-    }
-    bring(result.id, chat);
-  };
-
   /** Orchestrator worktree-dispatch: branch off `srcId`, focus it, and hand the
    *  new session back so the assistant can run an agent in it. On failure returns
    *  the git error VERBATIM — the caller renders it, so a dispatch that can't land
@@ -826,6 +816,7 @@ export function App({ initial }: { initial: ShellController }) {
     edit((b) => give(b, b.open, ids));
     if (picking === "open") closeUnused(had.filter((id) => !ids.includes(id)));
     setPicking(null);
+    setWorktreeOf(null);
     const opened: Tab[] = [];
     for (const { id, name, cwd } of added) opened.push(await tabFor({ id, name, cwd }, true));
     if (opened.length) setActiveId(opened[0].id);
@@ -1020,7 +1011,8 @@ export function App({ initial }: { initial: ShellController }) {
         onOpenClosed={(p) => void openClosed(p)}
         onRemoveClosed={(project) => setPendingRemove({ kind: "forget", project })}
         onNew={newProject}
-        onNewWorktree={newWorktree}
+        onNewWorktree={(id) => { setWorktreeOf(id); setPicking("open"); }}
+        onBring={(id) => bring(id)}
         onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
         onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
         onTestTogether={(id) => {
@@ -1208,10 +1200,15 @@ export function App({ initial }: { initial: ShellController }) {
             onAssign={assignGroup}
             onCreateGroup={createGroup}
             onRenameGroup={renameGroup}
+            onSetGroupColor={setGroupColor}
+            palette={GROUP_COLORS}
             onDeleteGroup={deleteGroup}
+            worktreeOf={worktreeOf}
+            front={active.worktree?.parentId ?? active.id}
+            onWorktree={(id, branch) => createWorktreeForAgent(id, branch, bookRef.current.open)}
             onFolder={pickFolder}
             onDone={(ids, added) => void applyPick(ids, added)}
-            onCancel={() => setPicking(null)}
+            onCancel={() => { setPicking(null); setWorktreeOf(null); }}
           />
         )}
         {together && (
@@ -1313,21 +1310,10 @@ function ThemeApplier() {
   const { appearance } = useSettings();
   useEffect(() => {
     const root = document.documentElement;
-    // `--font-mono` is the Tailwind theme key behind the `font-mono` class on
-    // <body>, so overriding it here is what actually changes the whole UI.
-    // Setting it on the root element beats the @theme declaration (same
-    // property, higher specificity), and removing it falls back to that.
-    if (appearance.fontFamily) {
-      root.style.setProperty(
-        "--font-mono",
-        `"${appearance.fontFamily}", "JetBrains Mono", "Cascadia Code", Consolas, monospace`,
-      );
-    } else {
-      root.style.removeProperty("--font-mono");
-    }
     root.classList.remove("trace-fast", "trace-normal", "trace-stealth", "trace-static");
     if (appearance.traceSpeed !== "normal") root.classList.add(`trace-${appearance.traceSpeed}`);
-  }, [appearance.fontFamily, appearance.traceSpeed]);
+  }, [appearance.traceSpeed]);
+  useEffect(() => applyFonts(appearance), [appearance]);
 
   // The root font size: every rem in the app (and so nearly every size and gap
   // in it) is relative to this, which is why one number can resize the whole UI.
@@ -1402,14 +1388,12 @@ const CenterPanel = memo(function CenterPanel({
     <section
       className={`absolute inset-0 flex-col gap-2 overflow-hidden p-2 ${active ? "flex" : "hidden"}`}
     >
-      <div className="flex shrink-0 items-center gap-2 rounded-lg border border-edge bg-card px-3 py-1.5">
-        {/* Task progress lives up top: a trace bar that fills as the agent completes
-            its planned steps. Empty when there's no active plan (the cwd path now
-            lives under the Shell/Agent switch in the input bar). */}
-        <div className="min-w-0 flex-1">
-          {taskSteps !== "off" && agentProgress && agentProgress.length > 0 && <TraceProgress steps={agentProgress} busy={agentBusy} />}
+      {/* A trace bar that fills as the agent completes its planned steps. */}
+      {taskSteps !== "off" && agentProgress && agentProgress.length > 0 && (
+        <div className="shrink-0 rounded-lg border border-edge bg-card px-3 py-1.5">
+          <TraceProgress steps={agentProgress} busy={agentBusy} />
         </div>
-      </div>
+      )}
       {/* Chat panel — the conversation feed with the command input pinned below.
           In Review view it swaps to the review agent's feed + reviewer input. When a
           review agent exists, a thin header strip holds the Coding⇄Review switch in

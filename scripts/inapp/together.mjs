@@ -101,8 +101,10 @@ await scenario(async () => {
   // As when the pull request is somebody else's: its branch is only on GitHub.
   git("branch", "-qD", "tax");
   await call("click", { text: "shop", exact: true });
-  await call("click", { text: "New worktree", exact: true });
-  await call("type", { name: "branch name", text: "tax", submit: true });
+  await call("click", { text: "shop", exact: true, button: "right" });
+  await call("click", { text: "New worktree…" });
+  await call("type", { name: "Branch name", text: "tax" });
+  await call("click", { role: "button", name: "Create", exact: true });
   await until("tax", (x) => tab(x, "tax"));
   check("a worktree for a branch that is only on GitHub has its commits", fs.existsSync(path.join(tree, "..", "tax", "tax")) && git("rev-parse", "--abbrev-ref", "tax@{upstream}") === "origin/tax");
 

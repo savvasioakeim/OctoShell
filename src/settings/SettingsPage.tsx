@@ -105,7 +105,6 @@ const COLUMN_LABELS: { id: ColumnId; label: string }[] = [
 
 const POSITIONS = ["First (left)", "Second (middle)", "Third (right)"];
 
-/** Monospace fonts offered for the terminal/feed ("" = the app's theme default). */
 /** Monospace families worth offering, in rough order of how likely a developer
  *  is to want them. The list is filtered against what the machine actually has
  *  before it is shown: a family we cannot render is worse than useless in a
@@ -138,11 +137,33 @@ const FONT_CANDIDATES: string[] = [
   "Lucida Console",
 ];
 
-/** The candidates this machine can render. JetBrains Mono ships with the app,
- *  so it is always offered whatever the check says. A family the user already
+/** Families for reading, offered for menus and messages before the ones above. */
+const READING_CANDIDATES: string[] = [
+  "Inter Variable",
+  "Segoe UI",
+  "Aptos",
+  "Calibri",
+  "Verdana",
+  "Tahoma",
+  "Arial",
+  "Roboto",
+  "Open Sans",
+  "Noto Sans",
+  "Helvetica Neue",
+  "Avenir Next",
+  "Atkinson Hyperlegible",
+  "OpenDyslexic",
+  "Georgia",
+  "Cambria",
+];
+
+const BUNDLED = ["JetBrains Mono", "Inter Variable"];
+
+/** The candidates this machine can render. Two ship with the app, so they are
+ *  always offered whatever the check says. A family the user already
  *  chose stays in the list too, marked, so an unavailable saved value does not
  *  quietly turn into something else when the settings page opens. */
-function availableFonts(chosen: string): { label: string; value: string }[] {
+function availableFonts(chosen: string, candidates: string[], first: string): { label: string; value: string }[] {
   const has = (family: string) => {
     try {
       return document.fonts.check(`12px "${family}"`);
@@ -150,9 +171,9 @@ function availableFonts(chosen: string): { label: string; value: string }[] {
       return true; // no FontFaceSet: offer everything rather than nothing
     }
   };
-  const out = [{ label: "Theme default (JetBrains Mono)", value: "" }];
-  for (const family of FONT_CANDIDATES) {
-    if (family === "JetBrains Mono" || has(family)) out.push({ label: family, value: family });
+  const out = [{ label: first, value: "" }];
+  for (const family of candidates) {
+    if (BUNDLED.includes(family) || has(family)) out.push({ label: family.replace(" Variable", ""), value: family });
   }
   if (chosen && !out.some((o) => o.value === chosen)) {
     out.push({ label: `${chosen} (not installed)`, value: chosen });
@@ -1491,7 +1512,15 @@ function AppearanceTab() {
   // Probed once per visit to this tab: a font installed while the app is open
   // is rare, and probing on every render would run the check two dozen times a
   // keystroke.
-  const fonts = useMemo(() => availableFonts(appearance.fontFamily), [appearance.fontFamily]);
+  const { uiFont, chatFont, fontFamily } = appearance;
+  const fonts = useMemo(() => {
+    const all = [...READING_CANDIDATES, ...FONT_CANDIDATES];
+    return {
+      ui: availableFonts(uiFont, all, "Theme default (Inter)"),
+      chat: availableFonts(chatFont, all, "The same as menus"),
+      code: availableFonts(fontFamily, FONT_CANDIDATES, "Theme default (JetBrains Mono)"),
+    };
+  }, [uiFont, chatFont, fontFamily]);
 
   return (
     <>
@@ -1508,14 +1537,16 @@ function AppearanceTab() {
         </Field>
       </Section>
 
-      <Section title="Typography" desc="The font for the whole interface, terminal and feed included, and the size everything else scales from. Only fonts this machine has are listed.">
+      <Section title="Typography" desc="A font for each kind of text, and the size everything scales from. Only fonts this machine has are listed.">
         <div className="flex flex-col gap-4">
-          <Field label="Font">
-            <Select
-              value={appearance.fontFamily}
-              onChange={(v) => set({ fontFamily: v })}
-              options={fonts}
-            />
+          <Field label="Menus and settings">
+            <Select value={uiFont} onChange={(v) => set({ uiFont: v })} options={fonts.ui} />
+          </Field>
+          <Field label="Messages, yours and the agents'">
+            <Select value={chatFont} onChange={(v) => set({ chatFont: v })} options={fonts.chat} />
+          </Field>
+          <Field label="Terminal and code">
+            <Select value={fontFamily} onChange={(v) => set({ fontFamily: v })} options={fonts.code} />
           </Field>
           <Field label={`Interface size — ${appearance.fontSize}px`}>
             <div className="flex items-center gap-3">

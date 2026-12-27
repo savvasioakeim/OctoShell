@@ -22,6 +22,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Ellipsis,
   FileText,
   FlaskConical,
   FoldVertical,
@@ -108,6 +109,7 @@ export const LockedIcon = icon(Lock);
 export const MergeIcon = icon(GitMerge);
 export const MicIcon = icon(Mic);
 export const ModelIcon = icon(Cpu);
+export const MoreIcon = icon(Ellipsis);
 export const NewSessionIcon = icon(RotateCcw);
 export const NextRoundIcon = icon(RefreshCw);
 export const OpenFolderIcon = icon(FolderOpen);
@@ -133,6 +135,7 @@ export const SmartCommitIcon = icon(GitCommitHorizontal);
 export const StartIcon = icon(Play);
 export const StopIcon = icon(Square, "fill-current scale-75");
 export const SystemIcon = icon(Activity);
+export const TerminalIcon = icon(SquareTerminal);
 export const TestsIcon = icon(FlaskConical);
 export const TidyIcon = icon(LayoutGrid);
 export const TipIcon = icon(Lightbulb);

@@ -68,7 +68,7 @@ await scenario(async () => {
 
   await send("more [context 30000]");
   tab = await send("/context");
-  check("the reading above the input takes its size and keeps its own limit", await see("62k/1.0M"), tab.agent.context);
+  check("the reading above the input takes its size and keeps its own limit", tab.agent.context.used === 61698 && tab.agent.context.window === 1_000_000 && (await see("6%")), tab.agent.context);
 
   tab = await send("/usage");
   check("/usage refreshes the plan reading", last(tab).command === "usage" && (await see("week 55% left")), tab.agent.limits);

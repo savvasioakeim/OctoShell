@@ -1572,7 +1572,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         .map((r) => {
           const item = byId.get(r.id);
           if (!item) return null;
-          const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "— no verdict";
+          const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "no verdict";
           const notes = r.notes?.trim();
           const n = pointsIn(item).length;
           const done = Array.from({ length: n }, (_, i) => ticked(r, checks?.items[r.id], i)).filter(Boolean).length;
@@ -2037,12 +2037,13 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         </div>
         {/* One panel split by a single centre divider: Strategy (the primary
             planning entry) on the left, the run-controls cluster on the right,
-            reading as two glued panels joined by that vertical line. The panel
-            can be as narrow as 232px, so the cluster wraps rather than clipping
-            its last button. */}
-        <div className="mt-1 flex items-stretch overflow-hidden rounded-lg border border-edge bg-card">
+            reading as two glued panels joined by that vertical line. In a narrow
+            panel (232px is the least) Strategy has the first line to itself, and
+            the rest are one line below it, as icons where the words do not fit. */}
+        <div className="@container/side mt-1 overflow-hidden rounded-lg border border-edge bg-card">
+        <div className="flex items-stretch @max-[25rem]/side:flex-col">
           {onOpenStrategy && (
-            <div className="flex items-center px-1 py-1">
+            <div className="flex items-center px-1 py-1 @max-[25rem]/side:*:flex-1 @max-[25rem]/side:*:justify-center">
               <button
                 onClick={onOpenStrategy}
                 title="Strategy Mode — plan complex work with a moderated multi-agent discussion before coding"
@@ -2053,8 +2054,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               </button>
             </div>
           )}
-          <div className="w-px self-stretch bg-edge" />
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1">
+          <div className="w-px self-stretch bg-edge @max-[25rem]/side:h-px @max-[25rem]/side:w-auto" />
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1 @max-[25rem]/side:flex-nowrap">
           <button
             onClick={() => stopAll()}
             disabled={!canStop}
@@ -2065,7 +2066,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 : "border border-edge text-muted/50"
             }`}
           >
-            <StopIcon /> Stop
+            <StopIcon /> <span className="@max-[17.5rem]/side:hidden">Stop</span>
           </button>
           <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
           <button
@@ -2074,7 +2075,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               setSessionMenu(true);
             }}
             title="Chats — new chat + switch/search existing"
-            className="inline-flex h-6 items-center gap-1 rounded-sm border border-[#7c5cff]/50 px-1.5 text-[10px] text-muted hover:bg-[#7c5cff]/15 hover:text-gray-200"
+            className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent/50 px-1.5 text-[10px] text-muted hover:bg-accent/15 hover:text-gray-200"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="url(#chat-grad)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
               <defs>
@@ -2094,7 +2095,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               autoRun ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
-            {autoRun ? <AutoIcon /> : <ConfirmIcon />} {autoRun ? "Auto" : "Confirm"}
+            {autoRun ? <AutoIcon /> : <ConfirmIcon />} <span className="@max-[17.5rem]/side:hidden">{autoRun ? "Auto" : "Confirm"}</span>
           </button>
           <button
             onClick={() => setLiveWatch((v) => !v)}
@@ -2103,13 +2104,13 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 ? "Live watch: continues on its own when an agent finishes"
                 : "Live watch off"
             }
-            className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
+            className={`inline-flex h-6 min-w-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
               liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
             {liveWatch && watchingNow > 0 && <WorkingNode />}
             <WatchIcon />
-            <span className="truncate">
+            <span className="truncate @max-[17.5rem]/side:hidden">
               {liveWatch
                 ? watchingNow > 0
                   ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}`
@@ -2118,6 +2119,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             </span>
           </button>
           </div>
+        </div>
         </div>
       </div>
 
@@ -2202,16 +2204,16 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         <div className="mb-1.5 flex flex-wrap items-center gap-1">
           {agentTabs.map((t) => {
             const active = agentFilter === t.id;
-            const empty = t.count === 0 && t.id !== "all";
+            // A status nobody has is no choice. The one you filter by stays, to leave it.
+            if (t.count === 0 && t.id !== "all" && !active) return null;
             const dot = t.id === "all" ? null : STATUS_COLOR[t.id];
             return (
               <button
                 key={t.id}
                 onClick={() => setAgentFilter(t.id)}
-                disabled={empty}
                 className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-                } ${empty ? "opacity-40" : ""}`}
+                }`}
               >
                 {dot && <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />}
                 {t.label}
@@ -2300,7 +2302,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
 
       {/* Chat pane — log (scrolls) with the prompt pinned as its footer. */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-edge bg-card">
-      <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 text-sm">
+      <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5 font-chat text-sm">
         {messages.length === 0 && (
           <div className="text-muted">
             Ask me about the projects of this chat — I can see what's running in every terminal and agent.
@@ -2479,7 +2481,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               }
             }}
             placeholder="Ask about the projects of this chat…"
-            className="max-h-[330px] min-h-[2.85rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
+            className="max-h-[330px] min-h-[2.85rem] flex-1 resize-none overflow-y-auto bg-transparent font-chat text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
       </div>

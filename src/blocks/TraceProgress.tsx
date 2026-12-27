@@ -39,7 +39,8 @@ function traceHex(t: number): string {
  */
 export function TraceProgress({ steps, busy }: { steps: AgentStep[] | null; busy: boolean }) {
   const adapt = useAdapt();
-  const traceColor = (t: number) => adapt(traceHex(t), 2.2);
+  // The neon is the default theme's. The others have one colour for it, theirs.
+  const traceColor = (t: number) => `var(--violet, ${adapt(traceHex(t), 2.2)})`;
   if (!steps || steps.length === 0) return null;
   const total = steps.length;
   const completed = steps.filter((s) => s.status === "completed").length;
