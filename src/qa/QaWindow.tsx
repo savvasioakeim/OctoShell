@@ -4,6 +4,7 @@ import { pointsIn, stepsOf } from "./parseQa";
 import { dragHasFiles, filesFromDrop, isImageFile, saveDroppedFile } from "../util/drop";
 import { CAPTURE_HINT, CAPTURE_SHORTCUT, capturePointer } from "./captureShot";
 import { useDictation } from "../voice/useDictation";
+import { Neon } from "../ui/Neon";
 import micIcon from "../assets/mic.png";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -364,9 +365,9 @@ export function QaWindow() {
                   : "border-edge text-muted hover:bg-edge hover:text-gray-200"
               }`}
             >
-              <img
+              <Neon
                 src={micIcon}
-                alt=""
+                Icon={MicIcon}
                 className={`h-4 w-4 rounded-sm ${dictation.recording ? "animate-pulse" : ""}`}
               />
               {dictation.recording ? "Listening… click to stop" : "Dictate"}

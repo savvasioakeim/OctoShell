@@ -19,11 +19,12 @@ import { NOT_BROWSING, historyItems, remember, step } from "../util/promptHistor
 import { useDismiss } from "../util/useDismiss";
 import { ContextMeter, LimitsMeter, McpMeter, fmtTokens } from "./StatusMeters";
 import { useDictation } from "../voice/useDictation";
+import { Neon } from "../ui/Neon";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
 import attachIcon from "../assets/attach.png";
 import micIcon from "../assets/mic.png";
-import { AccountIcon, ApproveIcon, AttachIcon, AutoIcon, CheckIcon, CloseIcon, DownIcon, EffortIcon, FolderIcon, KeyboardIcon, ModelIcon, NewSessionIcon, RightIcon, ServerIcon, StopIcon, TokensIcon } from "../ui/icons";
+import { AccountIcon, ApproveIcon, AttachIcon, AutoIcon, CheckIcon, CloseIcon, CommentsIcon, DownIcon, EffortIcon, FolderIcon, KeyboardIcon, MicIcon, ModelIcon, NewSessionIcon, RightIcon, ServerIcon, ShellModeIcon, StopIcon, TokensIcon } from "../ui/icons";
 
 interface Props {
   controller: ShellController;
@@ -513,7 +514,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           title="Attach a file (path)"
           className="shrink-0 rounded-md transition-opacity hover:opacity-80"
         >
-          <img src={attachIcon} alt="Attach" className="h-6 w-6 rounded-md" />
+          <Neon src={attachIcon} Icon={AttachIcon} tile className="h-6 w-6 rounded-md" />
         </button>
         {/* Speech-to-text — dictate into the input. */}
         <button
@@ -526,7 +527,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             dictation.recording ? "ring-2 ring-pink-400 animate-pulse" : ""
           } ${dictation.error ? "ring-2 ring-red-400" : ""}`}
         >
-          <img src={micIcon} alt="Speech to text" className="h-6 w-6 rounded-md" />
+          <Neon src={micIcon} Icon={MicIcon} tile className="h-6 w-6 rounded-md" />
         </button>
 
 
@@ -1007,8 +1008,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
 /** Neon terminal-prompt tile for Shell mode / chat-bubble tile for Agent mode. */
 const ShellIcon = () => (
-  <img src={shellIcon} alt="" aria-hidden className="mr-1 h-4 w-4 rounded-[3px]" />
+  <Neon src={shellIcon} Icon={ShellModeIcon} className="mr-1 h-4 w-4 rounded-[3px]" />
 );
 const AgentIcon = () => (
-  <img src={agentIcon} alt="" aria-hidden className="mr-1 h-4 w-4 rounded-[3px]" />
+  <Neon src={agentIcon} Icon={CommentsIcon} className="mr-1 h-4 w-4 rounded-[3px]" />
 );

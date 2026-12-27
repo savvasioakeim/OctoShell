@@ -60,6 +60,7 @@ import {
   Smartphone,
   Sparkles,
   Square,
+  SquareTerminal,
   Trash2,
   TriangleAlert,
   Upload,
@@ -127,6 +128,7 @@ export const SearchIcon = icon(Search);
 export const SendIcon = icon(Send);
 export const ServerIcon = icon(Globe);
 export const SettingsIcon = icon(Settings);
+export const ShellModeIcon = icon(SquareTerminal);
 export const SmartCommitIcon = icon(GitCommitHorizontal);
 export const StartIcon = icon(Play);
 export const StopIcon = icon(Square, "fill-current scale-75");

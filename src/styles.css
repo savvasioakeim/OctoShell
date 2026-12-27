@@ -101,19 +101,30 @@ html {
    to the glyphs. A colour can't be a gradient, so this is a reusable class for
    prominent accent text (titles, labels) rather than a blanket text-accent swap. */
 .text-grad {
-  background-image: linear-gradient(180deg, #e879f9 0%, #7c5cff 100%);
+  background-image: linear-gradient(180deg, var(--icon-from) 0%, var(--icon-to) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
   color: transparent;
 }
 
-/* The outline icons of the big buttons (New worktree, New project, Settings), of a
-   worktree and of the chats. The default theme has its neon; the others set these
-   from their accent, in applyPalette. */
+/* The two ends of the gradient on titles and on the outline icons of the big buttons,
+   of a worktree and of the chats. The default theme has its neon, and pictures drawn
+   for it (ui/Neon). The others, which applyPalette marks, go by their accent. */
 :root {
   --icon-from: #e879f9;
   --icon-to: #7c5cff;
+}
+:root[data-look="themed"] {
+  --icon-from: var(--color-accent);
+  --icon-to: color-mix(in oklab, var(--color-accent) 75%, var(--octo-fg));
+}
+.only-themed,
+:root[data-look="themed"] .only-neon {
+  display: none;
+}
+:root[data-look="themed"] .only-themed {
+  display: inline-flex;
 }
 
 /* Primary/accent action button (e.g. "+ Add profile"). Solid accent fill;
@@ -318,8 +329,3 @@ html {
   color-scheme: light;
 }
 
-/* The neon gradient used for prominent accent text is pink-to-violet, which
-   on white leaves the pink half barely there. Same two hues, deep end. */
-:root[data-palette="light"] .text-grad {
-  background-image: linear-gradient(180deg, #a21caf 0%, #5b21b6 100%);
-}

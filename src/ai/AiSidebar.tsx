@@ -12,6 +12,7 @@ import { Markdown } from "../blocks/Markdown";
 import { CommandBlockView } from "../blocks/CommandBlock";
 import { OptionList } from "../blocks/OptionList";
 import { WorkingNode } from "../blocks/WorkingNode";
+import { Neon } from "../ui/Neon";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
@@ -2047,7 +2048,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 title="Strategy Mode — plan complex work with a moderated multi-agent discussion before coding"
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/15"
               >
-                <img src={strategyIcon} alt="" className="h-6 w-6 object-contain" />
+                <Neon src={strategyIcon} className="h-6 w-6 object-contain" />
                 Strategy
               </button>
             </div>

@@ -730,12 +730,6 @@ const GREY_MAP: [string, keyof Palette][] = [
   ["--color-gray-400", "textDim"],
 ];
 
-/** The two ends of the big buttons' icons, in the theme's accent. */
-const ICON_VARS = [
-  ["--icon-from", "var(--color-accent)"],
-  ["--icon-to", "color-mix(in oklab, var(--color-accent) 75%, var(--octo-fg))"],
-] as const;
-
 /** The CSS custom properties the palette maps onto, as styles.css declares
  *  them. Setting them on the root overrides the `@theme` defaults, so every
  *  `bg-card` / `border-edge` / `text-muted` in the app follows. */
@@ -744,11 +738,10 @@ export function applyPalette(p: Palette, root: HTMLElement = document.documentEl
   for (const [v, k] of GREY_MAP) root.style.setProperty(v, p[k] as string);
   root.style.setProperty("--octo-fg", p.fg);
   root.style.setProperty("--color-onaccent", p.onAccent);
-  // The default theme keeps the neon that styles.css gives these.
-  for (const [v, colour] of ICON_VARS) {
-    if (p === OCTO_PALETTE) root.style.removeProperty(v);
-    else root.style.setProperty(v, colour);
-  }
+  // The default theme keeps its neon, see styles.css. By its colours, as the one
+  // from the last run comes out of storage and is another object.
+  if (p.accent === OCTO_PALETTE.accent && p.card === OCTO_PALETTE.card) delete root.dataset.look;
+  else root.dataset.look = "themed";
   // The terminal colours as CSS too, not only as xterm options: finished
   // commands keep their output as HTML that points at these (see util/ansi),
   // so setting them here re-colours the whole scrollback.
@@ -768,7 +761,7 @@ export function clearPalette(root: HTMLElement = document.documentElement): void
   for (const [v] of GREY_MAP) root.style.removeProperty(v);
   root.style.removeProperty("--octo-fg");
   root.style.removeProperty("--color-onaccent");
-  for (const [v] of ICON_VARS) root.style.removeProperty(v);
+  delete root.dataset.look;
   for (let i = 0; i < 16; i++) root.style.removeProperty(`--ansi-${i}`);
   delete root.dataset.palette;
 }

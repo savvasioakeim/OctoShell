@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
+import { Neon } from "../ui/Neon";
 import strategyIcon from "../assets/strategy.png";
 import { PROVIDERS } from "../agents/providers";
 import { modelsFor, profilesFor, useSettings } from "../settings/settingsStore";
@@ -85,7 +86,7 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
     >
       {/* Header — makes it obvious this is the planning phase, not implementation. */}
       <div className="flex shrink-0 items-center gap-3 border-b border-edge bg-linear-to-r from-accent/15 to-transparent px-4 py-2.5">
-        <img src={strategyIcon} alt="" className="h-7 w-7 rounded-md object-contain" />
+        <Neon src={strategyIcon} className="h-7 w-7 shrink-0 rounded-md object-contain" />
         <div className="min-w-0 flex-1">
           <div className="text-grad text-sm font-semibold">Strategy Mode</div>
           <div className="truncate text-[11px] text-muted">
