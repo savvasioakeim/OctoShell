@@ -76,7 +76,7 @@ export interface QaResult {
 export interface QaChecks {
   /** `ready`: written, and waiting for you to see and run them. */
   state: "writing" | "ready" | "running" | "done" | "stopped";
-  /** Why it stopped. */
+  /** Why it stopped, or what it had to do without. */
   note?: string;
   /** By item, one for each of its steps. */
   items: Record<string, CheckPoint[]>;

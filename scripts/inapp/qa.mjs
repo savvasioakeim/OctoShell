@@ -3,6 +3,7 @@
 // it is driven through WebView2's own debugging port, on Windows only.
 // Needs `npm run test:build`.
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { STUB_DIR, call, installStub, launch, quit, removeStub, sandbox, sleep, until } from "../test-bridge/client.mjs";
@@ -62,6 +63,10 @@ await scenario(async () => {
   installStub();
   for (const f of ["asked", "checks-asked.txt"]) fs.rmSync(path.join(STUB_DIR, f), { recursive: true, force: true });
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  // Another program has the port at first.
+  const taken = http.createServer((_, r) => r.end("not the shop")).listen(0);
+  await new Promise((r) => taken.once("listening", r));
+  fs.writeFileSync(path.join(repo, ".env"), `PORT=${taken.address().port}`);
   fs.writeFileSync(path.join(repo, "server.mjs"), 'import http from "node:http";\nhttp.createServer((q, r) => r.end("coupon box")).listen(process.env.PORT, () => console.log("http://localhost:" + process.env.PORT));\n');
   fs.writeFileSync(path.join(STUB_DIR, "qa.txt"), JSON.stringify([
     { title: "Coupon", project: "shop", startCommand: "node server.mjs", steps: ["The box is on the page", "The total is right", "It looks good"] },
@@ -87,7 +92,13 @@ await scenario(async () => {
   check("a step can be ticked", await qa.ticks() === "[false,false,true]", await qa.ticks());
 
   await qa.click("Check what you can");
-  check("the commands are shown", await qa.shows("Claude wrote these 2 commands", 90) && (await qa.text()).includes("exit 3"), await qa.text());
+  check("without its server, it says who has the port", await qa.shows(`Port ${taken.address().port} is in use by`, 60) && fs.readFileSync(asked, "utf8").includes("dev server does not run"), await qa.text());
+  await qa.click("Don't run");
+  taken.closeAllConnections();
+  await new Promise((r) => taken.close(r));
+  await qa.shows("Check what you can");
+  await qa.click("Check what you can");
+  check("the commands are shown", await qa.shows("Claude wrote these 2 commands", 60) && (await qa.text()).includes("exit 3"), await qa.text());
   check("and none has run", !fs.existsSync(ran));
   const said = fs.readFileSync(asked, "utf8");
   check("Claude could only read, in that folder", said.split("\n")[0].includes("--tools Read,Grep,Glob") && said.split("\n")[0].includes(`--add-dir ${repo}`) && !said.split("\n")[0].includes("dangerously"), said.split("\n")[0]);

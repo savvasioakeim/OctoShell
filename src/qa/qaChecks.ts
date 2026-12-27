@@ -24,7 +24,7 @@ export interface Place {
   cwd: string;
   /** Its code was put together anew, under a dev server that may still run the old. */
   remade?: boolean;
-  start?: () => Promise<{ url?: string }>;
+  start?: () => Promise<{ error?: string }>;
 }
 
 interface Job {
@@ -76,7 +76,7 @@ class Checks {
       } finally {
         this.finish(session, job);
       }
-      if (run && !job.stopped) notify("🐙 QA checked", `${qaHistory.get(session)?.title ?? "QA"}: ${job.checks.note ?? checksLine(Object.values(job.checks.items).flat())}`);
+      if (run && !job.stopped) notify("🐙 QA checked", `${qaHistory.get(session)?.title ?? "QA"}: ${[job.checks.note, checksLine(Object.values(job.checks.items).flat())].filter(Boolean).join(" ")}`);
     });
     this.last = mine;
     await mine;
@@ -132,6 +132,7 @@ class Checks {
     const found: Record<string, CheckPoint[]> = {};
     const folders: Record<string, string> = {};
     const urls: Record<string, string> = {};
+    const notes = new Set<string>();
     const groups = new Map<string, { place: Place; items: QaItem[] }>();
     for (const item of items) {
       const leave = (why: string) => { found[item.id] = pointsIn(item).map(() => ({ why })); };
@@ -153,7 +154,8 @@ class Checks {
       }
     }
     for (const { place, items } of groups.values()) {
-      const url = await this.server(place, fresh, job);
+      const { url, error } = await this.server(place, fresh, job);
+      if (error) notes.add(`The dev server did not start, so nothing was asked of it. ${error}`);
       if (job.stopped) return;
       const asked = items.map((it) => ({ title: it.title, steps: pointsIn(it) }));
       const { orchestrator: o } = settingsStore.getSnapshot();
@@ -176,27 +178,28 @@ class Checks {
       });
     }
     const any = Object.values(found).flat().some((p) => p.command);
-    job.checks = { state: any ? "ready" : "done", items: found, folders, urls };
+    job.checks = { state: any ? "ready" : "done", items: found, folders, urls, note: [...notes].join(" ") || undefined };
     this.emit();
   }
 
   /** The address of the place's dev server, once it answers. `fresh`: one that ran
    *  before its code was put together starts again. */
-  private async server(place: Place, fresh: boolean, job: Job): Promise<string | undefined> {
+  private async server(place: Place, fresh: boolean, job: Job): Promise<{ url?: string; error?: string }> {
     const here = () => serviceStore.getSnapshot().find((s) => normKey(s.cwd) === normKey(place.cwd) && s.status !== "exited");
     const old = here();
     if (old && fresh && place.remade) await serviceStore.restart(old.id);
     else if (!old) {
-      if (!place.start) return undefined;
+      if (!place.start) return {};
       // Without one, the steps that need no server can still be checked.
-      await place.start().catch((e) => console.warn("no dev server for the QA checks", e));
+      const { error } = await place.start();
+      if (error) return { error };
     }
     for (const end = Date.now() + SERVER_MS; Date.now() < end && !job.stopped; await new Promise((r) => setTimeout(r, 300))) {
       const s = here();
-      if (!s) return undefined;
-      if (s.status === "running") return s.url;
+      if (!s) return { error: "It ended by itself. Its output is in Services." };
+      if (s.status === "running") return { url: s.url };
     }
-    return undefined;
+    return { error: `It was not up after ${SERVER_MS / 1000} seconds.` };
   }
 
   private async execute(session: string, job: Job): Promise<void> {
@@ -204,9 +207,10 @@ class Checks {
       const url = job.checks.urls?.[item.id];
       if (!url || !job.checks.items[item.id]?.some((p) => p.command)) continue;
       const place = this.place?.(item);
-      const now = place && await this.server(place, false, job);
+      const now = place && (await this.server(place, false, job));
       if (job.stopped) return;
-      if (now !== url) throw new Error("The dev server is not where these commands look for it. Have them written again.");
+      if (now?.error) throw new Error(`The dev server did not start. ${now.error}`);
+      if (now?.url !== url) throw new Error("The dev server is not where these commands look for it. Have them written again.");
     }
     const items = Object.fromEntries(Object.entries(job.checks.items).map(([id, points]) => [id, points.map((p) => ({ ...p }))]));
     job.checks = { ...job.checks, state: "running", items };

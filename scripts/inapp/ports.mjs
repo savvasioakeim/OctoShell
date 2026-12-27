@@ -106,7 +106,7 @@ await scenario(async () => {
   const on3000 = await who(3000);
   check("a guessed port says that it is a guess", (await asks(3000)) && (await appears("is a guess")));
   await call("click", { role: "button", name: "start it anyway" });
-  check("and can be started anyway", (await comes(async () => (await who(own))?.dir === "green")) && (await who(3000))?.pid === on3000?.pid);
+  check("and can be started anyway", (await comes(async () => (await who(own))?.dir === "green")) && Object.is((await who(3000))?.pid, on3000?.pid)); // NaN when it is not one of ours
 
   const last = await outside(await freePort());
   const lastPort = Number(last.spawnargs[2]);

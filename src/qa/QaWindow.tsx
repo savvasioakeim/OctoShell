@@ -451,6 +451,7 @@ function Checks({ items, checks, act }: { items: QaItem[]; checks?: QaChecks; ac
     return (
       <div className="mb-3 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2">
         <p className="text-xs text-gray-200">Claude wrote {commands.length === 1 ? "this command" : `these ${commands.length} commands`}. Read {commands.length === 1 ? "it" : "them"} before OctoShell runs {commands.length === 1 ? "it" : "them"} on your computer.</p>
+        {checks.note && <p className="mt-1 break-words text-[11px] text-amber-300">{checks.note}</p>}
         <div className="mt-2 max-h-60 space-y-2 overflow-y-auto">
           {items.map((it) => (checks.items[it.id] ?? []).map((p, i) => p.command && (
             <div key={`${it.id}:${i}`} className="text-[11px]">
@@ -473,6 +474,7 @@ function Checks({ items, checks, act }: { items: QaItem[]; checks?: QaChecks; ac
         {checks?.state === "running" && `Checking, ${commands.filter((p) => p.state).length} of ${commands.length} done…`}
         {checks?.state === "stopped" && checks.note}
         {checks?.state === "done" && `Checked by commands: ${checksLine(all)}`}
+        {checks?.state === "done" && checks.note && <span className="block text-amber-300">{checks.note}</span>}
       </span>
       <button
         onClick={() => act(busy ? "stop" : "write")}
