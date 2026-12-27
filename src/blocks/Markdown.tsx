@@ -1,4 +1,4 @@
-import { Children, memo, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { Children, Fragment, memo, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,7 +8,7 @@ import { HtmlPage } from "./HtmlPage";
 import { isHtml } from "./pageDoc";
 import { asWritten, isWebLink, pictureFile } from "./markdownText";
 import { Picture } from "./Picture";
-import { CompactedIcon, DeleteIcon, HaltIcon, NewSessionIcon, QaIcon, SendIcon, StopIcon, TestsIcon, WarningIcon } from "../ui/icons";
+import { CheckIcon, CloseIcon, CompactedIcon, DeleteIcon, HaltIcon, NewSessionIcon, QaIcon, SendIcon, StopIcon, TestsIcon, WarningIcon } from "../ui/icons";
 
 /** A plain `<a>` would take the app's own window to the page. */
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
@@ -60,6 +60,8 @@ function FencedCode({ code, lang }: { code: string; lang: string }) {
 /** A reply is a message, not a document: its headings are all one size. */
 const heading = ({ children }: { children?: ReactNode }) => <div className="mb-1 mt-3 font-semibold text-gray-100">{children}</div>;
 
+const ITEM = "my-0.5 whitespace-pre-wrap [&>ol]:my-0.5 [&>p]:my-1 [&>ul]:my-0.5";
+
 // Out here, so a render does not make them anew and mount every block again.
 const COMPONENTS: Components = {
   h1: heading, h2: heading, h3: heading, h4: heading, h5: heading, h6: heading,
@@ -72,11 +74,7 @@ const COMPONENTS: Components = {
   ),
   ol: ({ start, children }) => <ol start={start} className="my-2 list-decimal whitespace-normal pl-7">{children}</ol>,
   // The line breaks between its parts would be drawn too.
-  li: ({ children }) => (
-    <li className="my-0.5 whitespace-pre-wrap [&>ol]:my-0.5 [&>p]:my-1 [&>ul]:my-0.5">
-      {Children.toArray(children).filter((c) => c !== "\n")}
-    </li>
-  ),
+  li: ({ children }) => <li className={ITEM}>{Children.toArray(children).filter((c) => c !== "\n")}</li>,
   input: ({ checked }) => <input type="checkbox" checked={!!checked} disabled className="mr-1.5 align-middle accent-accent" />,
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   // The window loads no pictures from outside: those are links.
@@ -100,21 +98,29 @@ const COMPONENTS: Components = {
 };
 /** The signs OctoShell starts its own messages with. They stay in the text, which the
  *  orchestrator reads, and are drawn as icons. */
-const SIGNS: [string, ComponentType][] = [
-  ["⚠️", WarningIcon], ["🗜", CompactedIcon], ["🧠", NewSessionIcon], ["🧪", TestsIcon], ["🔍", QaIcon],
-  ["🚀", SendIcon], ["🧹", DeleteIcon], ["🛑", HaltIcon], ["⏹️", StopIcon],
+const SIGNS: [sign: string, icon: ComponentType<{ className?: string }>, tone: string][] = [
+  ["⚠️", WarningIcon, "text-amber-300"], ["🛑", HaltIcon, "text-red-300"], ["⏹️", StopIcon, "text-red-300"],
+  ["🔍", QaIcon, "text-emerald-300"], ["🚀", SendIcon, "text-accent"], ["🧪", TestsIcon, "text-accent"],
+  ["🗜", CompactedIcon, "text-accent"], ["🧠", NewSessionIcon, "text-accent"], ["🧹", DeleteIcon, "text-muted"],
 ];
+/** The verdict in a line of the QA's summary: "**title** — ✓ approve · note: …". */
+const verdict = (part: ReactNode) => {
+  const m = typeof part === "string" ? /^ — ([✓✗]) (.*)$/s.exec(part) : null;
+  if (!m) return part;
+  return <Fragment key="verdict"> — {m[1] === "✓" ? <CheckIcon className="text-emerald-300" /> : <CloseIcon className="text-red-300" />} {m[2]}</Fragment>;
+};
 const signOf = (text: unknown) => (typeof text === "string" ? SIGNS.find(([sign]) => text.startsWith(`${sign} `)) : undefined);
 
 /** For a message that starts with such a sign: its other paragraphs can have one too. */
 const SIGNED: Components = {
   ...COMPONENTS,
+  li: ({ children }) => <li className={ITEM}>{Children.toArray(children).filter((c) => c !== "\n").map(verdict)}</li>,
   p: ({ children }) => {
     const [first, ...rest] = Children.toArray(children);
     const found = signOf(first);
     if (!found) return <p className="my-2 whitespace-pre-wrap">{children}</p>;
-    const [sign, Icon] = found;
-    return <p className="my-2 whitespace-pre-wrap"><Icon />{String(first).slice(sign.length)}{rest}</p>;
+    const [sign, Icon, tone] = found;
+    return <p className="my-2 whitespace-pre-wrap"><Icon className={tone} />{String(first).slice(sign.length)}{rest}</p>;
   },
 };
 // "~5 ms" is about 5 ms, not struck out.

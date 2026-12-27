@@ -987,7 +987,7 @@ function ContextMenu({
       <div className="fixed inset-0 z-40" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }} />
       <div
         ref={box}
-        className="fixed z-50 overflow-y-auto overflow-x-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl"
+        className="fixed z-50 overflow-y-auto overflow-x-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl [&_button:not(.text-red-300)>svg]:text-accent"
         style={{ top: pos.top, left: pos.left, width: 220, maxHeight: pos.maxHeight }}
       >
         {ctx.kind === "blank" && (

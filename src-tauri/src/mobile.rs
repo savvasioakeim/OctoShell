@@ -360,16 +360,12 @@ async fn ui() -> axum::response::Response {
     ([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], MOBILE_HTML).into_response()
 }
 
-/// The app icon, as SVG. One file, no raster sizes to keep in step — Android
-/// accepts SVG in a manifest and scales it for every launcher density.
-const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
-<rect width="192" height="192" rx="42" fill="#292D3E"/>
-<text x="96" y="130" font-size="104" text-anchor="middle">🐙</text>
-</svg>"##;
+/// The app icon, the one the window has.
+const ICON_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
 
 async fn icon() -> axum::response::Response {
     use axum::response::IntoResponse;
-    ([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], ICON_SVG).into_response()
+    ([(axum::http::header::CONTENT_TYPE, "image/png")], ICON_PNG).into_response()
 }
 
 /// A service worker exists for one reason: Chrome refuses to treat a page as
@@ -389,8 +385,8 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title || "OctoShell", {
       body: data.body || "",
-      icon: "/icon.svg",
-      badge: "/icon.svg",
+      icon: "/icon.png",
+      badge: "/icon.png",
       // Collapse repeats: five agents finishing shouldn't be five rows on the
       // lock screen, and the newest is the one worth reading.
       tag: "octoshell",
@@ -433,7 +429,7 @@ async fn manifest() -> axum::response::Response {
         "background_color": "#292D3E",
         "theme_color": "#292D3E",
         "icons": [
-            { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+            { "src": "/icon.png", "sizes": "256x256", "type": "image/png", "purpose": "any" }
         ]
     });
     (
@@ -742,7 +738,7 @@ async fn start_sharing(
         .route("/api/push/subscribe", post(push_subscribe))
         .route("/", get(ui))
         .route("/manifest.webmanifest", get(manifest))
-        .route("/icon.svg", get(icon))
+        .route("/icon.png", get(icon))
         .route("/sw.js", get(service_worker))
         .with_state(app_state);
 
@@ -1042,7 +1038,7 @@ mod tests {
         assert_eq!(r.status(), 200);
 
         // The PWA's own files must be public too, or Chrome can't install it.
-        for path in ["/manifest.webmanifest", "/icon.svg", "/sw.js"] {
+        for path in ["/manifest.webmanifest", "/icon.png", "/sw.js"] {
             let r = http.get(format!("{base}{path}")).send().await.unwrap();
             assert_eq!(r.status(), 200, "{path} must be served without a token");
         }

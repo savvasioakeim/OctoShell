@@ -146,7 +146,7 @@ class ServiceStore {
         if (busy && before.status !== "exited") Object.assign(e, before);
         else e.status = "exited";
         if (busy) Object.assign(e, { busy, asking: ask });
-        e.logs.push(`⚠️ ${message ?? err}`);
+        e.logs.push(`OctoShell: ${message ?? err}`);
       });
       return { error: message ?? String(err) };
     }

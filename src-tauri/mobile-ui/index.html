@@ -52,6 +52,7 @@
   .card { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
   .card.urgent { border-color: var(--warn); background: rgba(251,191,36,.07); }
   .row { display: flex; align-items: center; gap: 10px; }
+  .icon svg { width: 1.2em; height: 1.2em; vertical-align: -.22em; }
   .muted { color: var(--muted); font-size: 13px; }
   .tiny { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .12em; }
   .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--edge); }
@@ -89,7 +90,7 @@
 <body>
 <header>
   <button id="back" style="display:none;padding:6px 11px;min-height:36px">←</button>
-  <span style="font-size:18px">🐙</span>
+  <img src="/icon.png" alt="" width="26" height="26">
   <h1 class="clip">OctoShell</h1>
   <span class="sp"></span>
   <button id="more" style="display:none;padding:6px 12px;min-height:36px">⋯</button>
@@ -116,13 +117,27 @@
     for (const k of kids.flat()) n.append(k?.nodeType ? k : document.createTextNode(String(k)));
     return n;
   };
+  // Lucide's drawings, as in the app's own window. The markup is ours and fixed.
+  const DRAWINGS = {
+    alerts: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+    orchestrator: '<rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/>',
+    tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>',
+    phone: '<rect x="6" y="2" width="12" height="20" rx="2" ry="2"/><path d="M12 18h.01"/>',
+    failed: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  };
+  const icon = (name, color = "") => {
+    const n = el("span", { className: "icon", ariaHidden: "true" });
+    n.style.color = color;
+    n.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${DRAWINGS[name]}</svg>`;
+    return n;
+  };
   const moreBtn = document.getElementById("more");
   // Alerts, Install and Sign out are all rare, and all three lost their fight
   // with the title in the header: "Sign out" wrapped onto two lines at 390px.
   // They live in an overflow menu now and keep their full labels.
   const outBtn = el("button", {}, "Sign out");
   const installBtn = el("button", { style: "display:none" }, "Install");
-  const notifyBtn = el("button", { style: "display:none" }, "🔔 Alerts");
+  const notifyBtn = el("button", { style: "display:none" }, icon("alerts"), " Alerts");
   const menu = el("div", { className: "menu", style: "display:none" }, notifyBtn, installBtn, outBtn);
   const closeMenu = () => { menu.style.display = "none"; };
   const menuHasAnything = () =>
@@ -241,7 +256,7 @@
       // and picking the right project yourself is the fallback.
       const orch = el("div", { className: "card" },
         el("div", { className: "row" },
-          el("strong", { className: "grow clip" }, "🧠 Orchestrator"),
+          el("strong", { className: "grow clip" }, icon("orchestrator", "var(--accent)"), " Orchestrator"),
           el("span", { className: "muted" }, pr.orchestratorThinking ? "thinking" : "")),
         el("p", { className: "muted", style: "margin:6px 0 0" }, "Talk to the one that runs the others."));
       orch.onclick = () => { view = { name: "orchestrator" }; render(); };
@@ -518,7 +533,7 @@
     if (b.kind === "command") {
       return el("div", { className: "card" },
         el("div", { className: "row" },
-          el("span", {}, b.status === "error" ? "✗" : "$"),
+          el("span", {}, b.status === "error" ? icon("failed", "var(--bad)") : "$"),
           el("strong", { style: "font-family:ui-monospace,monospace;font-size:13px" }, b.command),
           el("span", { className: "muted", style: "margin-left:auto" }, ago(b.at))),
         b.output ? el("pre", {}, b.output) : "");
@@ -526,13 +541,13 @@
     if (b.kind === "agentText") {
       return el("div", { className: "card" },
         el("div", { className: "row" },
-          el("span", { className: "tiny" }, b.role === "user" ? (b.via === "phone" ? "You 📱" : "You") : "Agent"),
+          el("span", { className: "tiny" }, b.role === "user" ? "You" : "Agent", b.via === "phone" ? [" ", icon("phone")] : []),
           el("span", { className: "muted", style: "margin-left:auto" }, ago(b.at))),
         el("p", { style: "margin:6px 0 0;white-space:pre-wrap" }, b.text || ""));
     }
     if (b.kind === "agentTool") {
       return el("div", { className: "card" },
-        el("div", { className: "row" }, el("span", { className: "muted" }, "🔧 " + b.tool), el("span", { className: "muted", style: "margin-left:auto" }, b.status || "")),
+        el("div", { className: "row" }, el("span", { className: "muted" }, icon("tool"), " " + b.tool), el("span", { className: "muted", style: "margin-left:auto" }, b.status || "")),
         b.input ? el("pre", {}, b.input) : "");
     }
     return el("div", { className: "card muted" }, b.kind);
@@ -621,7 +636,7 @@
           auth: raw?.keys?.auth ?? bytesToB64(sub.getKey("auth")),
         }),
       });
-      notifyBtn.textContent = "🔔 On";
+      notifyBtn.replaceChildren(icon("alerts", "var(--ok)"), " On");
       notifyBtn.disabled = true;
     } catch (e) {
       notifyBtn.disabled = false;
@@ -644,10 +659,10 @@
       const reg = await navigator.serviceWorker.ready;
       const existing = await reg.pushManager.getSubscription();
       if (existing && Notification.permission === "granted") {
-        notifyBtn.textContent = "🔔 On";
+        notifyBtn.replaceChildren(icon("alerts", "var(--ok)"), " On");
         notifyBtn.disabled = true;
       } else {
-        notifyBtn.textContent = "🔔 Alerts";
+        notifyBtn.replaceChildren(icon("alerts"), " Alerts");
         notifyBtn.disabled = false;
       }
     } catch { /* leave it offering */ }

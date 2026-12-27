@@ -2692,7 +2692,7 @@ function ActionCard({
   const doneLabel = isTogether ? "Tested pull requests together in" : isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
   const dismissLabel = isTogether ? "Test together" : isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
   const verbLabel = isTogether ? "Test pull requests together in" : isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";
-  const VerbIcon = isTogether ? MergeIcon : isDispatch ? SendIcon : isReview ? ReviewIcon : HaltIcon;
+  const [VerbIcon, tone] = isTogether ? [MergeIcon, "text-emerald-300"] : isDispatch ? [SendIcon, "text-accent"] : isReview ? [ReviewIcon, "text-sky-300"] : [HaltIcon, "text-red-300"];
 
   // In flight. Worktree dispatch can sit here for seconds (git + dependency copy),
   // and silence is what made people click Confirm again, so say so plainly.
@@ -2752,7 +2752,7 @@ function ActionCard({
   return (
     <div className="rounded-lg border border-accent/40 bg-card px-2.5 py-2">
       <div className="flex items-center gap-1.5 text-xs font-semibold">
-        <VerbIcon />
+        <VerbIcon className={tone} />
         <span className="text-grad">
           {verbLabel} {target}
         </span>
