@@ -1,3 +1,4 @@
+mod accounts;
 mod acp;
 mod agent;
 mod ai;
@@ -248,6 +249,7 @@ pub fn run() {
             pty::open_url,
             pty::open_editor,
             pty::health_check,
+            accounts::agent_accounts,
             pty::platform_info,
             ai::ai_chat,
             ai::ai_cancel,

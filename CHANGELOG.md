@@ -10,6 +10,9 @@ in a release; it becomes the next version's heading when that release is cut.
 
 ## Unreleased
 
+- A new installation goes on after the check of the tools with three small steps: sign in to
+  Claude Code or Codex, choose a folder, and take a first task from a few examples. Each can be
+  skipped, and Settings, System shows them again.
 - The icons are one set of line drawings, in the colours of your theme. They were emoji,
   which look different on Windows and on a Mac.
 - Titles, the big buttons and the buttons beside the input follow the theme you chose.

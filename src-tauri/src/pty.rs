@@ -105,6 +105,8 @@ impl PtyManager {
         let mut child = None;
         let mut last_err = String::from("no shell to try");
         for builder in shells::commands(shell_id, &start_dir)? {
+            #[cfg(all(debug_assertions, test_bridge))]
+            let builder = crate::testbridge::with_stubs(builder);
             match pair.slave.spawn_command(builder) {
                 Ok(mut c) => {
                     // Tie the shell (and every command it runs) to OctoShell's lifetime
@@ -888,6 +890,7 @@ pub struct HealthCheck {
     claude: bool,
     gemini: bool,
     node: bool,
+    git: bool,
     gh: bool,
     /// PowerShell 7. Required on Windows (the core shell + completion engine);
     /// merely one shell option elsewhere.
@@ -918,6 +921,7 @@ pub fn health_check() -> HealthCheck {
         claude: platform::which_cmd("claude"),
         gemini: platform::which_cmd("gemini"),
         node: platform::which_cmd("node"),
+        git: platform::which_cmd("git"),
         gh: platform::which_cmd("gh"),
         pwsh,
         shell_ok,

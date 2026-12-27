@@ -7,13 +7,14 @@
 
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { KEY, saveJSON } from "../util/persist";
+import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { platform, type OS } from "../platform/platform";
 
 interface HealthCheck {
   claude: boolean;
   gemini: boolean;
   node: boolean;
+  git: boolean;
   gh: boolean;
   /** PowerShell 7 — the required shell on Windows, just an option elsewhere. */
   pwsh: boolean;
@@ -26,7 +27,7 @@ interface HealthCheck {
 
 /** The keys a dependency row can be keyed by (the health flags, plus `shell`
  *  for the platform's required shell). */
-type DepKey = "claude" | "gemini" | "node" | "gh" | "shell";
+type DepKey = "claude" | "gemini" | "node" | "git" | "gh" | "shell";
 
 type NodeState = "pass" | "fail" | "neutral";
 
@@ -40,9 +41,9 @@ interface Dep {
 // listed as the ACP runtime: it's what `npx`-launches Codex/OpenCode/Cursor/…
 // on demand, so a machine with just Node can still drive agents.
 const ENGINES: Dep[] = [
-  { key: "claude", label: "Claude Code CLI", why: "The orchestrator for native agent workflows." },
-  { key: "gemini", label: "Gemini CLI", why: "Native Google Gemini integration." },
-  { key: "node", label: "ACP agents (Codex, OpenCode, …)", why: "Node.js runtime — launches ACP engines on demand via npx." },
+  { key: "claude", label: "Claude Code CLI", why: "Anthropic's agent. The orchestrator uses it too." },
+  { key: "gemini", label: "Gemini CLI", why: "Google's agent." },
+  { key: "node", label: "Node.js, for Codex and others", why: "OctoShell starts these agents through npx when you choose one." },
 ];
 
 // Node & trace colour vocabulary.
@@ -101,6 +102,10 @@ const GUIDES: Record<DepKey, () => InstallGuide> = {
           cmd: pkgCmd({ windows: "", macos: "brew install zsh" }),
           home: { label: "zsh.sourceforge.io", url: "https://zsh.sourceforge.io/" },
         },
+  git: () => ({
+    cmd: pkgCmd({ windows: "winget install Git.Git", macos: "xcode-select --install" }),
+    home: { label: "git-scm.com", url: "https://git-scm.com/downloads" },
+  }),
   gh: () => ({
     cmd: pkgCmd({ windows: "winget install GitHub.cli", macos: "brew install gh" }),
     repo: { label: "cli/cli", url: "https://github.com/cli/cli" },
@@ -240,11 +245,12 @@ function DepBody({
   );
 }
 
-export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
+export function OnboardingOverlay({ onDone }: { onDone: (first: boolean) => void }) {
   const [health, setHealth] = useState<HealthCheck | null>(null);
   const [drawer, setDrawer] = useState(false);
 
-  useEffect(() => {
+  const check = () => {
+    setHealth(null);
     invoke<HealthCheck>("health_check")
       .then((h) => {
         setHealth(h);
@@ -253,13 +259,15 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
         if (!(h.claude || h.gemini || h.node)) setDrawer(true);
       })
       .catch(() =>
-        setHealth({ claude: true, gemini: true, node: true, gh: true, pwsh: true, shell_ok: true, shell_label: "shell", platform: platform().os }),
+        setHealth({ claude: true, gemini: true, node: true, git: true, gh: true, pwsh: true, shell_ok: true, shell_label: "shell", platform: platform().os }),
       ); // fail open
-  }, []);
+  };
+  useEffect(check, []);
 
   const dismiss = () => {
+    const first = !loadJSON<boolean>(KEY.onboardingDone, false);
     saveJSON(KEY.onboardingDone, true);
-    onDone();
+    onDone(first);
   };
 
   const hasAnyEngine = !!health && ENGINES.some((e) => health[e.key as keyof HealthCheck]);
@@ -276,18 +284,18 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-7 bg-ink px-6">
       <div className="text-center">
-        <div className="bg-linear-to-r from-purple-400 to-cyan-400 bg-clip-text text-2xl font-semibold tracking-tight text-transparent">
+        <div className="text-2xl font-semibold tracking-tight text-gray-100">
           Welcome to OctoShell
         </div>
         <div className="mt-1 text-xs text-muted">
-          Environment check: ensuring all dependencies are ready for deployment.
+          OctoShell works with tools that are on your computer. This checks that they are here.
         </div>
       </div>
 
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-edge bg-panel">
         {health === null ? (
           <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted">
-            <span className="octo-spinner" aria-hidden /> Scanning your environment…
+            <span className="octo-spinner" aria-hidden /> Looking for the tools…
           </div>
         ) : (
           <div className="py-2 pl-4 pr-4">
@@ -297,9 +305,9 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
                 onClick={() => setDrawer((v) => !v)}
                 className="flex w-full items-center gap-2 text-left"
               >
-                <span className="text-sm font-medium text-gray-100">AI Orchestration Engines</span>
+                <span className="text-sm font-medium text-gray-100">A coding agent</span>
                 <span className="rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                  Required · choose 1
+                  Required, one is enough
                 </span>
                 <svg
                   viewBox="0 0 12 12"
@@ -314,7 +322,7 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
                 </svg>
               </button>
               <div className="mt-0.5 text-xs text-muted">
-                {hasAnyEngine ? "At least one engine is ready." : "No agent engine found — install one below."}
+                {hasAnyEngine ? "Ready. Open the list to see which ones are here." : "None found. Install one of these."}
               </div>
 
               {/* Accordion drawer: nested sub-trace of individual engines. */}
@@ -364,7 +372,7 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
                 dep={{
                   key: "shell",
                   label: health.platform === "windows" ? "PowerShell 7" : shellLabel,
-                  why: health.platform === "windows" ? "Core shell & tab-completion engine." : "Core shell (command blocks & exit codes).",
+                  why: health.platform === "windows" ? "Runs your terminals and completes what you type." : "Runs your terminals.",
                 }}
                 state={shellOk ? "pass" : "fail"}
                 badge={
@@ -375,10 +383,24 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
               />
             </TraceRow>
 
+            {/* Without git a project still opens, so a miss does not stop anyone. */}
+            <TraceRow state={health.git ? "pass" : "neutral"}>
+              <DepBody
+                dep={{ key: "git", label: "Git", why: "Branches, worktrees and commits." }}
+                state={health.git ? "pass" : "neutral"}
+                badge={
+                  <span className="rounded-sm border border-edge bg-edge/30 px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                    Recommended
+                  </span>
+                }
+              />
+              {!health.git && <InstallGuide k="git" />}
+            </TraceRow>
+
             {/* GitHub CLI — optional, so a miss reads neutral, not a break. */}
             <TraceRow state={health.gh ? "pass" : "neutral"} last>
               <DepBody
-                dep={{ key: "gh", label: "GitHub CLI", why: "Integrated PR and remote management." }}
+                dep={{ key: "gh", label: "GitHub CLI", why: "Pull requests from inside the app." }}
                 state={health.gh ? "pass" : "neutral"}
                 badge={
                   <span className="rounded-sm border border-edge bg-edge/30 px-1.5 py-0.5 text-[10px] font-medium text-muted">
@@ -396,10 +418,15 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
           onClick={dismiss}
           disabled={health === null || missingRequired}
           title={missingRequired ? "Install the missing tools above, then restart OctoShell." : undefined}
-          className="rounded-lg bg-linear-to-r from-purple-600 to-cyan-500 px-6 py-2 text-sm font-semibold text-white transition-all hover:brightness-110 hover:shadow-[0_0_15px_rgba(6,182,212,0.5)] disabled:cursor-not-allowed disabled:from-gray-700 disabled:to-gray-700 disabled:text-muted disabled:shadow-none disabled:saturate-0"
+          className="rounded-lg btn-grad px-6 py-2 text-sm font-semibold disabled:cursor-not-allowed"
         >
-          {missingRequired ? "Fix required dependencies" : "Get started"}
+          {missingRequired ? "Install what is missing first" : "Get started"}
         </button>
+        {missingRequired && (
+          <button onClick={check} className="text-xs text-accent underline-offset-2 hover:underline">
+            Check again
+          </button>
+        )}
         {missingRequired && (
           <button
             onClick={dismiss}

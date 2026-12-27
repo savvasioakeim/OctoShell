@@ -191,6 +191,7 @@ export function SettingsPage({
   onSandboxLogin,
   onCodexLogin,
   onShowOnboarding,
+  onShowFirstSteps,
   initialTab,
   focusProjectCwd,
   projects = [],
@@ -201,6 +202,7 @@ export function SettingsPage({
   /** Sign in to an account of Codex, in the project's terminal. False while it is busy. */
   onCodexLogin: (configDir: string | null) => boolean;
   onShowOnboarding: () => void;
+  onShowFirstSteps: () => void;
   initialTab?: string;
   focusProjectCwd?: string;
   projects?: SettingsProject[];
@@ -248,7 +250,7 @@ export function SettingsPage({
       {t === "projects" && <ProjectScriptsTab projects={projects} focusCwd={focusProjectCwd} />}
       {t === "workspace" && <WorkspaceTab />}
       {t === "appearance" && <AppearanceTab />}
-      {t === "system" && <SystemTab onSandboxLogin={onSandboxLogin} onShowOnboarding={onShowOnboarding} />}
+      {t === "system" && <SystemTab onSandboxLogin={onSandboxLogin} onShowOnboarding={onShowOnboarding} onShowFirstSteps={onShowFirstSteps} />}
     </>
   );
 
@@ -1868,7 +1870,7 @@ function ChangelogSection() {
   );
 }
 
-function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () => void; onShowOnboarding: () => void }) {
+function SystemTab({ onSandboxLogin, onShowOnboarding, onShowFirstSteps }: { onSandboxLogin: () => void; onShowOnboarding: () => void; onShowFirstSteps: () => void }) {
   const { system } = useSettings();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<VacuumResult | null>(null);
@@ -1954,14 +1956,17 @@ function SystemTab({ onSandboxLogin, onShowOnboarding }: { onSandboxLogin: () =>
       <WorkspaceTransferSection />
 
       <Section
-        title="First-launch health check"
-        desc={`Checks that the CLIs OctoShell drives (agent CLIs, ${isWindows() ? "PowerShell 7" : "your shell"}, GitHub CLI) are on PATH. Shown once automatically on first launch.`}
+        title="First launch"
+        desc={`What a new installation shows: a check that the tools OctoShell uses are here (an agent, ${isWindows() ? "PowerShell 7" : "your shell"}, git, GitHub CLI), and then three steps to a first task.`}
       >
         <button
           onClick={onShowOnboarding}
           className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium"
         >
-          Re-run health check
+          Check the tools again
+        </button>
+        <button onClick={onShowFirstSteps} className="btn-grad ml-2 rounded-sm px-3 py-1.5 text-sm font-medium">
+          Show the first steps
         </button>
       </Section>
 
