@@ -8,8 +8,26 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
-## Unreleased
+## 0.5.0 (2026-12-27)
 
+- The main changes come first, then the full list.
+- The orchestrator uses much less of your Claude plan. It goes on with the
+  same conversation, where it used to send the whole chat again with each message.
+- A message to an agent that is at work now waits for its turn to end.
+  Ctrl+Enter interrupts, as Enter used to. Settings can swap the two.
+- Closing a project keeps its history, and after a restart OctoShell opens
+  where you left it.
+- Each orchestrator chat has its own projects, and you can write in one chat
+  while another still answers.
+- The orchestrator can choose the model of each task, go on with another
+  account when one is at its limit, run the tests when a task ends, and try several
+  pull requests together. You turn the first three on in Settings.
+- Codex has accounts of its own, takes messages while it works, and can do a
+  single task in a project of Claude.
+- Slash commands work for Claude, and replies show tables, pictures,
+  diagrams and HTML pages.
+- The shell suggests the rest of a command as you type.
+- The full list:
 - Codex can have several accounts. Settings, Profiles & AI, lists them, with a
   button to sign in to each. A project that runs Codex offers only those, and the
   row above the input shows how much of the Codex plan is left. When an account is
