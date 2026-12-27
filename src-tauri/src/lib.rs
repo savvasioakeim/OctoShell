@@ -28,6 +28,7 @@ mod sysstats;
 #[cfg(all(debug_assertions, test_bridge))]
 mod testbridge;
 mod timezone;
+mod together;
 mod tunnel;
 mod worktrees;
 
@@ -258,6 +259,7 @@ pub fn run() {
             worktrees::worktree_loss,
             worktrees::remove_worktree,
             worktrees::worktree_is_spent,
+            together::merge_together,
             hooks::hook_file_read,
             hooks::hook_file_write,
             hooks::claude_hooks,

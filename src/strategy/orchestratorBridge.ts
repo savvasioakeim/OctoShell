@@ -100,6 +100,22 @@ export function orchestratorView(): OrchestratorView | null {
 }
 
 // ---------------------------------------------------------------------------
+// QA that is ready to be looked at, opened from outside the chat.
+
+let qaOpener: ((sessionId: string) => void) | null = null;
+
+/** The orchestrator calls this once on mount; returns an unsubscribe. */
+export function registerQaOpener(h: (sessionId: string) => void): () => void {
+  qaOpener = h;
+  return () => {
+    if (qaOpener === h) qaOpener = null;
+  };
+}
+
+/** Open a session of the QA history. */
+export const openQaSession = (sessionId: string) => qaOpener?.(sessionId);
+
+// ---------------------------------------------------------------------------
 // QA for one worktree, asked for from the project's right-click menu.
 //
 // The sidebar knows the worktree and its task journal; only the orchestrator can

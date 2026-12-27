@@ -179,6 +179,12 @@ in a release; it becomes the next version's heading when that release is cut.
   you typed. Looking for the choices no longer holds up the window.
 - A project whose shell was ended from outside opens a new one. On Windows it kept
   saying that a command was running, in a shell that was gone.
+- Try several pull requests together before you merge any: right-click a project and
+  choose Test PRs together. OctoShell merges the ones you pick into a worktree of
+  their own, leaves out and names those that conflict, runs the project's tests on
+  the rest and opens QA with what each one asks to be checked. Nothing changes on
+  GitHub or in your branches. The orchestrator can propose it too, for pull requests
+  that belong together, and with Auto on it does so by itself.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 

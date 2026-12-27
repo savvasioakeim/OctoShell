@@ -218,6 +218,11 @@ export function prViewJsonScript(): string {
   return pick(`gh pr view --json ${fields} 2>$null`, `gh pr view --json ${fields} 2>/dev/null`);
 }
 
+/** The repository's open PRs as JSON. */
+export function openPrsScript(fields: string): string {
+  return `gh pr list --state open --limit 100 --json ${fields}`;
+}
+
 /** A PR's review comments, for the agent to resolve. */
 export function prCommentsScript(number: number): string {
   return `gh pr view ${number} --comments 2>&1`;

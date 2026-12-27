@@ -18,7 +18,9 @@ export type OrchestratorAction =
   // `branch` disambiguates: one ticket can have same-named worktrees in several
   // repos, so project alone can't say which agent to hit.
   | { kind: "cancel"; project: string; branch?: string }
-  | { kind: "review"; project: string; branch?: string };
+  | { kind: "review"; project: string; branch?: string }
+  /** Merge several pull requests into one worktree and run the tests there. */
+  | { kind: "together"; project: string; prs: string[]; branch?: undefined };
 
 /** Matches a ```octo-actions … ``` fenced block (the only place actions live). */
 const ACTIONS_FENCE = /```octo-actions\s*\n([\s\S]*?)```/i;
@@ -93,6 +95,10 @@ function normalize(item: any): OrchestratorAction | null {
   }
   if (verb === "cancel" || verb === "stop") {
     return branch ? { kind: "cancel", project, branch } : { kind: "cancel", project };
+  }
+  if (verb === "test") {
+    const prs = Array.isArray(item.prs) ? item.prs.map((p: unknown) => String(p).trim()).filter(Boolean) : [];
+    return prs.length ? { kind: "together", project, prs } : null;
   }
   // Start OctoShell's built-in (independent) review agent on a project whose
   // dispatched work is finished — vets the diff and emits a verdict that gates QA.

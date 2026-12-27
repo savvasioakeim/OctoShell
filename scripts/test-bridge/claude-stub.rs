@@ -178,6 +178,14 @@ fn main() {
                 }
                 None => reply,
             };
+            // `[together red: 1 feat/x]`: one that tests those pull requests together.
+            let reply = match mark(last, "together").and_then(|t| t.split_once(": ")) {
+                Some((project, prs)) => {
+                    let prs = prs.split(' ').map(quoted).collect::<Vec<_>>().join(",");
+                    quoted(&format!("stub: {n}\n```octo-actions\n[{{\"action\":\"test\",\"project\":\"{project}\",\"prs\":[{prs}]}}]\n```"))
+                }
+                None => reply,
+            };
             let tokens = mark(last, "context").unwrap_or("10");
             println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":{tokens},"cache_creation":{{"ephemeral_1h_input_tokens":9}}}},"modelUsage":{{"stub":{{"contextWindow":200000}}}}}}"#);
             return;

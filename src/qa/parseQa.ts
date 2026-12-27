@@ -39,6 +39,7 @@ function normalize(it: any): QaItem | null {
     title: title || "(untitled feature)",
     project: str(it.project) || undefined,
     branch: str(it.branch ?? it.worktree) || undefined,
+    runIn: str(it.runIn) || undefined,
     startCommand: str(it.startCommand ?? it.start ?? it.command) || undefined,
     backend: normalizeBackend(it.backend),
     whatToCheck: whatToCheck || (steps.length ? "" : "(no description provided)"),

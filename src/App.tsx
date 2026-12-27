@@ -28,6 +28,7 @@ import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
 import { normPath, parseFinishedWorktrees } from "./projects/worktreePrParse";
 import { pollCommand } from "./projects/worktreePrs";
+import { TogetherDialog } from "./qa/TogetherDialog";
 import { WorktreeDialog } from "./projects/WorktreeDialog";
 import {
   settingsStore,
@@ -761,13 +762,16 @@ export function App({ initial }: { initial: ShellController }) {
   const createWorktreeForAgent = async (
     srcId: string,
     branch: string,
-    chat: string,
+    chat: string | null,
   ): Promise<{ id: string; name: string; controller: ShellController } | { error: string }> => {
     const result = await createWorktree(srcId, branch);
     if ("error" in result) return result;
     bring(result.id, chat);
     return { id: result.id, name: result.name, controller: result.controller };
   };
+
+  /** The project whose pull requests are being picked, to try them together. */
+  const [together, setTogether] = useState<{ id: string; name: string; cwd: string; chat: string | null } | null>(null);
 
   /** What the removal dialog is currently asking about (null = closed). */
   const [pendingRemove, setPendingRemove] = useState<
@@ -1013,6 +1017,10 @@ export function App({ initial }: { initial: ShellController }) {
         onNewWorktree={newWorktree}
         onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
         onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
+        onTestTogether={(id) => {
+          const t = tabs.find((x) => x.id === id);
+          if (t) setTogether({ id, name: t.name, cwd: t.cwd, chat: bookRef.current.open });
+        }}
         unopened={unopened}
         onOpenWorktree={async (w) => {
           const chat = bookRef.current.open;
@@ -1192,6 +1200,15 @@ export function App({ initial }: { initial: ShellController }) {
             onFolder={pickFolder}
             onDone={(ids, added) => void applyPick(ids, added)}
             onCancel={() => setPicking(null)}
+          />
+        )}
+        {together && (
+          <TogetherDialog
+            key={together.id}
+            name={together.name}
+            cwd={together.cwd}
+            worktree={(branch) => createWorktreeForAgent(together.id, branch, together.chat)}
+            onClose={() => setTogether(null)}
           />
         )}
         {pendingRemove?.kind === "tab" && (

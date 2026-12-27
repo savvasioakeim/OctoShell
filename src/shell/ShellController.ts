@@ -2287,6 +2287,44 @@ export class ShellController {
     return was.task;
   }
 
+  /** Run the tests and put what they printed in the feed. Null when they are no
+   *  longer wanted. */
+  private async testsRun(id: string, command: string, wanted: () => boolean): Promise<{ passed: boolean; why: string } | null> {
+    const cwd = this.cwd;
+    const at = Date.now();
+    const end = await runTests(id, cwd, command, wanted).catch((e) => ({ output: String(e), code: 1, timedOut: false }));
+    if (!end || !wanted()) return null;
+    const text = stripAnsi(end.output);
+    const passed = end.code === 0;
+    this.blocks.push({
+      id, kind: "command", command, cwd, startedAt: at,
+      status: passed ? "success" : "error", exitCode: end.code ?? undefined,
+      outputText: text, frozenHtml: ansiToHtml(end.output),
+    });
+    return { passed, why: passed ? "" : whyFailed(end, text) };
+  }
+
+  /** Run the project's tests now, on no task's account. */
+  async runProjectTests(): Promise<{ tests: "passed" | "failed" | "none" | "stopped"; command: string; why: string }> {
+    const mine = { id: crypto.randomUUID(), task: "", command: "" };
+    const wanted = () => this.checking === mine;
+    this.checking = mine;
+    this.emit();
+    try {
+      const command = await testsOf(this.cwd).catch(() => null);
+      if (!command) return { tests: wanted() ? "none" : "stopped", command: "", why: "" };
+      mine.command = command;
+      this.emit();
+      const ran = wanted() ? await this.testsRun(mine.id, command, wanted) : null;
+      return { tests: !ran ? "stopped" : ran.passed ? "passed" : "failed", command, why: ran?.why ?? "" };
+    } finally {
+      if (wanted()) {
+        this.checking = null;
+        this.emit();
+      }
+    }
+  }
+
   /** Check a finished task: the project's tests when it changed code, then the
    *  review agent when they pass and there is a new commit. */
   private async checkWork(task: string, start: Promise<WorkMark | null> | null): Promise<void> {
@@ -2308,20 +2346,12 @@ export class ShellController {
         if (command) {
           mine.command = result.command = command;
           this.emit();
-          const at = Date.now();
-          const end = await runTests(mine.id, cwd, command, wanted).catch((e) => ({ output: String(e), code: 1, timedOut: false }));
-          if (!end || !wanted()) return;
-          const text = stripAnsi(end.output);
-          const passed = end.code === 0;
-          this.blocks.push({
-            id: mine.id, kind: "command", command, cwd, startedAt: at,
-            status: passed ? "success" : "error", exitCode: end.code ?? undefined,
-            outputText: text, frozenHtml: ansiToHtml(end.output),
-          });
-          this.testsOwed = !passed;
-          result.tests = passed ? "passed" : "failed";
-          if (!passed) {
-            result.why = whyFailed(end, text);
+          const ran = await this.testsRun(mine.id, command, wanted);
+          if (!ran) return;
+          this.testsOwed = !ran.passed;
+          result.tests = ran.passed ? "passed" : "failed";
+          if (!ran.passed) {
+            result.why = ran.why;
             if (enabled) result.review = "held";
             notify(`🐙 ${this.displayName || "OctoShell"}: the tests failed`, `The agent finished, but ${command} did not pass.`);
             return;

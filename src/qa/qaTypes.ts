@@ -40,6 +40,9 @@ export interface QaItem {
   project?: string;
   /** The worktree branch this feature lives on. */
   branch?: string;
+  /** Its server runs from the worktree on this branch instead, where it is merged
+   *  with others. A fix still goes to its own branch. */
+  runIn?: string;
   /** Shell command that starts this feature's dev server (run managed). */
   startCommand?: string;
   /** A backend the feature needs to run end-to-end (optional). */
