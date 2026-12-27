@@ -35,8 +35,9 @@ await scenario(async () => {
   check("quitting ends the process", gone);
 
   await launch({ fresh: false });
-  const back = await until("the project to come back", (s) => s.tabs.find((t) => same(t.cwd, cwd)));
-  check("the project and its history survive a restart", back.blocks.some((b) => b.output?.includes("octo-smoke")), back);
+  // The projects are on screen a moment before their history is read.
+  const back = await until("the project and its history to come back", (s) => s.tabs.find((t) => same(t.cwd, cwd))?.blocks.some((b) => b.output?.includes("octo-smoke")));
+  check("the project and its history survive a restart", back);
 
   const { entries } = await call("logs");
   const uncaught = entries.filter((l) => l.level.startsWith("un"));
