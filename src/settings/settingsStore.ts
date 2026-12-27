@@ -128,6 +128,9 @@ export interface WorkspaceSettings {
   /** Say so beside the context reading once a conversation passes 250k, 400k
    *  and 600k tokens. */
   contextWarnings: boolean;
+  /** Compact a long Claude conversation that nobody goes on with, just before
+   *  Claude would have to read all of it again. */
+  idleCompact: boolean;
   /** Which messages make an agent plan its steps for the bar above the feed. */
   taskSteps: TaskSteps;
 }
@@ -275,6 +278,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   guardProtectedFolders: true,
   whileAgentWorks: "queue",
   contextWarnings: true,
+  idleCompact: false,
   taskSteps: "always",
 };
 /** Root font size bounds. The low end still fits the sidebar labels; the high

@@ -1319,6 +1319,12 @@ function WorkspaceTab() {
           checked={workspace.contextWarnings}
           onChange={(v) => set({ contextWarnings: v })}
         />
+        <ToggleRow
+          label="Compact a conversation you left"
+          desc="Claude reads a conversation cheaply for an hour after its last step, and then pays for all of it again. This compacts a Claude agent's conversation of 200k tokens or more after 54 minutes without work. The agent goes on from a summary, so it loses details, and a conversation you never return to is compacted for nothing. It does not run with less than 20% of your plan left."
+          checked={workspace.idleCompact}
+          onChange={(v) => set({ idleCompact: v })}
+        />
       </Section>
 
       <Section title="Terminal" desc="Which shell the native PTY spawns.">

@@ -30,6 +30,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - The context reading warns at 250k, 400k and 600k tokens, because every step
   reads the whole conversation again. Settings, Workspace and Git, turns that
   off. Click the reading for the details and a Compact now button.
+- Settings, Workspace & Git, can compact a long Claude conversation that you left,
+  just before Claude would have to read all of it again. It is off by default,
+  because the agent goes on from a summary and loses details.
 - `/compact` works for a Claude agent. It reached the agent as plain text before,
   which answered that it could not run it. After a compaction, the next message
   brings your global rules along again.
