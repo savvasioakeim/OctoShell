@@ -477,7 +477,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 330)}px`;
   }, [input]);
 
   // Load the chats from SQLite once, and move any localStorage copy into it.
@@ -2461,7 +2461,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               }
             }}
             placeholder="Ask about the projects of this chat…"
-            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
+            className="max-h-[330px] min-h-[2.85rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
       </div>

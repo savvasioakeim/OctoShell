@@ -16,7 +16,8 @@ in a release; it becomes the next version's heading when that release is cut.
   steps that passed and shows what each one printed. Approving stays with you.
   Settings can have each new QA checked by itself, which is off by default.
 - The orchestrator's panel starts half as wide again. If you had dragged it to a
-  width of your own, it stays as it was.
+  width of your own, it stays as it was. The box you write to it in is half as tall
+  again, and grows further before it scrolls.
 - A command that fails in PowerShell now shows as failed, with its exit code. It
   used to come up green whatever happened, so a broken build looked like a clean
   one to you and to the orchestrator.
