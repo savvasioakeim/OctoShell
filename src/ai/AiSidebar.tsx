@@ -2037,12 +2037,13 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         </div>
         {/* One panel split by a single centre divider: Strategy (the primary
             planning entry) on the left, the run-controls cluster on the right,
-            reading as two glued panels joined by that vertical line. The panel
-            can be as narrow as 232px, so the cluster wraps rather than clipping
-            its last button. */}
-        <div className="mt-1 flex items-stretch overflow-hidden rounded-lg border border-edge bg-card">
+            reading as two glued panels joined by that vertical line. In a narrow
+            panel (232px is the least) Strategy has the first line to itself, and
+            the rest are one line below it, as icons where the words do not fit. */}
+        <div className="@container/side mt-1 overflow-hidden rounded-lg border border-edge bg-card">
+        <div className="flex items-stretch @max-[25rem]/side:flex-col">
           {onOpenStrategy && (
-            <div className="flex items-center px-1 py-1">
+            <div className="flex items-center px-1 py-1 @max-[25rem]/side:*:flex-1 @max-[25rem]/side:*:justify-center">
               <button
                 onClick={onOpenStrategy}
                 title="Strategy Mode — plan complex work with a moderated multi-agent discussion before coding"
@@ -2053,8 +2054,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               </button>
             </div>
           )}
-          <div className="w-px self-stretch bg-edge" />
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1">
+          <div className="w-px self-stretch bg-edge @max-[25rem]/side:h-px @max-[25rem]/side:w-auto" />
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1 @max-[25rem]/side:justify-between">
           <button
             onClick={() => stopAll()}
             disabled={!canStop}
@@ -2065,7 +2066,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 : "border border-edge text-muted/50"
             }`}
           >
-            <StopIcon /> Stop
+            <StopIcon /> <span className="@max-[19rem]/side:hidden">Stop</span>
           </button>
           <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
           <button
@@ -2094,7 +2095,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               autoRun ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
-            {autoRun ? <AutoIcon /> : <ConfirmIcon />} {autoRun ? "Auto" : "Confirm"}
+            {autoRun ? <AutoIcon /> : <ConfirmIcon />} <span className="@max-[19rem]/side:hidden">{autoRun ? "Auto" : "Confirm"}</span>
           </button>
           <button
             onClick={() => setLiveWatch((v) => !v)}
@@ -2109,7 +2110,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           >
             {liveWatch && watchingNow > 0 && <WorkingNode />}
             <WatchIcon />
-            <span className="truncate">
+            <span className="truncate @max-[19rem]/side:hidden">
               {liveWatch
                 ? watchingNow > 0
                   ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}`
@@ -2118,6 +2119,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             </span>
           </button>
           </div>
+        </div>
         </div>
       </div>
 

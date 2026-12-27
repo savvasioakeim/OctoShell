@@ -20,7 +20,8 @@ in a release; it becomes the next version's heading when that release is cut.
   stay in JetBrains Mono. Settings, Appearance has the choice to use the code font everywhere.
 - The bar above the conversation is gone while there are no steps to show, and statuses that
   no agent has are no longer listed.
-- In a narrow column the row above the input stays in two lines, with icons where the words do not fit.
+- In a narrow column the buttons of the agent and of the orchestrator stay in order,
+  with icons where the words do not fit.
 - The project list has a search. It also finds projects that are closed or in another chat.
 - New worktree moved into the projects window, and to the right-click menu of a project.
 - The colour of a group can be changed in the projects window: click its dot.

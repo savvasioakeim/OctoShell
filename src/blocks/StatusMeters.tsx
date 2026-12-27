@@ -102,7 +102,7 @@ export function ContextMeter({ context, canCompact, idle, onCompact, ...menu }: 
       name="Context window"
       label={
         <>
-          <ContextIcon /> <span className="@max-[36rem]/bar:hidden">{fmtTokens(context.used)}/{fmtTokens(context.window)} ·</span>
+          <ContextIcon /> <span className="@max-[36rem]/bar:hidden @max-[28rem]/side:hidden">{fmtTokens(context.used)}/{fmtTokens(context.window)} ·</span>
           <span className={tone || "text-sky-300/80"}>{pct}%{nudge && ` · ${nudge.word}`}</span>
         </>
       }
