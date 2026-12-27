@@ -116,7 +116,7 @@ await scenario(async () => {
   check("and so is code from a fork", await qa.shows("comes from a fork"));
 
   await qa.click("Coupon");
-  await qa.click("✗ Decline");
+  await qa.click("Decline");
   await qa.click("Close QA (verdicts are sent)");
   const told = await until("the fix", (s) => s.tabs.flatMap((t) => t.blocks).map((b) => b.output ?? b.text ?? "").find((t) => t.includes("did NOT pass QA")));
   check("a decline tells the agent which check failed and how", told.includes("The check of step 2 failed") && told.includes("the total is 7") && told.includes("These steps were fine: 1, 3."), told);
