@@ -230,6 +230,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             badge::badge_set,
             pictures::keep_picture,
+            pictures::open_page,
             pictures::read_picture,
             pty::open_new_tab,
             pty::write_to_terminal,

@@ -1,5 +1,6 @@
 // How a reply is drawn: tables, lists, links and code. The agent is a stub, so no
-// account is used, and no link is opened. Needs `npm run test:build`.
+// account is used, and no link or page is opened in a browser. Needs `npm run test:build`.
+import http from "node:http";
 import { call, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
 import { appears, check, scenario } from "./lib.mjs";
 
@@ -30,6 +31,24 @@ await scenario(async () => {
   check("a checklist has its boxes", boxes.length === 2 && boxes.filter((m) => m.flags.includes("checked")).length === 1, boxes);
   await call("click", { role: "button", name: "Copy code", force: true });
   check("code can be copied", await appears("Copied"));
+
+  // The page asks this server for something in every way a page can.
+  const asked = [];
+  const server = http.createServer((q, a) => (asked.push(q.url), a.end())).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const { port } = server.address();
+  await fetch(`http://127.0.0.1:${port}/counted`);
+  await call("type", { text: `[page ${port}]`, submit: true });
+  await until("the page's code", (s) => !active(s).agent.busy);
+  check("an HTML block is code at first", (await appears("Show the page")) && !(await see("Show the code")));
+  await call("click", { role: "button", name: "Show the page", exact: true });
+  check("and a page when asked", await appears("Show the code"));
+  await new Promise((r) => setTimeout(r, 4000));
+  console.log(`      ${screenshot("html-page")}`);
+  check("which reaches nothing, by picture, style, script, frame or refresh", asked.join() === "/counted", asked);
+  await call("click", { role: "button", name: "Show the code", exact: true });
+  check("and code again", await appears("Show the page"));
+  server.close();
 
   const { entries } = await call("logs");
   const uncaught = entries.filter((l) => l.level.startsWith("un"));
