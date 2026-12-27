@@ -7,7 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
-import type { QaItem, QaResult } from "./qaTypes";
+import type { QaChecks, QaItem, QaResult } from "./qaTypes";
 
 export interface QaSession {
   id: string;
@@ -22,6 +22,7 @@ export interface QaSession {
   items: QaItem[];
   /** Null until the QA window has been closed at least once. */
   results: QaResult[] | null;
+  checks?: QaChecks;
 }
 
 const MAX_SESSIONS = 50;
@@ -86,6 +87,10 @@ class QaHistoryStore {
     this.commit(
       this.sessions.map((s) => (s.id === id ? { ...s, results, updatedAt: Date.now() } : s)),
     );
+  }
+
+  setChecks(id: string, checks: QaChecks | undefined): void {
+    this.commit(this.sessions.map((s) => (s.id === id ? { ...s, checks } : s)));
   }
 
   remove(id: string): void {

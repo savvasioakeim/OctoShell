@@ -165,6 +165,8 @@ export interface SystemSettings {
 export interface ReviewAgentSettings {
   /** Run the project's tests when a dispatched task ends, before it counts as done. */
   checkTests: boolean;
+  /** Check the steps of a new QA with commands, without showing them first. */
+  checkQa: boolean;
   /** Master switch — when off, no review agents ever spawn. */
   enabled: boolean;
   /** Which CLI backs the review agent (same provider list as coding agents). */
@@ -316,7 +318,7 @@ const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, top
 // Everything, as before this setting existed: a workspace that never touches
 // it keeps the behaviour it already had.
 const DEFAULT_NOTIFY: NotifySettings = { scope: "all", awayCard: true };
-const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { checkTests: false, enabled: false, provider: "claude", model: null, profileId: null };
+const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { checkTests: false, checkQa: false, enabled: false, provider: "claude", model: null, profileId: null };
 const DEFAULT_TASK_CHOICE: TaskChoiceSettings = { enabled: false, accounts: [] };
 const DEFAULT_OLLAMA: OllamaSettings = {
   baseUrl: "http://localhost:11434",

@@ -553,6 +553,15 @@ function AiTab({
         )}
       </Section>
 
+      <Section title="QA" desc="Claude can write commands that prove some of the steps, like a page that answers. It never approves a feature.">
+        <ToggleRow
+          label="Check a new QA by itself"
+          desc="OctoShell starts the dev server and runs the commands without showing them to you first. Each new QA uses some of your plan. Code from a fork is never checked this way. When this is off, the QA window has a button for it, and you see the commands before they run."
+          checked={reviewAgent.checkQa}
+          onChange={(v) => settingsStore.setReviewAgent({ checkQa: v })}
+        />
+      </Section>
+
       <Section
         title="Global rules (system prompt)"
         desc="Rules appended to EVERY agent’s and the orchestrator’s instructions — e.g. “Write only TypeScript with strict types”."

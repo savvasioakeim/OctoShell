@@ -18,11 +18,12 @@ import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, starte
 import { fitReports } from "./reports";
 import type { PeerLink } from "../shell/ShellController";
 import { normCwd } from "../agents/contracts";
-import { parseQa, stepsOf } from "../qa/parseQa";
+import { parseQa, pointsIn, stepsOf } from "../qa/parseQa";
+import { qaChecks, type Place } from "../qa/qaChecks";
 import { qaHistory, qaKey } from "../qa/qaHistory";
 import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { openQaWindow } from "../qa/qaHost";
-import type { QaItem, QaResult } from "../qa/qaTypes";
+import { ticked, type QaChecks, type QaItem, type QaResult } from "../qa/qaTypes";
 import { FIX, findPrs, noteWantsFix, report, wantsFix } from "../qa/together";
 import { openPrs, qaOf, runTogether } from "../qa/runTogether";
 import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
@@ -1479,7 +1480,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
    *  approvals that carry a note) become a fix task on that feature's branch agent;
    *  clean approvals and skips do nothing. Then post a summary to the chat. */
   const finishQa = useCallback(
-    (results: QaResult[], items: QaItem[], chat: string) => {
+    (results: QaResult[], items: QaItem[], chat: string, checks?: QaChecks) => {
       const byId = new Map(items.map((i) => [i.id, i]));
       const cleaned: string[] = [];
       const failed: string[] = [];
@@ -1504,7 +1505,10 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         const steps = stepsOf(item);
         const checked = steps.length ? steps.map((s, n) => `${n + 1}) ${s}`).join(" ") : item.whatToCheck;
         if (r.verdict === "decline") {
-          prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}`;
+          const points = checks?.items[r.id];
+          const fine = steps.flatMap((_, n) => (ticked(r, points, n) ? [n + 1] : []));
+          const failing = (points ?? []).flatMap((p, n) => (p.state === "failed" && !ticked(r, points, n) ? [`\n\nThe check of step ${n + 1} failed. The command:\n${p.command}\nWhat it printed:\n${p.output || "(nothing)"}`] : []));
+          prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}${fine.length ? ` These steps were fine: ${fine.join(", ")}.` : ""}${failing.join("")}`;
         } else if (r.verdict === "approve" && (notes || r.images?.length)) {
           prompt = `The feature "${item.title}" passed QA with one note: ${notes || "see the screenshots"}.${shots} Apply that tweak and nothing else.`;
         }
@@ -1554,7 +1558,9 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           if (!item) return null;
           const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "— no verdict";
           const notes = r.notes?.trim();
-          return `- **${item.title}** — ${v}${notes ? ` · note: ${notes}` : ""}`;
+          const n = pointsIn(item).length;
+          const done = Array.from({ length: n }, (_, i) => ticked(r, checks?.items[r.id], i)).filter(Boolean).length;
+          return `- **${item.title}** — ${v}${done ? ` · ${done} of ${n} steps ticked` : ""}${notes ? ` · note: ${notes}` : ""}`;
         })
         .filter(Boolean)
         .join("\n");
@@ -1599,6 +1605,29 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     [tabs],
   );
 
+  /** The open project a QA item runs in. */
+  const qaTab = useCallback(
+    (item: QaItem): ProjectRef => {
+      const tab = item.runIn ? findWorktreeTab(item.project ?? "", item.runIn) : resolveByBranch(item);
+      if (tab) return tab;
+      throw new Error(
+        `No open project/worktree for "${item.project}"` +
+          (item.branch ? ` (branch "${item.runIn ?? item.branch}")` : "") +
+          ". Open it in OctoShell, then retry.",
+      );
+    },
+    [findWorktreeTab, resolveByBranch],
+  );
+
+  qaChecks.place = (item): Place => {
+    const tab = qaTab(item);
+    const cwd = tab.controller.getCwd();
+    // From the base checkout they would prove things about other code.
+    if (item.branch && !isWorktreeCwd(cwd)) throw new Error(`The worktree of "${item.runIn ?? item.branch}" is not open, so there is nothing to check it in.`);
+    const command = projectConfigStore.get(cwd).dev || item.startCommand;
+    return { cwd, remade: !!item.runIn, start: command ? () => serviceStore.start({ name: tab.name, cwd, command }) : undefined };
+  };
+
   /** Open the floating QA window for these items, wiring server-start (both the
    *  feature's own server and any backend it needs) and the finish handler. */
   const startQa = useCallback(
@@ -1633,14 +1662,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 : undefined;
             return { url, warning };
           }
-          const tab = item.runIn ? findWorktreeTab(item.project ?? "", item.runIn) : resolveByBranch(item);
-          if (!tab) {
-            throw new Error(
-              `No open project/worktree for "${item.project}"` +
-                (item.branch ? ` (branch "${item.runIn ?? item.branch}")` : "") +
-                ". Open it in OctoShell, then retry.",
-            );
-          }
+          const tab = qaTab(item);
           const cwd = tab.controller.getCwd();
           const command = projectConfigStore.get(cwd).dev || item.startCommand;
           if (!command) {
@@ -1658,11 +1680,16 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         },
         onClosed: (results) => {
           qaHistory.setResults(sid, results);
-          finishQa(results, items, chatId);
+          finishQa(results, items, chatId, qaChecks.get(sid));
+        },
+        checks: {
+          get: () => qaChecks.get(sid),
+          subscribe: qaChecks.subscribe,
+          act: (a) => (a === "write" ? void qaChecks.write(sid) : a === "run" ? void qaChecks.run(sid) : qaChecks.stop(sid)),
         },
       }, session?.results ?? undefined);
     },
-    [resolveByBranch, resolveBackend, finishQa, chatId],
+    [qaTab, resolveBackend, finishQa, chatId],
   );
 
   useEffect(() => registerQaOpener((id) => startQa(qaHistory.get(id)?.items ?? [], id)), [startQa]);
@@ -1731,7 +1758,12 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     for (const msg of messages) {
       if (msg.role !== "assistant") continue;
       const { items } = parseQa(parseActions(msg.content).clean);
-      if (items.length) qaHistory.add({ items, key: qaKey(msg.content) });
+      if (!items.length) continue;
+      const key = qaKey(msg.content);
+      const known = qaHistory.getSnapshot().some((s) => s.key === key);
+      const id = qaHistory.add({ items, key });
+      // Once this render is over, when a worktree made for it is among the projects.
+      if (!known && msg === messages[messages.length - 1]) setTimeout(() => qaChecks.auto(id), 500);
     }
   }, [messages]);
 

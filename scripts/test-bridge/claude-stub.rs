@@ -144,6 +144,15 @@ fn main() {
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
     if prompt.is_empty() || prompt.starts_with("--") {
         let asked = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+        // The checks of a QA: keep how it was asked, and answer with checks.txt.
+        if asked.contains("```octo-checks") {
+            let dir = env::current_exe().unwrap().parent().unwrap().to_path_buf();
+            let url = asked.split("Its dev server runs at ").nth(1).and_then(|t| t.split(".\n").next()).unwrap_or("nowhere");
+            std::fs::write(dir.join("checks-asked.txt"), format!("{}\n{asked}", args.join(" "))).unwrap();
+            let reply = quoted(&std::fs::read_to_string(dir.join("checks.txt")).unwrap().replace("@URL@", url));
+            println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"c"}}"#);
+            return;
+        }
         // The workspace assistant: keep what it was sent, and answer with a reply as
         // long as `[reply N]` asks for. A file named `lost` in there loses the
         // conversations, as when the CLI has cleaned them up.
@@ -206,6 +215,11 @@ fn main() {
                 }
                 None => reply,
             };
+            // `[qa]`: the features of qa.txt, to look at.
+            let reply = if last.contains("[qa]") {
+                let items = std::fs::read_to_string(env::current_exe().unwrap().with_file_name("qa.txt")).unwrap();
+                quoted(&format!("stub: {n}\n```octo-qa\n{items}\n```"))
+            } else { reply };
             let tokens = mark(last, "context").unwrap_or("10");
             println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":{tokens},"cache_creation":{{"ephemeral_1h_input_tokens":9}}}},"modelUsage":{{"stub":{{"contextWindow":200000}}}}}}"#);
             return;

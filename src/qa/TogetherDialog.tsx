@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { openQaSession, orchestratorReady, sendPlanToOrchestrator } from "../strategy/orchestratorBridge";
 import type { ShellController } from "../shell/ShellController";
 import { notify } from "../util/notify";
+import { qaChecks } from "./qaChecks";
 import { qaHistory } from "./qaHistory";
 import { FIX, commonBase, installsLine, leftOutLine, report, testsLine, wantsFix, type Outcome, type Pr } from "./together";
 import { openPrs, qaOf, runTogether } from "./runTogether";
@@ -56,6 +57,7 @@ export function TogetherDialog({ name, cwd, worktree, onClose }: {
     try {
       const outcome = await runTogether({ cwd, picked: prs, open: open!, worktree, onStep: setStep });
       const qa = outcome.merged.length ? qaHistory.add({ items: qaOf(name, cwd, outcome), title: `${name}: ${outcome.merged.map((p) => `#${p.number}`).join(", ")} together` }) : null;
+      if (qa) qaChecks.auto(qa);
       setDone({ outcome, qa });
       if (gone.current) notify(`🐙 ${name}: pull requests together`, `${testsLine(outcome)}${outcome.leftOut.length ? ` ${outcome.leftOut.length} left out.` : ""} The QA is in QA history.`);
     } catch (e) {

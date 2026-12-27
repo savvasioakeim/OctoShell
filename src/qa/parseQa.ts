@@ -40,6 +40,7 @@ function normalize(it: any): QaItem | null {
     project: str(it.project) || undefined,
     branch: str(it.branch ?? it.worktree) || undefined,
     runIn: str(it.runIn) || undefined,
+    ...(it.fork === true && { fork: true as const }),
     startCommand: str(it.startCommand ?? it.start ?? it.command) || undefined,
     backend: normalizeBackend(it.backend),
     whatToCheck: whatToCheck || (steps.length ? "" : "(no description provided)"),
@@ -76,6 +77,12 @@ const LINE_MARKER = /^\s*(?:(?:step\s*)?\d+\s*[.):]|[-*•])\s+/i;
 export function stepsOf(item: Pick<QaItem, "steps" | "whatToCheck">): string[] {
   if (item.steps?.length) return item.steps;
   return splitSteps(item.whatToCheck);
+}
+
+/** What can be ticked in an item: its steps, or its description as the only one. */
+export function pointsIn(item: Pick<QaItem, "steps" | "whatToCheck">): string[] {
+  const steps = stepsOf(item);
+  return steps.length ? steps : [item.whatToCheck];
 }
 
 export function splitSteps(text: string): string[] {

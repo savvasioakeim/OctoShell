@@ -174,7 +174,10 @@ interface PanelWidths {
   orchestrator: number;
 }
 
-const DEFAULT_WIDTHS: PanelWidths = { projects: 216, orchestrator: 344 };
+const DEFAULT_WIDTHS: PanelWidths = { projects: 216, orchestrator: 516 };
+/** What the orchestrator was before. Every workspace has a width saved, so this one
+ *  counts as never dragged. */
+const OLD_ORCHESTRATOR = 344;
 
 /** Drag bounds per panel: narrow enough to get out of the way, and wide enough
  *  that a sidebar can become the main panel. The upper bounds are generous on
@@ -266,9 +269,10 @@ export function App({ initial }: { initial: ShellController }) {
   // be dragged down to 160, where the labels truncate.
   const [layout, setLayout] = useState<PanelWidths>(() => {
     const saved = loadJSON<Partial<PanelWidths & { left: number; right: number }>>(KEY.layout, {});
+    const orchestrator = saved.orchestrator ?? saved.right ?? OLD_ORCHESTRATOR;
     return {
       projects: saved.projects ?? saved.left ?? DEFAULT_WIDTHS.projects,
-      orchestrator: saved.orchestrator ?? saved.right ?? DEFAULT_WIDTHS.orchestrator,
+      orchestrator: orchestrator === OLD_ORCHESTRATOR ? DEFAULT_WIDTHS.orchestrator : orchestrator,
     };
   });
 

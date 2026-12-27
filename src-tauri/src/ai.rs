@@ -172,6 +172,8 @@ pub async fn ai_chat(
     command: Option<bool>,
     // Leave this turn out of the conversation, for a command that only reports on it.
     keep_out: Option<bool>,
+    // Its only tools read files, and only those of this folder.
+    folder: Option<String>,
 ) -> Result<ChatReply, String> {
     let provider = provider.as_deref().unwrap_or("claude").to_string();
     let has_profile = config_dir.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
@@ -179,7 +181,7 @@ pub async fn ai_chat(
     // it talks straight to Ollama's HTTP chat API — no OpenCode/ACP needed.
     if provider == "acp-ollama" {
         chat_via_ollama(messages, system, model, base_url, num_ctx, temperature).await.map(Into::into)
-    } else if provider == "claude" && !has_profile && command != Some(true) && std::env::var("ANTHROPIC_API_KEY").is_ok() {
+    } else if provider == "claude" && !has_profile && command != Some(true) && folder.is_none() && std::env::var("ANTHROPIC_API_KEY").is_ok() {
         // The Anthropic API path is claude-only; gemini always shells out to its CLI.
         chat_via_api(messages, system, model).await.map(Into::into)
     } else {
@@ -187,7 +189,7 @@ pub async fn ai_chat(
         // child is registered under `request_id` so `ai_cancel` can kill it.
         let runs = manager.runs.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, command == Some(true), keep_out == Some(true))
+            chat_via_cli(runs, request_id, provider, messages, system, model, config_dir, allowed_mcp, cwds, mod_mcp, readonly, resume, command == Some(true), keep_out == Some(true), folder)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -554,6 +556,7 @@ fn chat_via_cli(
     resume: Option<String>,
     command: bool,
     keep_out: bool,
+    folder: Option<String>,
 ) -> Result<ChatReply, String> {
     use std::io::Write;
 
@@ -628,6 +631,10 @@ fn chat_via_cli(
         cmd.args(["--output-format", "stream-json", "--verbose"]);
         if keep_out {
             cmd.arg("--no-session-persistence");
+        }
+        if let Some(dir) = folder {
+            // Without a permission to read elsewhere, which nobody is there to give.
+            cmd.args(["--tools", "Read,Grep,Glob", "--permission-mode", "default", "--add-dir"]).arg(dir);
         }
         if let Some(id) = resume {
             cmd.arg("--resume").arg(id);

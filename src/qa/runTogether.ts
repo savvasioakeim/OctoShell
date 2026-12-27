@@ -5,6 +5,7 @@ import { openPrsScript } from "../platform/shellScripts";
 import { normKey, projectConfigStore } from "../projects/projectConfig";
 import type { ShellController } from "../shell/ShellController";
 import { capture } from "../util/capture";
+import { qaChecks } from "./qaChecks";
 import type { QaItem } from "./qaTypes";
 import { PR_FIELDS, commonBase, pointsOf, togetherBranch, type Outcome, type Pr } from "./together";
 
@@ -45,6 +46,7 @@ export async function runTogether(opts: {
     const { controller } = tree;
     const now = controller.getSnapshot();
     if (now.agentBusy || now.agentChecking) throw new Error(`The project ${branch} is at work. Try again when it has finished.`);
+    qaChecks.stopIn(controller.getCwd());
     onStep?.("Merging them there…");
     // In the order they were opened, so one comes after those it is stacked on.
     const prs = [...picked].sort((a, b) => a.number - b.number);
@@ -67,6 +69,8 @@ export async function runTogether(opts: {
 
 /** One item to look at for each pull request that is in. */
 export function qaOf(project: string, cwd: string, o: Outcome): QaItem[] {
+  // They share a worktree, so one from a fork is in the code of all of them.
+  const fork = o.merged.some((p) => p.isCrossRepository);
   return o.merged.map((p) => {
     const steps = pointsOf(p.body);
     return {
@@ -75,6 +79,7 @@ export function qaOf(project: string, cwd: string, o: Outcome): QaItem[] {
       project,
       branch: p.headRefName,
       runIn: o.branch,
+      ...(fork && { fork: true as const }),
       startCommand: projectConfigStore.get(cwd).dev || "npm run dev",
       whatToCheck: steps.length ? "" : p.body.trim().slice(0, 600) || "It works as its title says, together with the others.",
       ...(steps.length && { steps }),

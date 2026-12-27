@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { stepsOf } from "./parseQa";
+import { checksLine, type CheckPoint } from "./checkPlan";
+import { pointsIn, stepsOf } from "./parseQa";
 import { dragHasFiles, filesFromDrop, isImageFile, saveDroppedFile } from "../util/drop";
 import { CAPTURE_HINT, CAPTURE_SHORTCUT, capturePointer } from "./captureShot";
 import { useDictation } from "../voice/useDictation";
@@ -9,6 +10,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
   QA,
+  ticked,
+  type QaCheckAct,
+  type QaChecks,
   type QaItem,
   type QaLoadPayload,
   type QaResult,
@@ -28,6 +32,7 @@ export function QaWindow() {
   const [idx, setIdx] = useState(0);
   const [results, setResults] = useState<Record<string, QaResult>>({});
   const [servers, setServers] = useState<Record<string, QaServerPayload>>({});
+  const [checks, setChecks] = useState<QaChecks | undefined>();
   const [pinned, setPinned] = useState(true);
   // Dropped screenshots: while dragging over the notes, any drop error, and a
   // preview per saved path. Previews are object URLs for files dropped in THIS
@@ -46,6 +51,7 @@ export function QaWindow() {
     const unsubs: Array<() => void> = [];
     void listen<QaLoadPayload>(QA.load, (e) => {
       setItems(e.payload.items);
+      setChecks(e.payload.checks);
       setIdx(0);
       // Start from the verdicts this QA was saved with (reopened from history),
       // or from nothing. Never from whatever the previous QA left in this window.
@@ -54,6 +60,7 @@ export function QaWindow() {
     void listen<QaServerPayload>(QA.server, (e) => {
       setServers((s) => ({ ...s, [`${e.payload.id}:${e.payload.role}`]: e.payload }));
     }).then((u) => unsubs.push(u));
+    void listen<{ checks?: QaChecks }>(QA.checks, (e) => setChecks(e.payload.checks)).then((u) => unsubs.push(u));
     void emit(QA.ready);
     return () => unsubs.forEach((u) => u());
   }, []);
@@ -91,6 +98,14 @@ export function QaWindow() {
     resultsRef.current = { ...resultsRef.current, [next.id]: next };
     setResults((r) => ({ ...r, [next.id]: next }));
     void emit(QA.result, next);
+  };
+  const points = item && checks?.items[item.id];
+  const toggle = (i: number) => {
+    if (!item) return;
+    const cur = resultsRef.current[item.id];
+    const ticks = Array.from({ length: pointsIn(item).length }, (_, n) => cur?.ticks?.[n] ?? null);
+    ticks[i] = !ticked(cur, points, i);
+    commitResult({ ...cur, id: item.id, verdict: cur?.verdict ?? null, notes: cur?.notes ?? "", ticks });
   };
   /** Replace this item's screenshots. */
   const setImages = (images: string[]) => {
@@ -265,6 +280,7 @@ export function QaWindow() {
         </div>
       ) : (
         <div className="flex flex-1 flex-col overflow-y-auto px-3.5 py-3">
+          <Checks items={items} checks={checks} act={(act) => void emit(QA.check, { act })} />
           <div className="text-[15px] font-semibold leading-snug text-gray-50">{item.title}</div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
             {item.branch && (
@@ -292,26 +308,24 @@ export function QaWindow() {
             <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
               What to check
             </div>
-            {(() => {
-              // Steps as a real list, one per line, however the orchestrator
-              // formatted them; unstructured prose falls back to a paragraph.
-              const steps = stepsOf(item);
-              if (steps.length === 0) {
-                return <p className="whitespace-pre-wrap text-xs leading-relaxed text-gray-300">{item.whatToCheck}</p>;
-              }
-              return (
-                <ol className="space-y-1.5 text-xs leading-relaxed text-gray-300">
-                  {steps.map((step, i) => (
-                    <li key={i} className="flex gap-2">
-                      <span className="mt-px flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent/20 text-[10px] font-semibold text-accent">
-                        {i + 1}
+            {/* Steps as a list, however the orchestrator formatted them; prose is one. */}
+            <ol className="space-y-1.5 text-xs leading-relaxed text-gray-300">
+              {pointsIn(item).map((step, i) => {
+                const on = ticked(result, points, i);
+                return (
+                  <li key={i}>
+                    <label className="flex cursor-pointer gap-2">
+                      <input type="checkbox" aria-label={`Step ${i + 1}`} checked={on} onChange={() => toggle(i)} className="mt-[3px] shrink-0 accent-accent" />
+                      <span className={`min-w-0 flex-1 whitespace-pre-wrap break-words ${on ? "text-muted" : ""}`}>
+                        {stepsOf(item).length > 0 && <b className="mr-1 font-semibold text-accent">{i + 1}.</b>}
+                        {step}
                       </span>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap">{step}</span>
-                    </li>
-                  ))}
-                </ol>
-              );
-            })()}
+                    </label>
+                    {points?.[i] && <Evidence point={points[i]} />}
+                  </li>
+                );
+              })}
+            </ol>
           </div>
 
           <textarea
@@ -423,6 +437,64 @@ export function QaWindow() {
         </div>
       )}
     </div>
+  );
+}
+
+/** The checks that commands can do for the whole QA: asked for, read, run, or done. */
+function Checks({ items, checks, act }: { items: QaItem[]; checks?: QaChecks; act: (a: QaCheckAct) => void }) {
+  const button = "shrink-0 rounded-md border border-edge px-2 py-1 text-[11px] text-gray-200 transition-colors hover:bg-edge";
+  const all = Object.values(checks?.items ?? {}).flat();
+  const commands = all.filter((p) => p.command);
+  const busy = checks?.state === "writing" || checks?.state === "running";
+  if (items.every((it) => it.fork)) return null;
+  if (checks?.state === "ready") {
+    return (
+      <div className="mb-3 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2">
+        <p className="text-xs text-gray-200">Claude wrote {commands.length === 1 ? "this command" : `these ${commands.length} commands`}. Read {commands.length === 1 ? "it" : "them"} before OctoShell runs {commands.length === 1 ? "it" : "them"} on your computer.</p>
+        <div className="mt-2 max-h-60 space-y-2 overflow-y-auto">
+          {items.map((it) => (checks.items[it.id] ?? []).map((p, i) => p.command && (
+            <div key={`${it.id}:${i}`} className="text-[11px]">
+              <p className="break-words text-muted">{it.title}, step {i + 1}: {pointsIn(it)[i]}</p>
+              <pre className="mt-0.5 whitespace-pre-wrap break-all rounded-md bg-well/60 px-2 py-1 text-gray-200" title={checks.folders?.[it.id]}>{p.command}</pre>
+            </div>
+          )))}
+        </div>
+        <div className="mt-2 flex justify-end gap-2">
+          <button onClick={() => act("stop")} className={button}>Don't run</button>
+          <button onClick={() => act("run")} className="rounded-md bg-accent/25 px-2 py-1 text-[11px] font-semibold text-gray-100 hover:bg-accent/35">Run {commands.length}</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div role="status" className="mb-3 flex items-center justify-between gap-2 text-[11px] text-muted">
+      <span className={`min-w-0 break-words ${checks?.state === "stopped" ? "text-amber-300" : ""}`}>
+        {checks?.state === "writing" && "Claude reads the code and writes the checks…"}
+        {checks?.state === "running" && `Checking, ${commands.filter((p) => p.state).length} of ${commands.length} done…`}
+        {checks?.state === "stopped" && checks.note}
+        {checks?.state === "done" && `Checked by commands: ${checksLine(all)}`}
+      </span>
+      <button
+        onClick={() => act(busy ? "stop" : "write")}
+        title={busy ? undefined : "Claude writes a command for each step that one can prove. You see them before they run. It uses some of your plan."}
+        className={button}
+      >
+        {busy ? "Stop" : checks ? "Check again" : "Check what you can"}
+      </button>
+    </div>
+  );
+}
+
+/** What a command found out about a step, or why it is left to you. */
+function Evidence({ point }: { point: CheckPoint }) {
+  if (point.why) return <p className="ml-5 mt-0.5 break-words text-[11px] text-muted">For you: {point.why}</p>;
+  if (!point.state) return null;
+  const passed = point.state === "passed";
+  return (
+    <details className="ml-5 mt-0.5 text-[11px]">
+      <summary className={`cursor-pointer ${passed ? "text-emerald-300" : "text-red-300"}`}>{passed ? "A command proved it" : "The check failed"}</summary>
+      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-well/60 px-2 py-1 text-gray-300">{`> ${point.command}\n${point.output || "(it printed nothing)"}`}</pre>
+    </details>
   );
 }
 

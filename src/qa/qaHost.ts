@@ -8,6 +8,8 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import {
   QA,
+  type QaCheckAct,
+  type QaChecks,
   type QaItem,
   type QaResult,
   type QaServerPayload,
@@ -22,6 +24,7 @@ export interface QaHandlers {
    *  a descriptive Error to fail loudly (surfaced as the error reason), instead of
    *  returning undefined silently. */
   onStartServer: (item: QaItem, role: ServerRole) => Promise<{ url?: string; warning?: string } | undefined>;
+  checks: { get: () => QaChecks | undefined; subscribe: (fn: () => void) => () => void; act: (a: QaCheckAct) => void };
   /** The reviewer finished/closed — final verdicts (incl. notes-only items). */
   onClosed: (results: QaResult[]) => void;
 }
@@ -44,7 +47,9 @@ export async function openQaWindow(
   active = cleanup;
 
   // The window asks for its items on mount.
-  unsubs.push(await listen(QA.ready, () => void emitTo("qa", QA.load, { items, results })));
+  unsubs.push(await listen(QA.ready, () => void emitTo("qa", QA.load, { items, results, checks: handlers.checks.get() })));
+  unsubs.push(handlers.checks.subscribe(() => void emitTo("qa", QA.checks, { checks: handlers.checks.get() })));
+  unsubs.push(await listen<{ act: QaCheckAct }>(QA.check, (e) => handlers.checks.act(e.payload.act)));
 
   // Relay a "start server" click to the managed-service layer, echoing status.
   unsubs.push(
@@ -89,7 +94,7 @@ export async function openQaWindow(
   const existing = await WebviewWindow.getByLabel("qa");
   if (existing) {
     await existing.setFocus();
-    void emitTo("qa", QA.load, { items, results });
+    void emitTo("qa", QA.load, { items, results, checks: handlers.checks.get() });
     return;
   }
   const w = Math.max(320, Math.round((window.screen.availWidth || 1280) / 3));
