@@ -14,6 +14,12 @@ in a release; it becomes the next version's heading when that release is cut.
   which look different on Windows and on a Mac.
 - Titles, the big buttons and the buttons beside the input follow the theme you chose.
   They stayed violet in all of them. The default theme looks as it did.
+- Fewer buttons above the agent's input. The agent and its account share a menu, and so do
+  the model and its effort. New session, Open in terminal and the tokens are under the three dots.
+- Menus, settings and replies are set in Inter, which is easier to read. Terminals and code
+  stay in JetBrains Mono. Settings, Appearance has the choice to use the code font everywhere.
+- The bar above the conversation is gone while there are no steps to show, and statuses that
+  no agent has are no longer listed.
 
 ## 0.5.0 (2026-12-27)
 

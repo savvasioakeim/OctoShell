@@ -52,7 +52,7 @@ export function Meter({ open, onToggle, name, label, children }: MenuProps & { n
         }}
         title={name}
         aria-expanded={open}
-        className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
+        className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
       >
         {label}
       </button>
@@ -60,7 +60,7 @@ export function Meter({ open, onToggle, name, label, children }: MenuProps & { n
         <div
           role="group"
           aria-label={name}
-          className="absolute bottom-full z-30 mb-1 w-64 max-w-full rounded-lg border border-edge bg-panel p-2.5 text-xs text-gray-200 shadow-lg"
+          className="absolute bottom-full z-30 mb-1 max-h-[60vh] w-64 max-w-full overflow-y-auto rounded-lg border border-edge bg-panel p-2.5 text-xs text-gray-200 shadow-lg"
           style={{ left: `max(0px, min(${left}px, 100% - 16rem))` }}
         >
           {children}

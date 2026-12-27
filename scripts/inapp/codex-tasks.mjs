@@ -53,7 +53,7 @@ await scenario(async () => {
   console.log(`      ${screenshot("codex-card")}`);
   await confirm();
   await until("Codex to begin", (s) => tab(s).agent.lent && tab(s).agent.busy);
-  check("the row says who does the task", await appears("Codex, for this task") && !(await call("find", { role: "button", name: "Agent provider (CLI)" })).matches.length);
+  check("the row says who does the task", await appears("Codex, for this task") && !(await call("find", { role: "button", name: "Agent and account" })).matches.length);
   console.log(`      ${screenshot("codex-lent")}`);
   r = await after("first");
   check("Codex does it, on that model and effort", says(r.s).some((b) => b.text.includes("as: codex gpt-6.2-sol, effort high, account default")), says(r.s).slice(-2));
@@ -73,9 +73,9 @@ await scenario(async () => {
   check("and Codex hears of its work", r.text.includes("hears of the other") && r.text.includes("turn 3:"), r.text);
 
   // A project whose agent is Codex.
-  await call("click", { role: "button", name: "Agent provider (CLI)" });
+  await call("click", { role: "button", name: "Agent and account" });
   await call("click", { role: "button", name: "Codex", exact: true });
-  await call("click", { role: "button", name: "Profile (account/config dir)" });
+  await call("click", { role: "button", name: "Agent and account" });
   const listed = async (text) => (await call("find", { text })).matches.length;
   check("it offers the accounts of Codex only", (await listed("c-one")) && (await listed("c-two")) && !(await listed("c-work")));
   console.log(`      ${screenshot("codex-accounts")}`);

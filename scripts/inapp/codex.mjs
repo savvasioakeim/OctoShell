@@ -18,7 +18,7 @@ await scenario(async () => {
   await launch();
   await call("open_tab", { cwd: sandbox("codex") });
   await call("click", { role: "button", name: "Agent", exact: true });
-  await call("click", { role: "button", name: "Agent provider (CLI)" });
+  await call("click", { role: "button", name: "Agent and account" });
   await call("click", { role: "button", name: "Codex", exact: true });
   await send("hello");
   let tab = await idle("the first turn");

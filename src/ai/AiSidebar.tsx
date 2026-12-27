@@ -2202,16 +2202,16 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         <div className="mb-1.5 flex flex-wrap items-center gap-1">
           {agentTabs.map((t) => {
             const active = agentFilter === t.id;
-            const empty = t.count === 0 && t.id !== "all";
+            // A status nobody has is no choice. The one you filter by stays, to leave it.
+            if (t.count === 0 && t.id !== "all" && !active) return null;
             const dot = t.id === "all" ? null : STATUS_COLOR[t.id];
             return (
               <button
                 key={t.id}
                 onClick={() => setAgentFilter(t.id)}
-                disabled={empty}
                 className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   active ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
-                } ${empty ? "opacity-40" : ""}`}
+                }`}
               >
                 {dot && <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />}
                 {t.label}

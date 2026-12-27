@@ -539,7 +539,7 @@ export function ProjectSidebar(props: Props) {
             key={t.id}
             onClick={() => setLeftTab(t.id)}
             title={t.label}
-            className={`flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
+            className={`flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] font-semibold transition-colors ${
               leftTab === t.id ? "bg-edge text-grad" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >

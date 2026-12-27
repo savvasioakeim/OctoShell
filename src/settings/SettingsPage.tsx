@@ -1508,9 +1508,16 @@ function AppearanceTab() {
         </Field>
       </Section>
 
-      <Section title="Typography" desc="The font for the whole interface, terminal and feed included, and the size everything else scales from. Only fonts this machine has are listed.">
+      <Section title="Typography" desc="What you read, what terminals and code are set in, and the size everything else scales from.">
         <div className="flex flex-col gap-4">
-          <Field label="Font">
+          <Field label="Menus, settings and replies">
+            <Select
+              value={appearance.interfaceFont}
+              onChange={(v) => set({ interfaceFont: v as "reading" | "code" })}
+              options={[{ label: "Inter, for reading", value: "reading" }, { label: "The same as code", value: "code" }]}
+            />
+          </Field>
+          <Field label="Terminal and code (fonts this machine has)">
             <Select
               value={appearance.fontFamily}
               onChange={(v) => set({ fontFamily: v })}

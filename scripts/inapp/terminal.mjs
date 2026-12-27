@@ -7,6 +7,7 @@ import { appears, check, scenario, stubInTerminal } from "./lib.mjs";
 const active = (s) => s.tabs.find((t) => t.active);
 const last = (t) => t.blocks.at(-1);
 const mode = (name) => call("click", { role: "button", name, exact: true });
+const more = () => call("click", { role: "button", name: "More for this agent" });
 const button = async () => (await call("find", { role: "button", text: "Open in terminal" })).matches[0];
 const said = (text) => until(`"${text}"`, (s) => !active(s).agent.busy && last(active(s)).text === text && active(s));
 
@@ -26,10 +27,11 @@ await scenario(async () => {
   await call("open_tab", { cwd: sandbox("terminal") });
   await stubInTerminal("terminal-account");
   await mode("Agent");
-  check("with no conversation there is nothing to open", !(await button()));
+  check("with no conversation there is nothing to open", !(await button()) && !(await call("find", { role: "button", name: "More for this agent" })).matches.length);
   await call("type", { text: "hello", submit: true });
   await said("stub: hello");
-  await appears("Open in terminal");
+  await appears("More for this agent");
+  await more();
 
   await call("click", { role: "button", text: "Open in terminal" });
   await until("the terminal to have it", (s) => active(s).busy && active(s).mode === "shell");
@@ -54,6 +56,7 @@ await scenario(async () => {
   const ran = tab.blocks.findLast((b) => b.command?.includes("--resume"));
   check("it opened this conversation, for the agent's account", ran.status === "success" && ran.output.includes("stub: stub for []"), ran);
   check("quitting it gives the agent the input and the message", tab.mode === "agent" && tab.agent.queue.length === 0, tab.agent);
+  await more();
   check("it can be opened again", (await button()) && !(await button()).disabled);
 
   const { entries } = await call("logs");

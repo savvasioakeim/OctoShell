@@ -33,6 +33,7 @@
      Buttons say `text-onaccent` instead of `text-white`. */
   --color-onaccent: #ffffff;
 
+  --font-sans: "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 }
 

@@ -1,4 +1,6 @@
-// JetBrains Mono, bundled so it renders identically offline (the app font).
+// Inter for reading and JetBrains Mono for code and terminals, bundled so that they
+// look the same offline and on every system.
+import "@fontsource-variable/inter/wght.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "@fontsource/jetbrains-mono/600.css";

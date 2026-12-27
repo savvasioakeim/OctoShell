@@ -40,7 +40,7 @@ await scenario(async () => {
   check("the input is back on the agent", (await call("state")).tabs.find((t) => t.active).mode === "agent");
   console.log(`      ${screenshot("login")}`);
 
-  await call("click", { role: "button", name: "Profile (account" });
+  await call("click", { role: "button", name: "Agent and account" });
   await call("click", { role: "button", name: other });
   done = await login();
   check("another profile signs in to its own account", done.output.replace(/\n/g, "").includes(`login for [${other}]`), done);

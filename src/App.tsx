@@ -1313,8 +1313,8 @@ function ThemeApplier() {
   const { appearance } = useSettings();
   useEffect(() => {
     const root = document.documentElement;
-    // `--font-mono` is the Tailwind theme key behind the `font-mono` class on
-    // <body>, so overriding it here is what actually changes the whole UI.
+    // `--font-mono` is the Tailwind theme key behind the `font-mono` class, and
+    // `--font-sans` the one behind <body>.
     // Setting it on the root element beats the @theme declaration (same
     // property, higher specificity), and removing it falls back to that.
     if (appearance.fontFamily) {
@@ -1325,9 +1325,11 @@ function ThemeApplier() {
     } else {
       root.style.removeProperty("--font-mono");
     }
+    if (appearance.interfaceFont === "code") root.style.setProperty("--font-sans", "var(--font-mono)");
+    else root.style.removeProperty("--font-sans");
     root.classList.remove("trace-fast", "trace-normal", "trace-stealth", "trace-static");
     if (appearance.traceSpeed !== "normal") root.classList.add(`trace-${appearance.traceSpeed}`);
-  }, [appearance.fontFamily, appearance.traceSpeed]);
+  }, [appearance.fontFamily, appearance.interfaceFont, appearance.traceSpeed]);
 
   // The root font size: every rem in the app (and so nearly every size and gap
   // in it) is relative to this, which is why one number can resize the whole UI.
@@ -1402,14 +1404,12 @@ const CenterPanel = memo(function CenterPanel({
     <section
       className={`absolute inset-0 flex-col gap-2 overflow-hidden p-2 ${active ? "flex" : "hidden"}`}
     >
-      <div className="flex shrink-0 items-center gap-2 rounded-lg border border-edge bg-card px-3 py-1.5">
-        {/* Task progress lives up top: a trace bar that fills as the agent completes
-            its planned steps. Empty when there's no active plan (the cwd path now
-            lives under the Shell/Agent switch in the input bar). */}
-        <div className="min-w-0 flex-1">
-          {taskSteps !== "off" && agentProgress && agentProgress.length > 0 && <TraceProgress steps={agentProgress} busy={agentBusy} />}
+      {/* A trace bar that fills as the agent completes its planned steps. */}
+      {taskSteps !== "off" && agentProgress && agentProgress.length > 0 && (
+        <div className="shrink-0 rounded-lg border border-edge bg-card px-3 py-1.5">
+          <TraceProgress steps={agentProgress} busy={agentBusy} />
         </div>
-      </div>
+      )}
       {/* Chat panel — the conversation feed with the command input pinned below.
           In Review view it swaps to the review agent's feed + reviewer input. When a
           review agent exists, a thin header strip holds the Coding⇄Review switch in
