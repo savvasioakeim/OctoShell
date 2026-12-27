@@ -46,8 +46,9 @@ await scenario(async () => {
   check("the next goes on with the same conversation", next.how === "on" && next.id === first.id, [next.how, next.id]);
   check("with nothing it was already told", next.sent.includes("No project has changed.") && next.sent.trim().endsWith("User: second question") && !["# Orchestration", "paint it", "first question"].some((t) => next.sent.includes(t)), next.sent);
 
-  await work("paint it green");
+  await work(`paint it green ${"x".repeat(5000)} THE-END`);
   next = await ask("third question");
+  check("an agent's report arrives whole", next.sent.includes("x THE-END") && next.sent.split("x".repeat(5000)).length === 2);
   check("a project that changed is told again, the other is not", next.how === "on" && next.sent.includes("paint it green") && !next.sent.includes("paint it red"), next.sent);
 
   await call("settings_set", { section: "globalRules", value: "Answer in Greek." });

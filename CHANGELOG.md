@@ -179,6 +179,8 @@ in a release; it becomes the next version's heading when that release is cut.
   you typed. Looking for the choices no longer holds up the window.
 - A project whose shell was ended from outside opens a new one. On Windows it kept
   saying that a command was running, in a shell that was gone.
+- The orchestrator gets an agent's last report whole. It got only the first 1,000
+  characters, so it often said that a report had not arrived complete.
 - Try several pull requests together before you merge any: right-click a project and
   choose Test PRs together. OctoShell merges the ones you pick into a worktree of
   their own, leaves out and names those that conflict, runs the project's tests on

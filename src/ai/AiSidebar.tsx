@@ -15,6 +15,7 @@ import { WorkingNode } from "../blocks/WorkingNode";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
+import { fitReports } from "./reports";
 import type { PeerLink } from "../shell/ShellController";
 import { normCwd } from "../agents/contracts";
 import { parseQa, stepsOf } from "../qa/parseQa";
@@ -213,13 +214,14 @@ const working = (p: ProjectRef): boolean => atWork(p.controller.getSnapshot()) |
 const OFFER_QA = "All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.";
 
 /** A compact, model-readable digest of a project's recent activity. */
-function summarizeBlocks(blocks: Block[], max = 8): string {
+function summarizeBlocks(blocks: Block[], reportId?: string, max = 8): string {
   const recent = blocks.slice(-max).map((b) => {
     if (b.kind === "command") {
       return `$ ${b.command}  [${b.status}${b.exitCode ? ` ${b.exitCode}` : ""}]\n${truncate(b.outputText, 300)}`;
     }
     if (b.kind === "agentText") {
       const who = b.role === "user" ? "🧑 user" : `🤖 ${b.provider ?? "agent"}`;
+      if (b.id === reportId) return `${who}: (its last report, below)`;
       return `${who}: ${truncate(b.text, 500)}`;
     }
     if (b.kind === "agentApproval") {
@@ -235,10 +237,10 @@ function summarizeBlocks(blocks: Block[], max = 8): string {
  *  timestamp lets the caller tell a fresh result from one left over from a
  *  PREVIOUS task (the report is "the last assistant message", which stays the old
  *  one until a freshly-dispatched turn writes its own). */
-function lastAgentReport(blocks: Block[], max = 1500): { text: string; at: number } | null {
+function lastAgentReport(blocks: Block[]): { id: string; text: string; at: number } | null {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "assistant" && !b.command) return { text: truncate(b.text, max), at: b.startedAt };
+    if (b.kind === "agentText" && b.role === "assistant" && !b.command) return { id: b.id, text: b.text, at: b.startedAt };
   }
   return null;
 }
@@ -706,17 +708,19 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const snap = snaps.get(p.id);
       return p.id === activeId || !!snap?.touched;
     });
+    const reports = new Map(relevant.map((p) => [p.id, lastAgentReport(snaps.get(p.id)?.blocks ?? [])]));
+    const fit = fitReports([...reports].flatMap(([id, r]) => (r ? [{ id, text: r.text, at: r.at }] : [])));
     const projects = relevant.map((p) => {
       const snap = snaps.get(p.id);
       const status = `agent: ${snap?.agentBusy ? "running" : snap?.agentChecking ? "finished, its work is being checked (not done yet)" : "idle"}${choosing ? `, model: ${p.controller.modelInUse() ?? "default"}` : ""}, shell: ${snap?.busy ? "busy" : "idle"}`;
-      const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
+      const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks, reports.get(p.id)?.id) : "(no activity yet)";
       // The agent's last written report in full — the authoritative outcome the
       // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
       // actually from the latest turn. Stamp it with its age and flag it when a
       // newer task was dispatched after it (then the report is from the PREVIOUS
       // task, not the running one) so the orchestrator never reads a stale report
       // as the current result and re-dispatches or "completes" wrongly.
-      const report = snap?.blocks.length ? lastAgentReport(snap.blocks, 1000) : null;
+      const report = reports.get(p.id);
       let reportLine = "";
       if (report) {
         const stale = report.at < lastDispatchAt(snap!.blocks);
@@ -727,7 +731,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           : snap?.agentBusy
             ? " (turn still in progress — may be partial)"
             : "";
-        reportLine = `\n📋 agent's last report (${AGE})${flag}: ${report.text}`;
+        reportLine = `\n📋 agent's last report (${AGE})${flag}: ${fit.get(p.id)}`;
       }
       // The independent review agent's verdict — so the orchestrator TRUSTS it
       // instead of re-inspecting the diff itself (its report doesn't otherwise
@@ -744,9 +748,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             : "ended without a verdict";
         reviewLine += `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
       }
-      const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]\n${body}${reportLine}${reviewLine}`;
-      // Cap each project's digest so one chatty project can't dominate the budget.
-      const key = truncate(digest, PROJECT_DIGEST_CAP);
+      // The rest is capped so one chatty project can't dominate. The report has its own limit.
+      const key = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]\n${truncate(body, PROJECT_DIGEST_CAP)}${reportLine}${reviewLine}`;
       // Its age alone is no news.
       return { id: p.id, key, text: report ? key.replace(AGE, fmtAge(report.at)) : key };
     });
@@ -1811,7 +1814,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const prev = memTurnsRef.current.get(p.id) ?? snap.agentTurns;
       memTurnsRef.current.set(p.id, snap.agentTurns);
       if (snap.agentTurns === prev) continue;
-      const report = lastAgentReport(snap.blocks, 4000);
+      const report = lastAgentReport(snap.blocks);
       if (!report) continue;
       // A turn that ends without producing a new report (cancelled, or a no-op)
       // must not re-store the previous one on every settle.
@@ -1824,7 +1827,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         project: p.name,
         branch: isWorktreeCwd(cwd) ? p.name : null,
         cwd,
-        text: report.text,
+        text: truncate(report.text, 4000),
         createdAt: report.at,
       });
     }
