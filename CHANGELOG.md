@@ -173,6 +173,10 @@ in a release; it becomes the next version's heading when that release is cut.
   every tab, and you can change them right there.
 - Settings closes with Escape, and Workspace & Git lists the keyboard shortcuts.
 - Small secondary text is easier to read, in every theme.
+- The shell input suggests the rest of a command as you type: one you ran before in
+  the project, or a folder or file. Tab or the right arrow takes it, and Shift+Tab
+  shows all the choices. The up arrow goes through the commands that start with what
+  you typed. Looking for the choices no longer holds up the window.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 

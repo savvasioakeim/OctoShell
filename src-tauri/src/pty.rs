@@ -716,14 +716,18 @@ pub async fn run_capture(cwd: String, command: String) -> Result<Captured, Strin
 
 /// Tab completion for the input bar — see `completion.rs` for the engines and
 /// the JSON shape.
+/// Asked while the user types, so never on the thread that draws the window.
 #[tauri::command]
-pub fn shell_complete(
+pub async fn shell_complete(
     engine: State<'_, CompletionEngine>,
     cwd: String,
     line: String,
     cursor: usize,
 ) -> Result<String, String> {
-    engine.complete(&cwd, &line, cursor)
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.complete(&cwd, &line, cursor))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Open a folder in VS Code (`code <path>`). Spawned detached — we don't wait.
