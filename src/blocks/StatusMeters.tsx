@@ -41,16 +41,18 @@ export interface MenuProps {
 /** A reading that opens upward. The menu hangs off the ROW (its nearest
  *  positioned ancestor) and is held inside it, because the row wraps and a menu
  *  tied to the last chip would run off a narrow column. */
-export function Meter({ open, onToggle, name, says, label, children }: MenuProps & {
+export function Meter({ open, onToggle, name, says, whole, label, children }: MenuProps & {
   name: string;
   /** For the tooltip, where a narrow column shows only the icon. */
   says?: string;
+  /** Never cut short, where the row is tight. */
+  whole?: boolean;
   label: ReactNode;
   children: ReactNode;
 }) {
   const [left, setLeft] = useState(0);
   return (
-    <div data-menu className="min-w-0">
+    <div data-menu className={whole ? "shrink-0" : "min-w-0"}>
       <button
         onClick={(e) => {
           setLeft(e.currentTarget.offsetLeft);
@@ -100,6 +102,7 @@ export function ContextMeter({ context, canCompact, idle, onCompact, ...menu }: 
     <Meter
       {...menu}
       name="Context window"
+      whole
       label={
         <>
           <ContextIcon /> <span className="@max-[36rem]/bar:hidden @max-[28rem]/side:hidden">{fmtTokens(context.used)}/{fmtTokens(context.window)} ·</span>
@@ -163,6 +166,7 @@ export function LimitsMeter({ provider, configDir, sandboxed, ...menu }: MenuPro
     <Meter
       {...menu}
       name="Plan limits"
+      whole
       label={
         w.used !== null ? (
           <span className={limitTone(w.used)}>

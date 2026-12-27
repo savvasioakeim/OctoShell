@@ -49,7 +49,7 @@ export function OrchestratorRow({ context, idle, onCompact }: {
   return (
     <div ref={row} role="group" aria-label="The orchestrator" className="@container/side relative mb-1.5 flex items-center gap-1">
       {models.length > 1 && (
-        <Meter {...props("model")} name="Orchestrator model" says={modelName} label={<><ModelIcon /><span className="truncate @max-[17.5rem]/side:hidden">{modelName}</span></>}>
+        <Meter {...props("model")} name="Orchestrator model" whole says={modelName} label={<><ModelIcon /><span className="truncate @max-[17.5rem]/side:hidden">{modelName}</span></>}>
           <Choices
             items={models.map((m) => ({ label: m.label, on: m.value === model }))}
             onPick={(i) => {
