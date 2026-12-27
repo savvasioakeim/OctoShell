@@ -8,6 +8,11 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
+## Unreleased
+
+- The icons are one set of line drawings, in the colours of your theme. They were emoji,
+  which look different on Windows and on a Mac.
+
 ## 0.5.0 (2026-12-27)
 
 - The main changes come first, then the full list.
