@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commonBase, findPrs, pointsOf, report, togetherBranch } from "../../src/qa/together.ts";
+import { commonBase, findPrs, noteWantsFix, pointsOf, report, togetherBranch, wantsFix } from "../../src/qa/together.ts";
 
 const pr = (number, headRefName, baseRefName = "main", more = {}) => ({ number, title: `t${number}`, url: "", headRefName, headRefOid: "a".repeat(40), baseRefName, isDraft: false, isCrossRepository: false, body: "", ...more });
 
@@ -36,6 +36,16 @@ test("what to check comes from the checkboxes about testing", () => {
 test("the worktree's name is a safe one", () => assert.equal(togetherBranch("release/1.2 x"), "together-release-1.2-x"));
 
 test("the chat hears what was left out and why the tests failed", () => {
-  const said = report("shop", { branch: "together-main", base: "main", merged: [pr(1, "one")], leftOut: [{ pr: pr(3, "three"), files: ["a", "b", "c", "d", "e", "f"], why: "" }], installs: ["package.json"], tests: "failed", command: "npm test", why: "code 1 ``` x" });
-  for (const part of ["Together: #1", "#3 (three): conflicts in a, b, c, d, e and 1 more", "failed (npm test)", "They change package.json", "code 1 ''' x", "Nothing was merged on GitHub"]) assert.ok(said.includes(part), part);
+  const said = report("shop", { branch: "together-main", base: "main", merged: [pr(1, "one")], leftOut: [{ pr: pr(3, "three"), files: ["a", "b", "c", "d", "e", "f"], with: [1], why: "" }], installs: ["package.json"], tests: "failed", command: "npm test", why: "code 1 ``` x" });
+  for (const part of ["Together: #1 (one)", "#3 (three): conflicts with #1 in a, b, c, d, e and 1 more", "failed (npm test)", "They change package.json", "code 1 ''' x", "Nothing was merged on GitHub"]) assert.ok(said.includes(part), part);
+});
+
+test("a fix is offered for a conflict or a failure, and the note says the same", () => {
+  const o = { branch: "together-main", base: "main", merged: [pr(1, "one")], leftOut: [], installs: [], tests: "passed", command: "npm test", why: "" };
+  const out = (more) => ({ leftOut: [{ pr: pr(3, "three"), files: [], with: [], why: "git said no", ...more }] });
+  for (const [more, want] of [[{}, false], [out({}), false], [out({ files: ["a"] }), true], [{ tests: "failed" }, true]]) {
+    assert.equal(wantsFix({ ...o, ...more }), want);
+    assert.equal(noteWantsFix(report("shop", { ...o, ...more })), want);
+  }
+  assert.ok(report("shop", { ...o, ...out({ files: ["a"] }) }).includes("conflicts with main in a"));
 });

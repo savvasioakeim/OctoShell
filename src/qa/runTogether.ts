@@ -17,7 +17,7 @@ export async function openPrs(cwd: string): Promise<Pr[]> {
 
 interface Made {
   merged: number[];
-  leftOut: { number: number; files: string[]; why: string }[];
+  leftOut: { number: number; files: string[]; with: number[]; why: string }[];
   installs: string[];
 }
 

@@ -18,6 +18,8 @@ pub struct LeftOut {
     number: u32,
     /// Where it conflicts with the ones before it, or with the base branch.
     files: Vec<String>,
+    /// The ones before it that changed those files. None: it conflicts with the base.
+    with: Vec<u32>,
     /// Why git refused, when it was not a conflict.
     why: String,
 }
@@ -92,7 +94,14 @@ fn build(at: &Path, branch: &str, base: &str, picks: &[Pick]) -> Result<Together
                 if git(at, &["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_ok() {
                     git(at, &["merge", "--abort"])?;
                 }
-                made.left_out.push(LeftOut { number: p.number, why: if files.is_empty() { why } else { String::new() }, files });
+                let touches = |other: &&Pick| {
+                    let range = format!("{origin}...{}", other.sha);
+                    let mut ask = vec!["diff", "--name-only", &range, "--"];
+                    ask.extend(files.iter().map(String::as_str));
+                    made.merged.contains(&other.number) && git(at, &ask).is_ok_and(|f| !f.is_empty())
+                };
+                let with = if files.is_empty() { vec![] } else { picks.iter().filter(touches).map(|o| o.number).collect() };
+                made.left_out.push(LeftOut { number: p.number, with, why: if files.is_empty() { why } else { String::new() }, files });
             }
         }
         git(at, &["update-ref", &mark, "HEAD"])?;
@@ -176,7 +185,7 @@ mod tests {
         let on_one = pr(&r, 4, &one.sha, "ένα.txt", "4\n");
         let made = make(&r, &[one, two, three, on_one]).unwrap();
         assert_eq!(made.merged, [1, 2, 4]);
-        assert_eq!(made.left_out, [LeftOut { number: 3, files: vec!["a.txt".into()], why: String::new() }]);
+        assert_eq!(made.left_out, [LeftOut { number: 3, files: vec!["a.txt".into()], with: vec![1], why: String::new() }]);
         assert_eq!(made.installs, ["package-lock.json"]);
         assert_eq!(fs::read_to_string(r.tree.join("a.txt")).unwrap(), "one\n");
         assert!(r.tree.join("ένα.txt").exists());
@@ -198,6 +207,17 @@ mod tests {
         make(&r, &[two]).unwrap();
         assert!(!r.tree.join("one.txt").exists());
         assert!(["two.txt", "later.txt", "mine.txt"].iter().all(|f| r.tree.join(f).exists()));
+    }
+
+    #[test]
+    fn a_conflict_with_the_base_is_nobody_elses() {
+        let r = repo("base");
+        let picks = [pr(&r, 1, "main", "one.txt", "1\n"), pr(&r, 2, "main", "a.txt", "two\n")];
+        fs::write(r.main.join("a.txt"), "moved on\n").unwrap();
+        run(&r.main, &["commit", "-qam", "later"]);
+        run(&r.main, &["push", "-q", "origin", "main"]);
+        let made = make(&r, &picks).unwrap();
+        assert_eq!((made.merged, made.left_out[0].number, made.left_out[0].with.len()), (vec![1], 2, 0));
     }
 
     #[test]

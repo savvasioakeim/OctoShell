@@ -184,7 +184,10 @@ in a release; it becomes the next version's heading when that release is cut.
   their own, leaves out and names those that conflict, runs the project's tests on
   the rest and opens QA with what each one asks to be checked. Nothing changes on
   GitHub or in your branches. The orchestrator can propose it too, for pull requests
-  that belong together, and with Auto on it does so by itself.
+  that belong together, and with Auto on it does so by itself. When some conflict, or
+  fail only together, a button has the orchestrator send the fix to the right agent.
+- A new worktree for a branch that is only on GitHub starts from that branch. It used
+  to start a new one with the same name.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 

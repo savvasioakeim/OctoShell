@@ -22,7 +22,7 @@ import { qaHistory, qaKey } from "../qa/qaHistory";
 import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { openQaWindow } from "../qa/qaHost";
 import type { QaItem, QaResult } from "../qa/qaTypes";
-import { findPrs, report } from "../qa/together";
+import { FIX, findPrs, noteWantsFix, report, wantsFix } from "../qa/together";
 import { openPrs, qaOf, runTogether } from "../qa/runTogether";
 import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
 import { checkLines } from "../review/newWork";
@@ -787,7 +787,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           : []),
         '- "cancel" stops a running agent: {"action":"cancel","project":"<name>"}.',
         '- ALWAYS add "branch" to a "cancel" or "review" whose target is a worktree: {"action":"cancel","project":"<repo>","branch":"<branch-name>"}. The same branch name can exist as a worktree in several repos (a ticket spanning fe+be), and project alone can then hit the wrong agent. With "branch" the target is exact.',
-        '- PULL REQUESTS TOGETHER: {"action":"test","project":"<repo>","prs":[12,"feat/x"]} merges open pull requests of one repo, by number or branch, into a worktree of their own and runs the project\'s tests there. Nothing changes on GitHub. Propose it when two or more open pull requests of a repo belong to the same task or touch the same parts and their agents have finished, and pick only those. A 🧪 note then tells you what conflicted and how the tests went, with the QA already in it, so don\'t write one. For a conflict or a failure, dispatch the fix to the branch it belongs to, then test again. Don\'t repeat it when none of them has changed, and never dispatch to a "together-" worktree.',
+        '- PULL REQUESTS TOGETHER: {"action":"test","project":"<repo>","prs":[12,"feat/x"]} merges open pull requests of one repo, by number or branch, into a worktree of their own and runs the project\'s tests there. Nothing changes on GitHub. Propose it when two or more open pull requests of a repo belong to the same task or touch the same parts and their agents have finished, and pick only those. A 🧪 note then tells you what conflicted and how the tests went, with the QA already in it, so don\'t write one. Don\'t repeat it when none of them has changed, and never dispatch to a "together-" worktree.',
         "- Prefer dispatching to idle agents; don't interrupt a busy one unless the user asks. A task for an agent that is at work waits, and goes by itself when that agent has finished.",
         "- NEVER instruct an agent to start a long-running server (`npm run dev`, `next dev`, `vite`, etc.) — a blocking server never returns, so the agent's turn hangs forever. Agents should only build/commit/test-with-exit. Running servers is OctoShell's job: the user (or QA mode) starts them as managed services with their own port. If a task needs a live server, say so in prose and let OctoShell run it — don't put it in a dispatch prompt.",
         "- Propose multiple actions (one array, multiple objects) to fan work across projects in parallel.",
@@ -1279,7 +1279,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         append(chat, [{ role: "assistant", content: report(a.project, outcome) + block }]);
         mark(chat, key, "done");
         // In a watched chat a conflict or a failure is for the orchestrator to follow up.
-        if (liveWatchRef.current && (outcome.tests === "failed" || outcome.leftOut.length)) runOf(chat).tested = true;
+        if (liveWatchRef.current && wantsFix(outcome)) runOf(chat).tested = true;
         return;
       }
       const choice = a.kind === "dispatch" ? a.choice : undefined;
@@ -1793,7 +1793,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     const tested = run.tested && !thinking;
     if (tested) run.tested = false;
     if (finished.length) continueAfterAgents(finished, takeOffer()); // one for all that settled
-    else if (tested && liveWatch) goOn("The 🧪 note above says how the pull requests did together. Dispatch what it takes to fix it, each fix to the branch it belongs to.");
+    else if (tested && liveWatch) goOn(`The 🧪 note above says how the pull requests did together. ${FIX}`);
   });
 
   // Record every finished agent turn into workspace memory. Separate from live
@@ -2285,6 +2285,15 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                   className="mt-2 w-full rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
                 >
                   🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
+                </button>
+              )}
+              {i === messages.length - 1 && !thinking && !liveWatch && noteWantsFix(m.content) && (
+                <button
+                  onClick={() => void ask(FIX)}
+                  title="It sends the fix to the agent of the later pull request, which pushes it to that pull request. You confirm it first, unless Auto is on."
+                  className="mt-2 w-full rounded-sm bg-accent/20 px-2 py-1.5 text-xs font-medium text-accent hover:bg-accent/30"
+                >
+                  🔧 Have the orchestrator fix it
                 </button>
               )}
               {actions.length > 0 && (

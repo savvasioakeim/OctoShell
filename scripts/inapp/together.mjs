@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { STUB_DIR, call, installStub, launch, quit, removeStub, sandbox, screenshot, sleep } from "../test-bridge/client.mjs";
+import { STUB_DIR, call, installStub, launch, quit, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
 import { appears, check, scenario } from "./lib.mjs";
 
 const repo = sandbox("shop");
@@ -37,6 +37,14 @@ else { console.error("no pull requests found"); process.exit(1); }
 `);
   if (process.platform === "win32") fs.writeFileSync(path.join(STUB_DIR, "gh.cmd"), '@node "%~dp0gh.mjs" %*\r\n');
   else fs.writeFileSync(path.join(STUB_DIR, "gh"), '#!/bin/sh\nexec node "$(dirname "$0")/gh.mjs" "$@"\n', { mode: 0o755 });
+}
+
+/** The orchestrator was sent one message with all of these. */
+async function heardAll(...parts) {
+  const asked = path.join(STUB_DIR, "asked");
+  const has = () => fs.existsSync(asked) && fs.readdirSync(asked).some((f) => { const t = fs.readFileSync(path.join(asked, f), "utf8"); return parts.every((p) => t.includes(p)); });
+  for (const end = Date.now() + 30_000; !has() && Date.now() < end; ) await sleep(200);
+  return has();
 }
 
 await scenario(async () => {
@@ -73,7 +81,7 @@ await scenario(async () => {
   await call("click", { role: "checkbox", name: "#3" });
   await click("Test 3 together");
   check("the tests pass on those that fit", await appears("The tests passed (npm test).", 60));
-  check("and one that conflicts is left out, with the file", await appears("#4 conflicts in page.txt"));
+  check("and one that conflicts is left out, with the file", await appears("#4 conflicts with #2 in page.txt"));
   console.log(`      ${screenshot("together-passed")}`);
   check("they are in a worktree of their own", fs.existsSync(path.join(tree, "coupon")) && fs.readFileSync(path.join(tree, "page.txt"), "utf8") === "title\n" && !fs.existsSync(path.join(tree, "tax")));
   await call("key", { key: "Escape", force: true });
@@ -86,8 +94,17 @@ await scenario(async () => {
   await click("Test 2 together");
   check("two that are fine alone fail together", await appears("The tests failed (npm test).", 60) && await appears("the total is wrong"));
   console.log(`      ${screenshot("together-failed")}`);
+  await call("click", { text: "Have the orchestrator fix it" });
+  check("the orchestrator is asked to fix it, with what happened", await heardAll("Have this fixed.", "the total is wrong", "#3 (tax)"));
   check("it starts anew each time", fs.readFileSync(path.join(tree, "page.txt"), "utf8") === "start\n");
-  await call("key", { key: "Escape", force: true });
+
+  // As when the pull request is somebody else's: its branch is only on GitHub.
+  git("branch", "-qD", "tax");
+  await call("click", { text: "shop", exact: true });
+  await call("click", { text: "New worktree", exact: true });
+  await call("type", { name: "branch name", text: "tax", submit: true });
+  await until("tax", (x) => tab(x, "tax"));
+  check("a worktree for a branch that is only on GitHub has its commits", fs.existsSync(path.join(tree, "..", "tax", "tax")) && git("rev-parse", "--abbrev-ref", "tax@{upstream}") === "origin/tax");
 
   await call("click", { text: "shop", exact: true });
   const ask = (text) => call("type", { role: "textbox", name: "Ask about the projects of this chat…", text, submit: true });
@@ -100,11 +117,8 @@ await scenario(async () => {
   await call("click", { role: "button", name: "Confirm: every action" });
   await call("click", { role: "button", name: "Live watch off" });
   await ask("go [together shop: 1 3]");
-  check("with Auto on it goes by itself", await appears("Together: #1, #3", 60));
-  const asked = path.join(STUB_DIR, "asked");
-  const heard = () => fs.readdirSync(asked).some((f) => { const t = fs.readFileSync(path.join(asked, f), "utf8"); return t.includes("The 🧪 note above says how") && t.includes("the total is wrong"); });
-  for (const end = Date.now() + 30_000; !heard() && Date.now() < end; ) await sleep(200);
-  check("and the orchestrator is asked to have it fixed", heard());
+  check("with Auto on it goes by itself", await appears("Together: #1 (coupon), #3 (tax)", 60));
+  check("and the orchestrator is asked to have it fixed", await heardAll("The 🧪 note above says how", "Have this fixed.", "the total is wrong"));
   await ask("go [together shop: 1 5]");
   check("it can't pick one from a fork", await appears("#5 comes from a fork"));
 

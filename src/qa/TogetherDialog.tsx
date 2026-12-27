@@ -1,10 +1,10 @@
 /** Pick open pull requests of a project, and see how they do together. */
 import { useEffect, useRef, useState } from "react";
-import { openQaSession, orchestratorReady } from "../strategy/orchestratorBridge";
+import { openQaSession, orchestratorReady, sendPlanToOrchestrator } from "../strategy/orchestratorBridge";
 import type { ShellController } from "../shell/ShellController";
 import { notify } from "../util/notify";
 import { qaHistory } from "./qaHistory";
-import { commonBase, installsLine, leftOutLine, testsLine, type Outcome, type Pr } from "./together";
+import { FIX, commonBase, installsLine, leftOutLine, report, testsLine, wantsFix, type Outcome, type Pr } from "./together";
 import { openPrs, qaOf, runTogether } from "./runTogether";
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -114,6 +114,15 @@ export function TogetherDialog({ name, cwd, worktree, onClose }: {
           {step && <span className="mr-auto text-[11px] text-muted">You can close this. A notification will say how it went.</span>}
           <button onClick={onClose} className={button}>{done || step ? "Close" : "Cancel"}</button>
           {!done && <button onClick={() => void start()} disabled={!base || !!step} className={main}>{prs.length ? `Test ${prs.length} together` : "Test together"}</button>}
+          {done && wantsFix(done.outcome) && orchestratorReady() && (
+            <button
+              onClick={() => { sendPlanToOrchestrator({ text: `${report(name, done.outcome)}\n\n${FIX}`, newChat: false }); onClose(); }}
+              title="It sends the fix to the agent of the later pull request, which pushes it to that pull request. You confirm it first, unless Auto is on."
+              className={button}
+            >
+              🔧 Have the orchestrator fix it
+            </button>
+          )}
           {done?.qa && orchestratorReady() && (
             <button onClick={() => { openQaSession(done.qa!); onClose(); }} className={main}>Open QA</button>
           )}
@@ -131,7 +140,7 @@ function Result({ outcome: o }: { outcome: Outcome }) {
       {o.leftOut.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200">
           <p className="font-semibold">Left out</p>
-          {o.leftOut.map((l) => <p key={l.pr.number} className="break-words">#{l.pr.number} {leftOutLine(l)}</p>)}
+          {o.leftOut.map((l) => <p key={l.pr.number} className="break-words">#{l.pr.number} {leftOutLine(l, o.base)}</p>)}
         </div>
       )}
       {o.merged.length > 0 && <p className={tone}>{testsLine(o)}</p>}
