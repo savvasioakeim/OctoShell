@@ -24,6 +24,7 @@ import { orchestratorReady, requestWorktreeQa } from "../strategy/orchestratorBr
 import { ProjectMacros } from "../macros/ProjectMacros";
 import { branchPr, type BranchPr } from "../macros/SmartPr";
 import { taskJournal } from "../tasks/taskJournal";
+import { BranchIcon, CheckIcon, CloseIcon, EditorIcon, MergeIcon, OpenFolderIcon, OpenLinkIcon, PlusIcon, QaIcon, SettingsIcon, StartIcon } from "../ui/icons";
 
 export interface ProjectTab {
   id: string;
@@ -367,8 +368,8 @@ export function ProjectSidebar(props: Props) {
                   Inline defs so the url() ref resolves in WebView2. */}
               <defs>
                 <linearGradient id="wt-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
+                  <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                  <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
                 </linearGradient>
               </defs>
               <line x1="6" y1="3" x2="6" y2="15" />
@@ -393,12 +394,12 @@ export function ProjectSidebar(props: Props) {
             className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
             title={isShared(t.id) ? "Take it out of this chat (another chat has it too)" : isWt ? "Close worktree…" : "Close project (its history is kept)"}
           >
-            ×
+            <CloseIcon />
           </button>
         </div>
         {stat && (
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
-            <span className="truncate">⎇ {stat.branch}</span>
+            <span className="truncate"><BranchIcon /> {stat.branch}</span>
             {(stat.added > 0 || stat.removed > 0) && (
               <span className="ml-auto flex shrink-0 gap-1 font-medium">
                 {stat.added > 0 && <span className="text-green-400">+{stat.added}</span>}
@@ -513,7 +514,7 @@ export function ProjectSidebar(props: Props) {
                 title="Delete this worktree from disk"
                 className="shrink-0 rounded-sm px-1 text-muted opacity-0 transition-opacity hover:text-red-300 focus-visible:opacity-100 group-hover:opacity-100"
               >
-                ✕
+                <CloseIcon />
               </button>
             </div>
           ))}
@@ -672,8 +673,8 @@ export function ProjectSidebar(props: Props) {
             >
               <defs>
                 <linearGradient id="wt-grad-btn" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
+                  <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                  <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
                 </linearGradient>
               </defs>
               <line x1="6" y1="3" x2="6" y2="15" />
@@ -691,8 +692,8 @@ export function ProjectSidebar(props: Props) {
           <svg viewBox="0 0 24 24" fill="none" stroke="url(#nav-grad)" strokeWidth="2.5" strokeLinecap="round" className="h-4 w-4 shrink-0" aria-hidden>
             <defs>
               <linearGradient id="nav-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                <stop offset="0%" stopColor="#e879f9" />
-                <stop offset="100%" stopColor="#7c5cff" />
+                <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
               </linearGradient>
             </defs>
             <line x1="12" y1="5" x2="12" y2="19" />
@@ -709,8 +710,8 @@ export function ProjectSidebar(props: Props) {
           <svg viewBox="0 0 24 24" fill="none" stroke="url(#nav-grad2)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
             <defs>
               <linearGradient id="nav-grad2" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                <stop offset="0%" stopColor="#e879f9" />
-                <stop offset="100%" stopColor="#7c5cff" />
+                <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
               </linearGradient>
             </defs>
             <circle cx="12" cy="12" r="3" />
@@ -986,12 +987,12 @@ function ContextMenu({
       <div className="fixed inset-0 z-40" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }} />
       <div
         ref={box}
-        className="fixed z-50 overflow-y-auto overflow-x-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl"
+        className="fixed z-50 overflow-y-auto overflow-x-hidden rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl [&_button:not(.text-red-300)>svg]:text-accent"
         style={{ top: pos.top, left: pos.left, width: 220, maxHeight: pos.maxHeight }}
       >
         {ctx.kind === "blank" && (
           <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup()}>
-            ＋ New group
+            <PlusIcon /> New group
           </button>
         )}
 
@@ -1006,7 +1007,7 @@ function ContextMenu({
                   if (e.key === "Enter" && projTab) dispatch([projTab.controller], ctx.id);
                   else if (e.key === "Escape") close();
                 }}
-                placeholder="⚡ Give the agent a task…"
+                placeholder="Give the agent a task…"
                 className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                 autoFocus
               />
@@ -1016,7 +1017,7 @@ function ContextMenu({
                 className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge"
                 onClick={() => { projTab?.controller.cancelAgent(); close(); }}
               >
-                ✕ Cancel agent
+                <CloseIcon /> Cancel agent
               </button>
             )}
             <div className="my-1 border-t border-edge" />
@@ -1028,7 +1029,7 @@ function ContextMenu({
                 close();
               }}
             >
-              📂 Open in file manager
+              <OpenFolderIcon /> Open in file manager
             </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
@@ -1039,7 +1040,7 @@ function ContextMenu({
                 close();
               }}
             >
-              🧩 Open in VS Code
+              <EditorIcon /> Open in VS Code
             </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
@@ -1049,7 +1050,7 @@ function ContextMenu({
                 close();
               }}
             >
-              ⚙ Project scripts…
+              <SettingsIcon /> Project scripts…
             </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
@@ -1065,7 +1066,7 @@ function ContextMenu({
                 close();
               }}
             >
-              ▶ Open dev server
+              <StartIcon /> Open dev server
             </button>
             {projTab?.controller.getCwd() && (
               <ProjectMacros controller={projTab.controller} pr={pr} onShow={() => onSelect(ctx.id!)} close={close} />
@@ -1080,7 +1081,7 @@ function ContextMenu({
                   close();
                 }}
               >
-                ↗ Open PR #{pr.number}
+                <OpenLinkIcon /> Open PR #{pr.number}
                 {pr.state && pr.state !== "OPEN" && (
                   <span className="text-muted"> ({pr.state.toLowerCase()})</span>
                 )}
@@ -1092,7 +1093,7 @@ function ContextMenu({
                 title="Merges the open pull requests you pick into a worktree of their own and runs the tests there. Nothing changes on GitHub."
                 onClick={() => { onTestTogether(ctx.id!); close(); }}
               >
-                🔀 Test PRs together…
+                <MergeIcon /> Test PRs together…
               </button>
             )}
             <button
@@ -1116,12 +1117,12 @@ function ContextMenu({
                 close();
               }}
             >
-              🔍 QA this {projTab?.parentId ? "worktree" : "project"}
+              <QaIcon /> QA this {projTab?.parentId ? "worktree" : "project"}
             </button>
             <div className="my-1 border-t border-edge" />
             <div className="px-3 py-0.5 text-[10px] uppercase tracking-wider text-muted">Group</div>
             <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup(ctx.id)}>
-              ＋ New group (with this)
+              <PlusIcon /> New group (with this)
             </button>
             {groups.map((g) => (
               <button
@@ -1131,7 +1132,7 @@ function ContextMenu({
               >
                 <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: g.color }} />
                 <span className="flex-1 truncate text-gray-200">{g.name}</span>
-                {assign[ctx.id!] === g.id && <span className="text-accent">✓</span>}
+                {assign[ctx.id!] === g.id && <CheckIcon className="text-accent" />}
               </button>
             ))}
             {assign[ctx.id!] && (
@@ -1181,7 +1182,7 @@ function ContextMenu({
                       if (e.key === "Enter") dispatch(groupMembers.map((m) => m.controller));
                       else if (e.key === "Escape") close();
                     }}
-                    placeholder="⚡ Task for every project…"
+                    placeholder="Task for every project…"
                     className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                     autoFocus
                   />

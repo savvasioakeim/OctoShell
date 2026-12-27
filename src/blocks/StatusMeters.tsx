@@ -4,6 +4,7 @@ import { accountKey, current, limitsOf, subscribeLimits, tightest, type LimitWin
 import type { AgentProvider } from "../agents/providers";
 import type { McpServer } from "../agents/slash";
 import { useSettings } from "../settings/settingsStore";
+import { ContextIcon, ResetsIcon } from "../ui/icons";
 
 // The two readings beside the agent's pickers: how full its conversation is, and
 // how much of the plan is left. Each opens a menu with the detail.
@@ -94,7 +95,7 @@ export function ContextMeter({ context, canCompact, idle, onCompact, ...menu }: 
       name="Context window"
       label={
         <>
-          🧠 {fmtTokens(context.used)}/{fmtTokens(context.window)}
+          <ContextIcon /> {fmtTokens(context.used)}/{fmtTokens(context.window)}
           <span className={tone || "text-sky-300/80"}>· {pct}%{nudge && ` · ${nudge.word}`}</span>
         </>
       }
@@ -161,7 +162,7 @@ export function LimitsMeter({ provider, configDir, sandboxed, ...menu }: MenuPro
             {label} {Math.max(0, 100 - w.used)}% left
           </span>
         ) : (
-          <>↻ {until(w.resetsAt!)}</>
+          <><ResetsIcon /> {until(w.resetsAt!)}</>
         )
       }
     >

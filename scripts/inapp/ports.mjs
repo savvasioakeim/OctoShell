@@ -52,7 +52,7 @@ await scenario(async () => {
   const openServer = async (name) => {
     await call("click", { text: "Projects", exact: true });
     await call("click", { text: name, exact: true, button: "right" });
-    await call("click", { text: "▶ Open dev server", exact: true });
+    await call("click", { text: "Open dev server", exact: true });
   };
 
   const port = await freePort();

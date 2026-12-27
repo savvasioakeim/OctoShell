@@ -4,6 +4,7 @@ import { pointsIn, stepsOf } from "./parseQa";
 import { dragHasFiles, filesFromDrop, isImageFile, saveDroppedFile } from "../util/drop";
 import { CAPTURE_HINT, CAPTURE_SHORTCUT, capturePointer } from "./captureShot";
 import { useDictation } from "../voice/useDictation";
+import { Neon } from "../ui/Neon";
 import micIcon from "../assets/mic.png";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -19,6 +20,7 @@ import {
   type QaServerPayload,
   type Verdict,
 } from "./qaTypes";
+import { BranchIcon, CameraIcon, CheckIcon, CloseIcon, CopyIcon, ImageIcon, MicIcon, PinIcon, QaIcon, StartIcon, WarningIcon } from "../ui/icons";
 
 /**
  * The floating, always-on-top QA Mode window. Walks the reviewer through each
@@ -232,7 +234,7 @@ export function QaWindow() {
         className="flex shrink-0 items-center justify-between border-b border-edge bg-linear-to-r from-accent/15 via-transparent to-transparent px-3 py-1.5"
       >
         <span data-tauri-drag-region className="flex select-none items-center gap-2 text-[12px] font-semibold text-accent">
-          <span>🔍 <span className="text-grad">QA</span></span>
+          <span><QaIcon /> <span className="text-grad">QA</span></span>
           {items.length > 0 && (
             <span data-tauri-drag-region className="flex items-center gap-1">
               {items.map((it, i) => {
@@ -262,14 +264,14 @@ export function QaWindow() {
               pinned ? "bg-accent/25 text-accent" : "text-muted hover:bg-edge"
             }`}
           >
-            📌
+            <PinIcon />
           </button>
           <button
             onClick={() => void getCurrentWindow().close()}
             title="Close QA (verdicts are sent)"
             className="rounded-md px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:bg-red-500/20 hover:text-red-300"
           >
-            ✕
+            <CloseIcon />
           </button>
         </div>
       </div>
@@ -285,7 +287,7 @@ export function QaWindow() {
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
             {item.branch && (
               <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-medium text-sky-300">
-                🌿 {item.branch}
+                <BranchIcon /> {item.branch}
               </span>
             )}
             <ServerChip
@@ -363,9 +365,9 @@ export function QaWindow() {
                   : "border-edge text-muted hover:bg-edge hover:text-gray-200"
               }`}
             >
-              <img
+              <Neon
                 src={micIcon}
-                alt=""
+                Icon={MicIcon}
                 className={`h-4 w-4 rounded-sm ${dictation.recording ? "animate-pulse" : ""}`}
               />
               {dictation.recording ? "Listening… click to stop" : "Dictate"}
@@ -386,7 +388,7 @@ export function QaWindow() {
                       />
                     ) : (
                       <div className="flex h-14 max-w-[9rem] items-center rounded-md border border-edge bg-card px-2 text-[10px] text-muted">
-                        <span className="truncate">🖼 {name}</span>
+                        <span className="truncate"><ImageIcon /> {name}</span>
                       </div>
                     )}
                     <button
@@ -394,7 +396,7 @@ export function QaWindow() {
                       title="Remove"
                       className="absolute -right-1 -top-1 hidden h-4 w-4 items-center justify-center rounded-full bg-red-500/80 text-[9px] text-white group-hover:flex"
                     >
-                      ✕
+                      <CloseIcon />
                     </button>
                   </div>
                 );
@@ -403,15 +405,15 @@ export function QaWindow() {
           )}
           {dropErr && <p className="mt-1 text-[11px] text-red-300">{dropErr}</p>}
           {shortcutErr && <p className="mt-1 text-[11px] text-amber-300">{shortcutErr}</p>}
-          {dictation.error && <p className="mt-1 text-[11px] text-amber-300">🎤 {dictation.error}</p>}
-          {flash && <p className="mt-1 text-[11px] text-emerald-300">📸 {flash}</p>}
+          {dictation.error && <p className="mt-1 text-[11px] text-amber-300"><MicIcon /> {dictation.error}</p>}
+          {flash && <p className="mt-1 text-[11px] text-emerald-300"><CameraIcon /> {flash}</p>}
 
           <div className="mt-3 grid grid-cols-2 gap-2">
             <VerdictBtn active={result?.verdict === "approve"} tone="approve" onClick={() => decide("approve")}>
-              ✓ Approve
+              <CheckIcon /> Approve
             </VerdictBtn>
             <VerdictBtn active={result?.verdict === "decline"} tone="decline" onClick={() => decide("decline")}>
-              ✗ Decline
+              <CloseIcon /> Decline
             </VerdictBtn>
           </div>
 
@@ -525,7 +527,7 @@ function ServerChip({
           title={msg ? `${label} — ${msg}` : `${label} — copy URL`}
           className={`rounded-sm px-1.5 py-0.5 ${degraded ? "bg-amber-500/20 text-amber-200" : "bg-edge/60 text-emerald-300/90"}`}
         >
-          {degraded ? "⚠ " : ""}{server.url.replace(/^https?:\/\//, "")} ⧉
+          {degraded && <><WarningIcon />{" "}</>}{server.url.replace(/^https?:\/\//, "")} <CopyIcon />
         </button>
         {degraded && msg && <span className="text-[10px] leading-snug text-amber-300/90">{msg}</span>}
       </span>
@@ -543,8 +545,8 @@ function ServerChip({
         {server?.status === "starting"
           ? `starting ${label}…`
           : server?.status === "error"
-            ? `⚠ ${label} — retry`
-            : `▶ ${label}`}
+            ? <><WarningIcon /> {label} — retry</>
+            : <><StartIcon /> {label}</>}
       </button>
       {server?.status === "error" && msg && (
         <span className="text-[10px] leading-snug text-red-300/90">{msg}</span>

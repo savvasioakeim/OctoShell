@@ -738,6 +738,10 @@ export function applyPalette(p: Palette, root: HTMLElement = document.documentEl
   for (const [v, k] of GREY_MAP) root.style.setProperty(v, p[k] as string);
   root.style.setProperty("--octo-fg", p.fg);
   root.style.setProperty("--color-onaccent", p.onAccent);
+  // The default theme keeps its neon, see styles.css. By its colours, as the one
+  // from the last run comes out of storage and is another object.
+  if (p.accent === OCTO_PALETTE.accent && p.card === OCTO_PALETTE.card) delete root.dataset.look;
+  else root.dataset.look = "themed";
   // The terminal colours as CSS too, not only as xterm options: finished
   // commands keep their output as HTML that points at these (see util/ansi),
   // so setting them here re-colours the whole scrollback.
@@ -757,6 +761,7 @@ export function clearPalette(root: HTMLElement = document.documentElement): void
   for (const [v] of GREY_MAP) root.style.removeProperty(v);
   root.style.removeProperty("--octo-fg");
   root.style.removeProperty("--color-onaccent");
+  delete root.dataset.look;
   for (let i = 0; i < 16; i++) root.style.removeProperty(`--ansi-${i}`);
   delete root.dataset.palette;
 }

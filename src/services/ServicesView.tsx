@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { serviceStore, useServices, type ServiceEntry } from "./serviceStore";
+import { CloseIcon, CopyIcon, RestartIcon, StopIcon } from "../ui/icons";
 
 function StatusDot({ status }: { status: ServiceEntry["status"] }) {
   const cls =
@@ -68,15 +69,15 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
           title="Restart"
           className="shrink-0 text-muted hover:text-accent"
         >
-          ↻
+          <RestartIcon />
         </button>
         {s.status === "exited" ? (
           <button onClick={() => serviceStore.remove(s.id)} title="Clear" className="shrink-0 text-muted hover:text-gray-200">
-            ✕
+            <CloseIcon />
           </button>
         ) : (
           <button onClick={() => void serviceStore.stop(s.id)} title="Stop" className="shrink-0 text-red-300 hover:text-red-200">
-            ◼
+            <StopIcon />
           </button>
         )}
       </div>
@@ -91,7 +92,7 @@ function ServiceRow({ s, open, onToggle }: { s: ServiceEntry; open: boolean; onT
               title="Copy URL"
               className="min-w-0 flex-1 truncate text-left text-sky-300/80 hover:text-sky-200"
             >
-              {s.url} ⧉
+              {s.url} <CopyIcon />
             </button>
           ) : (
             <span className="flex-1" />

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentType } from "react";
 import { modStore, useMods } from "../mods/modStore";
 import { shellLabel } from "../platform/platform";
 import { testableStackLabels } from "../projects/stacks";
@@ -6,6 +6,7 @@ import { testsOf } from "../review/afterTask";
 import type { ShellController } from "../shell/ShellController";
 import { smartCommit } from "./smartCommit";
 import { SmartPr, type BranchPr } from "./SmartPr";
+import { SmartCommitIcon, TestsIcon } from "../ui/icons";
 
 /** What a macro has to say. Without a `note` the menu closes. */
 interface Outcome {
@@ -41,7 +42,8 @@ export function ProjectMacros({ controller, pr, onShow, close }: {
   return (
     <>
       <MacroRow
-        label="✨ Smart Commit"
+        Icon={SmartCommitIcon}
+        label="Smart Commit"
         title="Puts a commit of the files this agent wrote in the input, or of all changes when it wrote none. The orchestrator's model writes the message. Nothing runs until you press Enter, and it never pushes."
         run={run(async () => {
           const { ready, note } = await smartCommit(controller);
@@ -49,7 +51,7 @@ export function ProjectMacros({ controller, pr, onShow, close }: {
         })}
       />
       <SmartPr controller={controller} found={pr} onAgent={() => { onShow(); close(); }} />
-      <MacroRow label="🧪 Run tests" title={`Finds the project's test command and runs it in ${shellLabel()}`} run={run(() => runTests(controller))} />
+      <MacroRow Icon={TestsIcon} label="Run tests" title={`Finds the project's test command and runs it in ${shellLabel()}`} run={run(() => runTests(controller))} />
       {modStore.macros().map((m, i) => (
         <MacroRow
           key={`${i}${m.label}`}
@@ -68,7 +70,8 @@ export function ProjectMacros({ controller, pr, onShow, close }: {
 }
 
 /** One row. `run` answers what to say under it. */
-export function MacroRow({ label, title, run, disabled, strong }: {
+export function MacroRow({ Icon, label, title, run, disabled, strong }: {
+  Icon?: ComponentType;
   label: string;
   title: string;
   run: () => Promise<string>;
@@ -90,6 +93,7 @@ export function MacroRow({ label, title, run, disabled, strong }: {
         title={title}
         className={`flex w-full items-center gap-1.5 px-3 py-1.5 text-left hover:bg-edge disabled:cursor-default disabled:opacity-60 ${strong ? "text-accent" : "text-gray-200"}`}
       >
+        {Icon && <Icon />}
         {label}
         {busy && <span className="octo-spinner" aria-hidden />}
       </button>

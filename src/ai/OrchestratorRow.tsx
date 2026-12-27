@@ -3,6 +3,7 @@ import { modelsFor, supportsProfile } from "../agents/providers";
 import { ContextMeter, LimitsMeter, Meter } from "../blocks/StatusMeters";
 import { profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { useDismiss } from "../util/useDismiss";
+import { AccountIcon, CheckIcon, ModelIcon } from "../ui/icons";
 
 type Menu = "model" | "account" | "context" | "limits";
 
@@ -18,7 +19,7 @@ function Choices({ items, onPick }: { items: { label: string; title?: string; on
           className={`flex w-full items-center justify-between gap-2 rounded-sm px-1.5 py-1 text-left hover:bg-edge ${it.on ? "text-accent" : "text-gray-200"}`}
         >
           <span className="truncate">{it.label}</span>
-          {it.on && <span aria-hidden>✓</span>}
+          {it.on && <CheckIcon />}
         </button>
       ))}
       <p className="mt-1.5 px-1.5 text-muted">For the orchestrator, from the next message. The conversation then starts over, with your chat so far.</p>
@@ -48,7 +49,7 @@ export function OrchestratorRow({ context, idle, onCompact }: {
   return (
     <div ref={row} role="group" aria-label="The orchestrator" className="relative mb-1.5 flex flex-wrap items-center gap-1.5">
       {models.length > 1 && (
-        <Meter {...props("model")} name="Orchestrator model" label={<>⚙ {modelName}</>}>
+        <Meter {...props("model")} name="Orchestrator model" label={<><ModelIcon /> {modelName}</>}>
           <Choices
             items={models.map((m) => ({ label: m.label, on: m.value === model }))}
             onPick={(i) => {
@@ -59,7 +60,7 @@ export function OrchestratorRow({ context, idle, onCompact }: {
         </Meter>
       )}
       {supportsProfile(provider) && (
-        <Meter {...props("account")} name="Orchestrator account" label={<><span>👤</span><span className="max-w-28 truncate">{profile?.name ?? "Default"}</span></>}>
+        <Meter {...props("account")} name="Orchestrator account" label={<><AccountIcon /><span className="max-w-28 truncate">{profile?.name ?? "Default"}</span></>}>
           <Choices
             items={accounts.map((p) => ({ label: p.name, title: p.configDir, on: p.id === (profile?.id ?? null) }))}
             onPick={(i) => {

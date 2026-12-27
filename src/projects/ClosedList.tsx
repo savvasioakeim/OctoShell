@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { fmtAgo } from "../util/duration";
 import type { ClosedProject } from "./closedProjects";
+import { CloseIcon, RightIcon } from "../ui/icons";
 
 /** The projects that were closed, under the list of open ones. */
 export function ClosedList({ list, onOpen, onRemove }: { list: ClosedProject[]; onOpen: (p: ClosedProject) => void; onRemove: (p: ClosedProject) => void }) {
@@ -13,7 +14,7 @@ export function ClosedList({ list, onOpen, onRemove }: { list: ClosedProject[]; 
         aria-expanded={open}
         className="flex w-full items-center gap-1.5 rounded-sm px-1 py-1 text-[11px] text-muted hover:text-gray-200"
       >
-        <span aria-hidden className={`inline-block transition-transform ${open ? "rotate-90" : ""}`}>›</span>
+        <RightIcon className={`transition-transform ${open ? "rotate-90" : ""}`} />
         Closed ({list.length})
       </button>
       {open && (
@@ -30,7 +31,7 @@ export function ClosedList({ list, onOpen, onRemove }: { list: ClosedProject[]; 
                 title="Remove from OctoShell…"
                 className="shrink-0 px-1.5 py-1 opacity-0 hover:text-red-300 focus-visible:opacity-100 group-hover:opacity-100"
               >
-                ×
+                <CloseIcon />
               </button>
             </li>
           ))}

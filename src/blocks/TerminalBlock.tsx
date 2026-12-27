@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BlockStatus, CommandBlock } from "../shell/ShellController";
+import { AskAiIcon, CopyIcon, DownIcon, KeyboardIcon, UpIcon } from "../ui/icons";
 
 interface Props {
   block: CommandBlock;
@@ -75,7 +76,7 @@ export function TerminalBlock({
         <code className="flex-1 truncate text-gray-100">{block.command}</code>
         {liveKeyboard && (
           <span className="rounded-sm bg-accent/25 px-1.5 py-0.5 text-accent">
-            ⌨ {interactive ? "interactive" : "typing"} · keys go to app
+            <KeyboardIcon /> {interactive ? "interactive" : "typing"} · keys go to app
           </span>
         )}
         {block.exitCode !== undefined && block.exitCode !== 0 && (
@@ -86,9 +87,9 @@ export function TerminalBlock({
 
       {/* Hover actions */}
       <div className="absolute right-2 top-9 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-        <ActionBtn label="Copy output" onClick={() => copy(block.outputText)}>⧉ out</ActionBtn>
-        <ActionBtn label="Copy command" onClick={() => copy(block.command)}>⧉ cmd</ActionBtn>
-        <ActionBtn label="Ask AI about this" onClick={() => onAskAi(block)}>✨ AI</ActionBtn>
+        <ActionBtn label="Copy output" onClick={() => copy(block.outputText)}><CopyIcon /> out</ActionBtn>
+        <ActionBtn label="Copy command" onClick={() => copy(block.command)}><CopyIcon /> cmd</ActionBtn>
+        <ActionBtn label="Ask AI about this" onClick={() => onAskAi(block)}><AskAiIcon /> AI</ActionBtn>
       </div>
 
       {/* Content */}
@@ -164,7 +165,7 @@ function FrozenOutput({ html }: { html: string }) {
               onClick={() => setExpanded((e) => !e)}
               className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
             >
-              {expanded ? "▲ Collapse" : "▼ Show all"}
+              {expanded ? <><UpIcon /> Collapse</> : <><DownIcon /> Show all</>}
             </button>
           )}
         </>

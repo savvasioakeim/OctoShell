@@ -48,6 +48,8 @@ import {
   gitProbeScript,
 } from "./platform/shellScripts";
 import { capture, captureOut, type Captured } from "./util/capture";
+import logoUrl from "./assets/logo.png";
+import { FolderIcon, PlusIcon } from "./ui/icons";
 
 interface Tab {
   id: string;
@@ -1289,7 +1291,7 @@ function StartupOverlay({ progress, count }: { progress: number; count: number }
   const pct = Math.round(progress * 100);
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-5 bg-ink">
-      <div className="octo-spinner text-5xl">🐙</div>
+      <img src={logoUrl} alt="" className="h-16 w-16 animate-pulse" />
       <div className="text-sm font-medium text-gray-200">Loading OctoShell…</div>
       <div className="h-1.5 w-64 overflow-hidden rounded-full bg-edge">
         <div
@@ -1350,7 +1352,7 @@ function EmptyWorkspace({ onNew, onPick }: { onNew: () => void; onPick?: () => v
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 overflow-y-auto p-8 text-center">
       <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-edge bg-card text-2xl">
-        📁
+        <FolderIcon />
       </div>
       <div>
         <h2 className="text-lg font-semibold text-gray-100">{onPick ? "This chat has no projects" : "No projects yet"}</h2>
@@ -1370,7 +1372,7 @@ function EmptyWorkspace({ onNew, onPick }: { onNew: () => void; onPick?: () => v
           onClick={onNew}
           className="rounded-lg bg-accent/25 px-4 py-2 text-sm font-semibold text-gray-100 transition-colors hover:bg-accent/35"
         >
-          ＋ Add your first project
+          <PlusIcon /> Add your first project
         </button>
       )}
       {!onPick && <p className="text-xs text-muted">Any folder works. A git repository gets worktrees too.</p>}

@@ -3,6 +3,7 @@ import type { ContextUsage } from "../agents/slash";
 import { fmtTime } from "./AgentBlock";
 import { Markdown } from "./Markdown";
 import { Bar, fmtTokens } from "./StatusMeters";
+import { DownIcon, UpIcon } from "../ui/icons";
 
 /** What the CLI answered to a slash command such as /context. */
 export function CommandBlockView({ text, at, command }: { text: string; at?: number; command: { name: string; context?: ContextUsage } }) {
@@ -21,7 +22,7 @@ export function CommandBlockView({ text, at, command }: { text: string; at?: num
             aria-expanded={full}
             className="mt-2 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
           >
-            {full ? "▲ Hide the full report" : "▼ Full report"}
+            {full ? <><UpIcon /> Hide the full report</> : <><DownIcon /> Full report</>}
           </button>
           {full && (
             <pre className="mt-1.5 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-well px-2 py-1.5 text-xs text-gray-200">

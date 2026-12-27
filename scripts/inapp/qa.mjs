@@ -6,7 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { STUB_DIR, call, installStub, launch, quit, removeStub, sandbox, sleep, until } from "../test-bridge/client.mjs";
+import { STUB_DIR, call, installStub, launch, quit, removeStub, sandbox, sleep, until, screenshot } from "../test-bridge/client.mjs";
 import { appears, check, scenario } from "./lib.mjs";
 
 if (process.platform !== "win32") {
@@ -116,9 +116,10 @@ await scenario(async () => {
   check("and so is code from a fork", await qa.shows("comes from a fork"));
 
   await qa.click("Coupon");
-  await qa.click("✗ Decline");
+  await qa.click("Decline");
   await qa.click("Close QA (verdicts are sent)");
   const told = await until("the fix", (s) => s.tabs.flatMap((t) => t.blocks).map((b) => b.output ?? b.text ?? "").find((t) => t.includes("did NOT pass QA")));
+  console.log(`      ${screenshot("qa-summary")}`);
   check("a decline tells the agent which check failed and how", told.includes("The check of step 2 failed") && told.includes("the total is 7") && told.includes("These steps were fine: 1, 3."), told);
 
   await call("click", { text: "Open QA Mode (3 features)" });

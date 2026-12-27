@@ -10,7 +10,7 @@ const send = async (text) => {
   await call("type", { text, submit: true });
   return until(`"${text}" to end`, (s) => !active(s).agent.busy && active(s));
 };
-const see = async (text) => (await call("find", { text })).matches.length > 0;
+const see = async (what) => (await call("find", typeof what === "string" ? { text: what } : what)).matches.length > 0;
 const press = (name) => call("click", { role: "button", name });
 
 await scenario(async () => {
@@ -24,7 +24,7 @@ await scenario(async () => {
 
   tab = await send("hello");
   if (said(tab).at(-1) !== "stub: hello") throw new Error(`this is not the stub: ${JSON.stringify(tab.blocks)}`);
-  check("no reading is shown before there is one", !(await see("% left")) && !(await see("🧠")));
+  check("no reading is shown before there is one", !(await see("% left")) && !(await see({ role: "button", name: "Context window", exact: true })));
 
   tab = await send("work [context 120000] [limits 40 12]");
   check("the fuller limit is the one shown", await see("5h 60% left"), tab.agent.limits);
@@ -57,7 +57,7 @@ await scenario(async () => {
   await press("Context window");
   await call("click", { role: "button", text: "Compact now" });
   tab = await until("the compaction", (s) => !active(s).agent.busy && said(active(s)).some((t) => t.includes("compacted")) && active(s));
-  check("Compact now compacts, and no reading is shown until there is a real one", !(await see("🧠")), tab.agent.context);
+  check("Compact now compacts, and no reading is shown until there is a real one", !(await see({ role: "button", name: "Context window", exact: true })), tab.agent.context);
   tab = await send("second [context 30000] [rules?]");
   check("the next message brings the rules again", said(tab).at(-1) === "stub: rules given", said(tab));
   check("the next turn shows the new size", await see("30k/1.0M"), tab.agent.context);

@@ -29,7 +29,7 @@ const open = async (text) => {
 };
 const newChat = async () => {
   await chats();
-  await call("click", { role: "button", name: "✚ New chat" });
+  await call("click", { role: "button", name: "New chat", exact: true });
 };
 const ticked = async (name) => (await call("find", { role: "checkbox", name, exact: true })).matches[0]?.flags.includes("checked");
 const tick = (name) => call("click", { role: "checkbox", name, exact: true });
@@ -66,7 +66,7 @@ await scenario(async () => {
   await call("key", { role: "textbox", name: "Search projects", key: "Escape" });
   await chats();
   check("cancelled, there is no new chat", (await call("find", { role: "button", name: "Delete chat" })).matches.length === 1);
-  await call("click", { role: "button", name: "✚ New chat" });
+  await call("click", { role: "button", name: "New chat", exact: true });
   await click("+ New group");
   await call("type", { role: "textbox", name: "Group name", text: "Colours" });
   await call("key", { role: "textbox", name: "Group name", key: "Enter" });
@@ -87,7 +87,7 @@ await scenario(async () => {
   await chats();
   check("the list of chats says which has an agent at work", await there({ text: "1 working" }));
   console.log(`      ${screenshot("chats-list")}`);
-  await call("click", { role: "button", text: "✕", exact: true });
+  await call("click", { role: "button", name: "Close the list of chats" });
   await ask("the second chat");
   check("the orchestrator knows only this chat's projects", sent().includes("chats-red") && !sent().includes("chats-blue"), sent().slice(-600));
 

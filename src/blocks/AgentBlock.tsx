@@ -4,6 +4,7 @@ import { CodeBlock } from "./CodeBlock";
 import { Markdown } from "./Markdown";
 import { Picture } from "./Picture";
 import { PROVIDERS } from "../agents/providers";
+import { ApproveIcon, CheckIcon, CloseIcon, DownIcon, PhoneIcon, RefuseIcon, UpIcon, WarningIcon } from "../ui/icons";
 
 /** Tool result collapses past this height with an inner scrollbar. */
 const RESULT_MAX_PX = 280;
@@ -48,7 +49,7 @@ export function AgentTextBlockView({ block }: { block: AgentTextBlock }) {
             className="rounded-sm border border-amber-400/40 bg-amber-500/10 px-1 text-[10px] text-amber-300"
             title="Sent from the phone companion"
           >
-            📱 phone
+            <PhoneIcon /> phone
           </span>
         )}
         <span className="text-muted">{fmtTime(block.startedAt)}</span>
@@ -60,7 +61,7 @@ export function AgentTextBlockView({ block }: { block: AgentTextBlock }) {
           onClick={() => setExpanded((e) => !e)}
           className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
         >
-          {expanded ? "▲ Less" : `▼ ${lines.length - TEXT_LINES_CAP} more lines`}
+          {expanded ? <><UpIcon /> Less</> : <><DownIcon /> {lines.length - TEXT_LINES_CAP} more lines</>}
         </button>
       )}
     </div>
@@ -86,7 +87,7 @@ export function AgentApprovalBlockView({
   return (
     <div className={`rounded-lg border bg-card ${border}`}>
       <div className="flex items-center gap-2 border-b border-edge/70 px-3 py-1.5 text-xs">
-        <span>{pending ? "🛡" : block.status === "approved" ? "✅" : "🚫"}</span>
+        {pending ? <ApproveIcon className="text-amber-300" /> : block.status === "approved" ? <CheckIcon className="text-emerald-300" /> : <RefuseIcon className="text-red-300" />}
         <span className="font-semibold text-amber-300">
           {pending ? "Tool approval" : block.status === "approved" ? "Approved" : "Denied"}
         </span>
@@ -112,13 +113,13 @@ export function AgentApprovalBlockView({
               onClick={() => onRespond(block.requestId, true)}
               className="rounded-sm bg-emerald-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
             >
-              ✓ Approve
+              <CheckIcon /> Approve
             </button>
             <button
               onClick={() => onRespond(block.requestId, false)}
               className="rounded-sm border border-red-400/50 px-3 py-1 text-xs font-medium text-red-300 hover:bg-red-500/20"
             >
-              ✕ Deny
+              <CloseIcon /> Deny
             </button>
           </div>
         )}
@@ -181,7 +182,7 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
         ) : null}
         {silentFailure && (
           <div className="mt-1.5 rounded-sm border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[12px] text-red-300">
-            ⚠️ {block.toolName} failed but returned no output — check the agent's next
+            <WarningIcon /> {block.toolName} failed but returned no output — check the agent's next
             message, or run the command yourself in Shell mode to see the error.
           </div>
         )}
@@ -200,7 +201,7 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
                 onClick={() => setExpanded((e) => !e)}
                 className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
               >
-                {expanded ? "▲ Collapse" : "▼ Show all"}
+                {expanded ? <><UpIcon /> Collapse</> : <><DownIcon /> Show all</>}
               </button>
             )}
           </div>

@@ -38,6 +38,7 @@ import { THEMES } from "../util/theme";
 import { HooksTab } from "./HooksTab";
 import { CAPTURE_HINT } from "../qa/captureShot";
 import { matches } from "./search";
+import { BranchIcon, CheckIcon, CloseIcon, CopyIcon, DownIcon, DownloadIcon, FolderIcon, LockedIcon, PlansIcon, PlusIcon, RightIcon, TipIcon, WarningIcon } from "../ui/icons";
 
 type TabId = "ai" | "local" | "roles" | "skills" | "hooks" | "projects" | "workspace" | "appearance" | "system";
 const TABS: { id: TabId; label: string }[] = [
@@ -238,7 +239,7 @@ export function SettingsPage({
           onClick={onClose}
           className="rounded-md px-3 py-1 text-sm text-muted transition-colors hover:bg-edge hover:text-gray-200"
         >
-          ✕ Close
+          <CloseIcon /> Close
         </button>
       </div>
 
@@ -772,12 +773,12 @@ function LocalLlmTab() {
     setPull({ active: true, pct: -1, status: `starting ${tag}…` });
     try {
       await invoke("ollama_pull", { baseUrl: ollama.baseUrl, model: tag });
-      setPull({ active: false, pct: 100, status: `✓ pulled ${tag}` });
+      setPull({ active: false, pct: 100, status: `Pulled ${tag}` });
       setPullTag("");
       void refreshModels(ollama.baseUrl);
       void refreshOllamaModels(); // keep the shared list (InputBar, selects) in sync
     } catch (e) {
-      setPull({ active: false, pct: -1, status: `✕ ${String(e)}` });
+      setPull({ active: false, pct: -1, status: String(e) });
     }
   };
 
@@ -785,11 +786,11 @@ function LocalLlmTab() {
     setConfirmDelete(null);
     try {
       await invoke("ollama_delete", { baseUrl: ollama.baseUrl, model: tag });
-      setPull({ active: false, pct: -1, status: `🗑 deleted ${tag}` });
+      setPull({ active: false, pct: -1, status: `Deleted ${tag}` });
       void refreshModels(ollama.baseUrl);
       void refreshOllamaModels();
     } catch (e) {
-      setPull({ active: false, pct: -1, status: `✕ ${String(e)}` });
+      setPull({ active: false, pct: -1, status: String(e) });
     }
   };
 
@@ -849,7 +850,7 @@ function LocalLlmTab() {
                     title={`Delete ${m}`}
                     className="rounded-full px-1 text-muted transition-colors hover:bg-red-500/20 hover:text-red-300 disabled:opacity-40"
                   >
-                    ✕
+                    <CloseIcon />
                   </button>
                 </span>
               ))}
@@ -872,7 +873,7 @@ function LocalLlmTab() {
             disabled={pull.active || !pullTag.trim()}
             className="rounded-lg bg-amber-500/20 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-500/30 disabled:opacity-60"
           >
-            {pull.active ? "Pulling…" : "⬇ Pull model"}
+            {pull.active ? "Pulling…" : <><DownloadIcon /> Pull model</>}
           </button>
           <button
             onClick={() => setBrowse(true)}
@@ -934,7 +935,7 @@ function LocalLlmTab() {
             onModel={(v) => settingsStore.setReviewAgent({ model: v })}
           />
           <p className="rounded-lg border border-edge bg-well px-3 py-2 text-xs leading-relaxed text-muted">
-            💡 Pro-tip: assign a pedantic local model (e.g. <span className="font-mono text-gray-300">qwen2.5-coder:14b</span>)
+            <TipIcon /> Pro-tip: assign a pedantic local model (e.g. <span className="font-mono text-gray-300">qwen2.5-coder:14b</span>)
             exclusively to the Reviewer agent to scan for regressions offline at zero token cost. Small models
             (&lt;7B) often lack reliable tool-calling — prefer Qwen2.5-Coder ≥7B for agentic work.
           </p>
@@ -1076,7 +1077,7 @@ function ModelCatalog({
       title={`Delete ${tag}`}
       className="shrink-0 rounded-md px-2 py-0.5 text-xs text-muted transition-colors hover:bg-red-500/20 hover:text-red-300"
     >
-      ✕
+      <CloseIcon />
     </button>
   );
   const q = filter.trim().toLowerCase();
@@ -1092,11 +1093,11 @@ function ModelCatalog({
       >
         <div className="flex items-center justify-between border-b border-edge px-4 py-3">
           <div>
-            <h3 className="text-sm font-semibold text-gray-100">📚 Browse models</h3>
+            <h3 className="text-sm font-semibold text-gray-100"><PlansIcon /> Browse models</h3>
             <p className="text-[11px] text-muted">Recommended picks + the live Ollama library.</p>
           </div>
-          <button onClick={onClose} className="text-muted hover:text-gray-200">
-            ✕
+          <button onClick={onClose} aria-label="Close the list of models" className="text-muted hover:text-gray-200">
+            <CloseIcon />
           </button>
         </div>
 
@@ -1123,7 +1124,7 @@ function ModelCatalog({
               </div>
               {hasTag(m.tag) ? (
                 <div className="flex shrink-0 items-center gap-1">
-                  <span className="text-xs text-emerald-300">✓ Installed</span>
+                  <span className="text-xs text-emerald-300"><CheckIcon /> Installed</span>
                   <DeleteBtn tag={m.tag} />
                 </div>
               ) : (
@@ -1131,7 +1132,7 @@ function ModelCatalog({
                   onClick={() => onPull(m.tag)}
                   className="shrink-0 rounded-md bg-amber-500/20 px-3 py-1 text-xs text-amber-300 hover:bg-amber-500/30"
                 >
-                  ⬇ Pull
+                  <DownloadIcon /> Pull
                 </button>
               )}
             </div>
@@ -1167,7 +1168,7 @@ function ModelCatalog({
                 </span>
                 {hasFamily(name) ? (
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="text-xs text-emerald-300">✓</span>
+                    <CheckIcon className="text-xs text-emerald-300" />
                     <DeleteBtn tag={familyTag(name)} />
                   </div>
                 ) : (
@@ -1175,7 +1176,7 @@ function ModelCatalog({
                     onClick={() => onPull(name)}
                     className="shrink-0 rounded-md border border-edge px-2.5 py-0.5 text-xs text-gray-200 hover:bg-edge"
                   >
-                    ⬇ Pull
+                    <DownloadIcon /> Pull
                   </button>
                 )}
               </div>
@@ -1283,7 +1284,7 @@ function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
           <span className="h-3.5 w-0.5 rounded-full bg-accent/70" />
           Advanced — context & sampling
         </h2>
-        <span className={`text-muted transition-transform ${open ? "rotate-180" : ""}`}>⌄</span>
+        <DownIcon className={`text-muted transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
         <div className="space-y-5 border-t border-edge/60 p-4">
@@ -1470,7 +1471,7 @@ function WorkspaceTab() {
         </Field>
         {!effectiveShell(workspace.defaultShell).semantic && (
           <p className="mt-2 text-xs text-amber-300/80">
-            ⚠️ Per-command blocks & exit codes need a shell OctoShell integrates with (
+            <WarningIcon /> Per-command blocks & exit codes need a shell OctoShell integrates with (
             {platform().shells.filter((s) => s.semantic).map((s) => s.label).join(", ")}). In{" "}
             {effectiveShell(workspace.defaultShell).label} the terminal works, but without semantic
             command parsing. Applies to NEW terminals.
@@ -1625,7 +1626,7 @@ function AppearanceTab() {
 
       <Section
         title="Speech-to-text (dictation)"
-        desc="The 🎤 button in the input and in QA notes. Recognition runs through the webview’s own speech service: free, with text appearing as you speak, and nothing to install."
+        desc="The microphone button in the input and in QA notes. Recognition runs through the webview’s own speech service: free, with text appearing as you speak, and nothing to install."
       >
         <Field label="Language">
           <Select
@@ -1806,7 +1807,7 @@ function ChangelogSection() {
                 onClick={() => toggle(r.version)}
                 className="flex w-full items-center gap-2 bg-panel/40 px-3 py-1.5 text-left hover:bg-edge/30"
               >
-                <span className={`text-[10px] transition-transform ${isOpen ? "rotate-90" : ""}`}>▶</span>
+                <RightIcon className={`text-xs transition-transform ${isOpen ? "rotate-90" : ""}`} />
                 <span className="text-xs font-semibold text-gray-100">{r.version}</span>
                 {r.date && <span className="text-[11px] text-muted">{r.date}</span>}
                 {running && (
@@ -2162,7 +2163,7 @@ function ProjectScriptRow({
       }`}
     >
       <div className="mb-2.5 flex items-center gap-2">
-        <span className={worktree ? "text-accent/70" : "text-muted"}>{worktree ? "⑃" : "▼"}</span>
+        <span className={worktree ? "text-accent/70" : "text-muted"}>{worktree ? <BranchIcon /> : <FolderIcon />}</span>
         <span className="text-sm font-semibold text-gray-100">{project.name}</span>
         {configured && (
           <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
@@ -2270,7 +2271,7 @@ function TrackedPortsField({ ports, onChange }: { ports: number[]; onChange: (v:
           <span key={p} className="flex items-center gap-1 rounded-sm border border-edge bg-well/50 px-1.5 py-0.5 font-mono text-xs text-gray-200">
             :{p}
             <button onClick={() => onChange(ports.filter((x) => x !== p))} title="Remove" className="text-muted hover:text-red-300">
-              ✕
+              <CloseIcon />
             </button>
           </span>
         ))}
@@ -2459,7 +2460,7 @@ function ModsSection() {
                   <ul className="mt-1 space-y-0.5">
                     {m.errors.map((e, i) => (
                       <li key={i} className="text-[11px] text-red-300">
-                        ✕ {e}
+                        <CloseIcon /> {e}
                       </li>
                     ))}
                   </ul>
@@ -2584,7 +2585,7 @@ function MobileSharingSection() {
       <div className="mb-3">
         <ToggleRow
           label="Let the phone send tasks to agents"
-          desc="Without this, the phone can read and answer approvals but never start work. With it, anyone holding the access code can make an agent run code on this machine. Tasks that arrive this way are marked 📱 in the feed so they are never mistaken for something you typed here."
+          desc="Without this, the phone can read and answer approvals but never start work. With it, anyone holding the access code can make an agent run code on this machine. Tasks that arrive this way are marked “phone” in the feed so they are never mistaken for something you typed here."
           checked={mobileCfg.allowDispatch}
           onChange={(v) => settingsStore.setMobile({ allowDispatch: v })}
         />
@@ -2662,7 +2663,7 @@ function MobileSharingSection() {
                     className="block w-full truncate text-left font-mono text-sm text-sky-300 hover:text-sky-200"
                     title="Copy"
                   >
-                    http://{m.lanAddress}:{m.port} ⧉
+                    http://{m.lanAddress}:{m.port} <CopyIcon />
                   </button>
                   <TunnelQr url={`http://${m.lanAddress}:${m.port}`} />
                   <p className="mt-1 text-xs text-muted">
@@ -2686,7 +2687,7 @@ function MobileSharingSection() {
                   className="block w-full truncate text-left font-mono text-sm text-sky-300 hover:text-sky-200"
                   title="Copy"
                 >
-                  {m.tunnelUrl} ⧉
+                  {m.tunnelUrl} <CopyIcon />
                 </button>
                 {/* The point of the QR: this address is a random string of words
                     that nobody wants to retype on a phone keyboard. */}
@@ -2943,7 +2944,7 @@ function Accounts({ provider, onSignIn }: { provider: AgentProvider; onSignIn?: 
           <span className="flex-1 truncate text-xs text-muted">{p.configDir}</span>
           {signIn(p.name, p.configDir)}
           <button onClick={() => settingsStore.removeProfile(p.id)} title="Delete" aria-label={`Remove ${p.name}`} className="text-muted hover:text-red-300">
-            ✕
+            <CloseIcon />
           </button>
         </div>
       ))}
@@ -3065,7 +3066,7 @@ function StrategyRolesTab() {
             onClick={() => strategyStore.addRole()}
             className="rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
           >
-            ＋ Add role
+            <PlusIcon /> Add role
           </button>
         </div>
         {custom.length === 0 && (
@@ -3088,7 +3089,7 @@ function RoleCard({ role }: { role: StrategyRole }) {
       <div className="flex items-center gap-2 px-3 py-2">
         {role.builtin ? (
           <>
-            <span className="text-xs">🔒</span>
+            <LockedIcon className="text-xs" />
             <span className="flex-1 text-sm font-medium text-gray-100">{role.name}</span>
             <button
               onClick={() => setOpen((v) => !v)}
@@ -3101,7 +3102,7 @@ function RoleCard({ role }: { role: StrategyRole }) {
               className="rounded-sm border border-edge px-2 py-0.5 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
               title="Copy into an editable custom role"
             >
-              ⎘ Clone
+              <CopyIcon /> Clone
             </button>
           </>
         ) : (
@@ -3116,7 +3117,7 @@ function RoleCard({ role }: { role: StrategyRole }) {
               className="rounded-sm px-1.5 py-1 text-[11px] text-muted hover:text-red-300"
               title="Delete role"
             >
-              ✕
+              <CloseIcon />
             </button>
           </>
         )}

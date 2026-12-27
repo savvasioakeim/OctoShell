@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import type { AgentStep } from "../agents/providers";
 import { useAdapt } from "../util/usePalette";
+import { CheckIcon } from "../ui/icons";
 
 // Neon endpoints for the trace: purple (#A855F7) → blue (#38BDF8). A node/segment
 // at fraction t along the route is colored by interpolating between them, so the
@@ -52,7 +53,6 @@ export function TraceProgress({ steps, busy }: { steps: AgentStep[] | null; busy
   const allDone = completed === total;
   const curIdx = activeIdx >= 0 ? activeIdx : allDone ? total - 1 : Math.min(completed, total - 1);
   const curText = steps[curIdx]?.text?.trim() || `Step ${curIdx + 1}`;
-  const curLabel = allDone ? `✓ ${curText}` : curText;
   // The node that carries the eye. Once everything is done nothing is focal —
   // the ✓ in the title says it instead.
   const focusIdx = allDone ? -1 : curIdx;
@@ -63,9 +63,9 @@ export function TraceProgress({ steps, busy }: { steps: AgentStep[] | null; busy
       <div
         className="truncate text-center text-[11px] font-medium leading-none"
         style={{ color: traceColor(fracAt(curIdx)) }}
-        title={curLabel}
+        title={curText}
       >
-        {curLabel}
+        {allDone && <CheckIcon />} {curText}
       </div>
       <div className="flex min-w-0 items-center gap-2 text-[11px]">
         <div className="flex min-w-0 flex-1 items-center">

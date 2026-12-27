@@ -19,10 +19,12 @@ import { NOT_BROWSING, historyItems, remember, step } from "../util/promptHistor
 import { useDismiss } from "../util/useDismiss";
 import { ContextMeter, LimitsMeter, McpMeter, fmtTokens } from "./StatusMeters";
 import { useDictation } from "../voice/useDictation";
+import { Neon } from "../ui/Neon";
 import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
 import attachIcon from "../assets/attach.png";
 import micIcon from "../assets/mic.png";
+import { AccountIcon, ApproveIcon, AttachIcon, AutoIcon, CheckIcon, CloseIcon, CommentsIcon, DownIcon, EffortIcon, FolderIcon, KeyboardIcon, MicIcon, ModelIcon, NewSessionIcon, RightIcon, ServerIcon, ShellModeIcon, StopIcon, TokensIcon } from "../ui/icons";
 
 interface Props {
   controller: ShellController;
@@ -512,7 +514,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           title="Attach a file (path)"
           className="shrink-0 rounded-md transition-opacity hover:opacity-80"
         >
-          <img src={attachIcon} alt="Attach" className="h-6 w-6 rounded-md" />
+          <Neon src={attachIcon} Icon={AttachIcon} tile className="h-6 w-6 rounded-md" />
         </button>
         {/* Speech-to-text — dictate into the input. */}
         <button
@@ -525,7 +527,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             dictation.recording ? "ring-2 ring-pink-400 animate-pulse" : ""
           } ${dictation.error ? "ring-2 ring-red-400" : ""}`}
         >
-          <img src={micIcon} alt="Speech to text" className="h-6 w-6 rounded-md" />
+          <Neon src={micIcon} Icon={MicIcon} tile className="h-6 w-6 rounded-md" />
         </button>
 
 
@@ -570,7 +572,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                             }`}
                           >
                             <span className="flex-1">{p.label.replace(" (ACP)", "")}</span>
-                            {p.value === agentProvider && <span className="text-accent">✓</span>}
+                            {p.value === agentProvider && <CheckIcon />}
                           </button>
                         </li>
                       ))}
@@ -589,7 +591,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               title="Agent model (applies from the next turn)"
               className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             >
-              ⚙ {modelLabel}
+              <ModelIcon /> {modelLabel}
             </button>
             {modelMenu && (
               <ul
@@ -605,7 +607,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                       }`}
                     >
                       {m.label}
-                      {m.value === agentModel && <span>✓</span>}
+                      {m.value === agentModel && <CheckIcon />}
                     </button>
                   </li>
                 ))}
@@ -621,7 +623,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               title="How hard the agent thinks (applies from the next turn)"
               className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             >
-              ◐ {effortLabel}
+              <EffortIcon /> {effortLabel}
             </button>
             {effortMenu && (
               <ul
@@ -637,7 +639,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                       }`}
                     >
                       {e.label}
-                      {e.value === agentEffort && <span>✓</span>}
+                      {e.value === agentEffort && <CheckIcon />}
                     </button>
                   </li>
                 ))}
@@ -653,7 +655,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               title="Profile (account/config dir) — applies from the next turn"
               className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             >
-              👤 {agentProfileName}
+              <AccountIcon /> {agentProfileName}
             </button>
             {profileMenu && (
               <ul
@@ -668,7 +670,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     }`}
                   >
                     Default (home)
-                    {!agentConfigDir && <span>✓</span>}
+                    {!agentConfigDir && <CheckIcon />}
                   </button>
                 </li>
                 {accounts.map((p) => (
@@ -681,7 +683,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                       }`}
                     >
                       <span className="truncate">{p.name}</span>
-                      {p.configDir === agentConfigDir && <span>✓</span>}
+                      {p.configDir === agentConfigDir && <CheckIcon />}
                     </button>
                   </li>
                 ))}
@@ -706,13 +708,13 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 ? "Approval: the agent asks before Bash/Edit/Write"
                 : "Auto: the agent runs without approval"
             }
-            className={`rounded-sm border px-1.5 py-0.5 text-[11px] ${
+            className={`flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] ${
               agentApproval
                 ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
                 : "border-edge text-muted hover:bg-edge hover:text-gray-200"
             }`}
           >
-            {agentApproval ? "🛡 Approve" : "⚡ Auto"}
+            {agentApproval ? <><ApproveIcon /> Approve</> : <><AutoIcon /> Auto</>}
           </button>
         )}
 
@@ -721,7 +723,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted"
             title="Session token totals (sent / received)"
           >
-            🪙 ↑{fmtTokens(agentTokens.input)} ↓{fmtTokens(agentTokens.output)}
+            <TokensIcon /> ↑{fmtTokens(agentTokens.input)} ↓{fmtTokens(agentTokens.output)}
             {/* Cost is meaningful only on per-token (API key) billing. */}
             {agentApiKey && agentTokens.costUsd > 0 && (
               <span className="text-accent">
@@ -750,9 +752,9 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <button
             onClick={() => controller.newAgentSession()}
             title="New agent session — the next task starts with an empty context window. Your visible history is kept."
-            className="shrink-0 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200"
+            className="flex shrink-0 items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200"
           >
-            ⟲ New session
+            <NewSessionIcon /> New session
           </button>
         )}
         {agent && agentSessionId && !agentBusy && controller.canOpenInTerminal() && (
@@ -798,7 +800,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   title="Show what the agent is reasoning about"
                   className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
                 >
-                  {thoughtOpen ? "▾" : "▸"} thinking
+                  {thoughtOpen ? <DownIcon /> : <RightIcon />} thinking
                 </button>
               )}
               <button
@@ -806,12 +808,12 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 title={agentBusy ? "Stop the agent (also releases the orchestrator's live-watch hold)" : "Stop the check. The task stays unverified."}
                 className="flex shrink-0 items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
               >
-                ■ Stop
+                <StopIcon /> Stop
               </button>
             </span>
           )
         ) : altScreen || interacting ? (
-          <span className="shrink-0 text-accent">⌨ click for a new command</span>
+          <span className="shrink-0 text-accent"><KeyboardIcon /> click for a new command</span>
         ) : (
           busy && (
             <span className="flex shrink-0 items-center gap-2">
@@ -821,7 +823,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 title="Kill the running command (use when Ctrl+C won't stop it — e.g. a dev server)"
                 className="flex items-center gap-1 rounded-sm border border-red-400/50 bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/25"
               >
-                ■ Kill
+                <StopIcon /> Kill
               </button>
             </span>
           )
@@ -834,14 +836,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         title="Click to copy the path"
         className="mb-1.5 flex min-w-0 max-w-full items-center gap-1 text-[11px] text-muted hover:text-gray-200"
       >
-        <span className="shrink-0">📁</span>
+        <FolderIcon />
         <span className="truncate">{cwd || "~"}</span>
-        {copied && <span className="shrink-0 text-accent">✓</span>}
+        {copied && <CheckIcon className="text-accent" />}
       </button>
 
       {serverOffer && (
         <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-sm border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px]">
-          <span className="text-sky-200">🌐 Looks like a server — run it managed (own port, own logs)?</span>
+          <span className="text-sky-200"><ServerIcon /> Looks like a server — run it managed (own port, own logs)?</span>
           <button
             onClick={() => runManaged(serverOffer)}
             className="rounded-sm bg-sky-500/30 px-1.5 py-0.5 text-sky-100 hover:bg-sky-500/40"
@@ -859,7 +861,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             title="Cancel"
             className="ml-auto text-muted hover:text-gray-200"
           >
-            ✕
+            <CloseIcon />
           </button>
         </div>
       )}
@@ -868,7 +870,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
           <span className="flex-1">{dropErr}</span>
           <button onClick={() => setDropErr(null)} title="Dismiss" className="text-red-300/70 hover:text-red-200">
-            ✕
+            <CloseIcon />
           </button>
         </div>
       )}
@@ -909,7 +911,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   title="Remove from the queue"
                   className="shrink-0 px-1 text-gray-300 hover:text-red-300"
                 >
-                  ✕
+                  <CloseIcon />
                 </button>
               </li>
             ))}
@@ -919,20 +921,20 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
       {(attachments.length > 0 || attaching > 0) && (
         <div className="mb-1.5 flex flex-wrap gap-1.5">
-          {attaching > 0 && <span className="px-1.5 py-0.5 text-[11px] text-muted">📎 attaching…</span>}
+          {attaching > 0 && <span className="px-1.5 py-0.5 text-[11px] text-muted"><AttachIcon /> attaching…</span>}
           {attachments.map((p, i) => (
             <span
               key={`${p}-${i}`}
               className="flex items-center gap-1 rounded-sm border border-edge bg-card px-1.5 py-0.5 text-[11px] text-gray-200"
             >
-              <span className="shrink-0">📎</span>
+              <AttachIcon />
               <span className="max-w-[160px] truncate" title={p}>{p.split(/[\\/]/).pop() || p}</span>
               <button
                 onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}
                 title="Remove"
                 className="text-muted hover:text-red-300"
               >
-                ✕
+                <CloseIcon />
               </button>
             </span>
           ))}
@@ -1006,8 +1008,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
 /** Neon terminal-prompt tile for Shell mode / chat-bubble tile for Agent mode. */
 const ShellIcon = () => (
-  <img src={shellIcon} alt="" aria-hidden className="mr-1 h-4 w-4 rounded-[3px]" />
+  <Neon src={shellIcon} Icon={ShellModeIcon} className="mr-1 h-4 w-4 rounded-[3px]" />
 );
 const AgentIcon = () => (
-  <img src={agentIcon} alt="" aria-hidden className="mr-1 h-4 w-4 rounded-[3px]" />
+  <Neon src={agentIcon} Icon={CommentsIcon} className="mr-1 h-4 w-4 rounded-[3px]" />
 );

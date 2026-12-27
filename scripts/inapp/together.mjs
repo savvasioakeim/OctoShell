@@ -110,7 +110,7 @@ await scenario(async () => {
   const ask = (text) => call("type", { role: "textbox", name: "Ask about the projects of this chat…", text, submit: true });
   await ask("go [together shop: 1 feat/title]");
   check("the orchestrator proposes it", await appears("Test pull requests together in shop (#1, feat/title)"));
-  await click("✓ Confirm");
+  await click("Confirm");
   check("and hears how it went, with the QA", await appears("Open QA Mode (2 features)", 60) && await appears("Nothing was merged on GitHub"));
   console.log(`      ${screenshot("together-orchestrator")}`);
 

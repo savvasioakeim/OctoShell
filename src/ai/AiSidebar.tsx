@@ -12,6 +12,7 @@ import { Markdown } from "../blocks/Markdown";
 import { CommandBlockView } from "../blocks/CommandBlock";
 import { OptionList } from "../blocks/OptionList";
 import { WorkingNode } from "../blocks/WorkingNode";
+import { Neon } from "../ui/Neon";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
@@ -50,6 +51,7 @@ import {
   atWork,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { AttachIcon, AutoIcon, CheckIcon, CloseIcon, ConfirmIcon, DownIcon, FixIcon, HaltIcon, ListIcon, MergeIcon, PlusIcon, QaIcon, ReviewIcon, RightIcon, SendIcon, StartIcon, StopIcon, SystemIcon, WarningIcon, WatchIcon } from "../ui/icons";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
 /** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
@@ -2046,7 +2048,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 title="Strategy Mode — plan complex work with a moderated multi-agent discussion before coding"
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/15"
               >
-                <img src={strategyIcon} alt="" className="h-6 w-6 object-contain" />
+                <Neon src={strategyIcon} className="h-6 w-6 object-contain" />
                 Strategy
               </button>
             </div>
@@ -2063,7 +2065,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 : "border border-edge text-muted/50"
             }`}
           >
-            <span className="text-sm leading-none">⏹</span> Stop
+            <StopIcon /> Stop
           </button>
           <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
           <button
@@ -2077,8 +2079,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             <svg viewBox="0 0 24 24" fill="none" stroke="url(#chat-grad)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
               <defs>
                 <linearGradient id="chat-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
+                  <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                  <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
                 </linearGradient>
               </defs>
               <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
@@ -2092,7 +2094,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               autoRun ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
-            <span className="text-sm leading-none">{autoRun ? "🔓" : "🔒"}</span> {autoRun ? "Auto" : "Confirm"}
+            {autoRun ? <AutoIcon /> : <ConfirmIcon />} {autoRun ? "Auto" : "Confirm"}
           </button>
           <button
             onClick={() => setLiveWatch((v) => !v)}
@@ -2106,7 +2108,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             }`}
           >
             {liveWatch && watchingNow > 0 && <WorkingNode />}
-            <span className="text-sm leading-none">👁</span>{" "}
+            <WatchIcon />
             <span className="truncate">
               {liveWatch
                 ? watchingNow > 0
@@ -2135,16 +2137,17 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               <span className="text-[11px] text-muted">{sessions.length}</span>
               <button
                 onClick={() => setSessionMenu(false)}
+                aria-label="Close the list of chats"
                 className="ml-auto rounded-sm px-2 py-0.5 text-sm text-muted hover:bg-edge hover:text-gray-200"
               >
-                ✕
+                <CloseIcon />
               </button>
             </div>
             <button
               onClick={() => { setSessionMenu(false); onPickNew(); }}
               className="flex items-center gap-2 border-b border-edge px-3 py-2.5 text-left text-sm font-medium text-accent hover:bg-edge/50"
             >
-              <span className="text-base leading-none">✚</span> New chat
+              <PlusIcon /> New chat
             </button>
             <div className="border-b border-edge p-2">
               <input
@@ -2181,7 +2184,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                       title="Delete chat"
                       className="px-3 py-2 text-muted hover:text-red-300"
                     >
-                      ✕
+                      <CloseIcon />
                     </button>
                   </li>
                   );
@@ -2223,7 +2226,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               pane === "system" ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
             }`}
           >
-            {pane === "agents" ? "⌗ System" : "☰ Agents"}
+            {pane === "agents" ? <><SystemIcon /> System</> : <><ListIcon /> Agents</>}
           </button>
         </div>
         {pane === "system" ? (
@@ -2251,7 +2254,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 </button>
                 {run.watched.has(p.id) && (
                   <span title="Being watched (live watch)" className="text-[10px] text-emerald-300/80">
-                    👁
+                    <WatchIcon />
                   </span>
                 )}
                 {/* 10px text, so it asks for the ratio text needs rather than
@@ -2265,7 +2268,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                     title="Cancel agent"
                     className="rounded-sm px-1 text-red-300 hover:bg-red-500/20"
                   >
-                    ✕
+                    <CloseIcon />
                   </button>
                 )}
               </div>
@@ -2333,7 +2336,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                   onClick={() => startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }))}
                   className="mt-2 w-full rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
                 >
-                  🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
+                  <QaIcon /> Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
                 </button>
               )}
               {i === messages.length - 1 && !thinking && !liveWatch && noteWantsFix(m.content) && (
@@ -2342,7 +2345,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                   title="It sends the fix to the agent of the later pull request, which pushes it to that pull request. You confirm it first, unless Auto is on."
                   className="mt-2 w-full rounded-sm bg-accent/20 px-2 py-1.5 text-xs font-medium text-accent hover:bg-accent/30"
                 >
-                  🔧 Have the orchestrator fix it
+                  <FixIcon /> Have the orchestrator fix it
                 </button>
               )}
               {actions.length > 0 && (
@@ -2374,7 +2377,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                       }
                       className="w-full rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
                     >
-                      ▶ Run all ({pending.length})
+                      <StartIcon /> Run all ({pending.length})
                     </button>
                   )}
                 </div>
@@ -2416,7 +2419,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
             <span className="flex-1">{dropErr}</span>
             <button onClick={() => setDropErr(null)} title="Dismiss" className="text-red-300/70 hover:text-red-200">
-              ✕
+              <CloseIcon />
             </button>
           </div>
         )}
@@ -2427,14 +2430,14 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 key={`${p}-${i}`}
                 className="flex items-center gap-1 rounded-sm border border-edge bg-card px-1.5 py-0.5 text-[11px] text-gray-200"
               >
-                <span className="shrink-0">📎</span>
+                <AttachIcon />
                 <span className="max-w-[160px] truncate" title={p}>{p.split(/[\\/]/).pop() || p}</span>
                 <button
                   onClick={() => setDrops((d) => d.filter((_, j) => j !== i))}
                   title="Remove"
                   className="text-muted hover:text-red-300"
                 >
-                  ✕
+                  <CloseIcon />
                 </button>
               </span>
             ))}
@@ -2631,7 +2634,7 @@ function WatchTick({ content }: { content: string }) {
         className="text-[10px] text-muted hover:text-muted"
         title="Internal live-watch step — click for details"
       >
-        👁 live watch · continuation {open ? "▾" : "▸"}
+        <WatchIcon /> live watch · continuation {open ? <DownIcon /> : <RightIcon />}
       </button>
       {open && (
         <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted">
@@ -2690,7 +2693,7 @@ function ActionCard({
   const doneLabel = isTogether ? "Tested pull requests together in" : isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
   const dismissLabel = isTogether ? "Test together" : isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
   const verbLabel = isTogether ? "Test pull requests together in" : isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";
-  const verbIcon = isTogether ? "🔀" : isDispatch ? "🚀" : isReview ? "🔍" : "🛑";
+  const [VerbIcon, tone] = isTogether ? [MergeIcon, "text-emerald-300"] : isDispatch ? [SendIcon, "text-accent"] : isReview ? [ReviewIcon, "text-sky-300"] : [HaltIcon, "text-red-300"];
 
   // In flight. Worktree dispatch can sit here for seconds (git + dependency copy),
   // and silence is what made people click Confirm again, so say so plainly.
@@ -2726,7 +2729,7 @@ function ActionCard({
   if (state === "done") {
     return (
       <div className="rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-xs text-emerald-300">
-        ✓ {doneLabel} <b>{target}</b>
+        <CheckIcon /> {doneLabel} <b>{target}</b>
       </div>
     );
   }
@@ -2741,7 +2744,7 @@ function ActionCard({
     return (
       <div className="rounded-sm border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-300">
         <div>
-          ⚠️ Couldn't {isTogether ? "test together" : isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
+          <WarningIcon /> Couldn't {isTogether ? "test together" : isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
         </div>
         {reason && <div className="mt-0.5 break-words text-[11px] text-red-300/80">{reason}</div>}
       </div>
@@ -2750,7 +2753,7 @@ function ActionCard({
   return (
     <div className="rounded-lg border border-accent/40 bg-card px-2.5 py-2">
       <div className="flex items-center gap-1.5 text-xs font-semibold">
-        <span>{verbIcon}</span>
+        <VerbIcon className={tone} />
         <span className="text-grad">
           {verbLabel} {target}
         </span>
@@ -2777,7 +2780,7 @@ function ActionCard({
           onClick={() => onConfirm()}
           className="rounded-sm bg-accentfill px-2.5 py-1 text-xs font-medium text-onaccent hover:bg-accent/80"
         >
-          ✓ Confirm
+          <CheckIcon /> Confirm
         </button>
         <button
           onClick={onDismiss}
