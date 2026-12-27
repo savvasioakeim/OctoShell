@@ -287,7 +287,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
           checked={p.enabled}
           onChange={(e) => up({ enabled: e.target.checked })}
           title="Include in the discussion"
-          className="accent-[var(--octo-accent,#7c5cff)]"
+          className="accent-accent"
         />
         <select
           value={p.roleId}
@@ -626,7 +626,7 @@ function ParticipantWindow({
         maxWidth: "100%",
         resize: "both",
         borderColor: participant.color,
-        outline: dragOver ? "2px dashed var(--octo-accent,#7c5cff)" : undefined,
+        outline: dragOver ? "2px dashed var(--color-accent)" : undefined,
       }}
       onDragOver={(e) => {
         e.preventDefault();

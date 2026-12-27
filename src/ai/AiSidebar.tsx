@@ -2075,7 +2075,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               setSessionMenu(true);
             }}
             title="Chats — new chat + switch/search existing"
-            className="inline-flex h-6 items-center gap-1 rounded-sm border border-[#7c5cff]/50 px-1.5 text-[10px] text-muted hover:bg-[#7c5cff]/15 hover:text-gray-200"
+            className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent/50 px-1.5 text-[10px] text-muted hover:bg-accent/15 hover:text-gray-200"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="url(#chat-grad)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
               <defs>

@@ -119,6 +119,10 @@ html {
 :root[data-look="themed"] {
   --icon-from: var(--color-accent);
   --icon-to: color-mix(in oklab, var(--color-accent) 75%, var(--octo-fg));
+  /* For the violets of the default theme that are not its accent. They are written
+     where they are used, as var(--violet, #...), and this takes their place. */
+  --violet: var(--color-accent);
+  --violet-end: var(--icon-to);
 }
 .only-themed,
 :root[data-look="themed"] .only-neon {

@@ -331,7 +331,7 @@ export function ProjectSidebar(props: Props) {
     const isWt = !!t.parentId; // a worktree row (not draggable, gets the 🌿)
     const style: React.CSSProperties = { paddingLeft: PAD_X[depth] ?? PAD_X[PAD_X.length - 1] };
     if (over?.id === t.id) {
-      style.boxShadow = over.pos === "before" ? "inset 0 2px 0 #7E57C2" : "inset 0 -2px 0 #7E57C2";
+      style.boxShadow = over.pos === "before" ? "inset 0 2px 0 var(--violet, #7E57C2)" : "inset 0 -2px 0 var(--violet, #7E57C2)";
     }
     return (
       <div
@@ -456,7 +456,7 @@ export function ProjectSidebar(props: Props) {
       style={{
         paddingLeft: PAD_X[1],
         ...(overGroup?.id === g.id
-          ? { boxShadow: overGroup.pos === "before" ? "inset 0 2px 0 #7E57C2" : "inset 0 -2px 0 #7E57C2" }
+          ? { boxShadow: overGroup.pos === "before" ? "inset 0 2px 0 var(--violet, #7E57C2)" : "inset 0 -2px 0 var(--violet, #7E57C2)" }
           : {}),
       }}
       className={`flex cursor-grab items-center gap-1 rounded-sm py-1 pr-1 ${dragGroup === g.id ? "opacity-50" : ""}`}
@@ -800,7 +800,7 @@ function Board({
   const adapt = useAdapt();
   // The colour the nodes are outlined in: the reading surface itself, so a
   // node reads as cut out of it. An SVG presentation attribute cannot hold a
-  // CSS variable, which is why this is a value and not `var(--color-card)`.
+  // CSS variable, which is why this is a value and the violets below are styles.
   const surface = usePalette().card;
 
   function node(t: ProjectTab, cy: number, cx: number, r: number, ring: string) {
@@ -812,7 +812,7 @@ function Board({
     // Orchestrated nodes get an accent ring + strong glow (the tentacle's grip);
     // otherwise active = accent highlight, idle = group/neutral ring.
     const menuOpen = ctxId === t.id;
-    const strokeColor = menuOpen ? "#cdb4ff" : orch ? FLOW : isActive ? "#cdb4ff" : ring;
+    const strokeColor = menuOpen || (isActive && !orch) ? "var(--violet, #cdb4ff)" : orch ? `var(--violet, ${FLOW})` : ring;
     return (
       <circle
         key={`n-${t.id}`}
@@ -820,10 +820,9 @@ function Board({
         cy={cy}
         r={orch || isActive || menuOpen ? r + 1.5 : r}
         fill={fill}
-        stroke={strokeColor}
         strokeWidth={orch ? 2.5 : 2}
         className={st === "active" ? "octo-cable-pulse" : ""}
-        style={{ cursor: "pointer", pointerEvents: "auto" }}
+        style={{ stroke: strokeColor, cursor: "pointer", pointerEvents: "auto" }}
         onClick={() => onSelect(t.id)}
         onContextMenu={(e) => openCtx(e, "project", t.id)}
       >
@@ -876,8 +875,8 @@ function Board({
             as the trace progress bar, so "orchestrator energy" reads as one hue
             everywhere. */}
         <linearGradient id="octo-flow-grad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#A855F7" />
-          <stop offset="100%" stopColor="#38BDF8" />
+          <stop offset="0%" style={{ stopColor: "var(--violet, #A855F7)" }} />
+          <stop offset="100%" style={{ stopColor: "var(--violet-end, #38BDF8)" }} />
         </linearGradient>
       </defs>
       {/* Root node + the spine descending from it to the bottom. */}
@@ -886,7 +885,7 @@ function Board({
         cx={SPINE_X}
         cy={ROOT_Y}
         r={ROOT_R}
-        fill={FLOW}
+        style={{ fill: `var(--violet, ${FLOW})` }}
         stroke={surface}
         strokeWidth={2}
       >

@@ -28,14 +28,15 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
         title="QA — every QA the orchestrator proposed, with your verdicts"
         className={`inline-flex h-6 items-center gap-1 rounded-sm border px-1.5 text-[10px] ${
           pos
-            ? "border-emerald-400/60 bg-emerald-500/15 text-gray-100"
-            : "border-emerald-500/40 text-muted hover:bg-emerald-500/15 hover:text-gray-200"
+            ? "border-accent bg-accent/15 text-gray-100"
+            : "border-accent/50 text-muted hover:bg-accent/15 hover:text-gray-200"
         }`}
       >
-        <QaIcon />
+        {/* The gradient of the chats button, which is next to it. */}
+        <QaIcon className="[stroke:url(#chat-grad)]" />
         QA
         {unreviewed > 0 && (
-          <span className="rounded-sm bg-emerald-500/30 px-1 text-[9px] font-semibold text-emerald-100">{unreviewed}</span>
+          <span className="rounded-full bg-accentfill px-1.5 text-[9px] font-semibold leading-[1.6] text-onaccent">{unreviewed}</span>
         )}
       </button>
 
