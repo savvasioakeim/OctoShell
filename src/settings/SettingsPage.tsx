@@ -1384,7 +1384,7 @@ function WorkspaceTab() {
         </div>
       </Section>
 
-      <Section title="Messages to a working agent" desc="What happens when you send one before its turn has ended.">
+      <Section title="Messages to a working agent" desc="What happens when you send one before its turn has ended. Codex reads one you send now without stopping.">
         <Field label={`Enter (${modKeyLabel()}+Enter does the other)`}>
           <Select
             value={workspace.whileAgentWorks}

@@ -179,6 +179,8 @@ in a release; it becomes the next version's heading when that release is cut.
   you typed. Looking for the choices no longer holds up the window.
 - A project whose shell was ended from outside opens a new one. On Windows it kept
   saying that a command was running, in a shell that was gone.
+- Send now reaches Codex while it works, without stopping it. And Stop no longer makes
+  it, or another agent over ACP, forget the conversation.
 - When an agent replies with HTML, you can see it as a page, right in the reply or in
   your browser. It runs no scripts and loads nothing from the web.
 - The orchestrator gets an agent's last report whole. It got only the first 1,000

@@ -112,6 +112,8 @@ export interface ProviderDef {
    *  profiles (multiple logged-in accounts) possible. Null = no such dir, so no
    *  profile picker. */
   configDirEnv: string | null;
+  /** It can read a message in the middle of its turn (`acp_steer`). */
+  steers?: boolean;
   /** Launch details. Required for `transport: "acp"`, absent for native. */
   acp?: AcpAgentDef;
 }
@@ -154,6 +156,7 @@ export const PROVIDER_DEFS = {
     transport: "acp",
     models: CODEX_MODELS,
     configDirEnv: "CODEX_HOME",
+    steers: true,
     acp: {
       // OpenAI Codex via the ACP adapter. The old @zed-industries package is
       // deprecated, and its bundled Codex rejects the GPT-6 models on a ChatGPT
@@ -295,6 +298,8 @@ function withModel(def: AcpAgentDef, cmd: string, model: string | null): string 
   if (!model || def.sessionOptions) return cmd;
   return def.modelEnv ? `${def.modelEnv}=${model} ${cmd}` : `${cmd} -m ${model}`;
 }
+
+export const steers = (provider: AgentProvider): boolean => !!providerDef(provider).steers;
 
 /** Options to set on a new ACP session (`acp_send`'s sessionConfig). */
 export function acpSessionConfigFor(provider: AgentProvider, model: string | null, effort: string | null): [string, string][] {

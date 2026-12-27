@@ -5,7 +5,7 @@ import { OptionList } from "./OptionList";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { written } from "../shell/suggest";
 import { useSuggestion } from "./useSuggestion";
-import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, type AgentProvider } from "../agents/providers";
+import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, steers, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
 import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
@@ -882,7 +882,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 {!agentInTerminal && (
                   <button
                     onClick={() => controller.sendQueued(q.id)}
-                    title={agentBusy ? "Stop the current turn and send this now" : "Send this now"}
+                    title={!agentBusy ? "Send this now" : steers(agentProvider) ? "The agent reads it at its next step, without stopping" : "Stop the current turn and send this now"}
                     className="shrink-0 rounded-sm border border-edge px-1.5 text-gray-200 hover:bg-edge"
                   >
                     Send now
@@ -979,8 +979,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   ? "Add to the queue…  (sent when you quit the agent in the terminal)"
                   : agentBusy
                   ? enterQueues
-                    ? `Add to the queue…  (Enter = send when the agent finishes, ${modKeyLabel()}+Enter = interrupt and send now)`
-                    : `Send to take over…  (Enter = interrupt and send now, ${modKeyLabel()}+Enter = send when the agent finishes)`
+                    ? `Add to the queue…  (Enter = send when the agent finishes, ${modKeyLabel()}+Enter = ${steers(agentProvider) ? "send now, without stopping it" : "interrupt and send now"})`
+                    : `${steers(agentProvider) ? "Send while it works…  (Enter = send now, without stopping it" : "Send to take over…  (Enter = interrupt and send now"}, ${modKeyLabel()}+Enter = send when the agent finishes)`
                   : `Ask or delegate to the agent…  (Enter = send, Tab = path complete${agentProvider === "claude" ? ", / = commands" : ""})`
                 : busy
                   ? "Answer the running command…  (Enter = send it, empty too, Ctrl+C = interrupt)"

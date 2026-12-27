@@ -11,7 +11,7 @@ import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { keepPictures } from "../util/pictures";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
-import { EFFORT_LEVELS, acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { EFFORT_LEVELS, acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, steers, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
 import { stepRules } from "../agents/taskSteps";
 import { agentFolders } from "../projects/projectConfig";
@@ -1617,6 +1617,10 @@ export class ShellController {
   runAgent(prompt: string, opts?: { orchestrated?: boolean; via?: "phone"; now?: boolean; choice?: TaskChoice }): boolean {
     const text = prompt.trim();
     if (!text) return false;
+    if (opts?.now && this.canSteer(text)) {
+      void this.steer({ id: crypto.randomUUID(), text, via: opts.via });
+      return true;
+    }
     if (this.agentBusy || this.errand?.holdsSession) {
       // A turn is in flight, or the terminal has the conversation. The orchestrator never preempts (it dispatches to
       // idle agents) — refused, and the CALLER must handle the false (silently
@@ -1773,9 +1777,47 @@ export class ShellController {
     this.emit();
   }
 
-  /** Run a waiting message now: at once when the agent is idle, else by ending
-   *  the turn in flight. */
+  /** Whether `text` can go into the turn in flight. A command would be read as words. */
+  private canSteer(text: string): boolean {
+    return this.agentBusy && !this.turnCancelled && !this.errand?.holdsSession && steers(this.agentProvider) && !text.startsWith("/");
+  }
+
+  /** Give the agent a message without stopping it: it reads it at its next step. */
+  private async steer(p: QueuedPrompt): Promise<void> {
+    const turn = this.agentTurns;
+    // Shown at once: what the agent writes about it can be here before the answer.
+    this.streamingTextId = null;
+    this.blocks.push({ id: p.id, kind: "agentText", role: "user", text: p.text, startedAt: Date.now(), via: p.via });
+    this.emit();
+    const read = await invoke<boolean>("acp_steer", { id: this.sessionId, prompt: p.text }).catch((e) => {
+      console.warn("the running turn did not take the message", e);
+      return null;
+    });
+    if (this.disposed) return;
+    if (read) {
+      taskJournal.addPrompt(this.cwd, p.text, p.via ?? "user");
+      if (this.reviewTask) this.reviewTask += `\n\nThen the user added:\n${p.text}`;
+      return;
+    }
+    this.blocks = this.blocks.filter((b) => b.id !== p.id);
+    // It goes as the next prompt, unless you stopped the turn meanwhile.
+    const stopped = this.turnCancelled && !this.takeOver;
+    this.agentQueue = enqueue(this.agentQueue, { ...p, now: !stopped, held: stopped });
+    if (!this.agentBusy) this.runNextQueued();
+    else if (read === null && turn === this.agentTurns && !stopped) this.endTurnForQueue();
+    this.emit();
+  }
+
+  /** Run a waiting message now: at once when the agent is idle, else in the turn in
+   *  flight, or by ending it when the agent can't read one there. */
   sendQueued(id: string): void {
+    const p = this.agentQueue.find((x) => x.id === id);
+    if (p && this.canSteer(p.text)) {
+      this.agentQueue = this.agentQueue.filter((x) => x !== p);
+      void this.steer(p);
+      this.emit();
+      return;
+    }
     this.agentQueue = promote(this.agentQueue, id);
     if (this.agentBusy) this.endTurnForQueue();
     else this.runNextQueued();
@@ -1963,8 +2005,10 @@ export class ShellController {
     }
     this.turnCancelled = true;
     this.takeOver = false;
-    const cmd = isAcp(this.agentProvider) ? "acp_cancel" : "agent_cancel";
-    invoke(cmd, { id: this.sessionId }).catch(() => {});
+    const acp = isAcp(this.agentProvider);
+    invoke(acp ? "acp_interrupt" : "agent_cancel", { id: this.sessionId }).catch(() => {});
+    // Its session goes on, and would wait for these forever.
+    if (acp) for (const b of this.blocks) if (b.kind === "agentApproval" && b.status === "pending") this.respondApproval(b.requestId, false);
   }
 
   /** User pressed Stop in the agent bar: abort the in-flight turn AND unlock the
@@ -2422,6 +2466,7 @@ export class ShellController {
     this.unlisteners.forEach((u) => u());
     this.endShell();
     this.cancelAgent();
+    if (isAcp(this.agentProvider)) this.resetAcpSession();
     this.review.dispose();
     this.offPalette();
     this.liveTerm.dispose();

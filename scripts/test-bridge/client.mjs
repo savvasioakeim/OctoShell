@@ -197,6 +197,14 @@ export function installStub() {
   execFileSync("rustc", ["-O", "--edition", "2021", "-o", exe, src], { cwd: dir, stdio: "pipe", windowsHide: true });
 }
 
+/** Put a stand-in for the Codex adapter there too, as the `npx` that starts it. */
+export function installCodexStub() {
+  const adapter = path.join(REPO, "scripts/test-bridge/codex-stub.mjs");
+  fs.mkdirSync(STUB_DIR, { recursive: true });
+  if (WIN) fs.writeFileSync(path.join(STUB_DIR, "npx.cmd"), `@"${process.execPath}" "${adapter}"\r\n`);
+  else fs.writeFileSync(path.join(STUB_DIR, "npx"), `#!/bin/sh\nexec "${process.execPath}" "${adapter}"\n`, { mode: 0o755 });
+}
+
 /** Take it away again, so other scenarios see the machine's own CLIs. */
 export function removeStub() {
   remove(path.join(CACHE, "bin"));
