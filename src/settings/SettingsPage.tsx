@@ -21,8 +21,9 @@ import {
   FONT_SIZE_MIN,
   type NotifyScope,
   type TraceSpeed,
+  profilesFor,
 } from "./settingsStore";
-import { PROVIDERS, supportsProfile, type AgentProvider } from "../agents/providers";
+import { PROVIDERS, configDirEnvFor, supportsProfile, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions, refreshOllamaModels } from "../agents/ollamaModels";
 import { strategyStore, useStrategy } from "../strategy/strategyStore";
 import type { StrategyRole } from "../strategy/roles";
@@ -166,6 +167,7 @@ function availableFonts(chosen: string): { label: string; value: string }[] {
 export function SettingsPage({
   onClose,
   onSandboxLogin,
+  onCodexLogin,
   onShowOnboarding,
   initialTab,
   focusProjectCwd,
@@ -174,6 +176,8 @@ export function SettingsPage({
 }: {
   onClose: () => void;
   onSandboxLogin: () => void;
+  /** Sign in to an account of Codex, in the project's terminal. False while it is busy. */
+  onCodexLogin: (configDir: string | null) => boolean;
   onShowOnboarding: () => void;
   initialTab?: string;
   focusProjectCwd?: string;
@@ -214,7 +218,7 @@ export function SettingsPage({
 
   const body = (t: TabId) => (
     <>
-      {t === "ai" && <AiTab projects={projects} onApplyProfileToAll={onApplyProfileToAll} />}
+      {t === "ai" && <AiTab projects={projects} onCodexLogin={onCodexLogin} onApplyProfileToAll={onApplyProfileToAll} />}
       {t === "local" && <LocalLlmTab />}
       {t === "roles" && <StrategyRolesTab />}
       {t === "skills" && <SkillsTab projects={projects} />}
@@ -306,48 +310,39 @@ export function SettingsPage({
 // ---------------------------------------------------------------------------
 function AiTab({
   projects,
+  onCodexLogin,
   onApplyProfileToAll,
 }: {
   projects: SettingsProject[];
+  onCodexLogin: (configDir: string | null) => boolean;
   onApplyProfileToAll?: (profileId: string | null) => void;
 }) {
   const [applied, setApplied] = useState(false);
   const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, taskChoice, orchestratorReadonly, workspace } = useSettings();
-
-  const addProfile = async () => {
-    const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
-    if (typeof dir !== "string") return;
-    const name = dir.split(/[\\/]/).filter(Boolean).pop() || "profile";
-    settingsStore.addProfile(name, dir);
-  };
+  const takesOver = (id: string, name: string) => (
+    <label key={id} className="flex cursor-pointer items-center gap-2 py-0.5 text-sm">
+      <input
+        type="checkbox"
+        checked={taskChoice.accounts.includes(id)}
+        onChange={(e) => settingsStore.setTaskChoice({ accounts: e.target.checked ? [...taskChoice.accounts, id] : taskChoice.accounts.filter((x) => x !== id) })}
+      />
+      {name}
+    </label>
+  );
+  const claudeProfiles = profilesFor(profiles, "claude");
+  const codexProfiles = profilesFor(profiles, "acp-codex");
 
   return (
     <>
       <Section title="Claude Code Profiles" desc="Accounts (CLAUDE_CONFIG_DIR) — shared by agents and the orchestrator.">
-        <div className="space-y-1.5">
-          {profiles.length === 0 && (
-            <p className="text-xs text-muted">No profiles yet — add an account's folder.</p>
-          )}
-          {profiles.map((p) => (
-            <div key={p.id} className="flex items-center gap-2 rounded-sm border border-edge px-2 py-1.5 text-sm">
-              <span className="font-medium">{p.name}</span>
-              <span className="flex-1 truncate text-xs text-muted">{p.configDir}</span>
-              <button
-                onClick={() => settingsStore.removeProfile(p.id)}
-                title="Delete"
-                className="text-muted hover:text-red-300"
-              >
-                ✕
-              </button>
-            </div>
-          ))}
-          <button
-            onClick={() => void addProfile()}
-            className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium"
-          >
-            + Add profile…
-          </button>
-        </div>
+        <Accounts provider="claude" />
+      </Section>
+
+      <Section
+        title="Codex accounts"
+        desc="Each one is a folder with a login of its own (CODEX_HOME). For a new account, add an empty folder and sign in to it. Default is the account of ~/.codex."
+      >
+        <Accounts provider="acp-codex" onSignIn={onCodexLogin} />
       </Section>
 
       <Section title="Agents — default" desc="What new agents start with (applies to new sessions).">
@@ -371,7 +366,7 @@ function AiTab({
           <Field label="Profile">
             {supportsProfile(agent.provider) ? (
               <ProfileSelect
-                profiles={profiles}
+                profiles={profilesFor(profiles, agent.provider)}
                 value={agent.profileId}
                 onChange={(v) => settingsStore.setAgentDefaults({ profileId: v })}
               />
@@ -394,7 +389,7 @@ function AiTab({
             </button>
             <span className="text-xs text-muted">
               {applied
-                ? `Applied to ${projects.length} ${projects.length === 1 ? "project" : "projects"}.`
+                ? "Applied to the open projects whose agent can use it."
                 : "Otherwise the profile above only applies to projects opened from now on."}
             </span>
           </div>
@@ -436,7 +431,7 @@ function AiTab({
           {supportsProfile(orchestrator.provider) ? (
             <Field label="Profile">
               <ProfileSelect
-                profiles={profiles}
+                profiles={profilesFor(profiles, orchestrator.provider)}
                 value={orchestrator.profileId}
                 onChange={(v) => settingsStore.setOrchestratorDefaults({ profileId: v })}
               />
@@ -465,7 +460,7 @@ function AiTab({
 
       <Section
         title="Model and account for each task"
-        desc="For the tasks the orchestrator sends to Claude agents."
+        desc="For the tasks the orchestrator sends to Claude and Codex agents."
       >
         <ToggleRow
           label="Let the orchestrator choose"
@@ -473,22 +468,22 @@ function AiTab({
           checked={taskChoice.enabled}
           onChange={(v) => settingsStore.setTaskChoice({ enabled: v })}
         />
+        {taskChoice.enabled && (
+          <ToggleRow
+            label="It may give tasks to Codex"
+            desc="In a project whose agent is Claude, the orchestrator can have Codex do a task, and you can pick a Codex model on the card. The project goes back to Claude when the task ends, with the conversation it had, and Claude is told that Codex worked there. The task uses the plan of your Codex account."
+            checked={taskChoice.codex}
+            onChange={(v) => settingsStore.setTaskChoice({ codex: v })}
+          />
+        )}
         {taskChoice.enabled && profiles.length > 0 && (
           <div className="mt-3">
           <Field label="Accounts that may take over">
             <p className="mb-1.5 text-xs text-muted">
-              When a project's account is at its limit, its tasks go on with one of these. The project stays on that account, in a new conversation. Pick only accounts you may use for this work.
+              When a project's account is at its limit, its tasks go on with one of these, of the same CLI. The project stays on that account, in a new conversation. Pick only accounts you may use for this work.
             </p>
-            {[{ id: "", name: "Default login" }, ...profiles].map((p) => (
-              <label key={p.id} className="flex cursor-pointer items-center gap-2 py-0.5 text-sm">
-                <input
-                  type="checkbox"
-                  checked={taskChoice.accounts.includes(p.id)}
-                  onChange={(e) => settingsStore.setTaskChoice({ accounts: e.target.checked ? [...taskChoice.accounts, p.id] : taskChoice.accounts.filter((x) => x !== p.id) })}
-                />
-                {p.name}
-              </label>
-            ))}
+            {claudeProfiles.length > 0 && [{ id: "", name: "Default login" }, ...claudeProfiles].map((p) => takesOver(p.id, p.name))}
+            {codexProfiles.length > 0 && [{ id: "codex", name: "Default login" }, ...codexProfiles].map((p) => takesOver(p.id, `Codex: ${p.name}`))}
           </Field>
           </div>
         )}
@@ -543,7 +538,7 @@ function AiTab({
             {supportsProfile(reviewAgent.provider) && (
               <Field label="Profile">
                 <ProfileSelect
-                  profiles={profiles}
+                  profiles={profilesFor(profiles, reviewAgent.provider)}
                   value={reviewAgent.profileId}
                   onChange={(v) => settingsStore.setReviewAgent({ profileId: v })}
                 />
@@ -616,7 +611,7 @@ interface McpServer {
  *  resolves them the way the CLI does, nearest directory first. */
 function OrchestratorMcpSection({ cwds }: { cwds: string[] }) {
   const { profiles, orchestrator, orchestratorMcp } = useSettings();
-  const configDir = profiles.find((p) => p.id === orchestrator.profileId)?.configDir ?? null;
+  const configDir = profilesFor(profiles, "claude").find((p) => p.id === orchestrator.profileId)?.configDir ?? null;
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   // Servers offered by enabled mods. They are listed here, not auto-enabled: a
@@ -1993,7 +1988,7 @@ const SOURCE_LABEL: Record<string, string> = {
  */
 function SkillsTab({ projects }: { projects: SettingsProject[] }) {
   const { profiles, agent, skillsOff } = useSettings();
-  const configDir = profiles.find((p) => p.id === agent.profileId)?.configDir ?? null;
+  const configDir = profilesFor(profiles, "claude").find((p) => p.id === agent.profileId)?.configDir ?? null;
   const [cwd, setCwd] = useState<string>(projects[0]?.cwd ?? "");
   const [skills, setSkills] = useState<SkillInfo[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -2917,6 +2912,49 @@ function ModelSelect({
 }
 
 /** Profile picker; "" = home default (no CLAUDE_CONFIG_DIR override). */
+/** The accounts of one CLI: add one, take one out, sign in where that is ours to start. */
+function Accounts({ provider, onSignIn }: { provider: AgentProvider; onSignIn?: (configDir: string | null) => boolean }) {
+  const profiles = profilesFor(useSettings().profiles, provider);
+  const [busy, setBusy] = useState(false);
+  const add = async () => {
+    const dir = await open({ directory: true, title: `Pick a profile folder (${configDirEnvFor(provider)})` });
+    if (typeof dir !== "string") return;
+    settingsStore.addProfile(dir.split(/[\\/]/).filter(Boolean).pop() || "profile", dir, provider);
+  };
+  const row = "flex items-center gap-2 rounded-sm border border-edge px-2 py-1.5 text-sm";
+  const signIn = (name: string, dir: string | null) =>
+    onSignIn && (
+      <button aria-label={`Sign in to ${name}`} onClick={() => setBusy(!onSignIn(dir))} className="rounded-sm border border-edge px-2 py-0.5 text-xs hover:bg-edge">
+        Sign in
+      </button>
+    );
+  return (
+    <div className="space-y-1.5">
+      {onSignIn && (
+        <div className={row}>
+          <span className="flex-1 font-medium">Default</span>
+          {signIn("Default", null)}
+        </div>
+      )}
+      {!onSignIn && profiles.length === 0 && <p className="text-xs text-muted">No profiles yet — add an account's folder.</p>}
+      {profiles.map((p) => (
+        <div key={p.id} className={row}>
+          <span className="font-medium">{p.name}</span>
+          <span className="flex-1 truncate text-xs text-muted">{p.configDir}</span>
+          {signIn(p.name, p.configDir)}
+          <button onClick={() => settingsStore.removeProfile(p.id)} title="Delete" aria-label={`Remove ${p.name}`} className="text-muted hover:text-red-300">
+            ✕
+          </button>
+        </div>
+      ))}
+      {busy && <p className="text-xs text-amber-300">The terminal of the open project is running a command. Sign in when it ends, or from another project.</p>}
+      <button onClick={() => void add()} className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium">
+        {onSignIn ? "+ Add account…" : "+ Add profile…"}
+      </button>
+    </div>
+  );
+}
+
 export function ProfileSelect({
   profiles,
   value,

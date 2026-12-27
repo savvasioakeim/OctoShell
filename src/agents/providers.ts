@@ -16,7 +16,7 @@
 // compile error, and a new provider is one object.
 
 import { hostCommand } from "../platform/platform";
-import { parseLimits, parseUsageReport, type PlanLimits } from "./planLimits";
+import { parseLimits, parseQuota, parseUsageReport, type PlanLimits } from "./planLimits";
 import { mcpNames, mcpProblems, offered, parseContextUsage, type ContextUsage, type McpServer } from "./slash";
 
 /** One entry in a provider's model picker. `value: null` = let the CLI decide. */
@@ -56,11 +56,14 @@ export const OLLAMA_MODELS: ModelOption[] = [
 ];
 
 /** Models offered for Codex, set on the ACP session as its `model` option
- *  (the ones a ChatGPT login accepts as of 2026-09-27). */
+ *  (from what a ChatGPT login offers as of 2026-12-27). */
 export const CODEX_MODELS: ModelOption[] = [
   { label: "Default", value: null },
-  { label: "GPT-6 Sol", value: "gpt-6-sol" },
+  { label: "GPT-6.3 Astra", value: "gpt-6.3-astra" },
+  { label: "GPT-6.2 Sol", value: "gpt-6.2-sol" },
+  { label: "GPT-6.1 Terra", value: "gpt-6.1-terra" },
   { label: "GPT-6 Luna", value: "gpt-6-luna" },
+  { label: "GPT-6 Sol", value: "gpt-6-sol" },
   { label: "GPT-6 Astra", value: "gpt-6-astra" },
 ];
 
@@ -335,12 +338,11 @@ export function acpCommandFor(
   // `cmd /c …` on Windows (npm shims), the plain command elsewhere.
   let cmd = withModel(def, hostCommand(def.command), model);
   // Profile selection: point the CLI's config/account dir env var at the chosen
-  // folder (forward-slashed so backslashes don't confuse the ACP tokeniser). NOTE:
-  // the tokeniser is whitespace-split, so a profile path containing spaces won't
-  // pass through — practically these dirs (…/.codex, …/.cursor) have no spaces.
+  // folder (forward-slashed so backslashes don't confuse the ACP tokeniser, and
+  // quoted as a shell would, for a path with spaces).
   const cfgEnv = configDirEnvFor(provider);
   if (opts?.configDir && cfgEnv) {
-    cmd = `${cfgEnv}=${opts.configDir.replace(/\\/g, "/")} ${cmd}`;
+    cmd = `'${`${cfgEnv}=${opts.configDir.replace(/\\/g, "/")}`.replace(/'/g, `'\\''`)}' ${cmd}`;
   }
   if (opts?.opencodeConfig) cmd = `OPENCODE_CONFIG=${opts.opencodeConfig} ${cmd}`;
   return cmd;
@@ -456,6 +458,8 @@ export interface NormEvent {
   apiKey?: boolean;
   /** What the plan's windows stand at (the CLI's rate_limit_event). */
   limits?: PlanLimits;
+  /** The same from Codex, whose reading can come after its turn. */
+  quota?: PlanLimits;
   /** The CLI replaced the conversation with a summary, on /compact or by itself
    *  when the window filled up. `before` is its size until then. The size after
    *  is left out: the CLI's figure omits its own tools and instructions, so it
@@ -497,7 +501,8 @@ export function parseAgentLine(provider: AgentProvider, line: string): NormEvent
     return [];
   }
   if (provider === "gemini") return parseGemini(ev);
-  if (isAcp(provider)) return parseAcp(ev);
+  // An adapter may still say something when the project is back with its own agent.
+  if (isAcp(provider) || ev?.sessionUpdate) return parseAcp(ev);
   return parseClaude(ev);
 }
 
@@ -560,6 +565,9 @@ function parseAcp(ev: any): NormEvent[] {
       }))
       .filter((s: AgentStep) => s.text);
     if (steps.length) out.push({ steps });
+  } else if (kind === "quota" || kind === "quota_refused") {
+    const quota = parseQuota(ev, Date.now() / 1000);
+    if (quota) out.push({ quota });
   }
   // usage_update / mode / config updates → ACP v1 has no standardised token
   // usage update, so the meters stay driven by the native path only.

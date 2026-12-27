@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Field, ProfileSelect, Section, Select } from "./SettingsPage";
-import { useSettings } from "./settingsStore";
+import { profilesFor, useSettings } from "./settingsStore";
 import { addHook, canBlock, changeHook, hookText, listHooks, parseRoot, printRoot, removeHook, type Hook, type Root } from "./hooksFile";
 
 interface HookFile {
@@ -33,7 +33,8 @@ const name = (c: Root) => {
 };
 
 export function HooksTab() {
-  const { profiles, agent } = useSettings();
+  const { profiles: all, agent } = useSettings();
+  const profiles = profilesFor(all, "claude");
   const [profileId, setProfileId] = useState(agent.profileId);
   const configDir = profiles.find((p) => p.id === profileId)?.configDir ?? null;
   return (

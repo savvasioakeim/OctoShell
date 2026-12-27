@@ -7,14 +7,23 @@ import type { TaskSteps } from "../agents/taskSteps";
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
-import type { AgentProvider } from "../agents/providers";
+import { configDirEnvFor, type AgentProvider } from "../agents/providers";
 import { DEFAULT_THEME, isKnownTheme } from "../util/theme";
 
-/** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
+/** An account: a named folder with a login of its own (`CLAUDE_CONFIG_DIR`, or
+ *  `CODEX_HOME` for one of Codex). */
 export interface Profile {
   id: string;
   name: string;
   configDir: string;
+  /** Absent for Claude, and for the CLIs that have no list of their own. */
+  cli?: "codex";
+}
+
+/** The accounts a provider can use. */
+export function profilesFor(profiles: readonly Profile[], provider: AgentProvider): Profile[] {
+  if (!configDirEnvFor(provider)) return [];
+  return profiles.filter((p) => (p.cli === "codex") === (provider === "acp-codex"));
 }
 
 export interface AgentDefaults {
@@ -40,8 +49,10 @@ export interface TaskChoiceSettings {
   /** The model and effort. */
   enabled: boolean;
   /** Profiles that may take a task when the project's own account is full. "" is the
-   *  default login. */
+   *  default login of Claude, "codex" that of Codex. */
   accounts: string[];
+  /** A task may go to Codex in a project whose agent is Claude. */
+  codex: boolean;
 }
 
 /** When OctoShell auto-removes a worktree (and its local folder). */
@@ -319,7 +330,7 @@ const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, top
 // it keeps the behaviour it already had.
 const DEFAULT_NOTIFY: NotifySettings = { scope: "all", awayCard: true };
 const DEFAULT_REVIEW_AGENT: ReviewAgentSettings = { checkTests: false, checkQa: false, enabled: false, provider: "claude", model: null, profileId: null };
-const DEFAULT_TASK_CHOICE: TaskChoiceSettings = { enabled: false, accounts: [] };
+const DEFAULT_TASK_CHOICE: TaskChoiceSettings = { enabled: false, accounts: [], codex: false };
 const DEFAULT_OLLAMA: OllamaSettings = {
   baseUrl: "http://localhost:11434",
   contextWindow: 8192,
@@ -483,8 +494,8 @@ class SettingsStore {
     this.commit({ ...this.state, memory: { ...this.state.memory, ...patch } });
   }
 
-  addProfile(name: string, configDir: string): Profile {
-    const p: Profile = { id: crypto.randomUUID(), name, configDir };
+  addProfile(name: string, configDir: string, provider: AgentProvider = "claude"): Profile {
+    const p: Profile = { id: crypto.randomUUID(), name, configDir, ...(provider === "acp-codex" && { cli: "codex" }) };
     this.commit({ ...this.state, profiles: [...this.state.profiles, p] });
     return p;
   }
@@ -567,9 +578,10 @@ class SettingsStore {
     this.commit({ ...this.state, autoUpdateCheck: on });
   }
 
-  /** Resolve a profile id to its config dir (null = home default). */
-  configDirFor(profileId: string | null): string | null {
-    return this.state.profiles.find((p) => p.id === profileId)?.configDir ?? null;
+  /** Resolve a profile id to its config dir (null = home default, also for an account
+   *  of another CLI). */
+  configDirFor(profileId: string | null, provider: AgentProvider): string | null {
+    return profilesFor(this.state.profiles, provider).find((p) => p.id === profileId)?.configDir ?? null;
   }
 }
 

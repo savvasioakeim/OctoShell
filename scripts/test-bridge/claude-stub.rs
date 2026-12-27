@@ -324,7 +324,7 @@ fn main() {
     } else if last.contains("[as?]") {
         let given = |flag: &str| args.windows(2).find(|w| w[0] == flag).map_or("none", |w| w[1].as_str());
         let account = account.rsplit(['/', '\\']).next().unwrap();
-        let taking_over = if prompt.contains("You take over from an agent") { ", takes over" } else { "" };
+        let taking_over = if prompt.contains("You take over from an agent") { ", takes over" } else if prompt.contains("Codex, another agent, has worked") { ", hears of Codex" } else { "" };
         format!("stub: {last} model {}, effort {}, account {account}{taking_over}", given("--model"), given("--effort"))
     } else if last.contains("[server]") {
         // As the octo_services tool does, with what OctoShell gave it.

@@ -164,7 +164,7 @@ class Checks {
       const reply = await client.chat([{ role: "user", content: planPrompt({ items: asked, folder: place.cwd, url, windows: isWindows() }) }], undefined, {
         provider: "claude",
         model: own ? o.model : null,
-        configDir: own ? settingsStore.configDirFor(o.profileId) : null,
+        configDir: own ? settingsStore.configDirFor(o.profileId, "claude") : null,
         requestId: job.id,
         folder: place.cwd,
         keepOut: true,

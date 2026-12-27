@@ -5,7 +5,7 @@ import { Markdown } from "../blocks/Markdown";
 import { WorkingNode } from "../blocks/WorkingNode";
 import strategyIcon from "../assets/strategy.png";
 import { PROVIDERS } from "../agents/providers";
-import { modelsFor, useSettings } from "../settings/settingsStore";
+import { modelsFor, profilesFor, useSettings } from "../settings/settingsStore";
 import { PARTICIPANT_COLORS, strategyStore, useStrategy } from "./strategyStore";
 import { useAdapt } from "../util/usePalette";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
@@ -351,14 +351,14 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
           ))}
         </div>
       </div>
-      {settings.profiles.length > 0 && (
+      {profilesFor(settings.profiles, p.provider).length > 0 && (
         <select
           value={p.profileId ?? ""}
           onChange={(e) => up({ profileId: e.target.value || null })}
           className="mt-1.5 w-full rounded-sm border border-edge bg-panel px-1.5 py-1 text-[11px] text-gray-300 outline-hidden focus:border-accent"
         >
           <option value="">Default account</option>
-          {settings.profiles.map((pr) => (
+          {profilesFor(settings.profiles, p.provider).map((pr) => (
             <option key={pr.id} value={pr.id}>
               {pr.name}
             </option>

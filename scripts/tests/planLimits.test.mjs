@@ -1,7 +1,7 @@
 // npm run test:unit (Node 22.18+ loads the .ts module as it is).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountKey, current, limitsOf, noteLimits, parseLimits, tightest } from "../../src/agents/planLimits.ts";
+import { parseQuota, accountKey, current, limitsOf, noteLimits, parseLimits, tightest } from "../../src/agents/planLimits.ts";
 
 // As claude 2.1.357 sent it.
 const REAL = {
@@ -38,10 +38,28 @@ test("a window that has reset since is dropped", () => {
 });
 
 test("readings belong to an account, and a partial one keeps the rest", () => {
-  const [home, work] = [accountKey(null, false), accountKey("C:/work", false)];
+  const [home, work] = [accountKey(null, false, "claude"), accountKey("C:/work", false, "claude")];
   noteLimits(home, { session: w(10), week: w(20) });
   noteLimits(home, { session: w(15), week: null });
   assert.deepEqual(limitsOf(home), { session: w(15), week: w(20) });
   assert.equal(limitsOf(work), null);
-  assert.equal(accountKey("C:/work", true), accountKey(null, true));
+  assert.equal(accountKey("C:/work", true, "claude"), accountKey(null, true, "claude"));
+});
+
+test("Codex reports its windows by their length", () => {
+  const at = "2026-12-27T14:54:13.000Z";
+  const sec = Date.parse(at) / 1000;
+  const quota = (state, ...meters) => parseQuota({ sessionUpdate: "quota", pools: [{ poolId: "credits", state: "exhausted", meters: [] }, { poolId: "codex", state, meters }] }, 1000);
+  const m = (meterId, window, usedPercent) => ({ meterId, window, usedPercent, resetsAt: at });
+  assert.deepEqual(quota("available", m("primary", "PT5H", 12.4), m("secondary", "P7D", 3)), { session: { used: 12, resetsAt: sec }, week: { used: 3, resetsAt: sec, name: "Week" } });
+  // A free plan has one window, of a month.
+  assert.deepEqual(quota("available", m("primary", "P30D", 50)), { session: null, week: { used: 50, resetsAt: sec, name: "30 days" } });
+  assert.equal(quota("exhausted", m("primary", "PT5H", 100)).refusedUntil, sec);
+  assert.equal(parseQuota({ sessionUpdate: "quota", pools: null }, 1000), null);
+  assert.equal(parseQuota({ sessionUpdate: "quota_refused", resetsAt: at }, 1000).refusedUntil, sec);
+  assert.equal(parseQuota({ sessionUpdate: "quota_refused", resetsAt: null }, 1000).refusedUntil, 4600);
+});
+
+test("the default login of Codex is not the one of Claude", () => {
+  assert.notEqual(accountKey(null, false, "acp-codex"), accountKey(null, false, "claude"));
 });

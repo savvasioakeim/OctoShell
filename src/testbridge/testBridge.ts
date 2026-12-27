@@ -9,6 +9,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import type { Block, ShellController } from "../shell/ShellController";
 import { statusOf } from "../shell/agentStatus";
 import { settingsStore } from "../settings/settingsStore";
+import type { AgentProvider } from "../agents/providers";
 import { accountKey, limitsOf } from "../agents/planLimits";
 import { leftAgo } from "../away/AwayCard";
 import { orchestratorView } from "../strategy/orchestratorBridge";
@@ -90,13 +91,14 @@ function tabState(t: BridgeTab, active: boolean, blocks: number): Reply {
       review: t.controller.review.getSnapshot().verdict,
       needsInput: s.agentNeedsInput,
       provider: s.agentProvider,
+      lent: s.agentLent,
       model: s.agentModel,
       effort: s.agentEffort,
       approval: s.agentApproval,
       queue: s.agentQueue.map((q) => cap(q.text, 400)),
       sessionId: s.agentSessionId,
       context: s.agentContext,
-      limits: limitsOf(accountKey(s.agentConfigDir, settingsStore.getSnapshot().system.sandboxAgentCommands)),
+      limits: limitsOf(accountKey(s.agentConfigDir, settingsStore.getSnapshot().system.sandboxAgentCommands, s.agentProvider)),
       progress: s.agentProgress,
       mcp: s.agentMcp,
     },
@@ -138,7 +140,7 @@ const SETTERS: Record<string, (v: never) => unknown> = {
   system: (v: Patch<typeof settingsStore.setSystem>) => settingsStore.setSystem(v),
   reviewAgent: (v: Patch<typeof settingsStore.setReviewAgent>) => settingsStore.setReviewAgent(v),
   taskChoice: (v: Patch<typeof settingsStore.setTaskChoice>) => settingsStore.setTaskChoice(v),
-  profile: (v: { name: string; configDir: string }) => settingsStore.addProfile(v.name, v.configDir),
+  profile: (v: { name: string; configDir: string; provider?: AgentProvider }) => settingsStore.addProfile(v.name, v.configDir, v.provider),
   notifications: (v: Patch<typeof settingsStore.setNotifications>) => settingsStore.setNotifications(v),
   memory: (v: Patch<typeof settingsStore.setMemory>) => settingsStore.setMemory(v),
   globalRules: (v: string) => settingsStore.setGlobalRules(v),

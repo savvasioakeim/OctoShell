@@ -2,7 +2,7 @@
 // it, and an account that has room. Pure, so scripts/tests/taskChoice.test.mjs can run it.
 import type { LimitWindow, PlanLimits } from "./planLimits";
 
-/** For one task. Null keeps what the project has. */
+/** For one task. Null keeps what the project has. A model of Codex has Codex do it. */
 export interface TaskChoice {
   model: string | null;
   effort: string | null;
@@ -10,7 +10,7 @@ export interface TaskChoice {
 }
 
 export interface Account {
-  /** Its CLAUDE_CONFIG_DIR, or null for the default login. */
+  /** Its CLAUDE_CONFIG_DIR or CODEX_HOME, or null for the default login. */
   dir: string | null;
   name: string;
   limits: PlanLimits | null;
@@ -30,6 +30,14 @@ export function readChoice(item: { model?: unknown; effort?: unknown; why?: unkn
   const effort = word(item.effort);
   if (!model && !effort) return undefined;
   return { model, effort, why: typeof item.why === "string" ? item.why.trim().replace(/\s+/g, " ").slice(0, 100) : "" };
+}
+
+/** Codex, on the model it picks itself. */
+export const CODEX = "codex";
+
+/** Whether a choice is for Codex, by one of the models it has. */
+export function forCodex(c: TaskChoice | undefined, codexModels: readonly (string | null)[]): boolean {
+  return !!c?.model && (c.model === CODEX || codexModels.includes(c.model));
 }
 
 /** The part of a choice that can run. `context` is how many tokens the agent's
@@ -70,6 +78,13 @@ export function pickAccount(own: Account, others: readonly Account[], now: numbe
   if (fullUntil(own.limits, now) === null) return { account: own };
   if (open.length) return { account: open[0] };
   return { until: Math.min(...[own, ...others].map((a) => fullUntil(a.limits, now) ?? Infinity)) };
+}
+
+/** What the orchestrator is told about Codex, when it may give it tasks. */
+export function codexNote(l: PlanLimits | null, now: number): string {
+  if (fullUntil(l, now) !== null) return "Codex limits: reached. Tasks for Codex wait until they reset.";
+  const most = used(l, now);
+  return most < LITTLE_LEFT ? "Codex limits: enough left." : `Codex limits: over ${Math.min(90, Math.floor(most / 10) * 10)}% used.`;
 }
 
 /** What the orchestrator is told about the plan. */

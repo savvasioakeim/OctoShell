@@ -61,20 +61,25 @@ export function isUpkeep(prompt: string): boolean {
   return isCompact(prompt) || isReport(prompt);
 }
 
-/** A `claude` command to run in a tab's terminal for the account its agent uses.
+/** A CLI's command to run in a tab's terminal for the account its agent uses.
  *  Typed there by hand, `claude auth login` goes to whatever account the terminal
  *  has, which can be another one: the login succeeds and the agent still says it
  *  expired. The variable is set for this one command, so the terminal keeps its own. */
-function forAccount(args: string, shell: string, windows: boolean, configDir: string | null): string {
-  const run = `claude ${args}`;
-  if (!windows) return configDir ? `env CLAUDE_CONFIG_DIR='${configDir.replace(/'/g, `'\\''`)}' ${run}` : `env -u CLAUDE_CONFIG_DIR ${run}`;
-  const line = `set CLAUDE_CONFIG_DIR=${configDir ?? ""}&&${run}`;
+function forAccount(run: string, shell: string, windows: boolean, configDir: string | null, folder = "CLAUDE_CONFIG_DIR"): string {
+  if (!windows) return configDir ? `env ${folder}='${configDir.replace(/'/g, `'\\''`)}' ${run}` : `env -u ${folder} ${run}`;
+  const line = `set ${folder}=${configDir ?? ""}&&${run}`;
   if (shell === "powershell") return `cmd /c '${line.replace(/'/g, "''")}'`;
   return `${shell === "wsl" ? "cmd.exe" : "cmd"} /c "${line}"`;
 }
 
 export function loginCommand(shell: string, windows: boolean, configDir: string | null): string {
-  return forAccount("auth login", shell, windows, configDir);
+  return forAccount("claude auth login", shell, windows, configDir);
+}
+
+/** Sign in to Codex. Through npx, as its adapter brings a CLI of its own and there may be
+ *  none installed. */
+export function codexLoginCommand(shell: string, windows: boolean, configDir: string | null): string {
+  return forAccount("npx -y @openai/codex@latest login", shell, windows, configDir, "CODEX_HOME");
 }
 
 /** Sign in to an MCP server. Null when its name can't go in a command line as it
@@ -84,12 +89,12 @@ export function mcpLoginCommand(name: string, shell: string, windows: boolean, c
   if (!/^\w[\w .:@-]*$/.test(name)) return null;
   // Quotes inside quotes don't survive the way from WSL's shell to cmd.
   if (shell === "wsl" && name.includes(" ")) return null;
-  return forAccount(`mcp login ${name.includes(" ") ? `"${name}"` : name}`, shell, windows, configDir);
+  return forAccount(`claude mcp login ${name.includes(" ") ? `"${name}"` : name}`, shell, windows, configDir);
 }
 
 /** Carry on an agent's conversation in the CLI's own screen. */
 export function resumeCommand(session: string, shell: string, windows: boolean, configDir: string | null): string | null {
-  return /^\w[\w-]*$/.test(session) ? forAccount(`--resume ${session}`, shell, windows, configDir) : null;
+  return /^\w[\w-]*$/.test(session) ? forAccount(`claude --resume ${session}`, shell, windows, configDir) : null;
 }
 
 export interface McpServer {

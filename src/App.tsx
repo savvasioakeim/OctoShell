@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } fro
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { forgetSession, ShellController } from "./shell/ShellController";
-import { sandboxLoginCommandFor } from "./agents/providers";
+import { configDirEnvFor, sandboxLoginCommandFor } from "./agents/providers";
 import { useShell } from "./shell/useShell";
 import { Feed, pendingMountCount, setMountBudget } from "./blocks/Feed";
 import { atWork } from "./shell/agentStatus";
@@ -1162,13 +1162,19 @@ export function App({ initial }: { initial: ShellController }) {
               focusProjectCwd={settingsInit?.focusCwd}
               projects={tabs.map((t) => ({ id: t.id, name: t.name, cwd: t.controller.getCwd(), parentId: t.worktree?.parentId, configDir: t.controller.getSnapshot().agentConfigDir }))}
             onApplyProfileToAll={(profileId) => {
-              const dir = settingsStore.configDirFor(profileId);
-              for (const t of tabs) t.controller.setAgentConfigDir(dir);
+              const { provider } = settingsStore.getSnapshot().agent;
+              const dir = settingsStore.configDirFor(profileId, provider);
+              for (const t of tabs) if (configDirEnvFor(t.controller.ownProvider()) === configDirEnvFor(provider)) t.controller.setAgentConfigDir(dir);
             }}
               onClose={() => setSettingsOpen(false)}
               onShowOnboarding={() => {
                 setSettingsOpen(false);
                 setOnboarding(true);
+              }}
+              onCodexLogin={(dir) => {
+                if (!active.controller.signInToCodex(dir)) return false;
+                setSettingsOpen(false);
+                return true;
               }}
               onSandboxLogin={() => {
                 // Run the one-time sandbox login in the active project's terminal
@@ -1383,7 +1389,7 @@ const CenterPanel = memo(function CenterPanel({
   active: boolean;
 }) {
   const { taskSteps } = useSettings().workspace;
-  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentChecking, agentOrchestrated, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentProgress, agentApiKey, agentMcp, agentInTerminal, agentApproval } = useShell(controller);
+  const { blocks, cwd, busy, input, altScreen, interacting, mode, agentBusy, agentChecking, agentOrchestrated, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentLent, agentConfigDir, agentTokens, agentContext, agentSessionId, agentProgress, agentApiKey, agentMcp, agentInTerminal, agentApproval } = useShell(controller);
   const reviewSnap = useReview(controller);
   const [view, setView] = useState<CenterView>("coding");
   // The Review view only exists while a review agent is active; fall back to Coding
@@ -1433,6 +1439,7 @@ const CenterPanel = memo(function CenterPanel({
         agentEffort={agentEffort}
         agentThought={agentThought}
         agentProvider={agentProvider}
+        agentLent={agentLent}
         agentConfigDir={agentConfigDir}
         agentTokens={agentTokens}
         agentContext={agentContext}

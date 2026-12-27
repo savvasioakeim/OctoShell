@@ -8,7 +8,7 @@ import { useSyncExternalStore } from "react";
 import { AiClient, type ChatMessage } from "../ai/AiClient";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { settingsStore } from "../settings/settingsStore";
-import { supportsProfile, type AgentProvider } from "../agents/providers";
+import { type AgentProvider } from "../agents/providers";
 import { BUILTIN_ROLES, DEFAULT_ROLE_ID, type StrategyRole } from "./roles";
 import type {
   ExecutionPlan,
@@ -347,9 +347,7 @@ class StrategyStore {
     this.inflight.add(reqId);
     try {
       const orch = settingsStore.getSnapshot().orchestrator;
-      const configDir = supportsProfile(orch.provider)
-        ? settingsStore.configDirFor(orch.profileId)
-        : null;
+      const configDir = settingsStore.configDirFor(orch.profileId, orch.provider);
       const lastRound = s.round - 1;
       const answers = s.participants
         .map((p) => {
@@ -465,9 +463,7 @@ Treat this as direction, not as another participant’s opinion: it outranks the
   /** Map a participant's provider/model/profile (+ Ollama defaults) to ChatOpts. */
   private chatOptsFor(p: StrategyParticipant) {
     const st = settingsStore.getSnapshot();
-    const configDir = supportsProfile(p.provider)
-      ? st.profiles.find((x) => x.id === p.profileId)?.configDir ?? null
-      : null;
+    const configDir = settingsStore.configDirFor(p.profileId, p.provider);
     const isOllama = p.provider === "acp-ollama";
     return {
       provider: p.provider as AgentProvider,
@@ -490,9 +486,7 @@ Treat this as direction, not as another participant’s opinion: it outranks the
     this.inflight.add(reqId);
     try {
       const orch = settingsStore.getSnapshot().orchestrator;
-      const configDir = supportsProfile(orch.provider)
-        ? settingsStore.configDirFor(orch.profileId)
-        : null;
+      const configDir = settingsStore.configDirFor(orch.profileId, orch.provider);
       const transcript = this.transcriptText();
       const system = [
         "You are the lead architect. Synthesize a multi-agent strategy discussion into ONE clear, actionable Execution Plan for a software task.",

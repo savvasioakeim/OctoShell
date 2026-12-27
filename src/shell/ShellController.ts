@@ -11,17 +11,17 @@ import { deleteBlocksDb, loadBlocksDb, saveBlocksDb } from "../util/db";
 import { keepPictures } from "../util/pictures";
 import { notify, notifyAllowed } from "../util/notify";
 import { playSfx } from "../util/sfx";
-import { EFFORT_LEVELS, acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, steers, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
+import { CODEX_MODELS, EFFORT_LEVELS, acpCommandFor, acpSandboxCommandFor, acpSessionConfigFor, configDirEnvFor, isAcp, normalizeProvider, parseAgentLine, PROVIDER_DEFS, prepareOpencodeConfig, sandboxLoginCommandFor, steers, supportsEffort, type AgentProvider, type AgentStep } from "../agents/providers";
 import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/promptQueue";
 import { stepRules } from "../agents/taskSteps";
 import { agentFolders } from "../projects/projectConfig";
 import { mcpOff, noteMcp, setMcpOff } from "../projects/projectMcp";
-import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
-import { accountKey, current as currentLimits, limitsOf, noteLimits } from "../agents/planLimits";
+import { isCommand, isCompact, isReport, isUpkeep, codexLoginCommand, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
+import { accountKey, current as currentLimits, limitsOf, noteLimits, type PlanLimits } from "../agents/planLimits";
 import { COMPACT_AFTER, COMPACT_FROM, worthCompacting } from "../agents/idleCompact";
-import { fullUntil, pickAccount, usable, type Account, type TaskChoice } from "../agents/taskChoice";
+import { CODEX, forCodex, fullUntil, pickAccount, usable, type Account, type TaskChoice } from "../agents/taskChoice";
 import { effectiveShell, isWindows } from "../platform/platform";
-import { settingsStore } from "../settings/settingsStore";
+import { profilesFor, settingsStore } from "../settings/settingsStore";
 import { currentPalette, onPalette, xtermTheme } from "../util/theme";
 import { serviceStore, type ServiceEntry } from "../services/serviceStore";
 import { taskJournal } from "../tasks/taskJournal";
@@ -30,6 +30,12 @@ import { projectConfigStore } from "../projects/projectConfig";
 import { markWork, runTests, startOfWork, stopTests, takeNewCommits, testsOf, whyFailed, type NewCommits } from "../review/afterTask";
 import { changed, type TaskCheck, type WorkMark } from "../review/newWork";
 import { ReviewAgentController, buildReviewPrompt, fetchReviewOverview } from "../review/ReviewAgentController";
+
+/** How long Codex waits for a follow-up, in a project it did a task for. */
+const CODEX_STAYS = 30 * 60_000;
+
+/** The CLIs that say what is used of their plan. */
+const hasLimits = (provider: AgentProvider) => provider === "claude" || provider === "acp-codex";
 
 /** Keep at most this many historical blocks per session in storage. */
 const MAX_PERSISTED_BLOCKS = 80;
@@ -67,6 +73,9 @@ const DEV_SERVER_RULE = [
   "and once at the end with what changed and concrete steps to verify it. The user's QA for this work is built from that journal.",
   "<</DEV SERVERS>>",
 ].join("\n");
+
+/** What a project's own agent has, kept while Codex does a task for it. */
+type OwnAgent = Pick<ShellSnapshot, "agentProvider" | "agentModel" | "agentEffort" | "agentConfigDir" | "agentSessionId" | "agentTokens" | "agentContext" | "agentMcp"> & { turnModel: string | null; rulesOwed: boolean };
 
 export type BlockStatus = "running" | "success" | "error";
 
@@ -191,6 +200,8 @@ export interface ShellSnapshot {
   agentThought: string;
   /** Which agent CLI drives this project. */
   agentProvider: AgentProvider;
+  /** Codex does one task for the project, whose own agent is another. */
+  agentLent: boolean;
   /** Selected Claude Code profile dir for this agent (null = home default). */
   agentConfigDir: string | null;
   /** Per-tool approval mode (Claude only): the agent asks before sensitive tools. */
@@ -261,7 +272,7 @@ if (typeof window !== "undefined") {
 /** Drop everything stored for a session, whether its project is open or not. */
 export function forgetSession(id: string): void {
   void deleteBlocksDb(id);
-  const keys = [KEY.blocks, KEY.agent, KEY.agentCommands, KEY.rulesOwed, KEY.model, KEY.effort, KEY.provider, KEY.agentCfgDir, KEY.approval, KEY.left, KEY.peers, KEY.declSeen, KEY.pr];
+  const keys = [KEY.blocks, KEY.agent, KEY.agentCommands, KEY.rulesOwed, KEY.model, KEY.effort, KEY.provider, KEY.agentCfgDir, KEY.codexNote, KEY.approval, KEY.left, KEY.peers, KEY.declSeen, KEY.pr];
   for (const key of keys) removeKey(key(id));
   removeKey(KEY.history(id, "shell"));
   removeKey(KEY.history(id, "agent"));
@@ -363,6 +374,20 @@ export class ShellController {
   private turnModel: string | null = null;
   /** What to tell an agent that takes over from another account, once. */
   private takingOver = "";
+  /** The project's own agent, while Codex does a task for it. */
+  private lent: OwnAgent | null = null;
+  /** The account of those tasks. It stays on the one it moved to. */
+  private codexDir: string | null = null;
+  /** The adapter of those tasks is still there, with what it knows of them. */
+  private codexOpen = false;
+  private codexTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The model the last turn had, when Codex ran it. */
+  private codexModel: string | null = null;
+  /** The account of the last turn over ACP, whose reading can come after it. */
+  private acpAccount = "";
+  /** What each has to hear of the other's work with its next task. */
+  private tellOwn = "";
+  private tellCodex = "";
   private agentThought = "";
   /** Which agent CLI drives this project (claude / gemini). */
   private agentProvider: AgentProvider = "claude";
@@ -452,6 +477,7 @@ export class ShellController {
     agentEffort: null,
     agentThought: "",
     agentProvider: "claude",
+    agentLent: false,
     agentConfigDir: null,
     agentApproval: false,
     agentNeedsInput: false,
@@ -598,6 +624,7 @@ export class ShellController {
       agentEffort: this.agentEffort,
       agentThought: this.agentThought,
       agentProvider: this.agentProvider,
+      agentLent: !!this.lent,
       agentConfigDir: this.agentConfigDir,
       agentApproval: this.agentApproval,
       agentNeedsInput: this.blocks.some((b) => b.kind === "agentApproval" && b.status === "pending"),
@@ -845,7 +872,8 @@ export class ShellController {
     // normalizeProvider migrates the legacy "acp" id and guards against any
     // stale/unknown persisted value (which would otherwise crash the picker).
     this.agentProvider = normalizeProvider(loadJSON(KEY.provider(this.sessionId), d.provider));
-    this.agentConfigDir = loadJSON<string | null>(KEY.agentCfgDir(this.sessionId), settingsStore.configDirFor(d.profileId));
+    this.agentConfigDir = loadJSON<string | null>(KEY.agentCfgDir(this.sessionId), settingsStore.configDirFor(d.profileId, this.agentProvider));
+    this.tellOwn = loadJSON<string>(KEY.codexNote(this.sessionId), "");
     // No stored choice means this project has never been toggled, so it takes
     // the workspace default, which asks. Turning approvals off is deliberate.
     this.agentApproval = loadJSON<boolean>(KEY.approval(this.sessionId), d.approval);
@@ -918,11 +946,13 @@ export class ShellController {
     if (!this.hydrated) return Promise.resolve();
     // Blocks → SQLite (async, off the UI thread). Prefs → localStorage.
     const saved = saveBlocksDb(this.sessionId, JSON.stringify(this.settledBlocks()), Date.now());
-    saveJSON(KEY.agent(this.sessionId), this.agentSessionId);
-    saveJSON(KEY.model(this.sessionId), this.agentModel);
-    saveJSON(KEY.effort(this.sessionId), this.agentEffort);
-    saveJSON(KEY.provider(this.sessionId), this.agentProvider);
-    saveJSON(KEY.agentCfgDir(this.sessionId), this.agentConfigDir);
+    // Codex has the project for one task only.
+    const own = this.own();
+    saveJSON(KEY.agent(this.sessionId), own.agentSessionId);
+    saveJSON(KEY.model(this.sessionId), own.agentModel);
+    saveJSON(KEY.effort(this.sessionId), own.agentEffort);
+    saveJSON(KEY.provider(this.sessionId), own.agentProvider);
+    saveJSON(KEY.agentCfgDir(this.sessionId), own.agentConfigDir);
     saveJSON(KEY.approval(this.sessionId), this.agentApproval);
     return saved;
   }
@@ -1200,6 +1230,7 @@ export class ShellController {
    *  Native claude takes it per turn; an ACP adapter (Codex) takes it when its
    *  session starts, so a running one is torn down like on a model change. */
   setAgentEffort(effort: string | null): void {
+    if (this.lent) return;
     this.agentEffort = effort;
     saveJSON(KEY.effort(this.sessionId), effort);
     // An ACP adapter (Codex) takes its effort when the session starts, like its
@@ -1210,6 +1241,7 @@ export class ShellController {
 
   /** Choose the model for this project's agent (null = CLI default). */
   setAgentModel(model: string | null): void {
+    if (this.lent) return;
     this.agentModel = model;
     saveJSON(KEY.model(this.sessionId), model);
     // ACP bakes the model into the adapter at spawn and reuses the session across
@@ -1221,32 +1253,42 @@ export class ShellController {
   /** End any running ACP adapter for this session so the next prompt respawns
    *  with the current provider/model. No-op if none is running. */
   private resetAcpSession(): void {
+    clearTimeout(this.codexTimer);
+    this.codexOpen = false;
     invoke("acp_cancel", { id: this.sessionId }).catch(() => {});
   }
 
-  /** Choose the Claude Code profile (account config dir) for this project's agent.
+  /** Choose the account (config dir) for this project's agent.
    *  Applies from the NEXT turn; null = home default. A stale resume under the new
    *  account is recovered automatically (see onAgentDone). */
   setAgentConfigDir(configDir: string | null): void {
+    if (!this.lent) this.useAccount(configDir);
+  }
+  private useAccount(configDir: string | null): void {
     if (configDir === this.agentConfigDir) return;
     this.agentConfigDir = configDir;
+    // An adapter keeps the account it was started with.
+    if (isAcp(this.agentProvider)) this.resetAcpSession();
     // Switching accounts invalidates the old session — start fresh next turn.
     this.agentSessionId = null;
     this.agentTokens = null;
     this.agentContext = null;
     this.agentMcp = [];
-    saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
-    saveJSON(KEY.agent(this.sessionId), null);
+    if (!this.lent) {
+      saveJSON(KEY.agentCfgDir(this.sessionId), configDir);
+      saveJSON(KEY.agent(this.sessionId), null);
+    }
     this.emit();
   }
 
   /** Switch the agent CLI (claude ↔ gemini). Resets the session id since a
    *  session can't carry across providers; the next turn starts fresh. */
   setAgentProvider(provider: AgentProvider): void {
-    if (provider === this.agentProvider) return;
+    if (provider === this.agentProvider || this.lent) return;
     // Tear down a running ACP adapter before switching, or the next prompt would
     // hit the OLD agent (backend keys sessions by id, not provider).
-    if (isAcp(this.agentProvider)) this.resetAcpSession();
+    if (isAcp(this.agentProvider) || this.codexOpen) this.resetAcpSession();
+    this.codexModel = null;
     // A profile is a folder handed to the CLI through ITS env var, so a Claude
     // profile (CLAUDE_CONFIG_DIR) means nothing to Codex (CODEX_HOME): carried
     // over, Codex looked for its login inside the Claude folder and failed with
@@ -1295,7 +1337,8 @@ export class ShellController {
     // An ACP adapter holds the conversation in its own process, so the id alone
     // isn't the session — the adapter has to go too, or the next prompt lands in
     // the old context regardless.
-    if (isAcp(this.agentProvider)) this.resetAcpSession();
+    if (isAcp(this.agentProvider) || this.codexOpen) this.resetAcpSession();
+    this.codexModel = null;
     this.agentSessionId = null;
     this.agentTokens = null;
     this.agentContext = null;
@@ -1640,44 +1683,95 @@ export class ShellController {
     this.reviewTask = owed ? `${owed}\n\n${more}\n${text}` : opts?.orchestrated ? text : null;
     if (opts?.orchestrated && !owed) this.workStart = this.checksOn() ? startOfWork(this.cwd) : null;
     if (opts?.orchestrated) {
-      const next = this.accountForTask();
+      if (this.lends(opts.choice)) this.lend();
+      const next = this.roomOn(this.agentProvider, this.agentConfigDir);
       if ("account" in next) this.moveTo(next.account);
     }
     this.startTurn(text, opts);
     return true;
   }
 
-  private accounts(): { own: Account; others: Account[] } {
+  /** The project's own CLI, also while Codex does a task for it. */
+  ownProvider(): AgentProvider {
+    return this.own().agentProvider;
+  }
+  private own(): OwnAgent {
+    if (this.lent) return this.lent;
+    const { agentProvider, agentModel, agentEffort, agentConfigDir, agentSessionId, agentTokens, agentContext, agentMcp, turnModel, rulesOwed } = this;
+    return { agentProvider, agentModel, agentEffort, agentConfigDir, agentSessionId, agentTokens, agentContext, agentMcp, turnModel, rulesOwed };
+  }
+
+  /** Whether a task goes to Codex, in a project of Claude. */
+  private lends(choice: TaskChoice | undefined): boolean {
+    const { enabled, codex } = settingsStore.getSnapshot().taskChoice;
+    return enabled && codex && this.ownProvider() === "claude" && forCodex(choice, CODEX_MODELS.map((m) => m.value));
+  }
+
+  /** Give the project to Codex for one task. Its own conversation waits. */
+  private lend(): void {
+    clearTimeout(this.codexTimer);
+    this.lent = this.own();
+    Object.assign(this, { agentProvider: "acp-codex", agentModel: null, agentEffort: null, agentConfigDir: this.codexDir, agentSessionId: null, agentTokens: null, agentContext: null, agentMcp: [] });
+  }
+
+  private giveBack(): void {
+    if (!this.lent) return;
+    this.codexDir = this.agentConfigDir;
+    Object.assign(this, this.lent);
+    this.lent = null;
+    saveJSON(KEY.rulesOwed(this.sessionId), this.rulesOwed);
+    this.tellOwn = `Codex, another agent, has worked in this folder since your last turn. Its latest task began: "${(this.lastAgentPrompt ?? "").replace(/\s+/g, " ").slice(0, 300)}". Look at \`git status\`, \`git diff\` and \`git log\` before you build on it.`;
+    saveJSON(KEY.codexNote(this.sessionId), this.tellOwn);
+    // A follow-up finds its conversation there, for a while.
+    clearTimeout(this.codexTimer);
+    this.codexTimer = setTimeout(() => this.resetAcpSession(), CODEX_STAYS);
+  }
+
+  private accounts(provider: AgentProvider, dir: string | null): { own: Account; others: Account[] } {
     const { profiles, taskChoice, system } = settingsStore.getSnapshot();
-    const as = (dir: string | null, name: string): Account => ({ dir, name, limits: limitsOf(accountKey(dir, system.sandboxAgentCommands)) });
-    const all = [as(null, "the default login"), ...profiles.map((p) => as(p.configDir, p.name))];
-    const allowed = ["", ...profiles.map((p) => p.id)].map((id) => taskChoice.accounts.includes(id));
+    const as = (at: string | null, name: string): Account => ({ dir: at, name, limits: limitsOf(accountKey(at, system.sandboxAgentCommands, provider)) });
+    const mine = profilesFor(profiles, provider);
+    const all = [as(null, "the default login"), ...mine.map((p) => as(p.configDir, p.name))];
+    const allowed = [provider === "acp-codex" ? "codex" : "", ...mine.map((p) => p.id)].map((id) => taskChoice.accounts.includes(id));
     return {
-      own: all.find((a) => a.dir === this.agentConfigDir) ?? as(this.agentConfigDir, "its own account"),
+      own: all.find((a) => a.dir === dir) ?? as(dir, "its own account"),
       // The sandbox has one login of its own.
       others: system.sandboxAgentCommands ? [] : all.filter((_, i) => allowed[i]),
     };
   }
 
   private choosing(): boolean {
-    return settingsStore.getSnapshot().taskChoice.enabled && this.agentProvider === "claude";
+    return settingsStore.getSnapshot().taskChoice.enabled && hasLimits(this.agentProvider);
+  }
+
+  private roomOn(provider: AgentProvider, dir: string | null): { account: Account } | { until: number } {
+    const { own, others } = this.accounts(provider, dir);
+    return settingsStore.getSnapshot().taskChoice.enabled && hasLimits(provider) ? pickAccount(own, others, Date.now() / 1000) : { account: own };
   }
 
   /** The account a task from the orchestrator would run on, or when one has room. */
-  accountForTask(): { account: Account } | { until: number } {
-    const { own, others } = this.accounts();
-    return this.choosing() ? pickAccount(own, others, Date.now() / 1000) : { account: own };
+  accountForTask(choice?: TaskChoice): { account: Account } | { until: number } {
+    const own = this.own();
+    return this.lends(choice) ? this.roomOn("acp-codex", this.codexDir) : this.roomOn(own.agentProvider, own.agentConfigDir);
+  }
+
+  /** What is used of the plan of Codex, on the account its next task would run on. */
+  codexLimits(): PlanLimits | null {
+    const next = this.roomOn("acp-codex", this.codexDir);
+    return "account" in next ? next.account.limits : { session: null, week: null, refusedUntil: next.until };
   }
 
   /** Go on with another account. The conversation stays with the one that had it. */
-  private moveTo(to: Account): void {
+  private moveTo(to: Account, cutOff = false): void {
     if (to.dir === this.agentConfigDir) return;
-    const { own } = this.accounts();
-    if (this.agentSessionId) this.takingOver = "You take over from an agent on another account and do not have its conversation. Its work is in this folder: look at `git status`, `git diff` and `git log` before you start, and do not do again what is done.";
-    this.setAgentConfigDir(to.dir);
+    const { own } = this.accounts(this.agentProvider, this.agentConfigDir);
+    // An adapter has no session id: it has a conversation once it had a turn.
+    const talked = isAcp(this.agentProvider) ? (this.lent ? this.codexOpen : this.agentTurns > 0) : !!this.agentSessionId;
+    if (cutOff || talked) this.takingOver = "You take over from an agent on another account and do not have its conversation. Its work is in this folder: look at `git status`, `git diff` and `git log` before you start, and do not do again what is done.";
+    this.useAccount(to.dir);
     this.blocks.push({
       id: crypto.randomUUID(), kind: "agentText", role: "assistant", startedAt: Date.now(), provider: this.agentProvider,
-      text: `The plan of **${own.name}** has too little left. This project goes on with **${to.name}**, in a new conversation.`,
+      text: `The plan of **${own.name}** has too little left. ${this.lent ? "Codex" : "This project"} goes on with **${to.name}**, in a new conversation.`,
     });
   }
 
@@ -1686,10 +1780,10 @@ export class ShellController {
     if (!this.agentOrchestrated || this.turnCancelled || !this.lastAgentPrompt || !this.choosing()) return false;
     const now = Date.now() / 1000;
     if (fullUntil(limitsOf(this.turnAccount), now) === null) return false;
-    const next = this.accountForTask();
+    const next = this.roomOn(this.agentProvider, this.agentConfigDir);
     if (!("account" in next) || next.account.dir === this.agentConfigDir) return false;
     this.settleOpenBlocks();
-    this.moveTo(next.account);
+    this.moveTo(next.account, true);
     this.resumeRetried = false;
     this.emit();
     this.sendToAgent(this.lastAgentPrompt, null);
@@ -1699,7 +1793,7 @@ export class ShellController {
   /** Commands that are OctoShell's to answer: the CLI's process ends with the
    *  turn, so it has no model to switch and no conversation of its own to clear. */
   private answerHere(text: string, via?: "phone"): boolean {
-    if (this.agentProvider !== "claude") return false;
+    if (this.agentProvider !== "claude" && !(this.agentProvider === "acp-codex" && text === "/login")) return false;
     const picked = pickModel(text, PROVIDER_DEFS.claude.models);
     const clear = text === "/clear";
     const login = text === "/login";
@@ -1725,11 +1819,18 @@ export class ShellController {
     return true;
   }
 
+  signInToCodex(configDir: string | null): boolean {
+    if (this.busy) return false;
+    this.runErrand(codexLoginCommand(this.shellId(), isWindows(), configDir));
+    return true;
+  }
+
   private login(): void {
     const { system } = settingsStore.getSnapshot();
+    const codex = this.agentProvider === "acp-codex";
     const cmd =
-      (system.sandboxAgentCommands && sandboxLoginCommandFor("acp-claude")) ||
-      loginCommand(this.shellId(), isWindows(), this.agentConfigDir);
+      (system.sandboxAgentCommands && sandboxLoginCommandFor(codex ? "acp-codex" : "acp-claude")) ||
+      (codex ? codexLoginCommand : loginCommand)(this.shellId(), isWindows(), this.agentConfigDir);
     this.runErrand(cmd);
   }
 
@@ -1851,8 +1952,8 @@ export class ShellController {
 
   private startTurn(text: string, opts?: { orchestrated?: boolean; via?: "phone"; choice?: TaskChoice; quiet?: boolean }): void {
     this.quietTurn = !!opts?.quiet;
-    this.turnChoice = opts?.choice && settingsStore.getSnapshot().taskChoice.enabled && !isAcp(this.agentProvider)
-      ? usable(opts.choice, PROVIDER_DEFS[this.agentProvider].models.map((m) => m.value), supportsEffort(this.agentProvider) ? EFFORT_LEVELS.map((e) => e.value) : [], this.agentContext?.used ?? 0)
+    this.turnChoice = opts?.choice && settingsStore.getSnapshot().taskChoice.enabled && (hasLimits(this.agentProvider) || !isAcp(this.agentProvider))
+      ? usable(opts.choice, [...PROVIDER_DEFS[this.agentProvider].models.map((m) => m.value), ...(this.agentProvider === "acp-codex" ? [CODEX] : [])], supportsEffort(this.agentProvider) ? EFFORT_LEVELS.map((e) => e.value) : [], this.agentContext?.used ?? 0)
       : null;
     this.touched = true;
     this.turnCancelled = false;
@@ -1896,11 +1997,13 @@ export class ShellController {
   private choiceLabel(c: TaskChoice): string {
     const model = PROVIDER_DEFS[this.agentProvider].models.find((m) => m.value === c.model && c.model)?.label;
     const effort = EFFORT_LEVELS.find((e) => e.value === c.effort && c.effort)?.label.toLowerCase();
-    return [model, effort && `${effort} effort`, c.why].filter(Boolean).join(" · ");
+    return [this.lent && "Codex", model, effort && `${effort} effort`, c.why].filter(Boolean).join(" · ");
   }
 
   /** The model its conversation is used to: the last turn's, else the project's. */
   modelInUse(): string | null {
+    if (this.codexModel) return this.codexModel;
+    if (this.agentProvider === "acp-codex") return this.agentModel ?? CODEX;
     return (this.agentSessionId && this.turnModel) || this.agentModel;
   }
 
@@ -1908,7 +2011,7 @@ export class ShellController {
    *  fresh session without re-pushing the user's message. */
   private sendToAgent(prompt: string, resume: string | null): void {
     this.streamingTextId = null;
-    this.turnAccount = accountKey(this.agentConfigDir, settingsStore.getSnapshot().system.sandboxAgentCommands);
+    this.turnAccount = accountKey(this.agentConfigDir, settingsStore.getSnapshot().system.sandboxAgentCommands, this.agentProvider);
     const rules = settingsStore.getSnapshot().globalRules.trim();
     // The CLI only takes a command that starts the prompt: behind our preamble the
     // agent just reads the word and answers that it can't run it.
@@ -1931,9 +2034,20 @@ export class ShellController {
     // change that lands mid-task is exactly the one that breaks an assumption.
     const peerBlock = opening && this.peers.length ? this.peerRoster() : "";
     const newsBlock = bare ? "" : this.contractNews(); // reading it marks it as told
-    const model = this.turnChoice?.model ?? this.agentModel;
+    const codex = this.agentProvider === "acp-codex";
+    const picked = this.turnChoice?.model;
+    const model = picked && picked !== CODEX ? picked : this.agentModel;
     if (!bare) this.turnModel = model;
-    const preamble = [this.takingOver, rulesBlock, stepRule, devRule, peerBlock, newsBlock].filter(Boolean).join("\n\n");
+    if (!bare) this.codexModel = codex ? model ?? CODEX : null;
+    const told = bare ? "" : this.lent ? this.tellCodex : this.tellOwn;
+    if (told && this.lent) this.tellCodex = "";
+    else if (told) {
+      this.tellOwn = "";
+      saveJSON(KEY.codexNote(this.sessionId), "");
+    }
+    if (this.lent) this.codexOpen = true;
+    else if (!bare && this.codexOpen) this.tellCodex = "The project's own agent has worked in this folder since your last task. Look at `git status`, `git diff` and `git log` before you build on what you know.";
+    const preamble = [this.takingOver || told, rulesBlock, stepRule, devRule, peerBlock, newsBlock].filter(Boolean).join("\n\n");
     const full = preamble && !bare ? `${preamble}\n\n${prompt}` : prompt;
 
     // ACP path: one long-lived session drives the chosen ACP agent over the
@@ -1941,6 +2055,8 @@ export class ShellController {
     // for Claude, `-m` for Gemini). Approval & terminal wiring land in acp.rs
     // iteration 2; resume is implicit (the session stays alive across prompts).
     if (isAcp(this.agentProvider)) {
+      this.acpAccount = this.turnAccount;
+      const effort = this.turnChoice?.effort ?? this.agentEffort;
       // When the global sandbox setting is on, the backend runs the whole adapter
       // inside Docker using these params (image + Linux command); otherwise it
       // ignores them and launches `command` on the host.
@@ -1956,7 +2072,7 @@ export class ShellController {
             opencodeConfig: cfg,
             configDir: this.agentConfigDir,
           }),
-          sessionConfig: acpSessionConfigFor(this.agentProvider, this.agentModel, this.agentEffort),
+          sessionConfig: acpSessionConfigFor(this.agentProvider, model, effort),
           sandboxImage: sandbox?.image ?? null,
           sandboxCommand: sandbox?.command ?? null,
           // 🛡 Approve = prompt per tool; ⚡ Auto = approve without prompting.
@@ -2114,6 +2230,8 @@ export class ShellController {
         this.agentApiKey = e.apiKey;
       } else if (e.limits) {
         noteLimits(this.turnAccount, e.limits);
+      } else if (e.quota) {
+        noteLimits(this.acpAccount, e.quota);
       } else if (e.compacted) {
         this.streamingTextId = null;
         this.rulesOwed = true;
@@ -2224,15 +2342,18 @@ export class ShellController {
     // gemini) print harmless warnings to stderr while exiting 0.
     const failed = code !== 0;
     if (failed && error) {
+      const signedOut = this.agentProvider === "acp-codex" && /authentication required|not logged in|unauthorized/i.test(error);
+      const signIn = !signedOut ? "" : this.lent ? "\n\nSign in to Codex in Settings, Profiles & AI." : SIGN_IN;
       this.blocks.push({
         id: crypto.randomUUID(),
         kind: "agentText",
         role: "assistant",
-        text: `⚠️ ${this.quietTurn ? "OctoShell could not compact the conversation: " : ""}${error}`,
+        text: `⚠️ ${this.quietTurn ? "OctoShell could not compact the conversation: " : ""}${error}${signIn}`,
         startedAt: Date.now(),
         provider: this.agentProvider,
       });
     }
+    this.giveBack();
     if (!this.upkeepTurn) {
       this.markTurnEnd(failed);
       this.compactLater();
@@ -2288,7 +2409,7 @@ export class ShellController {
     if (!workspace.idleCompact || this.disposed || !this.agentSessionId || this.agentProvider !== "claude") return;
     if (this.agentBusy || this.checking || this.errand?.holdsSession || this.agentQueue.length || this.review.getSnapshot().busy) return;
     const now = Date.now();
-    const limits = currentLimits(limitsOf(accountKey(this.agentConfigDir, system.sandboxAgentCommands)), now / 1000);
+    const limits = currentLimits(limitsOf(accountKey(this.agentConfigDir, system.sandboxAgentCommands, "claude")), now / 1000);
     const worth = worthCompacting({
       now,
       lastRequestAt: this.lastRequestAt,
@@ -2466,7 +2587,7 @@ export class ShellController {
     this.unlisteners.forEach((u) => u());
     this.endShell();
     this.cancelAgent();
-    if (isAcp(this.agentProvider)) this.resetAcpSession();
+    if (isAcp(this.agentProvider) || this.codexOpen) this.resetAcpSession();
     this.review.dispose();
     this.offPalette();
     this.liveTerm.dispose();

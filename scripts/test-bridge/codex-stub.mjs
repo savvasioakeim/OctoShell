@@ -3,8 +3,19 @@
 // turns of this conversation, and then "read: <text>" for each message it was given.
 //
 // Marks in the prompt: `[wait 3000]` works that long, `[ask]` asks for approval first,
-// `[deaf]` does not hear a cancel, `[refuse]` takes no message while it works.
+// `[deaf]` does not hear a cancel, `[refuse]` takes no message while it works, `[as?]` answers
+// its model, effort and account, and whether it takes over. An account is at its limit
+// while the file `full` in its folder holds a time to come.
+import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
+
+const home = process.env.CODEX_HOME ?? "";
+const full = () => {
+  const until = home && fs.existsSync(path.join(home, "full")) ? Number(fs.readFileSync(path.join(home, "full"), "utf8")) : 0;
+  return until > Date.now() / 1000 ? new Date(until * 1000).toISOString() : null;
+};
+const set = { model: "stub", reasoning_effort: "low" };
 
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
 const say = (text) => send({ method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
@@ -19,11 +30,28 @@ const end = (stopReason) => {
 };
 
 const on = {
-  initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, _meta: { steering: { supported: true } } }),
-  "session/new": () => ({ sessionId: "s" }),
-  "session/set_config_option": () => ({ configOptions: [] }),
+  initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "@agentclientprotocol/codex-acp", version: "2.18.0" }, _meta: { steering: { supported: true } } }),
+  "session/new": () => ({ sessionId: "s", configOptions: Object.entries(set).map(([id, currentValue]) => ({ id, name: id, type: "select", currentValue, options: [{ value: currentValue, name: currentValue }] })) }),
+  "session/set_config_option": ({ configId, value }) => {
+    set[configId] = value;
+    return { configOptions: [] };
+  },
+  "quota/status": () => {
+    const until = full();
+    const week = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    return { pools: [{ poolId: "codex", state: until ? "exhausted" : "available", meters: [
+      { meterId: "primary", window: "PT5H", usedPercent: until ? 100 : 30, resetsAt: until ?? week },
+      { meterId: "secondary", window: "P7D", usedPercent: 40, resetsAt: week },
+    ] }] };
+  },
   "session/prompt": ({ prompt }, id) => {
     const text = prompt[0].text.trim().split("\n").at(-1);
+    const until = full();
+    if (until) return send({ id, error: { code: -32003, message: "You've hit your usage limit.", data: { poolId: "codex", meterId: "primary", resetsAt: until } } });
+    if (text.includes("[as?]")) {
+      const heard = prompt[0].text.includes("You take over from an agent") ? ", takes over" : prompt[0].text.includes("own agent has worked in this folder") ? ", hears of the other" : "";
+      say(`as: codex ${set.model}, effort ${set.reasoning_effort}, account ${path.basename(home) || "default"}${heard}. `);
+    }
     turn = { id, text };
     say(`turn ${++turns}: ${text}`);
     if (text.includes("[ask]"))

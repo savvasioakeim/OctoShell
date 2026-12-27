@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { contextNudge } from "../agents/contextNudge";
 import { accountKey, current, limitsOf, subscribeLimits, tightest, type LimitWindow } from "../agents/planLimits";
+import type { AgentProvider } from "../agents/providers";
 import type { McpServer } from "../agents/slash";
 import { useSettings } from "../settings/settingsStore";
 
@@ -144,8 +145,8 @@ function LimitRow({ title, w }: { title: string; w: LimitWindow | null }) {
 const limitTone = (used: number) => (used >= 90 ? TONE.red : used >= 75 ? TONE.amber : "");
 
 /** What is left of the subscription. Absent until the account's first turn. */
-export function LimitsMeter({ configDir, sandboxed, ...menu }: MenuProps & { configDir: string | null; sandboxed: boolean }) {
-  const account = accountKey(configDir, sandboxed);
+export function LimitsMeter({ provider, configDir, sandboxed, ...menu }: MenuProps & { provider: AgentProvider; configDir: string | null; sandboxed: boolean }) {
+  const account = accountKey(configDir, sandboxed, provider);
   const reading = useSyncExternalStore(subscribeLimits, () => limitsOf(account));
   const limits = current(reading, Date.now() / 1000);
   if (!limits) return null;
@@ -164,8 +165,8 @@ export function LimitsMeter({ configDir, sandboxed, ...menu }: MenuProps & { con
         )
       }
     >
-      <LimitRow title="5 hours" w={limits.session} />
-      <LimitRow title="Week, all models" w={limits.week} />
+      <LimitRow title={limits.session?.name ?? "5 hours"} w={limits.session} />
+      <LimitRow title={limits.week?.name ?? "Week, all models"} w={limits.week} />
       <p className="mt-2 text-muted">As of this account's last turn in OctoShell.</p>
     </Meter>
   );

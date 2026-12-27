@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AiClient, type ChatMessage, type ChatOpts, type ChatReply } from "./AiClient";
 import { OrchestratorRow } from "./OrchestratorRow";
 import { accountKey, noteLimits, parseLimits, parseUsageReport } from "../agents/planLimits";
-import { limitNote, type TaskChoice } from "../agents/taskChoice";
+import { CODEX, codexNote, limitNote, type TaskChoice } from "../agents/taskChoice";
 import type { Block, CommandBlock, ShellController, ShellSnapshot } from "../shell/ShellController";
 import { KEY, loadJSON, removeKey, saveJSON } from "../util/persist";
 import { useUnsent } from "../util/unsent";
@@ -31,11 +31,11 @@ import { checkLines } from "../review/newWork";
 import { serviceStore } from "../services/serviceStore";
 import { projectConfigStore } from "../projects/projectConfig";
 import { fmtTime } from "../blocks/AgentBlock";
-import { CLAUDE_MODELS, EFFORT_LEVELS, PROVIDER_DEFS, supportsProfile } from "../agents/providers";
+import { CLAUDE_MODELS, CODEX_MODELS, EFFORT_LEVELS, PROVIDER_DEFS, supportsProfile, type ModelOption } from "../agents/providers";
 import { isCommand, isCompact, isReport, isUpkeep, matchCommands, offered, parseContextUsage, pickModel } from "../agents/slash";
 import { modStore } from "../mods/modStore";
 import { registerOrchestrator, registerOrchestratorControl, registerQaOpener, registerQaRequester } from "../strategy/orchestratorBridge";
-import { settingsStore, useSettings } from "../settings/settingsStore";
+import { profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
 import { platform, shellLabel } from "../platform/platform";
@@ -400,7 +400,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   useEffect(() => { saveJSON(KEY.agentsPanelH, agentsPanelH); }, [agentsPanelH]);
   // The orchestrator's account (CLAUDE_CONFIG_DIR) for the claude transport — its
   // provider/model/profile are configured in Settings, not from a header picker.
-  const activeProfile = profiles.find((p) => p.id === profileId) ?? null;
+  const activeProfile = profilesFor(profiles, aiProvider).find((p) => p.id === profileId) ?? null;
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -758,6 +758,11 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const next = (tabs.find((p) => p.id === activeId) ?? tabs[0])?.controller.accountForTask();
       const note = next && "until" in next ? "Plan limits: reached. Tasks you send wait until they reset." : limitNote(next?.account.limits ?? null, Date.now() / 1000);
       projects.push({ id: "plan-limits", key: note, text: note });
+      if (settings.taskChoice.codex) {
+        const codex = (tabs.find((p) => p.id === activeId) ?? tabs[0])?.controller.codexLimits() ?? null;
+        const text = codexNote(codex, Date.now() / 1000);
+        projects.push({ id: "codex-limits", key: text, text });
+      }
     }
     const waiting = [...waitingRef.current]
       .filter(([k]) => k.startsWith(`${chatId}/`))
@@ -788,6 +793,9 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           : ['- WORKTREES ARE DISABLED in settings: do NOT use the "branch" field. Dispatch every task directly to the named project\'s own agent. If two tasks target the same project, send both: the second waits for the first.']),
         ...(choosing
           ? ['- MODEL PER TASK: give each dispatch the model it needs, as "model", "effort" and "why" next to "prompt": {"model":"sonnet","effort":"medium","why":"<at most 8 words, in the user\'s language>"}. haiku: mechanical edits, renames, texts, looking something up. sonnet: ordinary work that is clearly described. opus: unclear bugs, design, changes across many files, anything costly to get wrong. fable: only when the user asks for it. Effort is low, medium, high, xhigh or max, and medium suits most. A follow-up on what an agent just did continues its conversation, which another model would have to read from the start: keep the model listed next to that project unless it is not up to the task. Leave the three out to use the project\'s own.']
+          : []),
+        ...(choosing && settings.taskChoice.codex
+          ? ['- CODEX: "model":"codex" has OpenAI\'s Codex do that one task instead of Claude, in the same folder. gpt-6.3-astra (hard work), gpt-6.2-sol (ordinary work) and gpt-6-luna (easy work) do too, on that model. Use it when the user asks for it, when the Claude plan limits are nearly used up, or for a second opinion on something hard. Codex has not read the conversation of the project\'s agent, so write everything it needs in the prompt. Send a follow-up on its work to it again.']
           : []),
         '- "cancel" stops a running agent: {"action":"cancel","project":"<name>"}.',
         '- ALWAYS add "branch" to a "cancel" or "review" whose target is a worktree: {"action":"cancel","project":"<repo>","branch":"<branch-name>"}. The same branch name can exist as a worktree in several repos (a ticket spanning fe+be), and project alone can then hit the wrong agent. With "branch" the target is exact.',
@@ -836,7 +844,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         : []),
     ].join("\n\n");
     return { rules, names, active: tabs.find((p) => p.id === activeId)?.name ?? "", projects };
-  }, [tabs, snaps, activeId, autoRun, liveWatch, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.reviewAgent.checkTests, settings.orchestratorReadonly, settings.taskChoice.enabled, chatId]);
+  }, [tabs, snaps, activeId, autoRun, liveWatch, settings.globalRules, settings.workspace.orchestratorWorktrees, settings.reviewAgent.enabled, settings.reviewAgent.checkTests, settings.orchestratorReadonly, settings.taskChoice.enabled, settings.taskChoice.codex, chatId]);
 
   // The `claude` conversation behind each chat. Kept only while the app runs: by
   // the next start its cache has mostly expired.
@@ -850,7 +858,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   /** Keep what a turn says besides its answer. */
   const learn = (got: ChatReply, configDir: string | null) => {
     const limits = parseLimits(got.limits) ?? parseUsageReport(got.report?.usage_report);
-    if (limits) noteLimits(accountKey(configDir, false), limits);
+    if (limits) noteLimits(accountKey(configDir, false, "claude"), limits);
     if (got.contextTokens && got.contextWindow) setHeld((h) => ({ ...h, [chatId]: { used: got.contextTokens!, window: got.contextWindow! } }));
     const found = offered(got.init);
     if (!found || found.join() === commandsRef.current.join()) return;
@@ -1189,7 +1197,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       if (turn && turn.how !== "finished" && turn.at > since)
         return { why: `The work before it ${turn.how === "failed" ? "failed" : "was stopped"}, so it waits for you.`, stuck: true };
     }
-    const account = (open ?? resolveProject(a.project, "idle"))?.controller.accountForTask();
+    const account = (open ?? resolveProject(a.project, "idle"))?.controller.accountForTask(a.kind === "dispatch" ? a.choice : undefined);
     if (account && "until" in account) return { why: `It waits until ${clockTime(account.until)}, when a plan has room again.` };
     const most = settings.workspace.maxAgents;
     const at = all.filter(working).length + makingRef.current.size;
@@ -1387,6 +1395,12 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       }
       onSelect(p.id);
       mark(chat, key, "done");
+  };
+
+  /** Whose models a task can have: those of the CLI that its project runs. */
+  const modelsOf = (a: OrchestratorAction): "claude" | "codex" | "both" => {
+    const own = ((a.branch && findWorktreeTab(a.project, a.branch)) || resolveProject(a.project, "idle"))?.controller.ownProvider();
+    return own === "acp-codex" ? "codex" : own === "claude" && settings.taskChoice.codex ? "both" : "claude";
   };
 
   const chosen = (key: string, a: OrchestratorAction): OrchestratorAction => (a.kind === "dispatch" && choices[key] ? { ...a, choice: choices[key] } : a);
@@ -2343,6 +2357,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                         reason={actionErr[key]}
                         canSend={!waitingRef.current.get(`${chatId}/${key}`)?.hold.busy}
                         choice={settings.taskChoice.enabled && a.kind === "dispatch" ? choices[key] ?? a.choice ?? NO_CHOICE : undefined}
+                        models={modelsOf(a)}
                         onChoice={(c) => setChoices((all) => ({ ...all, [key]: c }))}
                         onConfirm={(anyway) => runAction(key, chosen(key, a), anyway)}
                         onDismiss={() => dismissAction(key)}
@@ -2628,6 +2643,7 @@ function WatchTick({ content }: { content: string }) {
 }
 
 const PICK = "rounded-sm border border-edge bg-well px-1.5 py-0.5 text-[11px] text-gray-300 outline-none";
+const modelOptions = (models: ModelOption[], own = "") => models.map((m) => <option key={m.label} value={m.value ?? own}>{m.value ? m.label : own ? "Codex's own choice" : "Project's model"}</option>);
 const NO_CHOICE: TaskChoice = { model: null, effort: null, why: "" };
 
 function clockTime(epochSec: number): string {
@@ -2644,6 +2660,7 @@ function ActionCard({
   reason,
   canSend,
   choice,
+  models,
   onChoice,
   onConfirm,
   onDismiss,
@@ -2651,6 +2668,8 @@ function ActionCard({
   action: OrchestratorAction;
   /** The model and effort of a task, when they are chosen for each. */
   choice?: TaskChoice;
+  /** Whose models it can have. */
+  models: "claude" | "codex" | "both";
   onChoice: (c: TaskChoice) => void;
   state?: ActionState;
   /** Why it failed or waits, when known — shown verbatim so a dead dispatch is diagnosable. */
@@ -2744,7 +2763,8 @@ function ActionCard({
       {choice && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
           <select aria-label="Model for this task" value={choice.model ?? ""} onChange={(e) => onChoice({ ...choice, model: e.target.value || null, why: "" })} className={PICK}>
-            {CLAUDE_MODELS.map((m) => <option key={m.label} value={m.value ?? ""}>{m.value ? m.label : "Project's model"}</option>)}
+            {modelOptions(models === "codex" ? CODEX_MODELS : CLAUDE_MODELS)}
+            {models === "both" && <optgroup label="Codex">{modelOptions(CODEX_MODELS, CODEX)}</optgroup>}
           </select>
           <select aria-label="Effort for this task" value={choice.effort ?? ""} onChange={(e) => onChoice({ ...choice, effort: e.target.value || null })} className={PICK}>
             {EFFORT_LEVELS.map((l) => <option key={l.label} value={l.value ?? ""}>{l.value ? `${l.label} effort` : "Project's effort"}</option>)}
