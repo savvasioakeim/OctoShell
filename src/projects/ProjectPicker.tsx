@@ -129,7 +129,7 @@ export function ProjectPicker({ fresh, list: known, current, groups, assign, onA
               }}
               aria-label="Search projects"
               placeholder="Search… (Enter picks the first)"
-              className="min-w-0 flex-1 rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+              className="min-w-0 flex-1 rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
             />
             {fresh && current.length > 0 && (
               <button onClick={() => setPicked(new Set(current))} className="shrink-0 rounded-lg border border-edge px-3 text-xs text-gray-200 hover:bg-edge">

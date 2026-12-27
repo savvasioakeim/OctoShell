@@ -2070,7 +2070,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 onChange={(e) => setChatSearch(e.target.value)}
                 autoFocus
                 placeholder="Search chats…"
-                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+                className="w-full rounded-lg border border-edge bg-card px-3 py-1.5 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
               />
             </div>
             <ul className="min-h-0 flex-1 overflow-y-auto py-1">
@@ -2130,7 +2130,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               >
                 {dot && <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />}
                 {t.label}
-                <span className={active ? "text-accent" : "text-muted/70"}>{t.count}</span>
+                <span className={active ? "text-accent" : "text-muted"}>{t.count}</span>
               </button>
             );
           })}
@@ -2384,7 +2384,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               }
             }}
             placeholder="Ask about the projects of this chat…"
-            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
+            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
       </div>
@@ -2444,7 +2444,7 @@ function Meter({ label, pct, detail, warn = 75, bad = 90 }: {
         <span className="font-medium tabular-nums" style={{ color }}>
           {Math.round(pct)}%
         </span>
-        <span className="ml-auto truncate text-[10px] text-muted/80">{detail}</span>
+        <span className="ml-auto truncate text-[10px] text-muted">{detail}</span>
       </div>
       <div className="mt-1 h-1 overflow-hidden rounded-full bg-edge">
         <div
@@ -2536,13 +2536,13 @@ function WatchTick({ content }: { content: string }) {
     <div className="px-1">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="text-[10px] text-muted/60 hover:text-muted"
+        className="text-[10px] text-muted hover:text-muted"
         title="Internal live-watch step — click for details"
       >
         👁 live watch · continuation {open ? "▾" : "▸"}
       </button>
       {open && (
-        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted/70">
+        <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted">
           {content}
         </div>
       )}

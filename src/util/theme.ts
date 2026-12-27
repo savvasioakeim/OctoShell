@@ -456,7 +456,7 @@ export function paletteFrom(colors: ThemeColors): Palette {
 
   // Secondary text: the body text pulled towards the surface, far enough to read
   // as quieter but not so far it stops being legible.
-  const muted = towards(text, card, 0.42, Math.min(2.6, body * 0.56));
+  const muted = towards(text, card, light ? 0.42 : 0.36, Math.min(2.6, body * 0.56));
 
   // The terminal. A theme that states its ANSI colours knows better than we do;
   // one that does not gets the set that suits its background.
