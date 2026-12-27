@@ -26,9 +26,10 @@ await scenario(async () => {
   git(repo, "init", "-q", "-b", "main");
   git(repo, "commit", "-q", "--allow-empty", "-m", "first");
   const make = async (name) => {
-    await call("click", { text: "worktrees", exact: true });
-    await call("click", { text: "New worktree", exact: true });
-    await call("type", { name: "branch name", text: name, submit: true });
+    await call("click", { text: "worktrees", exact: true, button: "right" });
+    await call("click", { text: "New worktree…" });
+    await call("type", { name: "Branch name", text: name });
+    await call("click", { role: "button", name: "Create", exact: true });
     await until(name, (s) => active(s)?.name === name);
     return path.join(trees, name);
   };

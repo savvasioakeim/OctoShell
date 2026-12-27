@@ -46,11 +46,13 @@ export function AgentMenu({ provider, onProvider, accounts, ...menu }: MenuProps
     onAdd: () => void;
   };
 }) {
+  const says = `${nameOf(provider)}${accounts?.current ? ` · ${accounts.name}` : ""}`;
   return (
     <Meter
       {...menu}
       name="Agent and account"
-      label={<>{accounts && <AccountIcon />}<span className="max-w-48 truncate">{nameOf(provider)}{accounts?.current && ` · ${accounts.name}`}</span></>}
+      says={says}
+      label={<>{accounts && <AccountIcon />}<span className={`max-w-48 truncate ${accounts ? "@max-[26rem]/bar:hidden" : ""}`}>{says}</span></>}
     >
       {accounts && (
         <Part title="Account">
@@ -80,11 +82,13 @@ export function ModelMenu({ models, model, onModel, effort, onEffort, ...menu }:
   onEffort: (e: string | null) => void;
 }) {
   const level = effort && EFFORT_LEVELS.find((e) => e.value === effort)?.label;
+  const says = `${models.find((m) => m.value === model)?.label ?? model ?? "Default"}${level ? ` · ${level}` : ""}`;
   return (
     <Meter
       {...menu}
       name="Model and effort"
-      label={<><ModelIcon /><span className="max-w-48 truncate">{models.find((m) => m.value === model)?.label ?? model ?? "Default"}{level && ` · ${level}`}</span></>}
+      says={says}
+      label={<><ModelIcon /><span className="max-w-48 truncate @max-[26rem]/bar:hidden">{says}</span></>}
     >
       <Part title="Model">
         {models.map((m) => <Choice key={m.label} on={m.value === model} onPick={() => onModel(m.value)}>{m.label}</Choice>)}

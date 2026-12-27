@@ -453,11 +453,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
       }}
       onDrop={(e) => void onDrop(e)}
       onPaste={onPaste}
-      className={`border-t bg-transparent px-3 py-2 transition-colors ${
+      className={`@container/bar border-t bg-transparent px-3 py-2 transition-colors ${
         dropping ? "border-accent bg-accent/5" : "border-edge"
       }`}
     >
-      {/* Controls: Shell/Agent switch · attach · TTS · agent options · path · status. */}
       {/* The agent's live reasoning, opened from the "thinking" toggle in the
           status row below. Above the row rather than below it so it grows away
           from the composer instead of shoving it down the screen mid-sentence. */}
@@ -467,7 +466,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </div>
       )}
 
-      <div className="relative mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+      {/* One line where there is room, else two: how you type and what is going on,
+          then what the agent runs with. In a narrow column its chips keep the icon
+          or the number, so that they stay on that one line. */}
+      <div className="relative mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] text-muted">
         {/* Shell ⇄ Agent switch — tinted to the active mode (blue / purple). */}
         <div
           className={`inline-flex h-6 shrink-0 items-center rounded-full border p-0.5 text-[11px] font-medium transition-colors ${
@@ -480,7 +482,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               !agent ? "bg-sky-500/30 text-sky-100" : "text-muted hover:text-gray-200"
             }`}
           >
-            <ShellIcon /> Shell
+            <span className="contents @max-[26rem]/bar:hidden"><ShellIcon /></span> Shell
           </button>
           <button
             onClick={() => controller.setMode("agent")}
@@ -488,7 +490,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
               agent ? "bg-accent/30 text-accent" : "text-muted hover:text-gray-200"
             }`}
           >
-            <AgentIcon /> Agent
+            <span className="contents @max-[26rem]/bar:hidden"><AgentIcon /></span> Agent
           </button>
         </div>
 
@@ -514,13 +516,14 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           <Neon src={micIcon} Icon={MicIcon} tile className="h-6 w-6 rounded-md" />
         </button>
 
-
-        {agent && agentLent && (
+        {agent && (
+        <div className="flex min-w-0 items-center gap-1.5 @max-[48rem]/bar:order-last @max-[48rem]/bar:basis-full @max-[26rem]/bar:flex-wrap">
+        {agentLent && (
           <span className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted" title="The orchestrator gave this task to Codex. The project goes back to its own agent when it ends.">
             Codex, for this task
           </span>
         )}
-        {agent && !agentLent && (
+        {!agentLent && (
           <>
             <AgentMenu
               {...meter("agent")}
@@ -545,7 +548,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </>
         )}
 
-        {agent && (agentProvider === "claude" || isAcp(agentProvider)) && (
+        {(agentProvider === "claude" || isAcp(agentProvider)) && (
           <button
             onClick={() => controller.setAgentApproval(!agentApproval)}
             title={
@@ -553,17 +556,17 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                 ? "Approval: the agent asks before Bash/Edit/Write"
                 : "Auto: the agent runs without approval"
             }
-            className={`flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] ${
+            className={`flex shrink-0 items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] ${
               agentApproval
                 ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
                 : "border-edge text-muted hover:bg-edge hover:text-gray-200"
             }`}
           >
-            {agentApproval ? <><ApproveIcon /> Approve</> : <><AutoIcon /> Auto</>}
+            {agentApproval ? <><ApproveIcon /><span className="@max-[26rem]/bar:hidden">Approve</span></> : <><AutoIcon /><span className="@max-[26rem]/bar:hidden">Auto</span></>}
           </button>
         )}
 
-        {agent && agentContext && agentContext.used > 0 && agentContext.window > 0 && (
+        {agentContext && agentContext.used > 0 && agentContext.window > 0 && (
           <ContextMeter
             {...meter("context")}
             context={agentContext}
@@ -576,10 +579,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             }}
           />
         )}
-        {agent && (agentProvider === "acp-codex" || (agentProvider === "claude" && !agentApiKey)) && (
+        {(agentProvider === "acp-codex" || (agentProvider === "claude" && !agentApiKey)) && (
           <LimitsMeter {...meter("limits")} provider={agentProvider} configDir={agentConfigDir} sandboxed={settings.system.sandboxAgentCommands} />
         )}
-        {agent && agentProvider === "claude" && (
+        {agentProvider === "claude" && (
           <McpMeter
             {...meter("mcp")}
             servers={agentMcp}
@@ -592,20 +595,19 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             }}
           />
         )}
-        {agent && (
           <MoreMenu
             {...meter("more")}
             onNewSession={agentSessionId && !agentBusy ? () => { setOpenMenu(null); controller.newAgentSession(); } : undefined}
             terminal={agentSessionId && !agentBusy && controller.canOpenInTerminal() ? { busy, open: () => { setOpenMenu(null); controller.openInTerminal(); } } : undefined}
             tokens={agentTokens && (agentTokens.input > 0 || agentTokens.output > 0) ? { ...agentTokens, costUsd: agentApiKey ? agentTokens.costUsd : 0 } : null}
           />
+        </div>
         )}
-        <span className="flex-1" />
         {agent ? (
           (agentBusy || agentChecking) && (
-            <span className="flex min-w-0 items-center gap-2">
+            <span className="ml-auto flex min-w-0 items-center gap-2">
               <span className="truncate text-accent" title={agentBusy ? undefined : agentChecking?.command}>
-                ● {agentBusy ? `${prov.label} is thinking…` : agentChecking?.command ? `Testing the work: ${agentChecking.command}` : "Checking the work…"}
+                ● <span className="@max-[26rem]/bar:hidden">{agentBusy ? `${prov.label} is thinking…` : agentChecking?.command ? `Testing the work: ${agentChecking.command}` : "Checking the work…"}</span>
               </span>
               {/* The reasoning itself, when the provider streams it. Folded away
                   by default: it is long, it arrives faster than anyone reads,
@@ -617,7 +619,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   title="Show what the agent is reasoning about"
                   className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
                 >
-                  {thoughtOpen ? <DownIcon /> : <RightIcon />} thinking
+                  {thoughtOpen ? <DownIcon /> : <RightIcon />}<span className="@max-[26rem]/bar:hidden"> thinking</span>
                 </button>
               )}
               <button
@@ -630,11 +632,11 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             </span>
           )
         ) : altScreen || interacting ? (
-          <span className="shrink-0 text-accent"><KeyboardIcon /> click for a new command</span>
+          <span className="ml-auto min-w-0 truncate text-accent"><KeyboardIcon /> click for a new command</span>
         ) : (
           busy && (
-            <span className="flex shrink-0 items-center gap-2">
-              <span className="text-yellow-400">● running…</span>
+            <span className="ml-auto flex shrink-0 items-center gap-2">
+              <span className="text-yellow-400">● <span className="@max-[26rem]/bar:hidden">running…</span></span>
               <button
                 onClick={() => void controller.killCommand()}
                 title="Kill the running command (use when Ctrl+C won't stop it — e.g. a dev server)"

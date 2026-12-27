@@ -41,18 +41,25 @@ export interface MenuProps {
 /** A reading that opens upward. The menu hangs off the ROW (its nearest
  *  positioned ancestor) and is held inside it, because the row wraps and a menu
  *  tied to the last chip would run off a narrow column. */
-export function Meter({ open, onToggle, name, label, children }: MenuProps & { name: string; label: ReactNode; children: ReactNode }) {
+export function Meter({ open, onToggle, name, says, label, children }: MenuProps & {
+  name: string;
+  /** For the tooltip, where a narrow column shows only the icon. */
+  says?: string;
+  label: ReactNode;
+  children: ReactNode;
+}) {
   const [left, setLeft] = useState(0);
   return (
-    <div data-menu className="shrink-0">
+    <div data-menu className="min-w-0">
       <button
         onClick={(e) => {
           setLeft(e.currentTarget.offsetLeft);
           onToggle();
         }}
-        title={name}
+        aria-label={says && name}
+        title={says ? `${name}: ${says}` : name}
         aria-expanded={open}
-        className="flex items-center gap-1 rounded-sm border border-edge px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
+        className="flex max-w-full items-center gap-1 whitespace-nowrap rounded-sm border border-edge px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
       >
         {label}
       </button>
@@ -95,8 +102,8 @@ export function ContextMeter({ context, canCompact, idle, onCompact, ...menu }: 
       name="Context window"
       label={
         <>
-          <ContextIcon /> {fmtTokens(context.used)}/{fmtTokens(context.window)}
-          <span className={tone || "text-sky-300/80"}>· {pct}%{nudge && ` · ${nudge.word}`}</span>
+          <ContextIcon /> <span className="@max-[36rem]/bar:hidden">{fmtTokens(context.used)}/{fmtTokens(context.window)} ·</span>
+          <span className={tone || "text-sky-300/80"}>{pct}%{nudge && ` · ${nudge.word}`}</span>
         </>
       }
     >
@@ -191,7 +198,7 @@ export function McpMeter({ servers, busy, canSignIn, onSignIn, onDrop, ...menu }
     <Meter
       {...menu}
       name="MCP servers"
-      label={<span className={TONE.amber}>MCP {[failed && `${failed} failed`, out && `${out} signed out`].filter(Boolean).join(", ")}</span>}
+      label={<span className={`truncate ${TONE.amber}`}>MCP {[failed && `${failed} failed`, out && `${out} signed out`].filter(Boolean).join(", ")}</span>}
     >
       <div className="max-h-60 overflow-y-auto">
         {servers.map((s) => (

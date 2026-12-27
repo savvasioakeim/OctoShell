@@ -380,6 +380,8 @@ export function App({ initial }: { initial: ShellController }) {
   };
   /** The projects of a chat are being chosen: a new one, or the one on screen. */
   const [picking, setPicking] = useState<"new" | "open" | null>(null);
+  /** The projects window opens to make a worktree of this one. */
+  const [worktreeOf, setWorktreeOf] = useState<string | null>(null);
   /** Put a project in a chat, and in front there. */
   const bring = (id: string, chat = bookRef.current.open) => {
     edit((b) => leftOn(addTo(b, chat, id), chat, id));
@@ -748,19 +750,6 @@ export function App({ initial }: { initial: ShellController }) {
     };
   }, [tabs]);
 
-  /** Sidebar "New worktree" button: branch off the active project, focus the new
-   *  tab, and on failure echo the git error into the source project's input. */
-  const newWorktree = async (branch: string) => {
-    const src = active;
-    const chat = bookRef.current.open;
-    const result = await createWorktree(src.id, branch);
-    if ("error" in result) {
-      src.controller.setInput(`# Worktree error: ${result.error}`);
-      return;
-    }
-    bring(result.id, chat);
-  };
-
   /** Orchestrator worktree-dispatch: branch off `srcId`, focus it, and hand the
    *  new session back so the assistant can run an agent in it. On failure returns
    *  the git error VERBATIM — the caller renders it, so a dispatch that can't land
@@ -826,6 +815,7 @@ export function App({ initial }: { initial: ShellController }) {
     edit((b) => give(b, b.open, ids));
     if (picking === "open") closeUnused(had.filter((id) => !ids.includes(id)));
     setPicking(null);
+    setWorktreeOf(null);
     const opened: Tab[] = [];
     for (const { id, name, cwd } of added) opened.push(await tabFor({ id, name, cwd }, true));
     if (opened.length) setActiveId(opened[0].id);
@@ -1020,7 +1010,8 @@ export function App({ initial }: { initial: ShellController }) {
         onOpenClosed={(p) => void openClosed(p)}
         onRemoveClosed={(project) => setPendingRemove({ kind: "forget", project })}
         onNew={newProject}
-        onNewWorktree={newWorktree}
+        onNewWorktree={(id) => { setWorktreeOf(id); setPicking("open"); }}
+        onBring={(id) => bring(id)}
         onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
         onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
         onTestTogether={(id) => {
@@ -1208,10 +1199,15 @@ export function App({ initial }: { initial: ShellController }) {
             onAssign={assignGroup}
             onCreateGroup={createGroup}
             onRenameGroup={renameGroup}
+            onSetGroupColor={setGroupColor}
+            palette={GROUP_COLORS}
             onDeleteGroup={deleteGroup}
+            worktreeOf={worktreeOf}
+            front={active.worktree?.parentId ?? active.id}
+            onWorktree={(id, branch) => createWorktreeForAgent(id, branch, bookRef.current.open)}
             onFolder={pickFolder}
             onDone={(ids, added) => void applyPick(ids, added)}
-            onCancel={() => setPicking(null)}
+            onCancel={() => { setPicking(null); setWorktreeOf(null); }}
           />
         )}
         {together && (
