@@ -38,6 +38,7 @@ import { THEMES } from "../util/theme";
 import { HooksTab } from "./HooksTab";
 import { CAPTURE_HINT } from "../qa/captureShot";
 import { matches } from "./search";
+import { BranchIcon, CheckIcon, CloseIcon, DownIcon, FolderIcon, RightIcon } from "../ui/icons";
 
 type TabId = "ai" | "local" | "roles" | "skills" | "hooks" | "projects" | "workspace" | "appearance" | "system";
 const TABS: { id: TabId; label: string }[] = [
@@ -238,7 +239,7 @@ export function SettingsPage({
           onClick={onClose}
           className="rounded-md px-3 py-1 text-sm text-muted transition-colors hover:bg-edge hover:text-gray-200"
         >
-          ✕ Close
+          <CloseIcon /> Close
         </button>
       </div>
 
@@ -849,7 +850,7 @@ function LocalLlmTab() {
                     title={`Delete ${m}`}
                     className="rounded-full px-1 text-muted transition-colors hover:bg-red-500/20 hover:text-red-300 disabled:opacity-40"
                   >
-                    ✕
+                    <CloseIcon />
                   </button>
                 </span>
               ))}
@@ -1076,7 +1077,7 @@ function ModelCatalog({
       title={`Delete ${tag}`}
       className="shrink-0 rounded-md px-2 py-0.5 text-xs text-muted transition-colors hover:bg-red-500/20 hover:text-red-300"
     >
-      ✕
+      <CloseIcon />
     </button>
   );
   const q = filter.trim().toLowerCase();
@@ -1095,8 +1096,8 @@ function ModelCatalog({
             <h3 className="text-sm font-semibold text-gray-100">📚 Browse models</h3>
             <p className="text-[11px] text-muted">Recommended picks + the live Ollama library.</p>
           </div>
-          <button onClick={onClose} className="text-muted hover:text-gray-200">
-            ✕
+          <button onClick={onClose} aria-label="Close" className="text-muted hover:text-gray-200">
+            <CloseIcon />
           </button>
         </div>
 
@@ -1123,7 +1124,7 @@ function ModelCatalog({
               </div>
               {hasTag(m.tag) ? (
                 <div className="flex shrink-0 items-center gap-1">
-                  <span className="text-xs text-emerald-300">✓ Installed</span>
+                  <span className="text-xs text-emerald-300"><CheckIcon /> Installed</span>
                   <DeleteBtn tag={m.tag} />
                 </div>
               ) : (
@@ -1167,7 +1168,7 @@ function ModelCatalog({
                 </span>
                 {hasFamily(name) ? (
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="text-xs text-emerald-300">✓</span>
+                    <CheckIcon className="text-xs text-emerald-300" />
                     <DeleteBtn tag={familyTag(name)} />
                   </div>
                 ) : (
@@ -1283,7 +1284,7 @@ function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
           <span className="h-3.5 w-0.5 rounded-full bg-accent/70" />
           Advanced — context & sampling
         </h2>
-        <span className={`text-muted transition-transform ${open ? "rotate-180" : ""}`}>⌄</span>
+        <DownIcon className={`text-muted transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
         <div className="space-y-5 border-t border-edge/60 p-4">
@@ -1806,7 +1807,7 @@ function ChangelogSection() {
                 onClick={() => toggle(r.version)}
                 className="flex w-full items-center gap-2 bg-panel/40 px-3 py-1.5 text-left hover:bg-edge/30"
               >
-                <span className={`text-[10px] transition-transform ${isOpen ? "rotate-90" : ""}`}>▶</span>
+                <RightIcon className={`text-xs transition-transform ${isOpen ? "rotate-90" : ""}`} />
                 <span className="text-xs font-semibold text-gray-100">{r.version}</span>
                 {r.date && <span className="text-[11px] text-muted">{r.date}</span>}
                 {running && (
@@ -2162,7 +2163,7 @@ function ProjectScriptRow({
       }`}
     >
       <div className="mb-2.5 flex items-center gap-2">
-        <span className={worktree ? "text-accent/70" : "text-muted"}>{worktree ? "⑃" : "▼"}</span>
+        <span className={worktree ? "text-accent/70" : "text-muted"}>{worktree ? <BranchIcon /> : <FolderIcon />}</span>
         <span className="text-sm font-semibold text-gray-100">{project.name}</span>
         {configured && (
           <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
@@ -2270,7 +2271,7 @@ function TrackedPortsField({ ports, onChange }: { ports: number[]; onChange: (v:
           <span key={p} className="flex items-center gap-1 rounded-sm border border-edge bg-well/50 px-1.5 py-0.5 font-mono text-xs text-gray-200">
             :{p}
             <button onClick={() => onChange(ports.filter((x) => x !== p))} title="Remove" className="text-muted hover:text-red-300">
-              ✕
+              <CloseIcon />
             </button>
           </span>
         ))}
@@ -2459,7 +2460,7 @@ function ModsSection() {
                   <ul className="mt-1 space-y-0.5">
                     {m.errors.map((e, i) => (
                       <li key={i} className="text-[11px] text-red-300">
-                        ✕ {e}
+                        <CloseIcon /> {e}
                       </li>
                     ))}
                   </ul>
@@ -2943,7 +2944,7 @@ function Accounts({ provider, onSignIn }: { provider: AgentProvider; onSignIn?: 
           <span className="flex-1 truncate text-xs text-muted">{p.configDir}</span>
           {signIn(p.name, p.configDir)}
           <button onClick={() => settingsStore.removeProfile(p.id)} title="Delete" aria-label={`Remove ${p.name}`} className="text-muted hover:text-red-300">
-            ✕
+            <CloseIcon />
           </button>
         </div>
       ))}
@@ -3116,7 +3117,7 @@ function RoleCard({ role }: { role: StrategyRole }) {
               className="rounded-sm px-1.5 py-1 text-[11px] text-muted hover:text-red-300"
               title="Delete role"
             >
-              ✕
+              <CloseIcon />
             </button>
           </>
         )}

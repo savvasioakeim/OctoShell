@@ -15,7 +15,7 @@ const tab = (s) => s.tabs.find((t) => t.name === "choice");
 const says = (s) => tab(s).blocks.filter((b) => b.kind === "agentText");
 const send = (text) => call("type", { role: "textbox", name: "Ask about the projects of this chat…", text, submit: true });
 const answer = (text) => until(`"${text}"`, (s) => !tab(s).agent.busy && says(s).some((b) => b.role === "assistant" && b.text.includes(text)) && s);
-const confirm = async () => { await appears("✓ Confirm"); await call("click", { role: "button", name: "✓ Confirm", exact: true }); };
+const confirm = async () => { await appears({ role: "button", name: "Confirm", exact: true }); await call("click", { role: "button", name: "Confirm", exact: true }); };
 const rulesOf = (n) => { const dir = path.join(STUB_DIR, "asked"); return fs.readFileSync(path.join(dir, fs.readdirSync(dir).filter((f) => f.endsWith(".txt")).sort().at(n)), "utf8"); };
 
 await scenario(async () => {
@@ -47,7 +47,7 @@ await scenario(async () => {
   check("the feed says so, and the project keeps its own", says(s).at(-2).choice === "Sonnet · low effort · small change" && tab(s).agent.model === null, [says(s).at(-2), tab(s).agent.model]);
 
   await send("go [send choice as sonnet low: third (as?)]");
-  await appears("✓ Confirm");
+  await appears({ role: "button", name: "Confirm", exact: true });
   await call("type", { role: "combobox", name: "Model for this task", text: "Opus" });
   await confirm();
   s = await answer("model opus");
@@ -82,7 +82,7 @@ await scenario(async () => {
   await call("scroll", { text: "Accounts that may take over" });
   check("Settings list the accounts that may take over", (await call("find", { role: "checkbox", name: "two" })).matches[0]?.flags?.includes("checked"));
   console.log(`      ${screenshot("choice-settings")}`);
-  await call("click", { role: "button", name: "✕ Close", exact: true });
+  await call("click", { role: "button", name: "Close", exact: true });
 
   // Both full: the first refusal is an ordinary failure, and what comes next waits.
   fill(two, 25);

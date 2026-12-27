@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { CloseIcon } from "../ui/icons";
 
 const STEP = 1.25;
 /** Eight times its own size, or eight times what fits for one that is tiny. */
@@ -148,7 +149,7 @@ export function PictureViewer({ src, alt, drawn, onClose }: { src: string; alt: 
         <Tool label="Zoom out" title="Zoom out (-)" onClick={() => zoomBy(1 / STEP)}>−</Tool>
         <Tool label="Fit to window" title="Fit to window (0)" onClick={() => setZoom(1)} wide>{fit ? `${Math.round(fit * zoom * 100)}%` : ""}</Tool>
         <Tool label="Zoom in" title="Zoom in (+)" onClick={() => zoomBy(STEP)}>+</Tool>
-        <Tool label="Close picture" title="Close (Esc)" onClick={() => dialog.current?.close()}>✕</Tool>
+        <Tool label="Close picture" title="Close (Esc)" onClick={() => dialog.current?.close()}><CloseIcon /></Tool>
       </div>
     </dialog>
   );

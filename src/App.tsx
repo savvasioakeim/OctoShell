@@ -48,6 +48,7 @@ import {
   gitProbeScript,
 } from "./platform/shellScripts";
 import { capture, captureOut, type Captured } from "./util/capture";
+import { FolderIcon } from "./ui/icons";
 
 interface Tab {
   id: string;
@@ -1350,7 +1351,7 @@ function EmptyWorkspace({ onNew, onPick }: { onNew: () => void; onPick?: () => v
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 overflow-y-auto p-8 text-center">
       <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-edge bg-card text-2xl">
-        📁
+        <FolderIcon />
       </div>
       <div>
         <h2 className="text-lg font-semibold text-gray-100">{onPick ? "This chat has no projects" : "No projects yet"}</h2>

@@ -24,6 +24,7 @@ import { orchestratorReady, requestWorktreeQa } from "../strategy/orchestratorBr
 import { ProjectMacros } from "../macros/ProjectMacros";
 import { branchPr, type BranchPr } from "../macros/SmartPr";
 import { taskJournal } from "../tasks/taskJournal";
+import { BranchIcon, CheckIcon, CloseIcon } from "../ui/icons";
 
 export interface ProjectTab {
   id: string;
@@ -393,12 +394,12 @@ export function ProjectSidebar(props: Props) {
             className="opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100"
             title={isShared(t.id) ? "Take it out of this chat (another chat has it too)" : isWt ? "Close worktree…" : "Close project (its history is kept)"}
           >
-            ×
+            <CloseIcon />
           </button>
         </div>
         {stat && (
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
-            <span className="truncate">⎇ {stat.branch}</span>
+            <span className="truncate"><BranchIcon /> {stat.branch}</span>
             {(stat.added > 0 || stat.removed > 0) && (
               <span className="ml-auto flex shrink-0 gap-1 font-medium">
                 {stat.added > 0 && <span className="text-green-400">+{stat.added}</span>}
@@ -513,7 +514,7 @@ export function ProjectSidebar(props: Props) {
                 title="Delete this worktree from disk"
                 className="shrink-0 rounded-sm px-1 text-muted opacity-0 transition-opacity hover:text-red-300 focus-visible:opacity-100 group-hover:opacity-100"
               >
-                ✕
+                <CloseIcon />
               </button>
             </div>
           ))}
@@ -1016,7 +1017,7 @@ function ContextMenu({
                 className="w-full px-3 py-1.5 text-left text-red-300 hover:bg-edge"
                 onClick={() => { projTab?.controller.cancelAgent(); close(); }}
               >
-                ✕ Cancel agent
+                <CloseIcon /> Cancel agent
               </button>
             )}
             <div className="my-1 border-t border-edge" />
@@ -1131,7 +1132,7 @@ function ContextMenu({
               >
                 <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: g.color }} />
                 <span className="flex-1 truncate text-gray-200">{g.name}</span>
-                {assign[ctx.id!] === g.id && <span className="text-accent">✓</span>}
+                {assign[ctx.id!] === g.id && <CheckIcon className="text-accent" />}
               </button>
             ))}
             {assign[ctx.id!] && (

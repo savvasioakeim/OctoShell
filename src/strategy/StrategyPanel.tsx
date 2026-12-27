@@ -10,6 +10,7 @@ import { PARTICIPANT_COLORS, strategyStore, useStrategy } from "./strategyStore"
 import { useAdapt } from "../util/usePalette";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
 import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
+import { CheckIcon, CloseIcon, StopIcon } from "../ui/icons";
 
 export interface StrategyProject {
   id: string;
@@ -105,7 +106,7 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
             onClick={() => strategyStore.stop()}
             className="rounded-sm bg-red-500/25 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/35"
           >
-            ⏹ Stop
+            <StopIcon /> Stop
           </button>
         )}
         {session && (
@@ -122,7 +123,7 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
           className="rounded-sm px-2 py-1 text-sm text-muted hover:bg-edge hover:text-gray-200"
           title="Close Strategy Mode"
         >
-          ✕
+          <CloseIcon />
         </button>
       </div>
 
@@ -208,7 +209,7 @@ function SetupView({
                       : "border-edge text-muted hover:bg-edge/50 hover:text-gray-200"
                   }`}
                 >
-                  {on ? "✓ " : ""}
+                  {on && <><CheckIcon />{" "}</>}
                   {p.name}
                 </button>
               );
@@ -311,7 +312,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
           title="Remove participant"
           className="rounded-sm px-1 text-muted hover:text-red-300"
         >
-          ✕
+          <CloseIcon />
         </button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -781,7 +782,7 @@ function ReportView({
           >
             💬 Continue discussion
           </button>
-          {saved && <span className="text-[11px] text-emerald-300">✓ saved to library</span>}
+          {saved && <span className="text-[11px] text-emerald-300"><CheckIcon /> saved to library</span>}
           {sent && <span className="text-[11px] text-accent">🚀 handed to the orchestrator →</span>}
         </div>
       </div>
@@ -853,7 +854,7 @@ function PlanLibrary({
                 className="rounded-sm px-1.5 py-1 text-[11px] text-muted hover:text-red-300"
                 title="Delete plan"
               >
-                ✕
+                <CloseIcon />
               </button>
             </div>
             {open?.id === p.id && (

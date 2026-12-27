@@ -50,6 +50,7 @@ import {
   atWork,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
+import { AttachIcon, CheckIcon, CloseIcon, DownIcon, RightIcon, StopIcon } from "../ui/icons";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
 /** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
@@ -2063,7 +2064,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 : "border border-edge text-muted/50"
             }`}
           >
-            <span className="text-sm leading-none">⏹</span> Stop
+            <StopIcon /> Stop
           </button>
           <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
           <button
@@ -2135,9 +2136,10 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               <span className="text-[11px] text-muted">{sessions.length}</span>
               <button
                 onClick={() => setSessionMenu(false)}
+                aria-label="Close"
                 className="ml-auto rounded-sm px-2 py-0.5 text-sm text-muted hover:bg-edge hover:text-gray-200"
               >
-                ✕
+                <CloseIcon />
               </button>
             </div>
             <button
@@ -2181,7 +2183,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                       title="Delete chat"
                       className="px-3 py-2 text-muted hover:text-red-300"
                     >
-                      ✕
+                      <CloseIcon />
                     </button>
                   </li>
                   );
@@ -2265,7 +2267,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                     title="Cancel agent"
                     className="rounded-sm px-1 text-red-300 hover:bg-red-500/20"
                   >
-                    ✕
+                    <CloseIcon />
                   </button>
                 )}
               </div>
@@ -2416,7 +2418,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           <div className="mb-1.5 flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
             <span className="flex-1">{dropErr}</span>
             <button onClick={() => setDropErr(null)} title="Dismiss" className="text-red-300/70 hover:text-red-200">
-              ✕
+              <CloseIcon />
             </button>
           </div>
         )}
@@ -2427,14 +2429,14 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 key={`${p}-${i}`}
                 className="flex items-center gap-1 rounded-sm border border-edge bg-card px-1.5 py-0.5 text-[11px] text-gray-200"
               >
-                <span className="shrink-0">📎</span>
+                <AttachIcon />
                 <span className="max-w-[160px] truncate" title={p}>{p.split(/[\\/]/).pop() || p}</span>
                 <button
                   onClick={() => setDrops((d) => d.filter((_, j) => j !== i))}
                   title="Remove"
                   className="text-muted hover:text-red-300"
                 >
-                  ✕
+                  <CloseIcon />
                 </button>
               </span>
             ))}
@@ -2631,7 +2633,7 @@ function WatchTick({ content }: { content: string }) {
         className="text-[10px] text-muted hover:text-muted"
         title="Internal live-watch step — click for details"
       >
-        👁 live watch · continuation {open ? "▾" : "▸"}
+        👁 live watch · continuation {open ? <DownIcon /> : <RightIcon />}
       </button>
       {open && (
         <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted">
@@ -2726,7 +2728,7 @@ function ActionCard({
   if (state === "done") {
     return (
       <div className="rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-xs text-emerald-300">
-        ✓ {doneLabel} <b>{target}</b>
+        <CheckIcon /> {doneLabel} <b>{target}</b>
       </div>
     );
   }
@@ -2777,7 +2779,7 @@ function ActionCard({
           onClick={() => onConfirm()}
           className="rounded-sm bg-accentfill px-2.5 py-1 text-xs font-medium text-onaccent hover:bg-accent/80"
         >
-          ✓ Confirm
+          <CheckIcon /> Confirm
         </button>
         <button
           onClick={onDismiss}

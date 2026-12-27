@@ -19,6 +19,7 @@ import {
   type QaServerPayload,
   type Verdict,
 } from "./qaTypes";
+import { CheckIcon, CloseIcon } from "../ui/icons";
 
 /**
  * The floating, always-on-top QA Mode window. Walks the reviewer through each
@@ -269,7 +270,7 @@ export function QaWindow() {
             title="Close QA (verdicts are sent)"
             className="rounded-md px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:bg-red-500/20 hover:text-red-300"
           >
-            ✕
+            <CloseIcon />
           </button>
         </div>
       </div>
@@ -394,7 +395,7 @@ export function QaWindow() {
                       title="Remove"
                       className="absolute -right-1 -top-1 hidden h-4 w-4 items-center justify-center rounded-full bg-red-500/80 text-[9px] text-white group-hover:flex"
                     >
-                      ✕
+                      <CloseIcon />
                     </button>
                   </div>
                 );
@@ -408,10 +409,10 @@ export function QaWindow() {
 
           <div className="mt-3 grid grid-cols-2 gap-2">
             <VerdictBtn active={result?.verdict === "approve"} tone="approve" onClick={() => decide("approve")}>
-              ✓ Approve
+              <CheckIcon /> Approve
             </VerdictBtn>
             <VerdictBtn active={result?.verdict === "decline"} tone="decline" onClick={() => decide("decline")}>
-              ✗ Decline
+              <CloseIcon /> Decline
             </VerdictBtn>
           </div>
 

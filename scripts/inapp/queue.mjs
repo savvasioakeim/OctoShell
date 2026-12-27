@@ -11,8 +11,8 @@ const has = (s, name, text) => did(s, name).some((t) => t.includes(text));
 const send = (text) => call("type", { role: "textbox", name: "Ask about the projects of this chat…", text, submit: true });
 const task = async (to, text) => {
   await send(`go [send ${to}: ${text}]`);
-  await appears("✓ Confirm");
-  await call("click", { role: "button", name: "✓ Confirm", exact: true });
+  await appears({ role: "button", name: "Confirm", exact: true });
+  await call("click", { role: "button", name: "Confirm", exact: true });
 };
 const starts = (name) => until(`${name} at work`, (s) => tab(s, name).agent.busy);
 const ends = (name, text) => until(`"${text}" in ${name}`, (s) => !tab(s, name).agent.busy && has(s, name, text) && s);

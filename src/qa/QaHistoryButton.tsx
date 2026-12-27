@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { fmtAgo } from "../util/duration";
 import { qaHistory, tally, useQaHistory, type QaSession } from "./qaHistory";
+import { CheckIcon, CloseIcon } from "../ui/icons";
 
 export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) {
   const sessions = useQaHistory();
@@ -72,8 +73,8 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
                         <span className="text-emerald-300">not reviewed</span>
                       ) : (
                         <>
-                          {t.approved > 0 && <span className="text-emerald-300">✓ {t.approved}</span>}
-                          {t.declined > 0 && <span className="text-red-300">✗ {t.declined}</span>}
+                          {t.approved > 0 && <span className="text-emerald-300"><CheckIcon /> {t.approved}</span>}
+                          {t.declined > 0 && <span className="text-red-300"><CloseIcon /> {t.declined}</span>}
                           {t.pending > 0 && <span>· {t.pending} open</span>}
                         </>
                       )}
@@ -84,7 +85,7 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
                     title="Remove from history"
                     className="shrink-0 rounded-sm px-1 text-muted opacity-0 hover:text-red-300 group-hover:opacity-100"
                   >
-                    ✕
+                    <CloseIcon />
                   </button>
                 </div>
               );

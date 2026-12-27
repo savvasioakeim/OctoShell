@@ -4,6 +4,7 @@ import { CodeBlock } from "./CodeBlock";
 import { Markdown } from "./Markdown";
 import { Picture } from "./Picture";
 import { PROVIDERS } from "../agents/providers";
+import { CheckIcon, CloseIcon, DownIcon, UpIcon } from "../ui/icons";
 
 /** Tool result collapses past this height with an inner scrollbar. */
 const RESULT_MAX_PX = 280;
@@ -60,7 +61,7 @@ export function AgentTextBlockView({ block }: { block: AgentTextBlock }) {
           onClick={() => setExpanded((e) => !e)}
           className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
         >
-          {expanded ? "▲ Less" : `▼ ${lines.length - TEXT_LINES_CAP} more lines`}
+          {expanded ? <><UpIcon /> Less</> : <><DownIcon /> {lines.length - TEXT_LINES_CAP} more lines</>}
         </button>
       )}
     </div>
@@ -112,13 +113,13 @@ export function AgentApprovalBlockView({
               onClick={() => onRespond(block.requestId, true)}
               className="rounded-sm bg-emerald-500/80 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
             >
-              ✓ Approve
+              <CheckIcon /> Approve
             </button>
             <button
               onClick={() => onRespond(block.requestId, false)}
               className="rounded-sm border border-red-400/50 px-3 py-1 text-xs font-medium text-red-300 hover:bg-red-500/20"
             >
-              ✕ Deny
+              <CloseIcon /> Deny
             </button>
           </div>
         )}
@@ -200,7 +201,7 @@ export function AgentToolBlockView({ block }: { block: AgentToolBlock }) {
                 onClick={() => setExpanded((e) => !e)}
                 className="mt-1 rounded-sm bg-edge/80 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-accent/40"
               >
-                {expanded ? "▲ Collapse" : "▼ Show all"}
+                {expanded ? <><UpIcon /> Collapse</> : <><DownIcon /> Show all</>}
               </button>
             )}
           </div>

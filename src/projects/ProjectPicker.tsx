@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Group } from "../App";
 import { useAdapt } from "../util/usePalette";
 import { samePath } from "./closedProjects";
+import { RightIcon } from "../ui/icons";
 
 export interface Pickable {
   id: string;
@@ -183,7 +184,7 @@ export function ProjectPicker({ fresh, list: known, current, groups, assign, onA
                       {group && <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: adapt(group.color, 2.2) }} />}
                       <span className="truncate">{name}</span>
                       <span className="shrink-0 text-[11px] font-normal text-muted">{on ? `${on} of ${shown.length}` : shown.length}</span>
-                      <span aria-hidden className={`text-muted transition-transform ${open ? "rotate-90" : ""}`}>›</span>
+                      <RightIcon className={`text-muted transition-transform ${open ? "rotate-90" : ""}`} />
                     </button>
                   )}
                   {group && naming !== group.id && (

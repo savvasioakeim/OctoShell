@@ -16,7 +16,7 @@ const fill = (dir, seconds) => fs.writeFileSync(path.join(dir, "full"), String(M
 const tab = (s) => s.tabs.find((t) => t.name === "codex-tasks");
 const says = (s) => tab(s).blocks.filter((b) => b.kind === "agentText");
 const send = (text) => call("type", { role: "textbox", name: "Ask about the projects of this chat…", text, submit: true });
-const confirm = async () => { await appears("✓ Confirm"); await call("click", { role: "button", name: "✓ Confirm", exact: true }); };
+const confirm = async () => { await appears({ role: "button", name: "Confirm", exact: true }); await call("click", { role: "button", name: "Confirm", exact: true }); };
 /** The last answer, once the turn for `text` has ended. */
 const after = async (text, ms = 40_000) => {
   const s = await until(`"${text}"`, (x) => {
@@ -49,7 +49,7 @@ await scenario(async () => {
 
   await call("settings_set", { section: "taskChoice", value: { codex: true } });
   await send("go [send codex-tasks as gpt-6.2-sol high: first (as?) (wait 2500)]");
-  await appears("✓ Confirm");
+  await appears({ role: "button", name: "Confirm", exact: true });
   console.log(`      ${screenshot("codex-card")}`);
   await confirm();
   await until("Codex to begin", (s) => tab(s).agent.lent && tab(s).agent.busy);
