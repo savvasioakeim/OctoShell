@@ -35,6 +35,7 @@ import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
 import { HooksTab } from "./HooksTab";
+import { CAPTURE_HINT } from "../qa/captureShot";
 import { matches } from "./search";
 
 type TabId = "ai" | "local" | "roles" | "skills" | "hooks" | "projects" | "workspace" | "appearance" | "system";
@@ -58,6 +59,19 @@ const CLOSED_TABS: Partial<Record<TabId, string>> = {
   hooks: "hooks settings.json commands before after tool",
   projects: "project scripts dev server test command ports MCP servers worktree",
 };
+
+/** Close on Escape, unless something inside already used the key. */
+function useEscape(close: () => void) {
+  const ref = useRef(close);
+  ref.current = close;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) ref.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+}
 
 /** The search in Settings, null when there is none. `all`: the tab's own name matched. */
 const Search = createContext<{ query: string; all: boolean } | null>(null);
@@ -172,6 +186,7 @@ export function SettingsPage({
   const [tab, setTab] = useState<TabId>((initialTab as TabId) || "ai");
   const [typed, setTyped] = useState("");
   const query = useDeferredValue(typed.trim());
+  const page = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLInputElement>(null);
   const go = (t: TabId) => {
     setTyped("");
@@ -188,6 +203,14 @@ export function SettingsPage({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
+  // The keys go to this page, not to the terminal behind it.
+  useEffect(() => page.current?.focus(), []);
+  useEscape(() => {
+    // A field you are typing in keeps its text, and the dialog on top closes first.
+    const at = document.activeElement;
+    if (at !== box.current && at instanceof HTMLElement && at.matches("input:not([type=checkbox], [type=range]), textarea")) at.blur();
+    else if (!page.current?.querySelector("[aria-modal]")) onClose();
+  });
 
   const body = (t: TabId) => (
     <>
@@ -204,7 +227,7 @@ export function SettingsPage({
   );
 
   return (
-    <div className="flex h-full flex-col bg-well text-gray-100">
+    <div ref={page} tabIndex={-1} className="flex h-full flex-col bg-well text-gray-100 outline-hidden">
       <div className="flex items-center justify-between px-4 py-3">
         <h1 className="text-lg font-semibold text-gray-100">Settings</h1>
         <button
@@ -647,7 +670,7 @@ function OrchestratorMcpSection({ cwds }: { cwds: string[] }) {
       )}
       {modServers.length > 0 && (
         <div className="mt-2 space-y-1">
-          <p className="text-[11px] uppercase tracking-wider text-muted/70">From mods</p>
+          <p className="text-[11px] uppercase tracking-wider text-muted">From mods</p>
           {modServers.map((name) => {
             const shadowed = servers?.some((s) => s.name === name) ?? false;
             return (
@@ -960,8 +983,9 @@ function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  useEscape(onCancel);
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
+    <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
       <div
         className="w-full max-w-sm rounded-xl border border-edge bg-panel p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -1052,10 +1076,12 @@ function ModelCatalog({
     </button>
   );
   const q = filter.trim().toLowerCase();
+  // The question before a delete is on top of this list.
+  useEscape(() => { if (document.querySelectorAll("[aria-modal]").length === 1) onClose(); });
   const families = (lib ?? []).filter((n) => !q || n.includes(q)).slice().sort();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <div role="dialog" aria-modal="true" aria-label="Browse models" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
         className="flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-edge bg-panel shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -1369,6 +1395,27 @@ function WorkspaceTab() {
             ]}
           />
         </Field>
+      </Section>
+
+      <Section title="Keyboard shortcuts" desc="Those of the window and of the message box.">
+        <dl className="space-y-1.5 text-xs">
+          {([
+            [`${modKeyLabel()}+T`, "New project"],
+            [`${modKeyLabel()}+W`, "Close the project"],
+            [`${modKeyLabel()}+1 to 9`, "Go to that project"],
+            [`${modKeyLabel()}+Shift+K`, "Clear the feed"],
+            ["Shift+Enter", "New line in a message"],
+            ["↑ and ↓", "Messages and commands you sent before"],
+            ["Ctrl+C", "Stop the command that runs"],
+            [`${modKeyLabel()}+F`, "Search in Settings"],
+            [CAPTURE_HINT, "Take a picture for a QA report, from any window, while the QA window is open"],
+          ] as const).map(([keys, what]) => (
+            <div key={keys} className="flex items-baseline gap-3">
+              <dt className="w-32 shrink-0 font-mono text-gray-200">{keys}</dt>
+              <dd className="text-muted">{what}</dd>
+            </div>
+          ))}
+        </dl>
       </Section>
 
       <Section title="Steps of a task" desc="The plan an agent writes before it starts, and the bar above the feed that follows it.">
@@ -1711,7 +1758,7 @@ function UpdatesSection() {
         <p className="mt-2 text-xs text-red-300">Couldn't check: {u.error}</p>
       )}
       {u.lastCheck > 0 && (
-        <p className="mt-2 text-[11px] text-muted/80">
+        <p className="mt-2 text-[11px] text-muted">
           Last checked {new Date(u.lastCheck).toLocaleString()}.
         </p>
       )}
@@ -1740,6 +1787,7 @@ function ChangelogSection() {
     <Section
       title="What's new"
       desc="Every release and what changed in it. This list ships inside the app, so it is the history of the version you are running and it works with no network."
+      quiet
     >
       <div className="flex flex-col gap-1.5">
         {RELEASES.map((r) => {
@@ -1971,7 +2019,7 @@ function SkillsTab({ projects }: { projects: SettingsProject[] }) {
               </option>
             ))}
           </select>
-          <p className="text-[11px] text-muted/80">
+          <p className="text-[11px] text-muted">
             Reading personal and plugin skills from {configDir ? configDir : "~/.claude"}.
           </p>
         </div>
@@ -2051,7 +2099,7 @@ function ProjectScriptsTab({ projects, focusCwd }: { projects: SettingsProject[]
                 <ProjectScriptRow project={repo} focused={sameCwd(repo.cwd, focusCwd)} />
                 {worktrees.length > 0 && (
                   <div className="ml-3 space-y-2 border-l border-edge/70 pl-3">
-                    <div className="text-[10px] uppercase tracking-wider text-muted/70">Worktrees</div>
+                    <div className="text-[10px] uppercase tracking-wider text-muted">Worktrees</div>
                     {worktrees.map((wt) => (
                       <ProjectScriptRow key={wt.id} project={wt} focused={sameCwd(wt.cwd, focusCwd)} worktree />
                     ))}
@@ -2124,7 +2172,7 @@ function ProjectScriptRow({
             defaultValue={scripts.dev ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "dev", e.target.value)}
             placeholder="e.g. npm run dev · npm start"
-            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/50"
           />
         </label>
         <label className="flex flex-col gap-1">
@@ -2133,7 +2181,7 @@ function ProjectScriptRow({
             defaultValue={scripts.test ?? ""}
             onChange={(e) => projectConfigStore.set(project.cwd, "test", e.target.value)}
             placeholder="e.g. npm test"
-            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+            className="w-full rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/50"
           />
         </label>
         <label className="flex flex-col gap-1 sm:col-span-2">
@@ -2145,7 +2193,7 @@ function ProjectScriptRow({
             aria-label={`Extra folders for Claude agents in ${project.name}`}
             spellCheck={false}
             placeholder={worktree ? "Empty: the same as its repo" : "One per line, e.g. ../api or ~/notes"}
-            className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+            className="w-full resize-y rounded-sm bg-ink px-2 py-1.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/50"
           />
           <span className="min-h-4 text-[11px] text-muted" role="status">
             {missing
@@ -2226,7 +2274,7 @@ function TrackedPortsField({ ports, onChange }: { ports: number[]; onChange: (v:
           onKeyDown={(e) => { if (e.key === "Enter") add(); }}
           onBlur={add}
           placeholder="add port…"
-          className="w-24 rounded-sm bg-ink px-2 py-0.5 text-xs text-gray-100 outline-hidden placeholder:text-muted/50 focus:ring-1 focus:ring-accent/50"
+          className="w-24 rounded-sm bg-ink px-2 py-0.5 text-xs text-gray-100 outline-hidden placeholder:text-muted focus:ring-1 focus:ring-accent/50"
         />
       </div>
     </div>
@@ -2411,7 +2459,7 @@ function ModsSection() {
                   </ul>
                 )}
 
-                <p className="mt-1 truncate font-mono text-[10px] text-muted/70" title={m.path}>
+                <p className="mt-1 truncate font-mono text-[10px] text-muted" title={m.path}>
                   {m.dir}
                 </p>
               </div>
@@ -2784,8 +2832,8 @@ function MemorySection() {
   );
 }
 
-export function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
-  if (!useShown(title, desc, children)) return null;
+export function Section({ title, desc, quiet, children }: { title: string; desc: string; /** A search looks at the title and the description only. */ quiet?: boolean; children: React.ReactNode }) {
+  if (!useShown(title, desc, quiet || children)) return null;
   return (
     <section data-card className="overflow-hidden rounded-xl border border-edge bg-card transition-colors hover:border-edge/80">
       <div className="border-b border-edge/60 bg-linear-to-r from-accent/[0.07] to-transparent px-4 py-2.5">

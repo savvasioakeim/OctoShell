@@ -19,6 +19,7 @@ await scenario(async () => {
   check("and the rest is hidden", !(await there({ text: "Typography", exact: true })) && !(await there({ text: "Worktrees", exact: true })));
 
   check("a word of an explanation counts", await search("goes on from a summary", "Compact a conversation you left"));
+  check("but not one in the list of what is new", !(await there({ text: "What's new", exact: true })));
   console.log(`      ${screenshot("settings-search")}`);
   const workspace = async () => JSON.stringify((await call("settings_get", { path: "workspace" })).value);
   const before = await workspace();
@@ -35,4 +36,9 @@ await scenario(async () => {
   await search("typography", "Typography");
   await call("key", { ...BOX, key: "Escape" });
   check("Escape goes back to the tab you were in", await appears("Pin the exact dev-server") && !(await there({ text: "Typography", exact: true })));
+
+  check("the shortcuts are listed", await search("shortcuts", "Clear the feed"));
+  await call("key", { ...BOX, key: "Escape" });
+  await call("key", { ...BOX, key: "Escape" });
+  check("a second Escape closes Settings", !(await there(BOX)));
 });

@@ -1346,7 +1346,7 @@ function EmptyWorkspace({ onNew, onPick }: { onNew: () => void; onPick?: () => v
           ＋ Add your first project
         </button>
       )}
-      {!onPick && <p className="text-xs text-muted/70">Any folder works. A git repository gets worktrees too.</p>}
+      {!onPick && <p className="text-xs text-muted">Any folder works. A git repository gets worktrees too.</p>}
     </div>
   );
 }

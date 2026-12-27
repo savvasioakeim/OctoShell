@@ -525,7 +525,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   { header: "ACP agents", items: PROVIDERS.filter((p) => isAcp(p.value)) },
                 ].map((sec) => (
                   <div key={sec.header} className="border-b border-edge/60 py-1 last:border-b-0">
-                    <div className="px-2.5 pb-0.5 pt-1 text-[9px] font-semibold uppercase tracking-widest text-muted/70">
+                    <div className="px-2.5 pb-0.5 pt-1 text-[9px] font-semibold uppercase tracking-widest text-muted">
                       {sec.header}
                     </div>
                     <ul>
@@ -957,7 +957,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                   ? "Answer the running command…  (Enter = send it, empty too, Ctrl+C = interrupt)"
                   : "Type a command…  (Enter = run, Tab = autocomplete, Shift+Enter = new line)"
             }
-            className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted/50"
+            className="max-h-[364px] min-h-[5.6rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
             autoFocus
           />
         </div>

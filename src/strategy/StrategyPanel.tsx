@@ -186,7 +186,7 @@ function SetupView({
           onChange={(e) => setRequest(e.target.value)}
           rows={4}
           placeholder="Describe the complex feature or task. The participants will debate the best implementation strategy…"
-          className="w-full resize-y rounded-lg border border-edge bg-card px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent"
+          className="w-full resize-y rounded-lg border border-edge bg-card px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent"
         />
       </section>
 
@@ -556,7 +556,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
         disabled={busy}
         rows={3}
         placeholder="e.g. Drop the queue idea; assume we cannot add a service. Focus round 3 on migration risk."
-        className="w-full resize-y rounded-lg border border-edge bg-panel px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted/50 focus:border-accent disabled:opacity-60"
+        className="w-full resize-y rounded-lg border border-edge bg-panel px-3 py-2 text-sm text-gray-100 outline-hidden placeholder:text-muted focus:border-accent disabled:opacity-60"
       />
       <div className="mt-1.5 flex items-center gap-2">
         <button
