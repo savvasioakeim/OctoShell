@@ -30,6 +30,7 @@ export function removeKey(key: string): void {
 // ---- key helpers (one namespace, per-session suffixes) ----
 export const KEY = {
   projects: "octoshell.projects",
+  runningServers: "octoshell.servers.running",
   closedProjects: "octoshell.projects.closed",
   assistant: "octoshell.assistant",
   layout: "octoshell.layout",

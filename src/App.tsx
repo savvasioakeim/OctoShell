@@ -22,6 +22,7 @@ import { SettingsPage } from "./settings/SettingsPage";
 import { UpdatePrompt } from "./updates/UpdatePrompt";
 import { ConfirmRemove } from "./ui/ConfirmRemove";
 import { PortBusyDialog } from "./services/PortBusyDialog";
+import { RestartServersDialog } from "./services/RestartServersDialog";
 import { StrategyPanel } from "./strategy/StrategyPanel";
 import { startMobileBridge } from "./mobile/mobileBridge";
 import { modStore } from "./mods/modStore";
@@ -506,6 +507,9 @@ export function App({ initial }: { initial: ShellController }) {
       const at = tabsRef.current.findIndex((t) => t.id === activeId);
       const inTurn = [...tabsRef.current.slice(Math.max(at, 0)), ...tabsRef.current.slice(0, Math.max(at, 0))];
       for (const t of inTurn) if (t.id !== initial.sessionId) await t.controller.shellReady();
+      // Last, so that opening OctoShell does not wait for them.
+      const { devServers } = settingsStore.getSnapshot().system;
+      if (devServers !== "ask") serviceStore.takeBack(devServers === "restart" ? serviceStore.leftRunning().map((s) => s.id) : []);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated]);
@@ -1234,6 +1238,7 @@ export function App({ initial }: { initial: ShellController }) {
           />
         )}
         <PortBusyDialog />
+        {hydrated && <RestartServersDialog />}
         {pendingRemove?.kind === "stuck" && (
           <ConfirmRemove
             title={`"${pendingRemove.name}" was not deleted`}

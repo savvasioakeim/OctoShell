@@ -17,7 +17,8 @@ import { stepRules } from "../agents/taskSteps";
 import { agentFolders } from "../projects/projectConfig";
 import { mcpOff, noteMcp, setMcpOff } from "../projects/projectMcp";
 import { isCommand, isCompact, isReport, isUpkeep, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
-import { accountKey, limitsOf, noteLimits } from "../agents/planLimits";
+import { accountKey, current as currentLimits, limitsOf, noteLimits } from "../agents/planLimits";
+import { COMPACT_AFTER, COMPACT_FROM, worthCompacting } from "../agents/idleCompact";
 import { fullUntil, pickAccount, usable, type Account, type TaskChoice } from "../agents/taskChoice";
 import { effectiveShell, isWindows } from "../platform/platform";
 import { settingsStore } from "../settings/settingsStore";
@@ -327,6 +328,13 @@ export class ShellController {
   private lastAgentPrompt: string | null = null;
   /** The turn in flight is upkeep (/compact, /context), not work with a report. */
   private upkeepTurn = false;
+  /** ...and OctoShell started it by itself, so it interrupts nobody. */
+  private quietTurn = false;
+  /** When the agent last read its conversation, and whether that lasts an hour. */
+  private lastRequestAt = 0;
+  private keptHour = false;
+  private typedAt = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** The slash commands the CLI offered on the last turn. Read as you type one,
    *  so it is not part of the snapshot. */
   agentCommands: string[] = [];
@@ -610,6 +618,7 @@ export class ShellController {
   private noteLeft(): void {
     const { input, mode, queue } = this.left;
     if (input === this.inputValue && mode === this.mode && queue === this.agentQueue) return;
+    if (input !== this.inputValue) this.typedAt = Date.now();
     this.left = { input: this.inputValue, mode: this.mode, queue: this.agentQueue };
     clearTimeout(this.leftTimer);
     // At once when the input empties: what was sent must not come back.
@@ -1798,7 +1807,8 @@ export class ShellController {
     return true;
   }
 
-  private startTurn(text: string, opts?: { orchestrated?: boolean; via?: "phone"; choice?: TaskChoice }): void {
+  private startTurn(text: string, opts?: { orchestrated?: boolean; via?: "phone"; choice?: TaskChoice; quiet?: boolean }): void {
+    this.quietTurn = !!opts?.quiet;
     this.turnChoice = opts?.choice && settingsStore.getSnapshot().taskChoice.enabled && !isAcp(this.agentProvider)
       ? usable(opts.choice, PROVIDER_DEFS[this.agentProvider].models.map((m) => m.value), supportsEffort(this.agentProvider) ? EFFORT_LEVELS.map((e) => e.value) : [], this.agentContext?.used ?? 0)
       : null;
@@ -1807,7 +1817,7 @@ export class ShellController {
     this.takeOver = false;
     this.turnStartedAt = Date.now();
 
-    this.blocks.push({
+    if (!opts?.quiet) this.blocks.push({
       id: crypto.randomUUID(),
       kind: "agentText",
       role: "user",
@@ -2039,11 +2049,13 @@ export class ShellController {
           output: t.output + e.usage.output,
           costUsd: t.costUsd + (e.usage.costUsd ?? 0),
         };
+        this.keptHour = !!e.usage.keptHour;
       } else if (e.context) {
         // Merge, don't replace: occupancy arrives on every message_start and the
         // window size only on the final result, so each event carries one half.
         // Replacing wholesale would blank the other half every time.
         const prev = this.agentContext;
+        if (e.context.used) this.lastRequestAt = now;
         this.agentContext = {
           used: e.context.used ?? prev?.used ?? 0,
           window: e.context.window ?? prev?.window ?? 0,
@@ -2069,7 +2081,7 @@ export class ShellController {
           id: crypto.randomUUID(),
           kind: "agentText",
           role: "assistant",
-          text: `🗜 Conversation compacted${before ? ` (it was ${before.toLocaleString()} tokens)` : ""}. The agent goes on from a summary of it, and its next turn shows the new size.`,
+          text: `🗜 Conversation compacted${this.quietTurn ? " by OctoShell, as nothing happened here for a while" : ""}${before ? ` (it was ${before.toLocaleString()} tokens)` : ""}. The agent goes on from a summary of it, and its next turn shows the new size.`,
           startedAt: now,
           provider: this.agentProvider,
         });
@@ -2172,18 +2184,21 @@ export class ShellController {
         id: crypto.randomUUID(),
         kind: "agentText",
         role: "assistant",
-        text: `⚠️ ${error}`,
+        text: `⚠️ ${this.quietTurn ? "OctoShell could not compact the conversation: " : ""}${error}`,
         startedAt: Date.now(),
         provider: this.agentProvider,
       });
     }
-    if (!this.upkeepTurn) this.markTurnEnd(failed);
+    if (!this.upkeepTurn) {
+      this.markTurnEnd(failed);
+      this.compactLater();
+    }
     // Only a whole piece of work is reviewed.
     if (failed || this.turnCancelled) this.reviewTask = null;
     // A message that waited for this turn was written expecting it to finish. If
     // it didn't, sending it anyway could build on work that isn't there, or burn
     // the whole queue against a usage limit.
-    if ((failed || this.turnCancelled) && !this.takeOver) this.agentQueue = hold(this.agentQueue);
+    if ((failed || this.turnCancelled) && !this.takeOver && !this.quietTurn) this.agentQueue = hold(this.agentQueue);
     this.emit();
 
     if (this.runNextQueued()) return;
@@ -2194,6 +2209,7 @@ export class ShellController {
     this.reviewTask = null;
     if (reviewTask && this.cwd && this.checksOn()) void this.checkWork(reviewTask, this.workStart);
 
+    if (this.quietTurn) return;
     // Ping the user if they've tabbed away — "fan out & walk away".
     const where = this.displayName || "OctoShell";
     const title = failed ? `🐙 ${where}: the agent stopped` : `🐙 ${where}: the agent finished`;
@@ -2214,6 +2230,31 @@ export class ShellController {
       });
     }
     playSfx(failed ? "error" : "done");
+  }
+
+  /** Look at this conversation again just before Claude lets go of it. */
+  private compactLater(): void {
+    clearTimeout(this.idleTimer);
+    if (this.agentProvider !== "claude" || !this.keptHour || (this.agentContext?.used ?? 0) < COMPACT_FROM) return;
+    this.idleTimer = setTimeout(() => this.compactIdle(), Math.max(0, this.lastRequestAt + COMPACT_AFTER - Date.now()));
+  }
+
+  private compactIdle(): void {
+    const { workspace, system } = settingsStore.getSnapshot();
+    if (!workspace.idleCompact || this.disposed || !this.agentSessionId || this.agentProvider !== "claude") return;
+    if (this.agentBusy || this.checking || this.errand?.holdsSession || this.agentQueue.length || this.review.getSnapshot().busy) return;
+    const now = Date.now();
+    const limits = currentLimits(limitsOf(accountKey(this.agentConfigDir, system.sandboxAgentCommands)), now / 1000);
+    const worth = worthCompacting({
+      now,
+      lastRequestAt: this.lastRequestAt,
+      kept: this.keptHour,
+      tokens: this.agentContext?.used ?? 0,
+      otherModel: this.turnModel !== this.agentModel,
+      typedAt: this.typedAt,
+      used: [limits?.session?.used, limits?.week?.used],
+    });
+    if (worth) this.startTurn("/compact", { quiet: true });
   }
 
   /** Shell commands may have run meanwhile, so the turn's last block is not
@@ -2346,6 +2387,7 @@ export class ShellController {
     this.atPrompt();
     this.agentQueue = [];
     clearTimeout(this.leftTimer);
+    clearTimeout(this.idleTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.unlisteners.forEach((u) => u());
     this.endShell();

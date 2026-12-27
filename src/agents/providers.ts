@@ -441,7 +441,7 @@ export interface NormEvent {
   /** A tool's result, keyed back to the tool's id. */
   result?: { id: string; content: string; isError: boolean; /** Base64. */ pictures?: string[] };
   /** Token usage for the turn (from the provider's final result event). */
-  usage?: { input: number; output: number; costUsd?: number };
+  usage?: { input: number; output: number; costUsd?: number; /** Claude keeps the conversation at hand for an hour. */ keptHour?: boolean };
   /** Current context-window occupancy. Both halves arrive from DIFFERENT events
    *  (occupancy per request, window size only in the final result), so each is
    *  optional and the controller merges them — never treat a missing half as 0. */
@@ -679,6 +679,7 @@ function parseClaude(ev: any): NormEvent[] {
         input: (ev.usage.input_tokens ?? 0) + (ev.usage.cache_read_input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0),
         output: ev.usage.output_tokens ?? 0,
         costUsd: typeof ev.total_cost_usd === "number" ? ev.total_cost_usd : undefined,
+        keptHour: (ev.usage.cache_creation?.ephemeral_1h_input_tokens ?? 0) > 0,
       },
     });
     // Only the WINDOW SIZE comes from here (modelUsage). Occupancy is read from

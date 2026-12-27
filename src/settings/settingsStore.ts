@@ -128,6 +128,9 @@ export interface WorkspaceSettings {
   /** Say so beside the context reading once a conversation passes 250k, 400k
    *  and 600k tokens. */
   contextWarnings: boolean;
+  /** Compact a long Claude conversation that nobody goes on with, just before
+   *  Claude would have to read all of it again. */
+  idleCompact: boolean;
   /** Which messages make an agent plan its steps for the bar above the feed. */
   taskSteps: TaskSteps;
 }
@@ -153,6 +156,8 @@ export interface SystemSettings {
   /** Run ACP agents' shell commands inside a Docker sandbox (host isolation)
    *  instead of directly on the host. Off by default (needs a Docker daemon). */
   sandboxAgentCommands: boolean;
+  /** Dev servers that ran when OctoShell closed, when it opens again. */
+  devServers: "ask" | "restart" | "stop";
 }
 /** The automated review agent: a second agent that vets each coding agent's diff
  *  (with the orchestrator's task context) BEFORE QA is ever offered. Distinct from
@@ -273,6 +278,7 @@ const DEFAULT_WORKSPACE: WorkspaceSettings = {
   guardProtectedFolders: true,
   whileAgentWorks: "queue",
   contextWarnings: true,
+  idleCompact: false,
   taskSteps: "always",
 };
 /** Root font size bounds. The low end still fits the sidebar labels; the high
@@ -305,7 +311,7 @@ export function normalizeColumns(saved: unknown): ColumnOrder {
   for (const id of DEFAULT_COLUMNS) if (!seen.includes(id)) seen.push(id);
   return seen as ColumnOrder;
 }
-const DEFAULT_SYSTEM: SystemSettings = { scrollback: 1000, sandboxAgentCommands: false };
+const DEFAULT_SYSTEM: SystemSettings = { scrollback: 1000, sandboxAgentCommands: false, devServers: "ask" };
 const DEFAULT_MEMORY: MemorySettings = { enabled: false, retentionMonths: 6, topK: 6 };
 // Everything, as before this setting existed: a workspace that never touches
 // it keeps the behaviour it already had.

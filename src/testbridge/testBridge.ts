@@ -286,6 +286,16 @@ async function handle(getHost: () => BridgeHost, op: string, a: Args): Promise<R
       localStorage.setItem(key, JSON.stringify(a.value ?? null));
       return {};
     }
+    case "long_waits": {
+      // Timers of 50 minutes and more fire after `ms`, and find that long gone by.
+      const ms = Number(a.ms);
+      const [wait, clock] = [window.setTimeout, Date.now];
+      let ahead = 0;
+      Date.now = () => clock.call(Date) + ahead;
+      window.setTimeout = ((run: () => void, delay = 0, ...more: unknown[]) =>
+        delay < 50 * 60_000 ? wait(run, delay, ...more) : wait(() => { ahead += delay; run(); }, ms)) as typeof window.setTimeout;
+      return {};
+    }
     case "next_folder": {
       // The system's folder window cannot be driven, so its answer is given here.
       const cwd = str(a.cwd) ?? null;

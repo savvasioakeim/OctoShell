@@ -6,7 +6,7 @@
 //! how: `[wait 1500]` answers after 1500 ms, `[fail]` ends the turn with an error.
 //! `[context 260000]` reports that many tokens of a 1M window, `[limits 40 12]`
 //! the 5-hour and weekly percent used, and `[rules?]` answers whether the global
-//! rules came with the prompt. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts,
+//! rules came with the prompt. `[5m]` keeps the conversation for 5 minutes, not an hour. `[tool]` uses a tool before all else. A prompt that is exactly `/compact` compacts,
 //! and `/context`, `/usage` and `/recap` report, as in the real CLI, whose events
 //! (2.1.357) these copy. `[signed out]` fails as an expired login does, and
 //! `[mcp]` has MCP servers that are down or signed out, less those it is told to deny.
@@ -309,6 +309,7 @@ fn main() {
     } else {
         delta(&text);
     }
-    let window = if context.is_some() { r#","usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"stub":{"contextWindow":1000000}}"# } else { "" };
+    let window = if context.is_some() { r#","usage":{"input_tokens":1,"output_tokens":1,"cache_creation":{"ephemeral_1h_input_tokens":HOUR}},"modelUsage":{"stub":{"contextWindow":1000000}}"# } else { "" };
+    let window = window.replace("HOUR", if last.contains("[5m]") { "0" } else { "9" });
     println!(r#"{{"type":"result","subtype":"success","is_error":false{window}}}"#);
 }

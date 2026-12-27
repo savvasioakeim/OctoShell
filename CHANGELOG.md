@@ -30,6 +30,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - The context reading warns at 250k, 400k and 600k tokens, because every step
   reads the whole conversation again. Settings, Workspace and Git, turns that
   off. Click the reading for the details and a Compact now button.
+- Settings, Workspace & Git, can compact a long Claude conversation that you left,
+  just before Claude would have to read all of it again. It is off by default,
+  because the agent goes on from a summary and loses details.
 - `/compact` works for a Claude agent. It reached the agent as plain text before,
   which answered that it could not run it. After a compaction, the next message
   brings your global rules along again.
@@ -163,6 +166,9 @@ in a release; it becomes the next version's heading when that release is cut.
   is, and stops it only if you say so. An older copy from the same folder is still
   replaced. The Ports panel also asks before it stops something OctoShell did not
   start, and both now see servers that listen on IPv6 only.
+- When OctoShell opens, it offers to start the dev servers that were running when
+  it closed. Settings, System & Database, can start them without asking or leave
+  them stopped.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 
