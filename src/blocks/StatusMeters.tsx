@@ -59,7 +59,7 @@ export function Meter({ open, onToggle, name, says, label, children }: MenuProps
         aria-label={says && name}
         title={says ? `${name}: ${says}` : name}
         aria-expanded={open}
-        className="flex max-w-full items-center gap-1 whitespace-nowrap rounded-sm border border-edge px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
+        className="flex max-w-full items-center gap-1 overflow-hidden whitespace-nowrap rounded-sm border border-edge px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:bg-edge hover:text-gray-200"
       >
         {label}
       </button>

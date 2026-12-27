@@ -1572,7 +1572,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         .map((r) => {
           const item = byId.get(r.id);
           if (!item) return null;
-          const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "— no verdict";
+          const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "no verdict";
           const notes = r.notes?.trim();
           const n = pointsIn(item).length;
           const done = Array.from({ length: n }, (_, i) => ticked(r, checks?.items[r.id], i)).filter(Boolean).length;
@@ -2055,7 +2055,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             </div>
           )}
           <div className="w-px self-stretch bg-edge @max-[25rem]/side:h-px @max-[25rem]/side:w-auto" />
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1 @max-[25rem]/side:justify-between">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 px-1.5 py-1 @max-[25rem]/side:flex-nowrap">
           <button
             onClick={() => stopAll()}
             disabled={!canStop}
@@ -2066,7 +2066,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 : "border border-edge text-muted/50"
             }`}
           >
-            <StopIcon /> <span className="@max-[19rem]/side:hidden">Stop</span>
+            <StopIcon /> <span className="@max-[17.5rem]/side:hidden">Stop</span>
           </button>
           <QaHistoryButton onOpen={(s) => startQa(s.items, s.id)} />
           <button
@@ -2095,7 +2095,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               autoRun ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
-            {autoRun ? <AutoIcon /> : <ConfirmIcon />} <span className="@max-[19rem]/side:hidden">{autoRun ? "Auto" : "Confirm"}</span>
+            {autoRun ? <AutoIcon /> : <ConfirmIcon />} <span className="@max-[17.5rem]/side:hidden">{autoRun ? "Auto" : "Confirm"}</span>
           </button>
           <button
             onClick={() => setLiveWatch((v) => !v)}
@@ -2104,13 +2104,13 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 ? "Live watch: continues on its own when an agent finishes"
                 : "Live watch off"
             }
-            className={`inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
+            className={`inline-flex h-6 min-w-0 items-center gap-1 rounded-sm border border-transparent px-1.5 text-[10px] font-medium ${
               liveWatch ? "bg-emerald-500/20 text-emerald-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
             {liveWatch && watchingNow > 0 && <WorkingNode />}
             <WatchIcon />
-            <span className="truncate @max-[19rem]/side:hidden">
+            <span className="truncate @max-[17.5rem]/side:hidden">
               {liveWatch
                 ? watchingNow > 0
                   ? `${watchingNow} working${watchStep > 0 ? ` · #${watchStep}` : ""}`
