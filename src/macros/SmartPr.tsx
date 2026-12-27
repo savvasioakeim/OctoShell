@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import type { ShellController } from "../shell/ShellController";
 import {
   currentBranchScript,
@@ -12,6 +12,7 @@ import {
 import { capture, captureOut } from "../util/capture";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { MacroRow } from "./ProjectMacros";
+import { BranchPrIcon, CheckIcon, CommentsIcon, SearchIcon, UploadIcon } from "../ui/icons";
 
 /**
  * One row that takes a branch through its PR, a step for each click:
@@ -153,18 +154,19 @@ export function SmartPr({ controller, found, onAgent }: {
     return "Pushed.";
   };
 
-  const STEP: Record<Phase, { label: string; run: () => Promise<string>; title: string }> = {
-    create: { label: "🚀 Create PR", run: create, title: "Pushes this branch and opens a PR with gh" },
-    check: { label: `🔍 Check PR #${pr}`, run: check, title: "Asks GitHub for new comments, an approval or a merge" },
-    resolve: { label: `🤖 Resolve comments on #${pr}`, run: resolve, title: "Gives the review comments to the agent, to fix and commit. It does not push." },
-    update: { label: `⬆️ Push to PR #${pr}`, run: update, title: "Pushes the agent's fixes. Look at them first." },
-    done: { label: `✅ Done with #${pr}`, run: async () => { set(null); return ""; }, title: "Forgets this PR, so the branch can get another" },
+  const STEP: Record<Phase, { Icon: ComponentType; label: string; run: () => Promise<string>; title: string }> = {
+    create: { Icon: BranchPrIcon, label: "Create PR", run: create, title: "Pushes this branch and opens a PR with gh" },
+    check: { Icon: SearchIcon, label: `Check PR #${pr}`, run: check, title: "Asks GitHub for new comments, an approval or a merge" },
+    resolve: { Icon: CommentsIcon, label: `Resolve comments on #${pr}`, run: resolve, title: "Gives the review comments to the agent, to fix and commit. It does not push." },
+    update: { Icon: UploadIcon, label: `Push to PR #${pr}`, run: update, title: "Pushes the agent's fixes. Look at them first." },
+    done: { Icon: CheckIcon, label: `Done with #${pr}`, run: async () => { set(null); return ""; }, title: "Forgets this PR, so the branch can get another" },
   };
-  const { label, run, title } = STEP[phase];
+  const { Icon, label, run, title } = STEP[phase];
   const looking = !known && found === "looking";
   return (
     <MacroRow
-      label={looking ? "🚀 PR…" : label}
+      Icon={looking ? BranchPrIcon : Icon}
+      label={looking ? "PR…" : label}
       title={looking ? "Looking for this branch's PR" : title}
       run={run}
       disabled={looking}

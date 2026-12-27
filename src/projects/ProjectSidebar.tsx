@@ -24,7 +24,7 @@ import { orchestratorReady, requestWorktreeQa } from "../strategy/orchestratorBr
 import { ProjectMacros } from "../macros/ProjectMacros";
 import { branchPr, type BranchPr } from "../macros/SmartPr";
 import { taskJournal } from "../tasks/taskJournal";
-import { BranchIcon, CheckIcon, CloseIcon } from "../ui/icons";
+import { BranchIcon, CheckIcon, CloseIcon, EditorIcon, MergeIcon, OpenFolderIcon, OpenLinkIcon, PlusIcon, QaIcon, SettingsIcon, StartIcon } from "../ui/icons";
 
 export interface ProjectTab {
   id: string;
@@ -992,7 +992,7 @@ function ContextMenu({
       >
         {ctx.kind === "blank" && (
           <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup()}>
-            ＋ New group
+            <PlusIcon /> New group
           </button>
         )}
 
@@ -1007,7 +1007,7 @@ function ContextMenu({
                   if (e.key === "Enter" && projTab) dispatch([projTab.controller], ctx.id);
                   else if (e.key === "Escape") close();
                 }}
-                placeholder="⚡ Give the agent a task…"
+                placeholder="Give the agent a task…"
                 className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                 autoFocus
               />
@@ -1029,7 +1029,7 @@ function ContextMenu({
                 close();
               }}
             >
-              📂 Open in file manager
+              <OpenFolderIcon /> Open in file manager
             </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
@@ -1040,7 +1040,7 @@ function ContextMenu({
                 close();
               }}
             >
-              🧩 Open in VS Code
+              <EditorIcon /> Open in VS Code
             </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
@@ -1050,7 +1050,7 @@ function ContextMenu({
                 close();
               }}
             >
-              ⚙ Project scripts…
+              <SettingsIcon /> Project scripts…
             </button>
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
@@ -1066,7 +1066,7 @@ function ContextMenu({
                 close();
               }}
             >
-              ▶ Open dev server
+              <StartIcon /> Open dev server
             </button>
             {projTab?.controller.getCwd() && (
               <ProjectMacros controller={projTab.controller} pr={pr} onShow={() => onSelect(ctx.id!)} close={close} />
@@ -1081,7 +1081,7 @@ function ContextMenu({
                   close();
                 }}
               >
-                ↗ Open PR #{pr.number}
+                <OpenLinkIcon /> Open PR #{pr.number}
                 {pr.state && pr.state !== "OPEN" && (
                   <span className="text-muted"> ({pr.state.toLowerCase()})</span>
                 )}
@@ -1093,7 +1093,7 @@ function ContextMenu({
                 title="Merges the open pull requests you pick into a worktree of their own and runs the tests there. Nothing changes on GitHub."
                 onClick={() => { onTestTogether(ctx.id!); close(); }}
               >
-                🔀 Test PRs together…
+                <MergeIcon /> Test PRs together…
               </button>
             )}
             <button
@@ -1117,12 +1117,12 @@ function ContextMenu({
                 close();
               }}
             >
-              🔍 QA this {projTab?.parentId ? "worktree" : "project"}
+              <QaIcon /> QA this {projTab?.parentId ? "worktree" : "project"}
             </button>
             <div className="my-1 border-t border-edge" />
             <div className="px-3 py-0.5 text-[10px] uppercase tracking-wider text-muted">Group</div>
             <button className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge" onClick={() => newGroup(ctx.id)}>
-              ＋ New group (with this)
+              <PlusIcon /> New group (with this)
             </button>
             {groups.map((g) => (
               <button
@@ -1182,7 +1182,7 @@ function ContextMenu({
                       if (e.key === "Enter") dispatch(groupMembers.map((m) => m.controller));
                       else if (e.key === "Escape") close();
                     }}
-                    placeholder="⚡ Task for every project…"
+                    placeholder="Task for every project…"
                     className="w-full rounded-sm bg-ink px-2 py-1 text-xs text-gray-100 outline-hidden placeholder:text-muted"
                     autoFocus
                   />

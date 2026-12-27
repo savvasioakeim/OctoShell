@@ -1,4 +1,4 @@
-import { Children, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Children, memo, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,6 +8,7 @@ import { HtmlPage } from "./HtmlPage";
 import { isHtml } from "./pageDoc";
 import { asWritten, isWebLink, pictureFile } from "./markdownText";
 import { Picture } from "./Picture";
+import { CompactedIcon, DeleteIcon, HaltIcon, NewSessionIcon, QaIcon, SendIcon, StopIcon, TestsIcon, WarningIcon } from "../ui/icons";
 
 /** A plain `<a>` would take the app's own window to the page. */
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
@@ -97,6 +98,25 @@ const COMPONENTS: Components = {
     return <FencedCode code={code} lang={names.find((c) => c.startsWith("language-"))?.slice(9) ?? ""} />;
   },
 };
+/** The signs OctoShell starts its own messages with. They stay in the text, which the
+ *  orchestrator reads, and are drawn as icons. */
+const SIGNS: [string, ComponentType][] = [
+  ["⚠️", WarningIcon], ["🗜", CompactedIcon], ["🧠", NewSessionIcon], ["🧪", TestsIcon], ["🔍", QaIcon],
+  ["🚀", SendIcon], ["🧹", DeleteIcon], ["🛑", HaltIcon], ["⏹️", StopIcon],
+];
+const signOf = (text: unknown) => (typeof text === "string" ? SIGNS.find(([sign]) => text.startsWith(`${sign} `)) : undefined);
+
+/** For a message that starts with such a sign: its other paragraphs can have one too. */
+const SIGNED: Components = {
+  ...COMPONENTS,
+  p: ({ children }) => {
+    const [first, ...rest] = Children.toArray(children);
+    const found = signOf(first);
+    if (!found) return <p className="my-2 whitespace-pre-wrap">{children}</p>;
+    const [sign, Icon] = found;
+    return <p className="my-2 whitespace-pre-wrap"><Icon />{String(first).slice(sign.length)}{rest}</p>;
+  },
+};
 // "~5 ms" is about 5 ms, not struck out.
 const PLUGINS: Options["remarkPlugins"] = [[remarkGfm, { singleTilde: false }], asWritten];
 
@@ -126,7 +146,7 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
   const shown = useCalm(text);
   return (
     <div className={`break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0 ${className ?? "text-sm text-gray-100"}`}>
-      <ReactMarkdown remarkPlugins={PLUGINS} urlTransform={address} components={COMPONENTS}>{shown}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={PLUGINS} urlTransform={address} components={signOf(shown) ? SIGNED : COMPONENTS}>{shown}</ReactMarkdown>
     </div>
   );
 });

@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { fmtAgo } from "../util/duration";
 import { qaHistory, tally, useQaHistory, type QaSession } from "./qaHistory";
-import { CheckIcon, CloseIcon } from "../ui/icons";
+import { CheckIcon, CloseIcon, QaIcon } from "../ui/icons";
 
 export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) {
   const sessions = useQaHistory();
@@ -32,7 +32,7 @@ export function QaHistoryButton({ onOpen }: { onOpen: (s: QaSession) => void }) 
             : "border-emerald-500/40 text-muted hover:bg-emerald-500/15 hover:text-gray-200"
         }`}
       >
-        <span className="text-sm leading-none">🔍</span>
+        <QaIcon />
         QA
         {unreviewed > 0 && (
           <span className="rounded-sm bg-emerald-500/30 px-1 text-[9px] font-semibold text-emerald-100">{unreviewed}</span>

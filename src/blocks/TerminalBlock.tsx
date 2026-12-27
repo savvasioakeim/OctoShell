@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BlockStatus, CommandBlock } from "../shell/ShellController";
-import { DownIcon, KeyboardIcon, UpIcon } from "../ui/icons";
+import { AskAiIcon, CopyIcon, DownIcon, KeyboardIcon, UpIcon } from "../ui/icons";
 
 interface Props {
   block: CommandBlock;
@@ -87,9 +87,9 @@ export function TerminalBlock({
 
       {/* Hover actions */}
       <div className="absolute right-2 top-9 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-        <ActionBtn label="Copy output" onClick={() => copy(block.outputText)}>⧉ out</ActionBtn>
-        <ActionBtn label="Copy command" onClick={() => copy(block.command)}>⧉ cmd</ActionBtn>
-        <ActionBtn label="Ask AI about this" onClick={() => onAskAi(block)}>✨ AI</ActionBtn>
+        <ActionBtn label="Copy output" onClick={() => copy(block.outputText)}><CopyIcon /> out</ActionBtn>
+        <ActionBtn label="Copy command" onClick={() => copy(block.command)}><CopyIcon /> cmd</ActionBtn>
+        <ActionBtn label="Ask AI about this" onClick={() => onAskAi(block)}><AskAiIcon /> AI</ActionBtn>
       </div>
 
       {/* Content */}

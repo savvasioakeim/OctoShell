@@ -7,6 +7,7 @@ import { qaChecks } from "./qaChecks";
 import { qaHistory } from "./qaHistory";
 import { FIX, commonBase, installsLine, leftOutLine, report, testsLine, wantsFix, type Outcome, type Pr } from "./together";
 import { openPrs, qaOf, runTogether } from "./runTogether";
+import { FixIcon } from "../ui/icons";
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -122,7 +123,7 @@ export function TogetherDialog({ name, cwd, worktree, onClose }: {
               title="It sends the fix to the agent of the later pull request, which pushes it to that pull request. You confirm it first, unless Auto is on."
               className={button}
             >
-              🔧 Have the orchestrator fix it
+              <FixIcon /> Have the orchestrator fix it
             </button>
           )}
           {done?.qa && orchestratorReady() && (

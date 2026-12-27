@@ -50,7 +50,7 @@ import {
   atWork,
 } from "../shell/agentStatus";
 import { useAdapt } from "../util/usePalette";
-import { AttachIcon, CheckIcon, CloseIcon, DownIcon, RightIcon, StopIcon } from "../ui/icons";
+import { AttachIcon, AutoIcon, CheckIcon, CloseIcon, ConfirmIcon, DownIcon, FixIcon, HaltIcon, ListIcon, MergeIcon, PlusIcon, QaIcon, ReviewIcon, RightIcon, SendIcon, StartIcon, StopIcon, SystemIcon, WarningIcon, WatchIcon } from "../ui/icons";
 
 /** Per-action lifecycle once the model proposed it (keyed `msgIndex:actionIndex`). */
 /** `running` is the in-flight state. Worktree dispatch awaits `git worktree add`
@@ -2093,7 +2093,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               autoRun ? "bg-amber-500/20 text-amber-300" : "text-muted hover:bg-edge/50 hover:text-gray-200"
             }`}
           >
-            <span className="text-sm leading-none">{autoRun ? "🔓" : "🔒"}</span> {autoRun ? "Auto" : "Confirm"}
+            {autoRun ? <AutoIcon /> : <ConfirmIcon />} {autoRun ? "Auto" : "Confirm"}
           </button>
           <button
             onClick={() => setLiveWatch((v) => !v)}
@@ -2107,7 +2107,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             }`}
           >
             {liveWatch && watchingNow > 0 && <WorkingNode />}
-            <span className="text-sm leading-none">👁</span>{" "}
+            <WatchIcon />
             <span className="truncate">
               {liveWatch
                 ? watchingNow > 0
@@ -2146,7 +2146,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               onClick={() => { setSessionMenu(false); onPickNew(); }}
               className="flex items-center gap-2 border-b border-edge px-3 py-2.5 text-left text-sm font-medium text-accent hover:bg-edge/50"
             >
-              <span className="text-base leading-none">✚</span> New chat
+              <PlusIcon /> New chat
             </button>
             <div className="border-b border-edge p-2">
               <input
@@ -2225,7 +2225,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               pane === "system" ? "bg-edge text-gray-100" : "text-muted hover:bg-edge/50"
             }`}
           >
-            {pane === "agents" ? "⌗ System" : "☰ Agents"}
+            {pane === "agents" ? <><SystemIcon /> System</> : <><ListIcon /> Agents</>}
           </button>
         </div>
         {pane === "system" ? (
@@ -2253,7 +2253,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 </button>
                 {run.watched.has(p.id) && (
                   <span title="Being watched (live watch)" className="text-[10px] text-emerald-300/80">
-                    👁
+                    <WatchIcon />
                   </span>
                 )}
                 {/* 10px text, so it asks for the ratio text needs rather than
@@ -2335,7 +2335,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                   onClick={() => startQa(qa.items, qaHistory.add({ items: qa.items, key: qaKey(m.content) }))}
                   className="mt-2 w-full rounded-sm bg-emerald-500/20 px-2 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
                 >
-                  🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
+                  <QaIcon /> Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
                 </button>
               )}
               {i === messages.length - 1 && !thinking && !liveWatch && noteWantsFix(m.content) && (
@@ -2344,7 +2344,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                   title="It sends the fix to the agent of the later pull request, which pushes it to that pull request. You confirm it first, unless Auto is on."
                   className="mt-2 w-full rounded-sm bg-accent/20 px-2 py-1.5 text-xs font-medium text-accent hover:bg-accent/30"
                 >
-                  🔧 Have the orchestrator fix it
+                  <FixIcon /> Have the orchestrator fix it
                 </button>
               )}
               {actions.length > 0 && (
@@ -2376,7 +2376,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                       }
                       className="w-full rounded-sm bg-accent/20 px-2 py-1 text-xs font-medium text-accent hover:bg-accent/30"
                     >
-                      ▶ Run all ({pending.length})
+                      <StartIcon /> Run all ({pending.length})
                     </button>
                   )}
                 </div>
@@ -2633,7 +2633,7 @@ function WatchTick({ content }: { content: string }) {
         className="text-[10px] text-muted hover:text-muted"
         title="Internal live-watch step — click for details"
       >
-        👁 live watch · continuation {open ? <DownIcon /> : <RightIcon />}
+        <WatchIcon /> live watch · continuation {open ? <DownIcon /> : <RightIcon />}
       </button>
       {open && (
         <div className="mt-1 whitespace-pre-wrap break-words rounded-sm bg-well/40 px-2 py-1 text-[10px] text-muted">
@@ -2692,7 +2692,7 @@ function ActionCard({
   const doneLabel = isTogether ? "Tested pull requests together in" : isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
   const dismissLabel = isTogether ? "Test together" : isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
   const verbLabel = isTogether ? "Test pull requests together in" : isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";
-  const verbIcon = isTogether ? "🔀" : isDispatch ? "🚀" : isReview ? "🔍" : "🛑";
+  const VerbIcon = isTogether ? MergeIcon : isDispatch ? SendIcon : isReview ? ReviewIcon : HaltIcon;
 
   // In flight. Worktree dispatch can sit here for seconds (git + dependency copy),
   // and silence is what made people click Confirm again, so say so plainly.
@@ -2743,7 +2743,7 @@ function ActionCard({
     return (
       <div className="rounded-sm border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-300">
         <div>
-          ⚠️ Couldn't {isTogether ? "test together" : isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
+          <WarningIcon /> Couldn't {isTogether ? "test together" : isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
         </div>
         {reason && <div className="mt-0.5 break-words text-[11px] text-red-300/80">{reason}</div>}
       </div>
@@ -2752,7 +2752,7 @@ function ActionCard({
   return (
     <div className="rounded-lg border border-accent/40 bg-card px-2.5 py-2">
       <div className="flex items-center gap-1.5 text-xs font-semibold">
-        <span>{verbIcon}</span>
+        <VerbIcon />
         <span className="text-grad">
           {verbLabel} {target}
         </span>

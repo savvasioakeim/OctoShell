@@ -23,7 +23,7 @@ import shellIcon from "../assets/shell.png";
 import agentIcon from "../assets/agent.png";
 import attachIcon from "../assets/attach.png";
 import micIcon from "../assets/mic.png";
-import { AccountIcon, ApproveIcon, AttachIcon, AutoIcon, CheckIcon, CloseIcon, DownIcon, EffortIcon, FolderIcon, KeyboardIcon, ModelIcon, NewSessionIcon, RightIcon, StopIcon, TokensIcon } from "../ui/icons";
+import { AccountIcon, ApproveIcon, AttachIcon, AutoIcon, CheckIcon, CloseIcon, DownIcon, EffortIcon, FolderIcon, KeyboardIcon, ModelIcon, NewSessionIcon, RightIcon, ServerIcon, StopIcon, TokensIcon } from "../ui/icons";
 
 interface Props {
   controller: ShellController;
@@ -842,7 +842,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
 
       {serverOffer && (
         <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-sm border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px]">
-          <span className="text-sky-200">🌐 Looks like a server — run it managed (own port, own logs)?</span>
+          <span className="text-sky-200"><ServerIcon /> Looks like a server — run it managed (own port, own logs)?</span>
           <button
             onClick={() => runManaged(serverOffer)}
             className="rounded-sm bg-sky-500/30 px-1.5 py-0.5 text-sky-100 hover:bg-sky-500/40"

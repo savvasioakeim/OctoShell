@@ -287,7 +287,7 @@ export function OnboardingOverlay({ onDone }: { onDone: () => void }) {
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-edge bg-panel">
         {health === null ? (
           <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted">
-            <span className="octo-spinner">🐙</span> Scanning your environment…
+            <span className="octo-spinner" aria-hidden /> Scanning your environment…
           </div>
         ) : (
           <div className="py-2 pl-4 pr-4">

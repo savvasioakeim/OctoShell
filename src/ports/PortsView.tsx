@@ -8,6 +8,7 @@ import { usePorts, portsStore, type PortInfo } from "./portsStore";
 import { useSettings } from "../settings/settingsStore";
 import { useServices } from "../services/serviceStore";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
+import { PlusIcon } from "../ui/icons";
 
 interface Row {
   port: number;
@@ -77,7 +78,7 @@ export function PortsView({ onOpenSettings }: { onOpenSettings: () => void }) {
           onClick={onOpenSettings}
           className="mt-1 w-full rounded-md border border-dashed border-edge px-2 py-1.5 text-[11px] text-muted transition-colors hover:border-accent/50 hover:text-gray-200"
         >
-          ＋ Edit tracked ports in Settings
+          <PlusIcon /> Edit tracked ports in Settings
         </button>
       </Group>
 

@@ -8,6 +8,7 @@ import { useState, useSyncExternalStore } from "react";
 import type { ShellController } from "../shell/ShellController";
 import type { ReviewSnapshot } from "./ReviewAgentController";
 import { Feed } from "../blocks/Feed";
+import { PinIcon } from "../ui/icons";
 
 export type CenterView = "coding" | "review";
 
@@ -66,7 +67,7 @@ function PinnedContext({ text }: { text: string }) {
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-            📌 Task context
+            <PinIcon /> Task context
           </div>
           <p className={`whitespace-pre-wrap text-xs leading-relaxed text-gray-400 ${open ? "" : "line-clamp-2"}`}>
             {text}

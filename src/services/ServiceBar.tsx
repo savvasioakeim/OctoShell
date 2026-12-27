@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { serviceStore, useServices, type ServiceEntry } from "./serviceStore";
-import { CloseIcon, DownIcon, RestartIcon, StopIcon } from "../ui/icons";
+import { CloseIcon, CopyIcon, DownIcon, RestartIcon, StopIcon } from "../ui/icons";
 
 /** A status dot reflecting the service lifecycle. */
 function StatusDot({ status }: { status: ServiceEntry["status"] }) {
@@ -56,7 +56,7 @@ export function ServiceBar() {
                   title="Copy URL"
                   className="text-[10px] text-sky-300/80 hover:text-sky-200"
                 >
-                  {s.url.replace(/^https?:\/\//, "")} ⧉
+                  {s.url.replace(/^https?:\/\//, "")} <CopyIcon />
                 </button>
               )}
               <button

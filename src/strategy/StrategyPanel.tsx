@@ -10,7 +10,7 @@ import { PARTICIPANT_COLORS, strategyStore, useStrategy } from "./strategyStore"
 import { useAdapt } from "../util/usePalette";
 import { sendPlanToOrchestrator, orchestratorReady } from "./orchestratorBridge";
 import type { ExecutionPlan, StrategyParticipant } from "./strategyTypes";
-import { CheckIcon, CloseIcon, StopIcon } from "../ui/icons";
+import { CheckIcon, CloseIcon, CommentsIcon, DownloadIcon, EditIcon, NextRoundIcon, PlansIcon, PlusIcon, ReportIcon, SaveIcon, SendIcon, StartIcon, StopIcon, TidyIcon } from "../ui/icons";
 
 export interface StrategyProject {
   id: string;
@@ -99,7 +99,7 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
           }`}
           title="Saved Execution Plans"
         >
-          📚 Plans {plans.length > 0 && <span className="text-accent">({plans.length})</span>}
+          <PlansIcon /> Plans {plans.length > 0 && <span className="text-accent">({plans.length})</span>}
         </button>
         {session?.busy && (
           <button
@@ -115,7 +115,7 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
             className="rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
             title="Discard this discussion (roster + saved plans are kept)"
           >
-            ✚ New
+            <PlusIcon /> New
           </button>
         )}
         <button
@@ -230,7 +230,7 @@ function SetupView({
               : "cursor-not-allowed border border-edge text-muted/50"
           }`}
         >
-          ▶ Start discussion
+          <StartIcon /> Start discussion
         </button>
         <span className="text-xs text-muted">
           {enabled} participant{enabled === 1 ? "" : "s"} · round-by-round, you moderate
@@ -249,7 +249,7 @@ function RosterEditor({ roster }: { roster: StrategyParticipant[] }) {
           onClick={() => strategyStore.addParticipant()}
           className="rounded-sm border border-edge px-2 py-1 text-[11px] text-muted hover:bg-edge/50 hover:text-gray-200"
         >
-          ＋ Add participant
+          <PlusIcon /> Add participant
         </button>
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
@@ -423,7 +423,7 @@ function DiscussionView({
             className="ml-auto rounded-sm px-2 py-0.5 text-[10px] text-muted hover:bg-edge hover:text-gray-200"
             title="Reset panel order and sizes"
           >
-            ⤢ Tidy panels
+            <TidyIcon /> Tidy panels
           </button>
         </div>
         <div className="mt-0.5 whitespace-pre-wrap break-words text-sm text-gray-200">{session.request}</div>
@@ -467,7 +467,7 @@ function DiscussionView({
           }`}
           title="Continue the discussion with another round"
         >
-          🔄 Next round
+          <NextRoundIcon /> Next round
         </button>
         <button
           onClick={() => void strategyStore.generateReport()}
@@ -479,7 +479,7 @@ function DiscussionView({
           }`}
           title="Synthesize the discussion into a Final Strategy Report"
         >
-          📋 Generate Final Report
+          <ReportIcon /> Generate Final Report
         </button>
         <div className="ml-auto flex items-center gap-3">
           <label className="flex items-center gap-1.5 text-[11px] text-muted">
@@ -539,7 +539,7 @@ function ModeratorNote({ round, busy }: { round: number; busy: boolean }) {
         }`}
         title="Reply to what the participants just said; it is injected before the next round"
       >
-        ✎ Reply to this round
+        <EditIcon /> Reply to this round
       </button>
     );
   }
@@ -712,14 +712,14 @@ function ReportView({
   return (
     <div className="rounded-lg border border-accent/40 bg-card">
       <div className="flex items-center gap-2 border-b border-edge bg-accent/10 px-3 py-2">
-        <span className="text-sm">📋</span>
+        <ReportIcon className="text-sm" />
         <span className="text-grad text-sm font-semibold">Final Strategy Report</span>
         <span className="text-[11px] text-muted">= your reusable Execution Plan</span>
         <button
           onClick={() => setEditing((v) => !v)}
           className="ml-auto rounded-sm px-2 py-0.5 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
         >
-          {editing ? "Preview" : "✎ Edit"}
+          {editing ? "Preview" : <><EditIcon /> Edit</>}
         </button>
       </div>
 
@@ -757,7 +757,7 @@ function ReportView({
                 : "cursor-not-allowed border border-edge text-muted/50"
             }`}
           >
-            🚀 Execute Plan
+            <StartIcon /> Execute Plan
           </button>
           <label className="flex items-center gap-1.5 text-[11px] text-muted">
             <input type="checkbox" checked={newChat} onChange={(e) => setNewChat(e.target.checked)} />
@@ -767,23 +767,23 @@ function ReportView({
             onClick={saveToLibrary}
             className="rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50"
           >
-            💾 Save Plan
+            <SaveIcon /> Save Plan
           </button>
           <button
             onClick={buildAndExport}
             className="rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50"
           >
-            ⬇ Export .md
+            <DownloadIcon /> Export .md
           </button>
           <button
             onClick={() => void strategyStore.runRound()}
             disabled={session.busy}
             className="rounded-sm border border-edge px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-edge/50 disabled:opacity-50"
           >
-            💬 Continue discussion
+            <CommentsIcon /> Continue discussion
           </button>
           {saved && <span className="text-[11px] text-emerald-300"><CheckIcon /> saved to library</span>}
-          {sent && <span className="text-[11px] text-accent">🚀 handed to the orchestrator →</span>}
+          {sent && <span className="text-[11px] text-accent"><SendIcon /> handed to the orchestrator →</span>}
         </div>
       </div>
     </div>
@@ -841,13 +841,13 @@ function PlanLibrary({
                 }`}
                 title="Execute in a new orchestrator chat"
               >
-                🚀 Execute
+                <StartIcon /> Execute
               </button>
               <button
                 onClick={() => void exportMarkdown(p)}
                 className="rounded-sm px-2 py-1 text-[11px] text-muted hover:bg-edge hover:text-gray-200"
               >
-                ⬇ .md
+                <DownloadIcon /> .md
               </button>
               <button
                 onClick={() => strategyStore.deletePlan(p.id)}
