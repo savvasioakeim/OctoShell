@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseUsageReport } from "../../src/agents/planLimits.ts";
-import { isCommand, isReport, isUpkeep, loginCommand, matchCommands, mcpLoginCommand, mcpNames, mcpProblems, offered, parseContextUsage, resumeCommand, pickModel } from "../../src/agents/slash.ts";
+import { codexLoginCommand, isCommand, isReport, isUpkeep, loginCommand, matchCommands, mcpLoginCommand, mcpNames, mcpProblems, offered, parseContextUsage, resumeCommand, pickModel } from "../../src/agents/slash.ts";
 
 test("a command starts the message, and a path is not one", () => {
   for (const yes of ["/review", " /plugin:skill-1 now", "/context"]) assert.ok(isCommand(yes), yes);
@@ -72,4 +72,9 @@ test("a conversation opens in the terminal for the agent's own account", () => {
   assert.equal(resumeCommand("ab-12", "powershell", true, null), "cmd /c 'set CLAUDE_CONFIG_DIR=&&claude --resume ab-12'");
   assert.equal(resumeCommand("ab-12", "zsh", false, "/a b"), "env CLAUDE_CONFIG_DIR='/a b' claude --resume ab-12");
   assert.equal(resumeCommand("x;y", "zsh", false, null), null);
+});
+
+test("signing in to Codex reaches the account's own folder", () => {
+  assert.equal(codexLoginCommand("powershell", true, "C:\\x\\.codex-2"), "cmd /c 'set CODEX_HOME=C:\\x\\.codex-2&&npx -y @openai/codex@latest login'");
+  assert.equal(codexLoginCommand("zsh", false, null), "env -u CODEX_HOME npx -y @openai/codex@latest login");
 });

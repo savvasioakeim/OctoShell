@@ -241,8 +241,8 @@ export class ReviewAgentController {
     const ra = snap.reviewAgent;
     this.provider = ra.provider;
     this.model = ra.model;
-    // Resolve the selected profile to its CLAUDE_CONFIG_DIR (null = home default).
-    this.configDir = snap.profiles.find((p) => p.id === ra.profileId)?.configDir ?? null;
+    // Resolve the selected profile to its folder (null = home default).
+    this.configDir = settingsStore.configDirFor(ra.profileId, ra.provider);
     this.cwd = opts.cwd;
     this.contextPrompt = opts.contextPrompt;
     this.onFailed = opts.onFailed;

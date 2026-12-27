@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { modelsFor, supportsProfile } from "../agents/providers";
 import { ContextMeter, LimitsMeter, Meter } from "../blocks/StatusMeters";
-import { settingsStore, useSettings } from "../settings/settingsStore";
+import { profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { useDismiss } from "../util/useDismiss";
 
 type Menu = "model" | "account" | "context" | "limits";
@@ -33,8 +33,9 @@ export function OrchestratorRow({ context, idle, onCompact }: {
   idle: boolean;
   onCompact: () => void;
 }) {
-  const { orchestrator, profiles } = useSettings();
+  const { orchestrator, profiles: all } = useSettings();
   const { provider, model, profileId } = orchestrator;
+  const profiles = profilesFor(all, provider);
   const [menu, setMenu] = useState<Menu | null>(null);
   const row = useRef<HTMLDivElement>(null);
   useDismiss(menu !== null, row, () => setMenu(null));
@@ -80,7 +81,7 @@ export function OrchestratorRow({ context, idle, onCompact }: {
           }}
         />
       )}
-      {provider === "claude" && <LimitsMeter {...props("limits")} configDir={profile?.configDir ?? null} sandboxed={false} />}
+      {provider === "claude" && <LimitsMeter {...props("limits")} provider={provider} configDir={profile?.configDir ?? null} sandboxed={false} />}
     </div>
   );
 }

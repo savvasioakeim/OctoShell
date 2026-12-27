@@ -1,6 +1,6 @@
 // How much of a subscription is used up: the 5-hour and the weekly window. The
 // Claude CLI reports both during every turn (`rate_limit_event`), so nothing is
-// polled and no credential is read. The limit belongs to the account, not to the
+// polled and no credential is read. Codex says so through its adapter. The limit belongs to the account, not to the
 // tab, so tabs on one account share the newest reading. Pure, so
 // scripts/tests/planLimits.test.mjs can run it.
 
@@ -9,6 +9,8 @@ export interface LimitWindow {
   used: number | null;
   /** Epoch seconds, or null. */
   resetsAt: number | null;
+  /** What it is called when it is not one of Claude's two. */
+  name?: string;
 }
 export interface PlanLimits {
   session: LimitWindow | null;
@@ -50,6 +52,31 @@ export function parseUsageReport(report: any): PlanLimits | null {
   return session || week ? { session, week } : null;
 }
 
+/** What Codex reports: its pools of usage, of which `codex` is the plan, or that a turn
+ *  was refused. The lengths of its windows differ from one plan to another. */
+export function parseQuota(ev: any, nowSec: number): PlanLimits | null {
+  const sec = (v: unknown) => {
+    const at = typeof v === "string" ? Date.parse(v) / 1000 : NaN;
+    return Number.isFinite(at) ? at : null;
+  };
+  // Refused without a time: tried again in an hour.
+  if (ev?.sessionUpdate === "quota_refused") return { session: null, week: null, refusedUntil: sec(ev.resetsAt) ?? nowSec + 3600 };
+  const plan = Array.isArray(ev?.pools) ? ev.pools.find((p: any) => p?.poolId === "codex") : null;
+  if (!plan) return null;
+  let session: LimitWindow | null = null;
+  let week: LimitWindow | null = null;
+  for (const m of Array.isArray(plan.meters) ? plan.meters : []) {
+    if (typeof m?.usedPercent !== "number") continue;
+    const [, days, hours] = /^P(?:(\d+)D|T(\d+)H)$/.exec(String(m.window ?? "")) ?? [];
+    const w = { used: Math.round(m.usedPercent), resetsAt: sec(m.resetsAt) };
+    if (days || (!hours && m.meterId === "secondary")) week = { ...w, name: !days || days === "7" ? "Week" : `${days} days` };
+    else session = hours && hours !== "5" ? { ...w, name: `${hours} hours` } : w;
+  }
+  const ends = [session, week].filter((w) => w && (w.used ?? 0) >= 100 && w.resetsAt !== null).map((w) => w!.resetsAt!);
+  const refusedUntil = plan.state !== "exhausted" ? null : ends.length ? Math.max(...ends) : nowSec + 3600;
+  return session || week || refusedUntil ? { session, week, ...(refusedUntil && { refusedUntil }) } : null;
+}
+
 /** A window that has reset since the reading says nothing about now. */
 export function current(l: PlanLimits | null, nowSec: number): PlanLimits | null {
   const live = (w: LimitWindow | null) => (w && (w.resetsAt === null || w.resetsAt > nowSec) ? w : null);
@@ -60,19 +87,19 @@ export function current(l: PlanLimits | null, nowSec: number): PlanLimits | null
 
 /** The window to show: the fuller one. On a tie the week, which takes longer to
  *  come back. */
-export function tightest(l: PlanLimits): { label: "5h" | "week"; window: LimitWindow } {
+export function tightest(l: PlanLimits): { label: string; window: LimitWindow } {
   const { session, week } = l;
   const pickWeek = week && (!session || (week.used ?? -1) >= (session.used ?? -1));
-  return pickWeek ? { label: "week", window: week } : { label: "5h", window: session! };
+  return pickWeek ? { label: week.name?.toLowerCase() ?? "week", window: week } : { label: session!.name ?? "5h", window: session! };
 }
 
 const readings = new Map<string, PlanLimits>();
 const listeners = new Set<() => void>();
 
 /** Which account a turn runs on. Sandboxed runs use the sandbox's own login,
- *  whatever profile the tab has. */
-export function accountKey(configDir: string | null, sandboxed: boolean): string {
-  return sandboxed ? "sandbox" : `dir:${configDir ?? ""}`;
+ *  whatever profile the tab has. The default login of Codex is not the one of Claude. */
+export function accountKey(configDir: string | null, sandboxed: boolean, provider: string): string {
+  return `${provider === "acp-codex" ? "codex " : ""}${sandboxed ? "sandbox" : `dir:${configDir ?? ""}`}`;
 }
 export function noteLimits(account: string, l: PlanLimits): void {
   const old = readings.get(account);

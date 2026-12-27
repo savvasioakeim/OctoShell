@@ -1,5 +1,4 @@
 import { AiClient } from "../ai/AiClient";
-import { supportsProfile } from "../agents/providers";
 import { commitProbeScript, filesDiffScript } from "../platform/shellScripts";
 import { settingsStore } from "../settings/settingsStore";
 import type { ShellController } from "../shell/ShellController";
@@ -41,7 +40,7 @@ export async function smartCommit(controller: ShellController): Promise<{ ready:
     {
       provider: o.provider,
       model: o.model,
-      configDir: supportsProfile(o.provider) ? settingsStore.configDirFor(o.profileId) : null,
+      configDir: settingsStore.configDirFor(o.profileId, o.provider),
       baseUrl: local ? ollama.baseUrl : null,
       numCtx: local ? ollama.contextWindow : null,
       temperature: local ? ollama.temperature : null,

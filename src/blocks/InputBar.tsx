@@ -5,11 +5,11 @@ import { OptionList } from "./OptionList";
 import { kindLabel, longestCommonPrefix, requestCompletion, type CMatch } from "../shell/completion";
 import { written } from "../shell/suggest";
 import { useSuggestion } from "./useSuggestion";
-import { PROVIDERS, EFFORT_LEVELS, modelsFor, supportsProfile, supportsEffort, isAcp, steers, type AgentProvider } from "../agents/providers";
+import { PROVIDERS, EFFORT_LEVELS, configDirEnvFor, modelsFor, supportsProfile, supportsEffort, isAcp, steers, type AgentProvider } from "../agents/providers";
 import { useOllamaModels, ollamaModelOptions } from "../agents/ollamaModels";
 import { isServerCommand } from "../projects/stacks";
 import { serviceStore } from "../services/serviceStore";
-import { settingsStore, useSettings } from "../settings/settingsStore";
+import { profilesFor, settingsStore, useSettings } from "../settings/settingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { QueuedPrompt } from "../agents/promptQueue";
 import { hasModKey, isWindows, modKeyLabel } from "../platform/platform";
@@ -50,6 +50,8 @@ interface Props {
   agentThought: string;
   /** Which agent CLI drives this project. */
   agentProvider: AgentProvider;
+  /** Codex does one task here, in place of the project's own agent. */
+  agentLent: boolean;
   /** Selected Claude Code profile dir for this agent (null = home default). */
   agentConfigDir: string | null;
   /** Cumulative token usage for this session's agent (null if unavailable). */
@@ -92,7 +94,7 @@ const INPUT_MAX_PX = 308;
  * Enter queues the message and Ctrl/⌘+Enter interrupts, or the other way round
  * (Settings → Workspace & Git).
  */
-export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentChecking, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentInTerminal, agentApproval }: Props) {
+export function InputBar({ controller, cwd, busy, value, altScreen, interacting, mode, agentBusy, agentChecking, agentQueue, agentModel, agentEffort, agentThought, agentProvider, agentLent, agentConfigDir, agentTokens, agentContext, agentSessionId, agentApiKey, agentMcp, agentInTerminal, agentApproval }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const pendingCursor = useRef<number | null>(null);
   const historyKey = KEY.history(controller.sessionId, mode);
@@ -126,7 +128,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   const profileMenu = openMenu === "profile";
   const setProfileMenu = pickerSetter("profile");
   const settings = useSettings();
-  const agentProfileName = settings.profiles.find((p) => p.configDir === agentConfigDir)?.name ?? "Default";
+  const accounts = profilesFor(settings.profiles, agentProvider);
+  const agentProfileName = !agentConfigDir ? "Default" : accounts.find((p) => p.configDir === agentConfigDir)?.name ?? agentConfigDir.split(/[\\/]/).filter(Boolean).pop();
 
   const barRef = useRef<HTMLDivElement>(null);
   useDismiss(openMenu !== null, barRef, () => setOpenMenu(null));
@@ -196,10 +199,10 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
   };
 
   const addAgentProfile = async () => {
-    const dir = await open({ directory: true, title: "Pick a profile folder (CLAUDE_CONFIG_DIR)" });
+    const dir = await open({ directory: true, title: `Pick a profile folder (${configDirEnvFor(agentProvider)})` });
     if (typeof dir !== "string") return;
     const name = dir.split(/[\\/]/).filter(Boolean).pop() || "profile";
-    const p = settingsStore.addProfile(name, dir);
+    const p = settingsStore.addProfile(name, dir, agentProvider);
     controller.setAgentConfigDir(p.configDir);
     setProfileMenu(false);
   };
@@ -526,7 +529,12 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
         </button>
 
 
-        {agent && (
+        {agent && agentLent && (
+          <span className="rounded-sm border border-edge px-1.5 py-0.5 text-[11px] text-muted" title="The orchestrator gave this task to Codex. The project goes back to its own agent when it ends.">
+            Codex, for this task
+          </span>
+        )}
+        {agent && !agentLent && (
           <div data-menu className="relative">
             <button
               onClick={() => setProviderMenu((o) => !o)}
@@ -574,7 +582,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </div>
         )}
 
-        {agent && (
+        {agent && !agentLent && (
           <div data-menu className="relative">
             <button
               onClick={() => setModelMenu((o) => !o)}
@@ -606,7 +614,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </div>
         )}
 
-        {agent && supportsEffort(agentProvider) && (
+        {agent && !agentLent && supportsEffort(agentProvider) && (
           <div data-menu className="relative">
             <button
               onClick={() => setEffortMenu((o) => !o)}
@@ -638,7 +646,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
           </div>
         )}
 
-        {agent && supportsProfile(agentProvider) && (
+        {agent && !agentLent && supportsProfile(agentProvider) && (
           <div data-menu className="relative">
             <button
               onClick={() => setProfileMenu((o) => !o)}
@@ -663,7 +671,7 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
                     {!agentConfigDir && <span>✓</span>}
                   </button>
                 </li>
-                {settings.profiles.map((p) => (
+                {accounts.map((p) => (
                   <li key={p.id}>
                     <button
                       onClick={() => { controller.setAgentConfigDir(p.configDir); setProfileMenu(false); }}
@@ -757,8 +765,8 @@ export function InputBar({ controller, cwd, busy, value, altScreen, interacting,
             Open in terminal
           </button>
         )}
-        {agent && agentProvider === "claude" && !agentApiKey && (
-          <LimitsMeter {...meter("limits")} configDir={agentConfigDir} sandboxed={settings.system.sandboxAgentCommands} />
+        {agent && (agentProvider === "acp-codex" || (agentProvider === "claude" && !agentApiKey)) && (
+          <LimitsMeter {...meter("limits")} provider={agentProvider} configDir={agentConfigDir} sandboxed={settings.system.sandboxAgentCommands} />
         )}
         {agent && agentProvider === "claude" && (
           <McpMeter

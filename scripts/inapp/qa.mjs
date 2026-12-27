@@ -36,8 +36,8 @@ async function qaWindow() {
         socket.addEventListener("message", heard);
         socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
       });
-      if (await run('document.body.innerText.includes("What to check") || document.body.innerText.toLowerCase().includes("what to check")')) {
-        const text = () => run("document.body.innerText");
+      if (await run('(document.body?.innerText ?? "").includes("What to check") || (document.body?.innerText ?? "").toLowerCase().includes("what to check")')) {
+        const text = () => run('(document.body?.innerText ?? "")');
         return {
           run, text,
           shows: async (part, seconds = 30) => {

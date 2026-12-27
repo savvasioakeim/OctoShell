@@ -10,6 +10,17 @@ in a release; it becomes the next version's heading when that release is cut.
 
 ## Unreleased
 
+- Codex can have several accounts. Settings, Profiles & AI, lists them, with a
+  button to sign in to each. A project that runs Codex offers only those, and the
+  row above the input shows how much of the Codex plan is left. When an account is
+  at its limit, tasks from the orchestrator can go on with another one, as they do
+  for Claude.
+- The orchestrator can give a single task to Codex in a project whose agent is
+  Claude, and you can pick a Codex model on the card. The project then goes back to
+  Claude and the conversation it had. It is off by default.
+- The Codex model list has the newer models.
+- A Codex agent that reaches its limit keeps its conversation, and goes on with it
+  when the limit resets. Changing its account takes effect at once.
 - The steps of a QA have checkboxes, and they are kept in the QA history.
 - "Check what you can" in the QA window has Claude write a command for each step
   that one can prove. You read the commands, and OctoShell runs them, ticks the

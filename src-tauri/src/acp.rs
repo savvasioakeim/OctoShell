@@ -48,8 +48,9 @@ use agent_client_protocol::schema::v1::{
     SessionNotification, TerminalExitStatus, TerminalId, TerminalOutputRequest,
     TerminalOutputResponse, TextContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
 };
-use agent_client_protocol::{AcpAgent, Agent, ConnectionTo, UntypedMessage};
-use serde::Serialize;
+use agent_client_protocol::schema::v1::{SessionConfigKind, SessionConfigOption};
+use agent_client_protocol::{AcpAgent, Agent, ConnectionTo, JsonRpcNotification, UntypedMessage};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -484,7 +485,9 @@ enum TurnAsk {
 /// One live ACP session: its prompt channel plus whether its adapter was
 /// launched inside the Docker sandbox (so a toggle flip can respawn it).
 struct AcpSession {
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::UnboundedSender<Prompt>,
+    /// A prompt was sent whose end the UI has not heard of.
+    owed: Arc<AtomicBool>,
     asks: mpsc::UnboundedSender<TurnAsk>,
     sandboxed: bool,
     /// Cancel switch for the turn IN FLIGHT. Dropping `tx` only unblocks the
@@ -540,7 +543,8 @@ impl AcpManager {
             if let Some(s) = sessions.get(&id) {
                 if s.sandboxed == want_sandbox {
                     s.auto_approve.store(auto_approve, Ordering::Relaxed);
-                    let _ = s.tx.send(prompt);
+                    s.owed.store(true, Ordering::Relaxed);
+                    let _ = s.tx.send(Prompt { text: prompt, config: session_config });
                     return;
                 }
                 // Mode changed: dropping the sender ends the old session's loop.
@@ -548,16 +552,18 @@ impl AcpManager {
             }
         }
 
-        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        let (tx, rx) = mpsc::unbounded_channel::<Prompt>();
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (asks_tx, asks_rx) = mpsc::unbounded_channel();
         let auto_approve_flag = Arc::new(AtomicBool::new(auto_approve));
+        let owed = Arc::new(AtomicBool::new(true));
         // Seed the first prompt before anyone else can observe the session.
-        let _ = tx.send(prompt);
+        let _ = tx.send(Prompt { text: prompt, config: session_config });
         self.sessions.lock().unwrap().insert(
             id.clone(),
             AcpSession {
                 tx: tx.clone(),
+                owed: owed.clone(),
                 asks: asks_tx,
                 sandboxed: want_sandbox,
                 cancel: cancel_tx,
@@ -568,7 +574,7 @@ impl AcpManager {
         let sessions = self.sessions.clone();
         let my_tx = tx;
         tauri::async_runtime::spawn(async move {
-            let err = run_session(app.clone(), id.clone(), cwd, command, sandbox_image, sandbox_command, rx, asks_rx, cancel_rx, auto_approve_flag, session_config)
+            let err = run_session(app.clone(), id.clone(), cwd, command, sandbox_image, sandbox_command, rx, asks_rx, cancel_rx, auto_approve_flag, owed.clone())
                 .await
                 .err()
                 .map(|e| e.to_string());
@@ -587,7 +593,9 @@ impl AcpManager {
                     None => false,     // cancelled / normal teardown
                 }
             };
-            if !superseded {
+            // One ended between turns has nothing to report, and a `done` for it could be
+            // taken for the end of a turn that another session is starting.
+            if !superseded && (err.is_some() || owed.load(Ordering::Relaxed)) {
                 let code = if err.is_some() { 1 } else { 0 };
                 let _ = app.emit("agent://done", AcpDone { id, code, error: err });
             }
@@ -658,11 +666,11 @@ async fn run_session(
     command: String,
     sandbox_image: Option<String>,
     sandbox_command: Option<String>,
-    mut rx: mpsc::UnboundedReceiver<String>,
+    mut rx: mpsc::UnboundedReceiver<Prompt>,
     mut asks: mpsc::UnboundedReceiver<TurnAsk>,
     mut cancel_rx: watch::Receiver<bool>,
     auto_approve: Arc<AtomicBool>,
-    session_config: Vec<(String, String)>,
+    owed: Arc<AtomicBool>,
 ) -> Result<(), BoxError> {
     let start_dir = absolute_start_dir(&cwd);
 
@@ -727,6 +735,8 @@ async fn run_session(
     // next one. (Cancel/error/teardown still emit their own done in the spawn.)
     let app_turn = app.clone();
     let id_turn = id.clone();
+    let app_quota = app.clone();
+    let id_quota = id.clone();
 
     agent_client_protocol::Client
         .builder()
@@ -742,6 +752,13 @@ async fn run_session(
                         let _ = app_notif.emit("agent://event", AcpEvent { id: id_notif.clone(), data });
                     }
                 }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |n: QuotaUpdate, _cx| {
+                emit_update(&app_quota, &id_quota, serde_json::json!({ "sessionUpdate": "quota", "pools": n.pools }));
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -908,18 +925,18 @@ async fn run_session(
                 .block_task()
                 .await?;
             let session_id = session.session_id;
-            // Session options the adapter takes after the session exists rather
-            // than on its command line (Codex: `model`, `reasoning_effort`). A
-            // rejected one is not fatal: the agent runs on its default instead.
-            for (key, value) in &session_config {
-                let req = SetSessionConfigOptionRequest::new(
-                    session_id.clone(),
-                    key.clone(),
-                    SessionConfigValueId::new(value.clone()),
-                );
-                if let Err(e) = conn.send_request(req).block_task().await {
-                    eprintln!("acp: session option {key}={value} rejected: {e}");
-                }
+            let defaults = selected(session.config_options.as_deref().unwrap_or_default());
+            let mut config: HashMap<String, String> = HashMap::new();
+
+            // What is used of the plan. From then on Codex says so by itself.
+            if init.agent_info.as_ref().is_some_and(|a| a.name.contains("codex")) {
+                let sent = conn.send_request(UntypedMessage::new("quota/status", serde_json::json!({}))?);
+                let (app, id) = (app_turn.clone(), id_turn.clone());
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(v) = sent.block_task().await {
+                        emit_update(&app, &id, serde_json::json!({ "sessionUpdate": "quota", "pools": v["pools"] }));
+                    }
+                });
             }
 
             // Long-lived: process prompts as they arrive. The loop ends when the
@@ -943,10 +960,25 @@ async fn run_session(
                         continue;
                     }
                 };
+                // Options the adapter takes on the session rather than on its command
+                // line (Codex: `model`, `reasoning_effort`). One task can have its own, in
+                // the same conversation. A rejected one is not fatal: the agent runs on
+                // what it had.
+                for (key, value) in config_changes(&config, &prompt.config, &defaults) {
+                    let req = SetSessionConfigOptionRequest::new(
+                        session_id.clone(),
+                        key.clone(),
+                        SessionConfigValueId::new(value.clone()),
+                    );
+                    if let Err(e) = conn.send_request(req).block_task().await {
+                        eprintln!("acp: session option {key}={value} rejected: {e}");
+                    }
+                }
+                config = prompt.config.into_iter().collect();
                 let send = conn
                     .send_request(PromptRequest::new(
                         session_id.clone(),
-                        vec![ContentBlock::Text(TextContent::new(prompt))],
+                        vec![ContentBlock::Text(TextContent::new(prompt.text))],
                     ))
                     .block_task();
                 tokio::pin!(send);
@@ -956,10 +988,26 @@ async fn run_session(
                         _ = cancel_rx.wait_for(|c| *c) => break 'session,
                         _ = tokio::time::sleep_until(give_up.unwrap_or_else(tokio::time::Instant::now)), if give_up.is_some() => break 'session,
                         res = &mut send => {
-                            res?;
+                            if let Err(e) = &res {
+                                if i32::from(e.code) != QUOTA_EXCEEDED {
+                                    res?;
+                                    break;
+                                }
+                                // The plan is used up, which ends the turn and not the
+                                // conversation: it goes on when there is room again.
+                                let at = e.data.as_ref().and_then(|d| d.get("resetsAt")).cloned();
+                                emit_update(&app_turn, &id_turn, serde_json::json!({ "sessionUpdate": "quota_refused", "resetsAt": at }));
+                                owed.store(false, Ordering::Relaxed);
+                                let _ = app_turn.emit(
+                                    "agent://done",
+                                    AcpDone { id: id_turn.clone(), code: 1, error: Some(e.message.clone()) },
+                                );
+                                break;
+                            }
                             // Turn finished cleanly, or was interrupted — flip the UI to
                             // idle and let the review pass kick in. The session stays alive
                             // for the next prompt (a fresh `acp_send` reuses it).
+                            owed.store(false, Ordering::Relaxed);
                             let _ = app_turn.emit(
                                 "agent://done",
                                 AcpDone { id: id_turn.clone(), code: 0, error: None },
@@ -1000,6 +1048,52 @@ async fn run_session(
         })
         .await?;
     Ok(())
+}
+
+/// A prompt, with the session options it is to run with.
+struct Prompt {
+    text: String,
+    config: Vec<(String, String)>,
+}
+
+/// The error of a turn the plan had no room for.
+const QUOTA_EXCEEDED: i32 = -32003;
+
+/// What is used of the plan, as codex-acp reports it when it changes.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
+#[notification(method = "quota/status_update")]
+struct QuotaUpdate {
+    #[serde(default)]
+    pools: serde_json::Value,
+}
+
+/// Tell the UI something of ours, the way it hears the agent's own updates.
+fn emit_update(app: &AppHandle, id: &str, update: serde_json::Value) {
+    let _ = app.emit("agent://event", AcpEvent { id: id.to_string(), data: update.to_string() });
+}
+
+/// The value each of a session's options has.
+fn selected(options: &[SessionConfigOption]) -> HashMap<String, String> {
+    options
+        .iter()
+        .filter_map(|o| match &o.kind {
+            SessionConfigKind::Select(s) => Some((o.id.to_string(), s.current_value.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The options to set before a prompt that wants `want`, on a session that has `have` on
+/// top of its `defaults`. One it no longer wants goes back to its default.
+fn config_changes(
+    have: &HashMap<String, String>,
+    want: &[(String, String)],
+    defaults: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let gone = have.keys().filter(|k| !want.iter().any(|(w, _)| w == *k));
+    gone.filter_map(|k| Some((k.clone(), defaults.get(k)?.clone())))
+        .chain(want.iter().filter(|(k, v)| have.get(k) != Some(v)).cloned())
+        .collect()
 }
 
 /// Whether the turn has the message, from the adapter's answer.
@@ -1114,7 +1208,7 @@ pub fn acp_send(
     sandbox_image: Option<String>,
     sandbox_command: Option<String>,
     auto_approve: bool,
-    // `[[key, value], …]` set on the new session (see run_session).
+    // `[[key, value], …]` this prompt is to run with (see run_session).
     session_config: Option<Vec<(String, String)>>,
 ) -> Result<(), String> {
     manager.send(app, id, prompt, cwd, command, sandbox_image, sandbox_command, auto_approve, session_config.unwrap_or_default());
@@ -1173,6 +1267,19 @@ mod tests {
         push_bounded(&b, &t, 10, "ERROR: no");
         assert_eq!(*b.lock().unwrap(), "9ERROR: no");
         assert!(*t.lock().unwrap());
+    }
+
+    #[test]
+    fn session_options_follow_each_prompt() {
+        let pairs = |p: &[(&str, &str)]| p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let map = |p: &[(&str, &str)]| pairs(p).into_iter().collect::<HashMap<_, _>>();
+        let defaults = map(&[("model", "big"), ("effort", "low")]);
+        let changes = |have: &[(&str, &str)], want: &[(&str, &str)]| config_changes(&map(have), &pairs(want), &defaults);
+        assert_eq!(changes(&[], &[("model", "small")]), pairs(&[("model", "small")]));
+        assert_eq!(changes(&[("model", "small")], &[("model", "small")]), pairs(&[]));
+        assert_eq!(changes(&[("model", "small")], &[("effort", "high")]), pairs(&[("model", "big"), ("effort", "high")]));
+        // One whose default is unknown is left as it is.
+        assert_eq!(changes(&[("speed", "fast")], &[]), pairs(&[]));
     }
 
     /// The cut lands on a character boundary, so the retained output stays valid

@@ -1,7 +1,7 @@
 // npm run test:unit (Node 22.18+ loads the .ts module as it is).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fullUntil, limitNote, pickAccount, readChoice, usable } from "../../src/agents/taskChoice.ts";
+import { codexNote, forCodex, fullUntil, limitNote, pickAccount, readChoice, usable } from "../../src/agents/taskChoice.ts";
 import { limitsOf, noteLimits, parseLimits } from "../../src/agents/planLimits.ts";
 
 const NOW = 1_000_000;
@@ -63,4 +63,15 @@ test("the orchestrator hears of the plan in steps of ten", () => {
   assert.equal(limitNote(at(10, 79), NOW), limitNote(null, NOW));
   assert.match(limitNote(at(10, 87), NOW), /over 80%/);
   assert.match(limitNote(at(100, 87), NOW), /over 90%/);
+});
+
+test("a choice is for Codex by its name or by a model it has", () => {
+  const is = (model) => forCodex(model === undefined ? undefined : { model, effort: null, why: "" }, [null, "gpt-6.2-sol"]);
+  assert.deepEqual(["codex", "gpt-6.2-sol", "gpt-9", "opus", null, undefined].map(is), [true, true, false, false, false, false]);
+});
+
+test("the orchestrator hears of the limits of Codex", () => {
+  assert.equal(codexNote(null, NOW), "Codex limits: enough left.");
+  assert.equal(codexNote(at(85, 10), NOW), "Codex limits: over 80% used.");
+  assert.match(codexNote(at(100, 10), NOW), /reached/);
 });

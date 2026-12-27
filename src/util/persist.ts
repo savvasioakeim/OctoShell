@@ -76,6 +76,7 @@ export const KEY = {
   onboardingDone: "octoshell.onboardingDone",
   agentCommands: (id: string) => `octoshell.commands.${id}`,
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
+  codexNote: (id: string) => `octoshell.codexnote.${id}`,
   agentCfgDir: (id: string) => `octoshell.cfgdir.${id}`,
   collapsed: "octoshell.collapsed",
   blocks: (id: string) => `octoshell.blocks.${id}`,
