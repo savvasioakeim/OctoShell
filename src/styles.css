@@ -108,6 +108,14 @@ html {
   color: transparent;
 }
 
+/* The outline icons of the big buttons (New worktree, New project, Settings), of a
+   worktree and of the chats. The default theme has its neon; the others set these
+   from their accent, in applyPalette. */
+:root {
+  --icon-from: #e879f9;
+  --icon-to: #7c5cff;
+}
+
 /* Primary/accent action button (e.g. "+ Add profile"). Solid accent fill;
    brightens slightly on hover. Both colours come from the palette: the fill
    used to be a hardcoded #663399 commented "accent", which was not even our

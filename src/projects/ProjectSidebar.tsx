@@ -368,8 +368,8 @@ export function ProjectSidebar(props: Props) {
                   Inline defs so the url() ref resolves in WebView2. */}
               <defs>
                 <linearGradient id="wt-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
+                  <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                  <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
                 </linearGradient>
               </defs>
               <line x1="6" y1="3" x2="6" y2="15" />
@@ -673,8 +673,8 @@ export function ProjectSidebar(props: Props) {
             >
               <defs>
                 <linearGradient id="wt-grad-btn" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                  <stop offset="0%" stopColor="#e879f9" />
-                  <stop offset="100%" stopColor="#7c5cff" />
+                  <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                  <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
                 </linearGradient>
               </defs>
               <line x1="6" y1="3" x2="6" y2="15" />
@@ -692,8 +692,8 @@ export function ProjectSidebar(props: Props) {
           <svg viewBox="0 0 24 24" fill="none" stroke="url(#nav-grad)" strokeWidth="2.5" strokeLinecap="round" className="h-4 w-4 shrink-0" aria-hidden>
             <defs>
               <linearGradient id="nav-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                <stop offset="0%" stopColor="#e879f9" />
-                <stop offset="100%" stopColor="#7c5cff" />
+                <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
               </linearGradient>
             </defs>
             <line x1="12" y1="5" x2="12" y2="19" />
@@ -710,8 +710,8 @@ export function ProjectSidebar(props: Props) {
           <svg viewBox="0 0 24 24" fill="none" stroke="url(#nav-grad2)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>
             <defs>
               <linearGradient id="nav-grad2" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="24">
-                <stop offset="0%" stopColor="#e879f9" />
-                <stop offset="100%" stopColor="#7c5cff" />
+                <stop offset="0%" style={{ stopColor: "var(--icon-from)" }} />
+                <stop offset="100%" style={{ stopColor: "var(--icon-to)" }} />
               </linearGradient>
             </defs>
             <circle cx="12" cy="12" r="3" />
