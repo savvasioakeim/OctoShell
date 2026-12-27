@@ -87,7 +87,7 @@ await scenario(async () => {
   await chats();
   check("the list of chats says which has an agent at work", await there({ text: "1 working" }));
   console.log(`      ${screenshot("chats-list")}`);
-  await call("click", { role: "button", name: "Close", exact: true });
+  await call("click", { role: "button", name: "Close the list of chats" });
   await ask("the second chat");
   check("the orchestrator knows only this chat's projects", sent().includes("chats-red") && !sent().includes("chats-blue"), sent().slice(-600));
 

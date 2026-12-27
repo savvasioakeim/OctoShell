@@ -1096,7 +1096,7 @@ function ModelCatalog({
             <h3 className="text-sm font-semibold text-gray-100">📚 Browse models</h3>
             <p className="text-[11px] text-muted">Recommended picks + the live Ollama library.</p>
           </div>
-          <button onClick={onClose} aria-label="Close" className="text-muted hover:text-gray-200">
+          <button onClick={onClose} aria-label="Close the list of models" className="text-muted hover:text-gray-200">
             <CloseIcon />
           </button>
         </div>

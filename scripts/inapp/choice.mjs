@@ -82,7 +82,7 @@ await scenario(async () => {
   await call("scroll", { text: "Accounts that may take over" });
   check("Settings list the accounts that may take over", (await call("find", { role: "checkbox", name: "two" })).matches[0]?.flags?.includes("checked"));
   console.log(`      ${screenshot("choice-settings")}`);
-  await call("click", { role: "button", name: "Close", exact: true });
+  await call("click", { role: "button", text: "Close", exact: true });
 
   // Both full: the first refusal is an ordinary failure, and what comes next waits.
   fill(two, 25);

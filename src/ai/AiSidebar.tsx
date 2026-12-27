@@ -2136,7 +2136,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               <span className="text-[11px] text-muted">{sessions.length}</span>
               <button
                 onClick={() => setSessionMenu(false)}
-                aria-label="Close"
+                aria-label="Close the list of chats"
                 className="ml-auto rounded-sm px-2 py-0.5 text-sm text-muted hover:bg-edge hover:text-gray-200"
               >
                 <CloseIcon />
