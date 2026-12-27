@@ -133,7 +133,12 @@ export function createWorktreeScript(opts: { dirName: string; branchName: string
       "  Remove-Item -LiteralPath $wt -Recurse -Force -ErrorAction SilentlyContinue;" +
       "  if(Test-Path $wt){Write-Output ('ERR:a leftover folder for this worktree could not be deleted (' + $wt + ') - close any shell or editor open in it, then retry');return}" +
       "};" +
-      `$r=git -C "$main" worktree add -b "${branchName}" "$wt"${baseArg} 2>&1;` +
+      // A branch that is only on GitHub, as of someone's pull request: that one, and
+      // not a new branch with its name.
+      `git -C "$main" show-ref --verify --quiet "refs/heads/${branchName}"; $here=$LASTEXITCODE -eq 0;` +
+      `git -C "$main" show-ref --verify --quiet "refs/remotes/origin/${branchName}"; $there=$LASTEXITCODE -eq 0;` +
+      `if(-not $here -and $there){$r=git -C "$main" worktree add --track -b "${branchName}" "$wt" "origin/${branchName}" 2>&1}` +
+      `else{$r=git -C "$main" worktree add -b "${branchName}" "$wt"${baseArg} 2>&1};` +
       `if($LASTEXITCODE -ne 0){$r=git -C "$main" worktree add "$wt" "${branchName}" 2>&1};` +
       "if($LASTEXITCODE -ne 0){Write-Output ('ERR:'+($r -join ' '))}else{Write-Output $wt}"
     );
@@ -156,9 +161,12 @@ export function createWorktreeScript(opts: { dirName: string; branchName: string
     `  rm -rf "$wt" 2>/dev/null`,
     `  if [ -e "$wt" ]; then echo "ERR:a leftover folder for this worktree could not be deleted ($wt) - close any shell or editor open in it, then retry"; exit 0; fi`,
     `fi`,
-    `r=$(git -C "$main" worktree add -b ${shq(branchName)} "$wt"${baseArg} 2>&1) || ` +
-      `r=$(git -C "$main" worktree add "$wt" ${shq(branchName)} 2>&1) || ` +
-      `{ echo "ERR:$(printf '%s' "$r" | tr '\\n' ' ')"; exit 0; }`,
+    `has() { git -C "$main" show-ref --verify --quiet "$1"; }`,
+    `if ! has ${shq(`refs/heads/${branchName}`)} && has ${shq(`refs/remotes/origin/${branchName}`)}; then`,
+    `  r=$(git -C "$main" worktree add --track -b ${shq(branchName)} "$wt" ${shq(`origin/${branchName}`)} 2>&1)`,
+    `else`,
+    `  r=$(git -C "$main" worktree add -b ${shq(branchName)} "$wt"${baseArg} 2>&1) || r=$(git -C "$main" worktree add "$wt" ${shq(branchName)} 2>&1)`,
+    `fi || { echo "ERR:$(printf '%s' "$r" | tr '\\n' ' ')"; exit 0; }`,
     `echo "$wt"`,
   ].join("\n");
 }
@@ -216,6 +224,11 @@ export function worktreePrPollScript(split: string): string {
 export function prViewJsonScript(): string {
   const fields = "number,state,reviewDecision,reviews,comments";
   return pick(`gh pr view --json ${fields} 2>$null`, `gh pr view --json ${fields} 2>/dev/null`);
+}
+
+/** The repository's open PRs as JSON. */
+export function openPrsScript(fields: string): string {
+  return `gh pr list --state open --limit 100 --json ${fields}`;
 }
 
 /** A PR's review comments, for the agent to resolve. */

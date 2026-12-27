@@ -51,9 +51,8 @@ fn kind_of(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// Write `bytes` into `dir` under a name made of them, so a repeat is one file.
-fn keep_in(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+fn keep_in(dir: &Path, bytes: &[u8], kind: &str) -> Result<PathBuf, String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let kind = kind_of(bytes).ok_or("not a picture")?;
     let mut h = DefaultHasher::new();
     bytes.hash(&mut h);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -63,15 +62,15 @@ fn keep_in(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Delete the pictures of `dir` that were kept longer than `keep`.
+/// Delete the pictures and pages of `dir` that were kept longer than `keep`.
 fn sweep(dir: &Path, keep: Duration) {
     let Ok(files) = std::fs::read_dir(dir) else { return };
     for f in files.flatten() {
-        let picture = f.path().extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.contains(&e));
+        let ours = f.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e == "html" || KINDS.contains(&e));
         let old = f.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok())
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .is_some_and(|age| age > keep);
-        if picture && old {
+        if ours && old {
             let _ = std::fs::remove_file(f.path());
         }
     }
@@ -85,10 +84,25 @@ pub fn keep_picture(data: String) -> Result<String, String> {
         return Err("over 20 MB".into());
     }
     let bytes = STANDARD.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+    let kind = kind_of(&bytes).ok_or("not a picture")?;
+    keep(&bytes, kind).map(|p| p.to_string_lossy().into_owned())
+}
+
+fn keep(bytes: &[u8], kind: &str) -> Result<PathBuf, String> {
     let dir = platform::pictures_dir();
     static SWEPT: Once = Once::new();
     SWEPT.call_once(|| sweep(&dir, KEEP));
-    keep_in(&dir, &bytes).map(|p| p.to_string_lossy().into_owned())
+    keep_in(&dir, bytes, kind)
+}
+
+/// Open an HTML block of a reply in the browser. `html` is the file `pageFile` makes,
+/// which keeps the agent's page from running anything or reaching the network.
+#[tauri::command(async)]
+pub fn open_page(html: String) -> Result<(), String> {
+    if html.len() as u64 > MAX_BYTES {
+        return Err("over 20 MB".into());
+    }
+    crate::pty::open_in_browser(&keep(html.as_bytes(), "html")?.to_string_lossy())
 }
 
 #[cfg(test)]
@@ -116,16 +130,17 @@ mod tests {
     fn a_kept_picture_is_one_file_until_it_is_old() {
         let dir = std::env::temp_dir().join(format!("octoshell-pictures-test-{}", std::process::id()));
         let png = b"\x89PNG\r\n\x1a\nrest";
-        let path = keep_in(&dir, png).unwrap();
-        assert_eq!(keep_in(&dir, png).unwrap(), path);
+        let path = keep_in(&dir, png, kind_of(png).unwrap()).unwrap();
+        assert_eq!(keep_in(&dir, png, "png").unwrap(), path);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        assert!(keep_in(&dir, b"<script>").is_err());
+        assert!(kind_of(b"<script>").is_none());
+        let page = keep_in(&dir, b"<h1>a</h1>", "html").unwrap();
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();
         sweep(&dir, KEEP);
         assert!(path.exists(), "still new");
         std::thread::sleep(Duration::from_millis(30));
         sweep(&dir, Duration::from_millis(1));
-        assert!(!path.exists() && dir.join("notes.txt").exists());
+        assert!(!path.exists() && !page.exists() && dir.join("notes.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

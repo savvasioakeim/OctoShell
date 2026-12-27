@@ -28,6 +28,7 @@ mod sysstats;
 #[cfg(all(debug_assertions, test_bridge))]
 mod testbridge;
 mod timezone;
+mod together;
 mod tunnel;
 mod worktrees;
 
@@ -229,6 +230,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             badge::badge_set,
             pictures::keep_picture,
+            pictures::open_page,
             pictures::read_picture,
             pty::open_new_tab,
             pty::write_to_terminal,
@@ -258,6 +260,7 @@ pub fn run() {
             worktrees::worktree_loss,
             worktrees::remove_worktree,
             worktrees::worktree_is_spent,
+            together::merge_together,
             hooks::hook_file_read,
             hooks::hook_file_write,
             hooks::claude_hooks,
@@ -274,6 +277,8 @@ pub fn run() {
             docker::set_sandbox_enabled,
             acp::acp_send,
             acp::acp_cancel,
+            acp::acp_steer,
+            acp::acp_interrupt,
             acp::acp_oneshot,
             ollama::ollama_version,
             ollama::ollama_tags,

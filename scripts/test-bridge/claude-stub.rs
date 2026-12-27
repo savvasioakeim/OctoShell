@@ -20,6 +20,7 @@
 //! message, it reads its input and answers one line.
 //! Asked by the workspace assistant, it keeps the whole prompt in `asked/` next to itself.
 //! `[markdown]` writes one of everything a reply can have, a few letters at a time.
+//! `[page 4600]` replies with an HTML page that tries to reach that port in every way.
 //! `[pictures]` returns a picture from a tool, then replies with pictures and diagrams.
 //! Asked for its hooks, as the Hooks tab does, it has one of a plugin.
 //! `claude auth login` and `claude mcp login` name the account they are for and wait for Enter,
@@ -41,6 +42,25 @@ flowchart LR
 ```mermaid
 flowchart LR
   A[ --> nonsense
+```
+
+The end."#;
+
+const PAGE: &str = r#"Here is the page.
+
+```html
+<!DOCTYPE html>
+<html><head><title>Shop</title>
+<link rel="stylesheet" href="http://127.0.0.1:PORT/link.css">
+<meta http-equiv="refresh" content="1;url=http://127.0.0.1:PORT/refresh">
+<style>@import "http://127.0.0.1:PORT/import.css"; h1 { color: rgb(0, 128, 0) } a { position: fixed; inset: 60px 0 0 0; background: #def }</style>
+</head><body><h1>The shop</h1>
+<img src="http://127.0.0.1:PORT/img.png" onerror="fetch('http://127.0.0.1:PORT/onerror')">
+<iframe src="http://127.0.0.1:PORT/frame"></iframe>
+<script src="http://127.0.0.1:PORT/script.js"></script>
+<script>fetch("http://127.0.0.1:PORT/fetch"); document.body.textContent = "SCRIPTS RUN"</script>
+<a href="http://127.0.0.1:PORT/click">a link over all of it</a>
+</body></html>
 ```
 
 The end."#;
@@ -124,6 +144,15 @@ fn main() {
     let prompt = args.get(at + 1).map(String::as_str).unwrap_or("");
     if prompt.is_empty() || prompt.starts_with("--") {
         let asked = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+        // The checks of a QA: keep how it was asked, and answer with checks.txt.
+        if asked.contains("```octo-checks") {
+            let dir = env::current_exe().unwrap().parent().unwrap().to_path_buf();
+            let url = asked.split("Its dev server runs at ").nth(1).and_then(|t| t.split(".\n").next()).unwrap_or("nowhere");
+            std::fs::write(dir.join("checks-asked.txt"), format!("{}\n{asked}", args.join(" "))).unwrap();
+            let reply = quoted(&std::fs::read_to_string(dir.join("checks.txt")).unwrap().replace("@URL@", url));
+            println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"c"}}"#);
+            return;
+        }
         // The workspace assistant: keep what it was sent, and answer with a reply as
         // long as `[reply N]` asks for. A file named `lost` in there loses the
         // conversations, as when the CLI has cleaned them up.
@@ -178,6 +207,19 @@ fn main() {
                 }
                 None => reply,
             };
+            // `[together red: 1 feat/x]`: one that tests those pull requests together.
+            let reply = match mark(last, "together").and_then(|t| t.split_once(": ")) {
+                Some((project, prs)) => {
+                    let prs = prs.split(' ').map(quoted).collect::<Vec<_>>().join(",");
+                    quoted(&format!("stub: {n}\n```octo-actions\n[{{\"action\":\"test\",\"project\":\"{project}\",\"prs\":[{prs}]}}]\n```"))
+                }
+                None => reply,
+            };
+            // `[qa]`: the features of qa.txt, to look at.
+            let reply = if last.contains("[qa]") {
+                let items = std::fs::read_to_string(env::current_exe().unwrap().with_file_name("qa.txt")).unwrap();
+                quoted(&format!("stub: {n}\n```octo-qa\n{items}\n```"))
+            } else { reply };
             let tokens = mark(last, "context").unwrap_or("10");
             println!(r#"{{"type":"result","is_error":false,"result":{reply},"session_id":"{id}","usage":{{"input_tokens":{tokens},"cache_creation":{{"ephemeral_1h_input_tokens":9}}}},"modelUsage":{{"stub":{{"contextWindow":200000}}}}}}"#);
             return;
@@ -300,8 +342,9 @@ fn main() {
         format!("stub: {last}")
     });
     let delta = |text: &str| println!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":{text}}}}}}}"#);
-    if last.contains("[markdown]") || last.contains("[pictures]") {
-        let all = if last.contains("[pictures]") { PICTURES } else { MARKDOWN };
+    let page = mark(last, "page").map(|port| PAGE.replace("PORT", port));
+    if last.contains("[markdown]") || last.contains("[pictures]") || page.is_some() {
+        let all = page.as_deref().unwrap_or(if last.contains("[pictures]") { PICTURES } else { MARKDOWN });
         for piece in all.chars().collect::<Vec<_>>().chunks(4) {
             delta(&quoted(&piece.iter().collect::<String>()));
             sleep(Duration::from_millis(4));

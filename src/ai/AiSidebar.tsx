@@ -15,13 +15,17 @@ import { WorkingNode } from "../blocks/WorkingNode";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
 import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
+import { fitReports } from "./reports";
 import type { PeerLink } from "../shell/ShellController";
 import { normCwd } from "../agents/contracts";
-import { parseQa, stepsOf } from "../qa/parseQa";
+import { parseQa, pointsIn, stepsOf } from "../qa/parseQa";
+import { qaChecks, type Place } from "../qa/qaChecks";
 import { qaHistory, qaKey } from "../qa/qaHistory";
 import { QaHistoryButton } from "../qa/QaHistoryButton";
 import { openQaWindow } from "../qa/qaHost";
-import type { QaItem, QaResult } from "../qa/qaTypes";
+import { ticked, type QaChecks, type QaItem, type QaResult } from "../qa/qaTypes";
+import { FIX, findPrs, noteWantsFix, report, wantsFix } from "../qa/together";
+import { openPrs, qaOf, runTogether } from "../qa/runTogether";
 import { aggregateReviews, type ReviewSnapshot } from "../review/ReviewAgentController";
 import { checkLines } from "../review/newWork";
 import { serviceStore } from "../services/serviceStore";
@@ -30,7 +34,7 @@ import { fmtTime } from "../blocks/AgentBlock";
 import { CLAUDE_MODELS, EFFORT_LEVELS, PROVIDER_DEFS, supportsProfile } from "../agents/providers";
 import { isCommand, isCompact, isReport, isUpkeep, matchCommands, offered, parseContextUsage, pickModel } from "../agents/slash";
 import { modStore } from "../mods/modStore";
-import { registerOrchestrator, registerOrchestratorControl, registerQaRequester } from "../strategy/orchestratorBridge";
+import { registerOrchestrator, registerOrchestratorControl, registerQaOpener, registerQaRequester } from "../strategy/orchestratorBridge";
 import { settingsStore, useSettings } from "../settings/settingsStore";
 import { dragHasFiles, filesFromDrop, filesFromPaste, saveDroppedFile } from "../util/drop";
 import { memoryStore, type Recalled } from "../memory/memoryStore";
@@ -109,6 +113,8 @@ const client = new AiClient();
 interface Run {
   /** The projects it sent work to. */
   watched: Set<string>;
+  /** Pull requests tested together conflicted or failed, and it has not gone on yet. */
+  tested?: boolean;
   /** Which of them were busy when last looked at. A chat that is not open does not
    *  look, so what ended meanwhile is taken up when it opens again. */
   busy: Map<string, boolean>;
@@ -209,13 +215,14 @@ const working = (p: ProjectRef): boolean => atWork(p.controller.getSnapshot()) |
 const OFFER_QA = "All automated code reviews finished with NO blocking issues. If the dispatched work is complete, tell the user briefly and offer QA — emit an ```octo-qa block for the finished features.";
 
 /** A compact, model-readable digest of a project's recent activity. */
-function summarizeBlocks(blocks: Block[], max = 8): string {
+function summarizeBlocks(blocks: Block[], reportId?: string, max = 8): string {
   const recent = blocks.slice(-max).map((b) => {
     if (b.kind === "command") {
       return `$ ${b.command}  [${b.status}${b.exitCode ? ` ${b.exitCode}` : ""}]\n${truncate(b.outputText, 300)}`;
     }
     if (b.kind === "agentText") {
       const who = b.role === "user" ? "🧑 user" : `🤖 ${b.provider ?? "agent"}`;
+      if (b.id === reportId) return `${who}: (its last report, below)`;
       return `${who}: ${truncate(b.text, 500)}`;
     }
     if (b.kind === "agentApproval") {
@@ -231,10 +238,10 @@ function summarizeBlocks(blocks: Block[], max = 8): string {
  *  timestamp lets the caller tell a fresh result from one left over from a
  *  PREVIOUS task (the report is "the last assistant message", which stays the old
  *  one until a freshly-dispatched turn writes its own). */
-function lastAgentReport(blocks: Block[], max = 1500): { text: string; at: number } | null {
+function lastAgentReport(blocks: Block[]): { id: string; text: string; at: number } | null {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i];
-    if (b.kind === "agentText" && b.role === "assistant" && !b.command) return { text: truncate(b.text, max), at: b.startedAt };
+    if (b.kind === "agentText" && b.role === "assistant" && !b.command) return { id: b.id, text: b.text, at: b.startedAt };
   }
   return null;
 }
@@ -470,7 +477,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 330)}px`;
   }, [input]);
 
   // Load the chats from SQLite once, and move any localStorage copy into it.
@@ -702,17 +709,19 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const snap = snaps.get(p.id);
       return p.id === activeId || !!snap?.touched;
     });
+    const reports = new Map(relevant.map((p) => [p.id, lastAgentReport(snaps.get(p.id)?.blocks ?? [])]));
+    const fit = fitReports([...reports].flatMap(([id, r]) => (r ? [{ id, text: r.text, at: r.at }] : [])));
     const projects = relevant.map((p) => {
       const snap = snaps.get(p.id);
       const status = `agent: ${snap?.agentBusy ? "running" : snap?.agentChecking ? "finished, its work is being checked (not done yet)" : "idle"}${choosing ? `, model: ${p.controller.modelInUse() ?? "default"}` : ""}, shell: ${snap?.busy ? "busy" : "idle"}`;
-      const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks) : "(no activity yet)";
+      const body = snap && snap.blocks.length ? summarizeBlocks(snap.blocks, reports.get(p.id)?.id) : "(no activity yet)";
       // The agent's last written report in full — the authoritative outcome the
       // orchestrator must trust (PR URLs, hashes, done-claims) — but ONLY if it's
       // actually from the latest turn. Stamp it with its age and flag it when a
       // newer task was dispatched after it (then the report is from the PREVIOUS
       // task, not the running one) so the orchestrator never reads a stale report
       // as the current result and re-dispatches or "completes" wrongly.
-      const report = snap?.blocks.length ? lastAgentReport(snap.blocks, 1000) : null;
+      const report = reports.get(p.id);
       let reportLine = "";
       if (report) {
         const stale = report.at < lastDispatchAt(snap!.blocks);
@@ -723,7 +732,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           : snap?.agentBusy
             ? " (turn still in progress — may be partial)"
             : "";
-        reportLine = `\n📋 agent's last report (${AGE})${flag}: ${report.text}`;
+        reportLine = `\n📋 agent's last report (${AGE})${flag}: ${fit.get(p.id)}`;
       }
       // The independent review agent's verdict — so the orchestrator TRUSTS it
       // instead of re-inspecting the diff itself (its report doesn't otherwise
@@ -740,9 +749,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
             : "ended without a verdict";
         reviewLine += `\n🔎 review agent: ${state}${rev.verdict?.summary ? ` — ${rev.verdict.summary}` : ""}`;
       }
-      const digest = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]\n${body}${reportLine}${reviewLine}`;
-      // Cap each project's digest so one chatty project can't dominate the budget.
-      const key = truncate(digest, PROJECT_DIGEST_CAP);
+      // The rest is capped so one chatty project can't dominate. The report has its own limit.
+      const key = `## ${p.name} — ${snap?.cwd || "(home)"} [${status}]\n${truncate(body, PROJECT_DIGEST_CAP)}${reportLine}${reviewLine}`;
       // Its age alone is no news.
       return { id: p.id, key, text: report ? key.replace(AGE, fmtAge(report.at)) : key };
     });
@@ -783,6 +791,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           : []),
         '- "cancel" stops a running agent: {"action":"cancel","project":"<name>"}.',
         '- ALWAYS add "branch" to a "cancel" or "review" whose target is a worktree: {"action":"cancel","project":"<repo>","branch":"<branch-name>"}. The same branch name can exist as a worktree in several repos (a ticket spanning fe+be), and project alone can then hit the wrong agent. With "branch" the target is exact.',
+        '- PULL REQUESTS TOGETHER: {"action":"test","project":"<repo>","prs":[12,"feat/x"]} merges open pull requests of one repo, by number or branch, into a worktree of their own and runs the project\'s tests there. Nothing changes on GitHub. Propose it when two or more open pull requests of a repo belong to the same task or touch the same parts and their agents have finished, and pick only those. A 🧪 note then tells you what conflicted and how the tests went, with the QA already in it, so don\'t write one. Don\'t repeat it when none of them has changed, and never dispatch to a "together-" worktree.',
         "- Prefer dispatching to idle agents; don't interrupt a busy one unless the user asks. A task for an agent that is at work waits, and goes by itself when that agent has finished.",
         "- NEVER instruct an agent to start a long-running server (`npm run dev`, `next dev`, `vite`, etc.) — a blocking server never returns, so the agent's turn hangs forever. Agents should only build/commit/test-with-exit. Running servers is OctoShell's job: the user (or QA mode) starts them as managed services with their own port. If a task needs a live server, say so in prose and let OctoShell run it — don't put it in a dispatch prompt.",
         "- Propose multiple actions (one array, multiple objects) to fan work across projects in parallel.",
@@ -1260,6 +1269,23 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         fail("session cost limit reached — raise it in Settings, then retry.");
         return;
       }
+      if (a.kind === "together") {
+        const src = resolveProject(a.project, "idle");
+        if (!src || !onCreateWorktree) return fail(`no project in this chat matches "${a.project}" — add the repo, then retry.`);
+        const cwd = src.controller.getCwd();
+        const open = await openPrs(cwd);
+        const { prs, problem } = findPrs(a.prs, open);
+        if (problem) return fail(problem);
+        const outcome = await runTogether({ cwd, picked: prs, open, worktree: (branch) => onCreateWorktree(src.id, branch, chat) });
+        const qa = qaOf(a.project, cwd, outcome);
+        // A description may hold a code block, which would end this one.
+        const block = qa.length ? `\n\n\`\`\`octo-qa\n${JSON.stringify(qa).replace(/`/g, "\\u0060")}\n\`\`\`` : "";
+        append(chat, [{ role: "assistant", content: report(a.project, outcome) + block }]);
+        mark(chat, key, "done");
+        // In a watched chat a conflict or a failure is for the orchestrator to follow up.
+        if (liveWatchRef.current && wantsFix(outcome)) runOf(chat).tested = true;
+        return;
+      }
       const choice = a.kind === "dispatch" ? a.choice : undefined;
       if (a.kind === "dispatch") {
         const doing = `${chat}/${key}`;
@@ -1454,7 +1480,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
    *  approvals that carry a note) become a fix task on that feature's branch agent;
    *  clean approvals and skips do nothing. Then post a summary to the chat. */
   const finishQa = useCallback(
-    (results: QaResult[], items: QaItem[], chat: string) => {
+    (results: QaResult[], items: QaItem[], chat: string, checks?: QaChecks) => {
       const byId = new Map(items.map((i) => [i.id, i]));
       const cleaned: string[] = [];
       const failed: string[] = [];
@@ -1479,12 +1505,16 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         const steps = stepsOf(item);
         const checked = steps.length ? steps.map((s, n) => `${n + 1}) ${s}`).join(" ") : item.whatToCheck;
         if (r.verdict === "decline") {
-          prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}`;
+          const points = checks?.items[r.id];
+          const fine = steps.flatMap((_, n) => (ticked(r, points, n) ? [n + 1] : []));
+          const failing = (points ?? []).flatMap((p, n) => (p.state === "failed" && !ticked(r, points, n) ? [`\n\nThe check of step ${n + 1} failed. The command:\n${p.command}\nWhat it printed:\n${p.output || "(nothing)"}`] : []));
+          prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}${fine.length ? ` These steps were fine: ${fine.join(", ")}.` : ""}${failing.join("")}`;
         } else if (r.verdict === "approve" && (notes || r.images?.length)) {
           prompt = `The feature "${item.title}" passed QA with one note: ${notes || "see the screenshots"}.${shots} Apply that tweak and nothing else.`;
         }
         if (prompt) {
-          const tab = resolveByBranch(item);
+          // What was tried together is fixed in its own branch, never in another one.
+          const tab = item.runIn ? findWorktreeTab(item.project ?? "", item.branch ?? "") : resolveByBranch(item);
           if (!tab) {
             failed.push(`${item.title} (no worktree found)`);
             continue;
@@ -1496,7 +1526,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           continue;
         }
         // CLEAN approve (no fix follow-up) → optionally auto-remove its worktree.
-        if (r.verdict === "approve" && autoClean === "onApprove" && onCloseProject) {
+        if (r.verdict === "approve" && !item.runIn && autoClean === "onApprove" && onCloseProject) {
           const tab = resolveByBranch(item);
           if (tab && item.branch) {
             onCloseProject(tab.id);
@@ -1528,7 +1558,9 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           if (!item) return null;
           const v = r.verdict === "approve" ? "✓ approve" : r.verdict === "decline" ? "✗ decline" : "— no verdict";
           const notes = r.notes?.trim();
-          return `- **${item.title}** — ${v}${notes ? ` · note: ${notes}` : ""}`;
+          const n = pointsIn(item).length;
+          const done = Array.from({ length: n }, (_, i) => ticked(r, checks?.items[r.id], i)).filter(Boolean).length;
+          return `- **${item.title}** — ${v}${done ? ` · ${done} of ${n} steps ticked` : ""}${notes ? ` · note: ${notes}` : ""}`;
         })
         .filter(Boolean)
         .join("\n");
@@ -1573,6 +1605,29 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     [tabs],
   );
 
+  /** The open project a QA item runs in. */
+  const qaTab = useCallback(
+    (item: QaItem): ProjectRef => {
+      const tab = item.runIn ? findWorktreeTab(item.project ?? "", item.runIn) : resolveByBranch(item);
+      if (tab) return tab;
+      throw new Error(
+        `No open project/worktree for "${item.project}"` +
+          (item.branch ? ` (branch "${item.runIn ?? item.branch}")` : "") +
+          ". Open it in OctoShell, then retry.",
+      );
+    },
+    [findWorktreeTab, resolveByBranch],
+  );
+
+  qaChecks.place = (item): Place => {
+    const tab = qaTab(item);
+    const cwd = tab.controller.getCwd();
+    // From the base checkout they would prove things about other code.
+    if (item.branch && !isWorktreeCwd(cwd)) throw new Error(`The worktree of "${item.runIn ?? item.branch}" is not open, so there is nothing to check it in.`);
+    const command = projectConfigStore.get(cwd).dev || item.startCommand;
+    return { cwd, remade: !!item.runIn, start: command ? () => serviceStore.start({ name: tab.name, cwd, command }) : undefined };
+  };
+
   /** Open the floating QA window for these items, wiring server-start (both the
    *  feature's own server and any backend it needs) and the finish handler. */
   const startQa = useCallback(
@@ -1607,14 +1662,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 : undefined;
             return { url, warning };
           }
-          const tab = resolveByBranch(item);
-          if (!tab) {
-            throw new Error(
-              `No open project/worktree for "${item.project}"` +
-                (item.branch ? ` (branch "${item.branch}")` : "") +
-                ". Open it in OctoShell, then retry.",
-            );
-          }
+          const tab = qaTab(item);
           const cwd = tab.controller.getCwd();
           const command = projectConfigStore.get(cwd).dev || item.startCommand;
           if (!command) {
@@ -1632,15 +1680,22 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         },
         onClosed: (results) => {
           qaHistory.setResults(sid, results);
-          finishQa(results, items, chatId);
+          finishQa(results, items, chatId, qaChecks.get(sid));
+        },
+        checks: {
+          get: () => qaChecks.get(sid),
+          subscribe: qaChecks.subscribe,
+          act: (a) => (a === "write" ? void qaChecks.write(sid) : a === "run" ? void qaChecks.run(sid) : qaChecks.stop(sid)),
         },
       }, session?.results ?? undefined);
     },
-    [resolveByBranch, resolveBackend, finishQa, chatId],
+    [qaTab, resolveBackend, finishQa, chatId],
   );
 
-  /** Watched agents finished a turn — ping the assistant to continue the plan. */
-  const continueAfterAgents = (names: string[], offerQa: boolean) => {
+  useEffect(() => registerQaOpener((id) => startQa(qaHistory.get(id)?.items ?? [], id)), [startQa]);
+
+  /** Let a watched chat go on by itself, up to a number of steps. */
+  const goOn = (text: string) => {
     if (run.steps >= MAX_AUTO_STEPS) {
       run.watched.clear();
       append(chatId, [
@@ -1653,12 +1708,17 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     }
     run.steps += 1;
     run.asked = true;
+    void ask(`👁 (live watch) ${text}`);
+  };
+
+  /** Watched agents finished a turn — ping the assistant to continue the plan. */
+  const continueAfterAgents = (names: string[], offerQa: boolean) => {
     // Keep this message SHORT — the agent's actual report lives in the freshly
     // rebuilt system digest below (which never accumulates), so embedding it
     // here would bloat the thread every turn (and overflow the CLI prompt).
     const who = names.length === 1 ? `The agent in "${names[0]}" finished a turn. Read its latest report` : `The agents in ${names.map((n) => `"${n}"`).join(", ")} finished a turn. Read their latest reports`;
-    void ask(
-      `👁 (live watch) ${who} in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.${offerQa ? ` 👁 (review agents) ${OFFER_QA}` : ""}`,
+    goOn(
+      `${who} in the projects context, TRUST it, and advance the plan: dispatch ONLY the real next step — or, if everything is complete, reply briefly to the user WITHOUT an actions block.${offerQa ? ` 👁 (review agents) ${OFFER_QA}` : ""}`,
     );
   };
 
@@ -1698,7 +1758,12 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     for (const msg of messages) {
       if (msg.role !== "assistant") continue;
       const { items } = parseQa(parseActions(msg.content).clean);
-      if (items.length) qaHistory.add({ items, key: qaKey(msg.content) });
+      if (!items.length) continue;
+      const key = qaKey(msg.content);
+      const known = qaHistory.getSnapshot().some((s) => s.key === key);
+      const id = qaHistory.add({ items, key });
+      // Once this render is over, when a worktree made for it is among the projects.
+      if (!known && msg === messages[messages.length - 1]) setTimeout(() => qaChecks.auto(id), 500);
     }
   }, [messages]);
 
@@ -1760,7 +1825,10 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       run.busy.set(p.id, busy);
       if (prev && !busy && liveWatch) finished.push(p.name);
     }
+    const tested = run.tested && !thinking;
+    if (tested) run.tested = false;
     if (finished.length) continueAfterAgents(finished, takeOffer()); // one for all that settled
+    else if (tested && liveWatch) goOn(`The 🧪 note above says how the pull requests did together. ${FIX}`);
   });
 
   // Record every finished agent turn into workspace memory. Separate from live
@@ -1778,7 +1846,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const prev = memTurnsRef.current.get(p.id) ?? snap.agentTurns;
       memTurnsRef.current.set(p.id, snap.agentTurns);
       if (snap.agentTurns === prev) continue;
-      const report = lastAgentReport(snap.blocks, 4000);
+      const report = lastAgentReport(snap.blocks);
       if (!report) continue;
       // A turn that ends without producing a new report (cancelled, or a no-op)
       // must not re-store the previous one on every settle.
@@ -1791,7 +1859,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         project: p.name,
         branch: isWorktreeCwd(cwd) ? p.name : null,
         cwd,
-        text: report.text,
+        text: truncate(report.text, 4000),
         createdAt: report.at,
       });
     }
@@ -2254,6 +2322,15 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                   🔍 Open QA Mode ({qa.items.length} feature{qa.items.length > 1 ? "s" : ""})
                 </button>
               )}
+              {i === messages.length - 1 && !thinking && !liveWatch && noteWantsFix(m.content) && (
+                <button
+                  onClick={() => void ask(FIX)}
+                  title="It sends the fix to the agent of the later pull request, which pushes it to that pull request. You confirm it first, unless Auto is on."
+                  className="mt-2 w-full rounded-sm bg-accent/20 px-2 py-1.5 text-xs font-medium text-accent hover:bg-accent/30"
+                >
+                  🔧 Have the orchestrator fix it
+                </button>
+              )}
               {actions.length > 0 && (
                 <div className="mt-2 space-y-1.5">
                   {actions.map((a, j) => {
@@ -2384,7 +2461,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
               }
             }}
             placeholder="Ask about the projects of this chat…"
-            className="max-h-[220px] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
+            className="max-h-[330px] min-h-[2.85rem] flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-relaxed text-gray-100 caret-accent outline-hidden placeholder:text-muted"
           />
         </div>
       </div>
@@ -2585,13 +2662,16 @@ function ActionCard({
 }) {
   const isDispatch = action.kind === "dispatch";
   const isReview = action.kind === "review";
+  const isTogether = action.kind === "together";
   // Show the branch alongside the project so the user can see exactly which
   // worktree an action targets before confirming it.
-  const target = action.branch ? `${action.project} (${action.branch})` : action.project;
-  const doneLabel = isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
-  const dismissLabel = isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
-  const verbLabel = isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";
-  const verbIcon = isDispatch ? "🚀" : isReview ? "🔍" : "🛑";
+  const target = isTogether
+    ? `${action.project} (${action.prs.map((p) => (/^\d+$/.test(p) ? `#${p}` : p)).join(", ")})`
+    : action.branch ? `${action.project} (${action.branch})` : action.project;
+  const doneLabel = isTogether ? "Tested pull requests together in" : isDispatch ? "Sent a task to" : isReview ? "Started review on" : "Stopped the agent in";
+  const dismissLabel = isTogether ? "Test together" : isDispatch ? "Dispatch →" : isReview ? "Review" : "Cancel";
+  const verbLabel = isTogether ? "Test pull requests together in" : isDispatch ? "Send task to" : isReview ? "Start review on" : "Stop the agent in";
+  const verbIcon = isTogether ? "🔀" : isDispatch ? "🚀" : isReview ? "🔍" : "🛑";
 
   // In flight. Worktree dispatch can sit here for seconds (git + dependency copy),
   // and silence is what made people click Confirm again, so say so plainly.
@@ -2600,7 +2680,7 @@ function ActionCard({
       <div className="flex items-center gap-1.5 rounded-sm border border-accent/30 bg-accent/10 px-2 py-1.5 text-xs text-accent">
         <span className="animate-pulse">●</span>
         <span>
-          {isDispatch ? "Dispatching to" : isReview ? "Starting review on" : "Stopping"} <b>{target}</b>…
+          {isTogether ? "Merging and testing together in" : isDispatch ? "Dispatching to" : isReview ? "Starting review on" : "Stopping"} <b>{target}</b>…
         </span>
       </div>
     );
@@ -2642,7 +2722,7 @@ function ActionCard({
     return (
       <div className="rounded-sm border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-300">
         <div>
-          ⚠️ Couldn't {isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
+          ⚠️ Couldn't {isTogether ? "test together" : isDispatch ? "dispatch to" : isReview ? "review" : "cancel"} "{target}".
         </div>
         {reason && <div className="mt-0.5 break-words text-[11px] text-red-300/80">{reason}</div>}
       </div>

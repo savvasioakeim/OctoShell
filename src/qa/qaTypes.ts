@@ -9,6 +9,8 @@
 // the automated *review agent* (src/review/*), which vets a coding agent's diff
 // BEFORE QA is ever offered.
 
+import type { CheckPoint } from "./checkPlan";
+
 export type Verdict = "approve" | "decline";
 
 /** Which server a start request / status refers to: the feature's own server
@@ -40,6 +42,11 @@ export interface QaItem {
   project?: string;
   /** The worktree branch this feature lives on. */
   branch?: string;
+  /** Its server runs from the worktree on this branch instead, where it is merged
+   *  with others. A fix still goes to its own branch. */
+  runIn?: string;
+  /** A stranger's code is in it, so no command is run for it by itself. */
+  fork?: true;
   /** Shell command that starts this feature's dev server (run managed). */
   startCommand?: string;
   /** A backend the feature needs to run end-to-end (optional). */
@@ -60,7 +67,28 @@ export interface QaResult {
   /** Screenshots dropped onto this item, as real file paths — what the agent
    *  opens when a decline or a note is dispatched back to it. */
   images?: string[];
+  /** The steps you ticked or unticked, by place. One you left alone is ticked when its
+   *  check passed. */
+  ticks?: (boolean | null)[];
 }
+
+/** What commands can tell about a QA (qaChecks.ts). */
+export interface QaChecks {
+  /** `ready`: written, and waiting for you to see and run them. */
+  state: "writing" | "ready" | "running" | "done" | "stopped";
+  /** Why it stopped, or what it had to do without. */
+  note?: string;
+  /** By item, one for each of its steps. */
+  items: Record<string, CheckPoint[]>;
+  /** The folder each item's commands run in. */
+  folders?: Record<string, string>;
+  /** The dev server each item's commands ask. */
+  urls?: Record<string, string>;
+}
+
+/** Whether a step is ticked. */
+export const ticked = (r: QaResult | undefined, points: CheckPoint[] | undefined, i: number): boolean =>
+  r?.ticks?.[i] ?? points?.[i]?.state === "passed";
 
 // ---- cross-window event channel names (main ⇄ QA webview) ----
 export const QA = {
@@ -74,6 +102,10 @@ export const QA = {
   startServer: "qa://start-server",
   /** main → qa: a server's url/status for an item. */
   server: "qa://server",
+  /** main → qa: how its checks are. */
+  checks: "qa://checks",
+  /** qa → main: write them, run them, or stop. */
+  check: "qa://check",
   /** qa → main: the reviewer finished or closed the window. */
   closed: "qa://closed",
 } as const;
@@ -82,7 +114,9 @@ export interface QaLoadPayload {
   items: QaItem[];
   /** Verdicts and notes from an earlier pass, when reopening from QA history. */
   results?: QaResult[];
+  checks?: QaChecks;
 }
+export type QaCheckAct = "write" | "run" | "stop";
 /** qa → main: start this item's server of the given role. */
 export interface QaStartServerPayload {
   id: string;

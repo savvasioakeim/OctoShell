@@ -10,6 +10,14 @@ in a release; it becomes the next version's heading when that release is cut.
 
 ## Unreleased
 
+- The steps of a QA have checkboxes, and they are kept in the QA history.
+- "Check what you can" in the QA window has Claude write a command for each step
+  that one can prove. You read the commands, and OctoShell runs them, ticks the
+  steps that passed and shows what each one printed. Approving stays with you.
+  Settings can have each new QA checked by itself, which is off by default.
+- The orchestrator's panel starts half as wide again. If you had dragged it to a
+  width of your own, it stays as it was. The box you write to it in is half as tall
+  again, and grows further before it scrolls.
 - A command that fails in PowerShell now shows as failed, with its exit code. It
   used to come up green whatever happened, so a broken build looked like a clean
   one to you and to the orchestrator.
@@ -179,6 +187,21 @@ in a release; it becomes the next version's heading when that release is cut.
   you typed. Looking for the choices no longer holds up the window.
 - A project whose shell was ended from outside opens a new one. On Windows it kept
   saying that a command was running, in a shell that was gone.
+- Send now reaches Codex while it works, without stopping it. And Stop no longer makes
+  it, or another agent over ACP, forget the conversation.
+- When an agent replies with HTML, you can see it as a page, right in the reply or in
+  your browser. It runs no scripts and loads nothing from the web.
+- The orchestrator gets an agent's last report whole. It got only the first 1,000
+  characters, so it often said that a report had not arrived complete.
+- Try several pull requests together before you merge any: right-click a project and
+  choose Test PRs together. OctoShell merges the ones you pick into a worktree of
+  their own, leaves out and names those that conflict, runs the project's tests on
+  the rest and opens QA with what each one asks to be checked. Nothing changes on
+  GitHub or in your branches. The orchestrator can propose it too, for pull requests
+  that belong together, and with Auto on it does so by itself. When some conflict, or
+  fail only together, a button has the orchestrator send the fix to the right agent.
+- A new worktree for a branch that is only on GitHub starts from that branch. It used
+  to start a new one with the same name.
 - Updated the packages with open security advisories. The zip package, which only
   the updater brought in, is gone: our updates are never zip archives.
 

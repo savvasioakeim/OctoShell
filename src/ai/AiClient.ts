@@ -66,6 +66,8 @@ export interface ChatOpts {
   command?: boolean;
   /** Leave this turn out of the conversation. */
   keepOut?: boolean;
+  /** Its only tools read files, and only those of this folder. `claude` only. */
+  folder?: string;
 }
 
 /** A reply, and for the `claude` CLI the conversation it belongs to. */
@@ -117,6 +119,7 @@ export class AiClient {
       resume: opts?.resume ?? null,
       command: opts?.command ?? null,
       keepOut: opts?.keepOut ?? null,
+      folder: opts?.folder ?? null,
     });
   }
 

@@ -16,7 +16,8 @@
 //! Lifecycle: the first `acp_send` for a session spawns a long-lived task that
 //! initializes the agent, opens a session, then loops reading prompts off an
 //! mpsc channel — so later `acp_send`s for the same id continue the SAME
-//! conversation (not a fresh one-shot). `acp_cancel` drops the sender, ending the
+//! conversation (not a fresh one-shot). `acp_interrupt` ends the turn and `acp_steer` puts a
+//! message into it; both keep the conversation. `acp_cancel` drops the sender, ending the
 //! loop and closing the connection.
 //!
 //! STATUS: streaming + multi-prompt session, permission bridging, and client
@@ -39,7 +40,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
-    ContentBlock, CreateTerminalRequest, CreateTerminalResponse, EnvVariable, InitializeRequest,
+    CancelNotification, ContentBlock, CreateTerminalRequest, CreateTerminalResponse, EnvVariable, InitializeRequest,
     McpServer, McpServerStdio, SessionConfigValueId, SetSessionConfigOptionRequest,
     KillTerminalRequest, KillTerminalResponse, NewSessionRequest, PermissionOptionKind,
     PromptRequest, ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionOutcome,
@@ -47,7 +48,7 @@ use agent_client_protocol::schema::v1::{
     SessionNotification, TerminalExitStatus, TerminalId, TerminalOutputRequest,
     TerminalOutputResponse, TextContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
 };
-use agent_client_protocol::{AcpAgent, Agent, ConnectionTo};
+use agent_client_protocol::{AcpAgent, Agent, ConnectionTo, UntypedMessage};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncReadExt;
@@ -465,10 +466,26 @@ struct AcpDone {
     error: Option<String>,
 }
 
+/// codex-acp's own request for a message in the middle of a turn. An agent that has it
+/// says so in `initialize`, under `_meta.steering`.
+const STEERING_METHOD: &str = "_session/steering";
+
+/// How long a turn has to end after `session/cancel`. One that does not listen is ended
+/// with its session, which loses the conversation.
+const INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// What is asked of the turn in flight.
+enum TurnAsk {
+    /// A message for it. Answers whether the turn has it.
+    Steer(String, oneshot::Sender<Result<bool, String>>),
+    Interrupt,
+}
+
 /// One live ACP session: its prompt channel plus whether its adapter was
 /// launched inside the Docker sandbox (so a toggle flip can respawn it).
 struct AcpSession {
     tx: mpsc::UnboundedSender<String>,
+    asks: mpsc::UnboundedSender<TurnAsk>,
     sandboxed: bool,
     /// Cancel switch for the turn IN FLIGHT. Dropping `tx` only unblocks the
     /// prompt loop between turns — while a prompt is being awaited the loop is
@@ -533,6 +550,7 @@ impl AcpManager {
 
         let (tx, rx) = mpsc::unbounded_channel::<String>();
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (asks_tx, asks_rx) = mpsc::unbounded_channel();
         let auto_approve_flag = Arc::new(AtomicBool::new(auto_approve));
         // Seed the first prompt before anyone else can observe the session.
         let _ = tx.send(prompt);
@@ -540,6 +558,7 @@ impl AcpManager {
             id.clone(),
             AcpSession {
                 tx: tx.clone(),
+                asks: asks_tx,
                 sandboxed: want_sandbox,
                 cancel: cancel_tx,
                 auto_approve: auto_approve_flag.clone(),
@@ -549,7 +568,7 @@ impl AcpManager {
         let sessions = self.sessions.clone();
         let my_tx = tx;
         tauri::async_runtime::spawn(async move {
-            let err = run_session(app.clone(), id.clone(), cwd, command, sandbox_image, sandbox_command, rx, cancel_rx, auto_approve_flag, session_config)
+            let err = run_session(app.clone(), id.clone(), cwd, command, sandbox_image, sandbox_command, rx, asks_rx, cancel_rx, auto_approve_flag, session_config)
                 .await
                 .err()
                 .map(|e| e.to_string());
@@ -588,6 +607,11 @@ impl AcpManager {
         if let Some(tx) = self.oneshots.lock().unwrap().remove(id) {
             let _ = tx.send(());
         }
+    }
+
+    /// Ask something of the turn in flight. False when there is no session.
+    fn ask(&self, id: &str, ask: TurnAsk) -> bool {
+        self.sessions.lock().unwrap().get(id).is_some_and(|s| s.asks.send(ask).is_ok())
     }
 
     fn register_oneshot(&self, id: String, tx: oneshot::Sender<()>) {
@@ -635,6 +659,7 @@ async fn run_session(
     sandbox_image: Option<String>,
     sandbox_command: Option<String>,
     mut rx: mpsc::UnboundedReceiver<String>,
+    mut asks: mpsc::UnboundedReceiver<TurnAsk>,
     mut cancel_rx: watch::Receiver<bool>,
     auto_approve: Arc<AtomicBool>,
     session_config: Vec<(String, String)>,
@@ -874,7 +899,8 @@ async fn run_session(
             // commands to us (create/output/wait/kill/release above).
             let mut init = InitializeRequest::new(ProtocolVersion::V1);
             init.client_capabilities.terminal = true;
-            conn.send_request(init).block_task().await?;
+            let init = conn.send_request(init).block_task().await?;
+            let steers = init.meta.as_ref().and_then(|m| m.get("steering")?.get("supported")?.as_bool()) == Some(true);
             let mut new_session = NewSessionRequest::new(session_cwd);
             new_session.mcp_servers = services_mcp;
             let session = conn
@@ -898,15 +924,24 @@ async fn run_session(
 
             // Long-lived: process prompts as they arrive. The loop ends when the
             // channel closes (app exit / respawn) OR the cancel switch flips — the
-            // latter aborts even a prompt that's mid-flight, so Stop / take-over is
-            // immediate instead of waiting out the current turn.
-            loop {
+            // latter aborts even a prompt that's mid-flight, instead of waiting out the
+            // current turn.
+            'session: loop {
                 let prompt = tokio::select! {
+                    // A prompt that waits starts before what was asked of its turn.
+                    biased;
                     _ = cancel_rx.wait_for(|c| *c) => break,
                     maybe = rx.recv() => match maybe {
                         Some(p) => p,
                         None => break,
                     },
+                    Some(ask) = asks.recv() => {
+                        // The turn it was for has ended.
+                        if let TurnAsk::Steer(_, answer) = ask {
+                            let _ = answer.send(Ok(false));
+                        }
+                        continue;
+                    }
                 };
                 let send = conn
                     .send_request(PromptRequest::new(
@@ -914,17 +949,50 @@ async fn run_session(
                         vec![ContentBlock::Text(TextContent::new(prompt))],
                     ))
                     .block_task();
-                tokio::select! {
-                    _ = cancel_rx.wait_for(|c| *c) => break,
-                    res = send => {
-                        res?;
-                        // Turn finished cleanly — flip the UI to idle and let the
-                        // review pass kick in. The session stays alive for the next
-                        // prompt (a fresh `acp_send` reuses it).
-                        let _ = app_turn.emit(
-                            "agent://done",
-                            AcpDone { id: id_turn.clone(), code: 0, error: None },
-                        );
+                tokio::pin!(send);
+                let mut give_up: Option<tokio::time::Instant> = None;
+                loop {
+                    tokio::select! {
+                        _ = cancel_rx.wait_for(|c| *c) => break 'session,
+                        _ = tokio::time::sleep_until(give_up.unwrap_or_else(tokio::time::Instant::now)), if give_up.is_some() => break 'session,
+                        res = &mut send => {
+                            res?;
+                            // Turn finished cleanly, or was interrupted — flip the UI to
+                            // idle and let the review pass kick in. The session stays alive
+                            // for the next prompt (a fresh `acp_send` reuses it).
+                            let _ = app_turn.emit(
+                                "agent://done",
+                                AcpDone { id: id_turn.clone(), code: 0, error: None },
+                            );
+                            break;
+                        }
+                        Some(ask) = asks.recv() => match ask {
+                            TurnAsk::Interrupt if give_up.is_none() => {
+                                conn.send_notification(CancelNotification::new(session_id.clone()))?;
+                                give_up = Some(tokio::time::Instant::now() + INTERRUPT_GRACE);
+                            }
+                            TurnAsk::Interrupt => {}
+                            TurnAsk::Steer(_, answer) if !steers => {
+                                let _ = answer.send(Err("this agent takes no message in the middle of a turn".into()));
+                            }
+                            TurnAsk::Steer(text, answer) => {
+                                // Without `promptRequired` it would answer a turn that has
+                                // just ended by starting one that nothing here waits for.
+                                let request = UntypedMessage::new(STEERING_METHOD, serde_json::json!({
+                                    "sessionId": session_id,
+                                    "prompt": [{ "type": "text", "text": text }],
+                                    "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+                                }))?;
+                                // Sent from here, so that several arrive in order.
+                                let sent = conn.send_request(request);
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = answer.send(match sent.block_task().await {
+                                        Ok(v) => steered(&v),
+                                        Err(e) => Err(e.to_string()),
+                                    });
+                                });
+                            }
+                        },
                     }
                 }
             }
@@ -932,6 +1000,15 @@ async fn run_session(
         })
         .await?;
     Ok(())
+}
+
+/// Whether the turn has the message, from the adapter's answer.
+fn steered(answer: &serde_json::Value) -> Result<bool, String> {
+    match answer.get("outcome").and_then(|o| o.as_str()) {
+        Some("injected") => Ok(true),
+        Some("promptRequired") => Ok(false),
+        other => Err(format!("the agent did not take the message ({})", other.unwrap_or("no answer"))),
+    }
 }
 
 /// One-shot ACP turn for the ORCHESTRATOR (a pure planner). Unlike [`run_session`]
@@ -1044,6 +1121,23 @@ pub fn acp_send(
     Ok(())
 }
 
+/// Put a message into the turn in flight. False when there is none, so it can go as the
+/// next prompt; an error when this agent can't.
+#[tauri::command]
+pub async fn acp_steer(manager: State<'_, AcpManager>, id: String, prompt: String) -> Result<bool, String> {
+    let (tx, rx) = oneshot::channel();
+    if !manager.ask(&id, TurnAsk::Steer(prompt, tx)) {
+        return Ok(false);
+    }
+    rx.await.map_err(|_| "the session ended".to_string())?
+}
+
+/// End the turn in flight and keep the conversation.
+#[tauri::command]
+pub fn acp_interrupt(manager: State<'_, AcpManager>, id: String) {
+    manager.ask(&id, TurnAsk::Interrupt);
+}
+
 #[tauri::command]
 pub fn acp_cancel(manager: State<'_, AcpManager>, id: String) -> Result<(), String> {
     manager.cancel(&id);
@@ -1060,6 +1154,15 @@ mod tests {
 
     /// Over the limit, the OLDEST output goes. A command that prints a banner and
     /// then fails must leave the failure visible, not the banner.
+    #[test]
+    fn a_message_counts_as_read_only_when_the_agent_says_so() {
+        let answer = |o: &str| steered(&serde_json::json!({ "outcome": o }));
+        assert_eq!(answer("injected"), Ok(true));
+        assert_eq!(answer("promptRequired"), Ok(false));
+        assert!(answer("failed").is_err() && answer("startedNewTurn").is_err());
+        assert!(steered(&serde_json::Value::Null).is_err());
+    }
+
     #[test]
     fn truncates_from_the_front() {
         let (b, t) = buf();

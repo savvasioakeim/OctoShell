@@ -850,11 +850,16 @@ pub fn open_in_file_manager(path: String) -> Result<(), String> {
 /// the text is the agent's, and the system would run a file it was given.
 #[tauri::command(async)]
 pub fn open_url(url: String) -> Result<(), String> {
-    use std::process::Command;
     let start = url.to_ascii_lowercase();
     if !["https://", "http://", "mailto:"].iter().any(|s| start.starts_with(s)) {
         return Err(format!("not a web link: {url}"));
     }
+    open_in_browser(&url)
+}
+
+/// Hand `target`, an address or a page's file, to the system.
+pub fn open_in_browser(target: &str) -> Result<(), String> {
+    use std::process::Command;
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("rundll32");
@@ -866,7 +871,7 @@ pub fn open_url(url: String) -> Result<(), String> {
     let mut cmd = Command::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = Command::new("xdg-open");
-    cmd.arg(&url);
+    cmd.arg(target);
     platform::hide_console(&mut cmd);
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not open the browser: {e}"))
 }

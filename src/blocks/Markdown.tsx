@@ -4,6 +4,8 @@ import remarkGfm from "remark-gfm";
 import { invoke } from "@tauri-apps/api/core";
 import { CodeBlock } from "./CodeBlock";
 import { Diagram } from "./Diagram";
+import { HtmlPage } from "./HtmlPage";
+import { isHtml } from "./pageDoc";
 import { asWritten, isWebLink, pictureFile } from "./markdownText";
 import { Picture } from "./Picture";
 
@@ -50,6 +52,7 @@ function FencedCode({ code, lang }: { code: string; lang: string }) {
       <CopyCode code={code} />
     </div>
   );
+  if (isHtml(lang) && code.trim()) return <HtmlPage code={code} copy={<CopyCode code={code} />}>{block}</HtmlPage>;
   return lang === "mermaid" ? <Diagram code={code} copy={<CopyCode code={code} />}>{block}</Diagram> : block;
 }
 

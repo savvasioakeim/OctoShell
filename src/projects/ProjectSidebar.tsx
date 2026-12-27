@@ -58,6 +58,8 @@ interface Props {
   onOpenSettings: () => void;
   /** Open Settings on the Project Scripts tab, focused on this project's cwd. */
   onOpenProjectScripts: (cwd: string) => void;
+  /** Pick pull requests of this project to try together. */
+  onTestTogether: (id: string) => void;
   /** Worktrees present in each project's repo that have no tab, keyed by parent
    *  project id. Surfaced so a checked-out branch can never be invisible. */
   unopened?: Record<string, WorktreeRef[]>;
@@ -914,7 +916,7 @@ function Board({
 /** Right-click menu — content depends on what was clicked. */
 function ContextMenu({
   ctx, close, groups, assign, onAssign, onCreateGroup, onSetGroupColor, onRenameGroup,
-  onDeleteGroup, onClose, onCloseAll, isShared, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts,
+  onDeleteGroup, onClose, onCloseAll, isShared, onRemove, onSelect, tabs, palette, rename, setRename, onOpenProjectScripts, onTestTogether,
 }: Props & {
   ctx: Ctx;
   close: () => void;
@@ -1084,6 +1086,15 @@ function ContextMenu({
                 )}
               </button>
             ) : null}
+            {!projTab?.parentId && (
+              <button
+                className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge"
+                title="Merges the open pull requests you pick into a worktree of their own and runs the tests there. Nothing changes on GitHub."
+                onClick={() => { onTestTogether(ctx.id!); close(); }}
+              >
+                🔀 Test PRs together…
+              </button>
+            )}
             <button
               className="w-full px-3 py-1.5 text-left text-gray-200 hover:bg-edge disabled:cursor-default disabled:opacity-40"
               disabled={!orchestratorReady()}
