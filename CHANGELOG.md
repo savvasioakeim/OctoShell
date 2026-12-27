@@ -153,6 +153,11 @@ in a release; it becomes the next version's heading when that release is cut.
 - With that on, a task whose Claude account reaches its limit goes on with another
   of your profiles, if you have allowed one there. When all are at their limit, the
   tasks wait and go by themselves when one has room again.
+- A task from the orchestrator for an agent that is at work waits, and goes by
+  itself when the agent has finished and its tests and review have ended. It used
+  to fail. If you stop that work or it fails, the task waits for you.
+- Settings, Profiles & AI, can limit how many agents work at once. Tasks from the
+  orchestrator above the limit wait for their turn. What you send yourself does not.
 - Starting a dev server no longer stops whatever else is on its port, such as a
   server of yours in another window or of another worktree. OctoShell says what it
   is, and stops it only if you say so. An older copy from the same folder is still

@@ -54,8 +54,23 @@ import { useAdapt } from "../util/usePalette";
  *  counting the action as pending, so every impatient re-click started ANOTHER
  *  dispatch. It is deliberately NOT persisted (see the session-sync effect): a
  *  reload must never resurrect a card stuck mid-flight. */
-/** "waiting": every account it may run on is at its limit. */
+/** "waiting": see `Waiting`. */
 type ActionState = "running" | "waiting" | "done" | "dismissed" | "error";
+
+/** A confirmed task that can't start yet, and goes by itself when it can. */
+interface Waiting {
+  action: OrchestratorAction;
+  since: number;
+  hold: Hold;
+}
+interface Hold {
+  /** Shown on the card, and told to the orchestrator. */
+  why: string;
+  /** Its agent is at work, and two turns can't run in one conversation. */
+  busy?: boolean;
+  /** It goes only when you say so. */
+  stuck?: boolean;
+}
 
 /** A Claude Code profile = a named `CLAUDE_CONFIG_DIR` (its own logged-in account). */
 /** One saved assistant conversation. The active session's content is the live
@@ -184,6 +199,9 @@ function isWorktreeOf(p: ProjectRef, project: string, branch: string): boolean {
   const n = norm(p.name);
   return (n === b || n.includes(b)) && isWorktreeCwd(cwd) && cwd.includes(proj);
 }
+
+/** Which agent a task is for. */
+const placeOf = (a: OrchestratorAction) => `${a.project.toLowerCase().trim()}/${a.branch ? norm(a.branch) : ""}`;
 
 /** An agent at work, its tests running or its review being written. */
 const working = (p: ProjectRef): boolean => atWork(p.controller.getSnapshot()) || p.controller.review.getSnapshot().busy;
@@ -398,8 +416,10 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   // stale map and both pass. A ref is written and read synchronously, so the
   // second caller sees the first immediately.
   const inFlightRef = useRef<Set<string>>(new Set());
-  /** Tasks that wait for an account to have room, by chat and card. */
-  const waitingRef = useRef(new Map<string, { action: OrchestratorAction; until: number }>());
+  /** By chat and card, in the order they came. */
+  const waitingRef = useRef(new Map<string, Waiting>());
+  /** Worktrees being made for a task: their agent does not work yet, but will. */
+  const makingRef = useRef(new Set<string>());
   /** What you chose on a card instead of what the orchestrator proposed. */
   const [choices, setChoices] = useState<Record<string, TaskChoice>>({});
   // Latest liveWatch, read inside the stable runAction callback.
@@ -572,7 +592,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     const running = [...inFlightRef.current].filter((k) => k.startsWith(`${s.id}/`)).map((k) => [k.slice(s.id.length + 1), "running" as const]);
     const waiting = [...waitingRef.current].filter(([k]) => k.startsWith(`${s.id}/`)).map(([k, w]) => [k.slice(s.id.length + 1), w] as const);
     setActionState({ ...s.actionState, ...Object.fromEntries(running), ...Object.fromEntries(waiting.map(([k]) => [k, "waiting" as const])) });
-    setActionErr(Object.fromEntries(waiting.map(([k, w]) => [k, clockTime(w.until)])));
+    setActionErr(Object.fromEntries(waiting.map(([k, w]) => [k, w.hold.why])));
     setChoices({});
     setSessionMenu(false);
   };
@@ -728,13 +748,14 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     });
     if (choosing) {
       const next = (tabs.find((p) => p.id === activeId) ?? tabs[0])?.controller.accountForTask();
-      const waiting = [...waitingRef.current].filter(([k]) => k.startsWith(`${chatId}/`)).map(([, w]) => w.action.project);
-      const note = [
-        next && "until" in next ? "Plan limits: reached. Tasks you send wait until they reset." : limitNote(next?.account.limits ?? null, Date.now() / 1000),
-        ...(waiting.length ? [`Tasks already waiting for that, not to be sent again: ${waiting.join(", ")}.`] : []),
-      ].join(" ");
+      const note = next && "until" in next ? "Plan limits: reached. Tasks you send wait until they reset." : limitNote(next?.account.limits ?? null, Date.now() / 1000);
       projects.push({ id: "plan-limits", key: note, text: note });
     }
+    const waiting = [...waitingRef.current]
+      .filter(([k]) => k.startsWith(`${chatId}/`))
+      .map(([, { action: a, hold }]) => `${a.project}${a.branch ? ` (${a.branch})` : ""}: ${hold.why}`);
+    const queue = waiting.length ? `Tasks that wait, not done and not to be sent again: ${waiting.join(" ")}` : "Tasks that wait: none.";
+    projects.push({ id: "waiting-tasks", key: queue, text: queue });
     // Names list still covers EVERY open project so the orchestrator can dispatch to
     // any of them by exact name, even ones we didn't digest.
     const names = tabs.map((p) => p.name).join(", ") || "(none)";
@@ -756,13 +777,13 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         '- RELATED WORK: add "peers" to a dispatch — the OTHER worktrees this task is tied to: [{"project":"<repo>","branch":"<its branch>"}, …]. Omit "branch" when that side has no worktree and runs from its base checkout. You already work this out for QA (a frontend feature and the backend that serves it); state it here too, and list ALL of them — one backend can feed several frontends. OctoShell then tells that agent where the others live (read-only), and when one of them declares a change to a shared contract (an endpoint, a field, a type, a column) the others are told at the start of their next turn. State the link once, on either dispatch: it works both ways.',
         ...(settings.workspace.orchestratorWorktrees
           ? ['- ISOLATED WORK → add a "branch": {"action":"dispatch","project":"<repo>","branch":"<branch-name>","prompt":"…"}. OctoShell then creates a git worktree off that repo as its OWN project (visible in the sidebar) with its OWN dedicated agent, and runs the prompt there. Use this for any task that should be isolated or run in parallel (e.g. a PR/feature per branch). Then DO NOT instruct the agent to run `git worktree add` itself — that makes an invisible folder handled by the wrong agent; let the "branch" field do it. Fan out parallel work as several branch-dispatches off the same repo, one per branch.']
-          : ['- WORKTREES ARE DISABLED in settings: do NOT use the "branch" field. Dispatch every task directly to the named project\'s own agent. If two tasks target the same project, run them sequentially (don\'t interrupt a busy agent).']),
+          : ['- WORKTREES ARE DISABLED in settings: do NOT use the "branch" field. Dispatch every task directly to the named project\'s own agent. If two tasks target the same project, send both: the second waits for the first.']),
         ...(choosing
           ? ['- MODEL PER TASK: give each dispatch the model it needs, as "model", "effort" and "why" next to "prompt": {"model":"sonnet","effort":"medium","why":"<at most 8 words, in the user\'s language>"}. haiku: mechanical edits, renames, texts, looking something up. sonnet: ordinary work that is clearly described. opus: unclear bugs, design, changes across many files, anything costly to get wrong. fable: only when the user asks for it. Effort is low, medium, high, xhigh or max, and medium suits most. A follow-up on what an agent just did continues its conversation, which another model would have to read from the start: keep the model listed next to that project unless it is not up to the task. Leave the three out to use the project\'s own.']
           : []),
         '- "cancel" stops a running agent: {"action":"cancel","project":"<name>"}.',
         '- ALWAYS add "branch" to a "cancel" or "review" whose target is a worktree: {"action":"cancel","project":"<repo>","branch":"<branch-name>"}. The same branch name can exist as a worktree in several repos (a ticket spanning fe+be), and project alone can then hit the wrong agent. With "branch" the target is exact.',
-        "- Prefer dispatching to idle agents; don't interrupt a busy one unless the user asks.",
+        "- Prefer dispatching to idle agents; don't interrupt a busy one unless the user asks. A task for an agent that is at work waits, and goes by itself when that agent has finished.",
         "- NEVER instruct an agent to start a long-running server (`npm run dev`, `next dev`, `vite`, etc.) — a blocking server never returns, so the agent's turn hangs forever. Agents should only build/commit/test-with-exit. Running servers is OctoShell's job: the user (or QA mode) starts them as managed services with their own port. If a task needs a live server, say so in prose and let OctoShell run it — don't put it in a dispatch prompt.",
         "- Propose multiple actions (one array, multiple objects) to fan work across projects in parallel.",
         "- Emit the block ONLY when proposing real work. For plain questions, just answer — no block.",
@@ -1063,6 +1084,11 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     for (const chat of everywhere ? [...asksRef.current.keys()] : [chatId]) stopTurn(chat);
     if (everywhere) runsRef.current.clear();
     else runsRef.current.delete(chatId);
+    for (const [doing, w] of waitingRef.current) {
+      if (!everywhere && !doing.startsWith(`${chatId}/`)) continue;
+      w.hold = { why: "You stopped the work, so it waits for you.", stuck: true };
+      mark(doing.slice(0, doing.indexOf("/")), doing.slice(doing.indexOf("/") + 1), "waiting", w.hold.why);
+    }
     for (const p of everywhere ? all : tabs) {
       if (atWork(p.controller.getSnapshot())) p.controller.cancelAgent();
     }
@@ -1131,6 +1157,35 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     if (!liveWatchRef.current) return;
     runOf(chat).watched.add(id);
     runOf(chat).busy.set(id, true); // it's about to be busy
+  };
+
+  /** Why a task can't start now, or null. `since`: when it began to wait. */
+  const holdBack = (a: OrchestratorAction, doing: string, since: number): Hold | null => {
+    const open = a.branch ? findWorktreeTab(a.project, a.branch) : undefined;
+    const target = open ?? (a.branch ? undefined : resolveProject(a.project, "idle"));
+
+    const same = (b: OrchestratorAction) => placeOf(b) === placeOf(a);
+    for (const [other, w] of waitingRef.current) {
+      if (other === doing) break;
+      if (same(w.action)) return { why: "It waits for the task before it.", busy: true };
+    }
+    if (makingRef.current.has(placeOf(a))) return { why: "It waits for the task before it.", busy: true };
+    if (target) {
+      // A turn that ended is first told to the orchestrator, which watches for it.
+      const untold = run.watched.has(target.id) && run.busy.get(target.id);
+      if (working(target) || untold || target.controller.getSnapshot().agentInTerminal)
+        return { why: `It waits for the agent in ${target.name} to finish.`, busy: true };
+      const last = target.controller.getSnapshot().blocks.filter((b) => b.turn).pop();
+      const turn = last?.turn;
+      if (turn && turn.how !== "finished" && turn.at > since)
+        return { why: `The work before it ${turn.how === "failed" ? "failed" : "was stopped"}, so it waits for you.`, stuck: true };
+    }
+    const account = (open ?? resolveProject(a.project, "idle"))?.controller.accountForTask();
+    if (account && "until" in account) return { why: `It waits until ${clockTime(account.until)}, when a plan has room again.` };
+    const most = settings.workspace.maxAgents;
+    const at = all.filter(working).length + makingRef.current.size;
+    if (most > 0 && at >= most) return { why: `It waits for its turn: ${at} of ${most} agents are at work.` };
+    return null;
   };
 
   /** Execute a confirmed action against the resolved project's controller. Never
@@ -1206,14 +1261,17 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         return;
       }
       const choice = a.kind === "dispatch" ? a.choice : undefined;
-      if (a.kind === "dispatch" && !anyway) {
-        const on = (a.branch && findWorktreeTab(a.project, a.branch)) || resolveProject(a.project, "idle");
-        const next = on?.controller.accountForTask();
-        if (next && "until" in next) {
-          waitingRef.current.set(`${chat}/${key}`, { action: a, until: next.until });
-          mark(chat, key, "waiting", clockTime(next.until));
+      if (a.kind === "dispatch") {
+        const doing = `${chat}/${key}`;
+        const since = (!anyway && waitingRef.current.get(doing)?.since) || Date.now();
+        const hold = holdBack(a, doing, since);
+        // You can send it past a limit, but not into a turn that runs.
+        if (hold && (!anyway || hold.busy)) {
+          waitingRef.current.set(doing, { action: a, since, hold });
+          mark(chat, key, "waiting", hold.why);
           return;
         }
+        waitingRef.current.delete(doing);
       }
       // Worktree dispatch: branch a fresh, isolated session off the named project
       // and run the agent THERE — so it shows in the bar and gets its OWN agent,
@@ -1246,7 +1304,9 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           fail("worktree creation is unavailable in this window.");
           return;
         }
-        const wt = await onCreateWorktree(src.id, a.branch, chat);
+        const place = placeOf(a);
+        makingRef.current.add(place);
+        const wt = await onCreateWorktree(src.id, a.branch, chat).finally(() => makingRef.current.delete(place));
         if (!wt || "error" in wt) {
           fail(`couldn't create worktree "${a.branch}" in ${src.name}: ${wt ? wt.error : "unknown error"}`);
           return;
@@ -1316,13 +1376,15 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     const doing = `${chat}/${key}`;
     if (inFlightRef.current.has(doing)) return;
     inFlightRef.current.add(doing);
-    waitingRef.current.delete(doing);
+    // It keeps its place in the queue until it goes, or fails before that.
+    const queued = waitingRef.current.get(doing);
     mark(chat, key, "running");
     try {
       await execAction(chat, key, a, anyway);
     } catch (e) {
       mark(chat, key, "error", String(e));
     } finally {
+      if (queued && waitingRef.current.get(doing) === queued) waitingRef.current.delete(doing);
       inFlightRef.current.delete(doing);
     }
   };
@@ -1332,11 +1394,18 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   const sendWaiting = useRef(() => {});
   sendWaiting.current = () => {
     for (const [doing, w] of waitingRef.current) {
-      if (doing.startsWith(`${chatId}/`) && w.until * 1000 <= Date.now()) void runAction(doing.slice(chatId.length + 1), w.action);
+      if (!doing.startsWith(`${chatId}/`) || w.hold.stuck) continue;
+      const key = doing.slice(chatId.length + 1);
+      const hold = holdBack(w.action, doing, w.since);
+      if (!hold) void runAction(key, w.action);
+      else if (hold.why !== w.hold.why) {
+        w.hold = hold;
+        mark(chatId, key, "waiting", hold.why);
+      }
     }
   };
   useEffect(() => {
-    const t = setInterval(() => sendWaiting.current(), 5000);
+    const t = setInterval(() => sendWaiting.current(), 1000);
     return () => clearInterval(t);
   }, []);
 
@@ -1389,6 +1458,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const byId = new Map(items.map((i) => [i.id, i]));
       const cleaned: string[] = [];
       const failed: string[] = [];
+      const later: { action: "dispatch"; project: string; prompt: string }[] = [];
       const autoClean = settings.workspace.autoClean;
       // Several QA items usually live on the SAME worktree (one branch, many
       // tickets). Dispatching them one-by-one only landed the FIRST — the agent
@@ -1446,7 +1516,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
           watchDispatched(tab.id, chat);
           dispatched.push(...titles);
         } else {
-          failed.push(...titles.map((t) => `${t} (the agent in "${tab.name}" was busy)`));
+          later.push({ action: "dispatch", project: tab.name, prompt });
         }
       }
       // The summary doubles as the orchestrator's ONLY record of the QA: it
@@ -1466,7 +1536,8 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         `🔍 _(automated system note — not an orchestrator reply)_ QA finished:\n${lines || "- (no results)"}` +
         (dispatched.length ? `\n\n🚀 Dispatched fixes: ${dispatched.join(", ")}.` : "") +
         (failed.length ? `\n\n⚠️ NOT dispatched: ${failed.join(", ")}.` : "") +
-        (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "");
+        (cleaned.length ? `\n\n🧹 Cleaned up worktrees: ${cleaned.join(", ")}.` : "") +
+        (later.length ? `\n\nThese agents are at work. Confirm their fixes, and they go when each has finished.\n\`\`\`octo-actions\n${JSON.stringify(later)}\n\`\`\`` : "");
       append(chat, [{ role: "assistant", content: summary }]);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers read refs
@@ -2193,6 +2264,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                         action={a}
                         state={actionState[key]}
                         reason={actionErr[key]}
+                        canSend={!waitingRef.current.get(`${chatId}/${key}`)?.hold.busy}
                         choice={settings.taskChoice.enabled && a.kind === "dispatch" ? choices[key] ?? a.choice ?? NO_CHOICE : undefined}
                         onChoice={(c) => setChoices((all) => ({ ...all, [key]: c }))}
                         onConfirm={(anyway) => runAction(key, chosen(key, a), anyway)}
@@ -2493,6 +2565,7 @@ function ActionCard({
   action,
   state,
   reason,
+  canSend,
   choice,
   onChoice,
   onConfirm,
@@ -2503,8 +2576,10 @@ function ActionCard({
   choice?: TaskChoice;
   onChoice: (c: TaskChoice) => void;
   state?: ActionState;
-  /** Why it failed, when known — shown verbatim so a dead dispatch is diagnosable. */
+  /** Why it failed or waits, when known — shown verbatim so a dead dispatch is diagnosable. */
   reason?: string;
+  /** A waiting task may be sent before its time. */
+  canSend: boolean;
   onConfirm: (anyway?: boolean) => void;
   onDismiss: () => void;
 }) {
@@ -2534,12 +2609,14 @@ function ActionCard({
     return (
       <div className="rounded-sm border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-200">
         <div>
-          The task for <b>{target}</b> waits until {reason}, when a plan has room again.
+          Task for <b>{target}</b>. {reason}
         </div>
         <div className="mt-1.5 flex gap-2">
-          <button onClick={() => onConfirm(true)} className="rounded-sm border border-amber-500/40 px-2 py-0.5 hover:bg-amber-500/20">
-            Send now
-          </button>
+          {canSend && (
+            <button onClick={() => onConfirm(true)} className="rounded-sm border border-amber-500/40 px-2 py-0.5 hover:bg-amber-500/20">
+              Send now
+            </button>
+          )}
           <button onClick={onDismiss} className="rounded-sm border border-edge px-2 py-0.5 text-muted hover:bg-edge/50">
             Dismiss
           </button>

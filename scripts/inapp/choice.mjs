@@ -95,7 +95,7 @@ await scenario(async () => {
   console.log(`      ${screenshot("choice-waits")}`);
   await send("what now");
   await sleep(1500);
-  check("and the orchestrator is told not to send it again", rulesOf(-1).includes("Plan limits: reached.") && rulesOf(-1).includes("not to be sent again: choice"), rulesOf(-1).slice(-700));
+  check("and the orchestrator is told not to send it again", rulesOf(-2).includes("Plan limits: reached.") && rulesOf(-1).includes("not to be sent again: choice"), rulesOf(-1).slice(-700));
   s = await until("the eighth", (x) => !tab(x).agent.busy && says(x).at(-1).text.includes("eighth") && x, 60_000);
   check("it goes by itself when the limit resets", says(s).at(-1).text.includes("account account-two") && !(await call("find", { text: "Send now" })).matches.length, says(s).at(-1));
 }, removeStub);
