@@ -20,7 +20,14 @@ await scenario(async () => {
   check("the shell answers", first > 0, first);
 
   process.kill(first, "SIGKILL");
+  // Busy from the moment the end is noticed until the new shell is at its prompt.
+  await until("the end to be noticed", (s) => active(s).busy);
   await until("the new shell", (s) => !active(s).busy);
-  await send("echo back");
-  check("a command after that runs in a new one", (await done("echo back")).output.includes("back"));
+  await send(pid);
+  const second = Number((await until("the second answer", (s) => {
+    const t = active(s);
+    const ran = t.blocks.filter((b) => b.kind === "command" && b.command === pid && b.status !== "running");
+    return !t.busy && ran.length === 2 && ran[1];
+  })).output.trim());
+  check("a command after that runs in a new one", second > 0 && second !== first, { first, second });
 });
