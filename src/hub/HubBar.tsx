@@ -1,0 +1,61 @@
+import { useEffect, useRef, useState } from "react";
+import logoUrl from "../assets/logo.png";
+import type { ShellController } from "../shell/ShellController";
+import { sayCounts, useAgentCounts, type AgentCounts } from "./agentCounts";
+import { WORKSPACES, type WorkspaceId } from "./workspaces";
+
+const BLINK_MS = 5000;
+
+/** The agents of a workspace in numbers. It leads there, and blinks when something changed in
+ *  a workspace that is not on screen. */
+function WorkspaceBox({ id, counts, here, onOpen }: { id: WorkspaceId; counts: AgentCounts; here: boolean; onOpen: () => void }) {
+  const { name, Icon } = WORKSPACES.find((w) => w.id === id)!;
+  const [blinks, setBlinks] = useState(false);
+  const before = useRef(counts.each);
+  useEffect(() => {
+    if (before.current === counts.each) return;
+    before.current = counts.each;
+    if (here) return;
+    setBlinks(true);
+    const over = setTimeout(() => setBlinks(false), BLINK_MS);
+    return () => clearTimeout(over);
+  }, [counts.each, here]);
+
+  const say = `${name}: ${sayCounts(counts).map((s) => s.text).join(", ")}`;
+  return (
+    <button onClick={onOpen} onMouseDown={(e) => e.preventDefault()} title={say} aria-label={say} className={`hub-box ${blinks && !here ? "hub-box-blinks" : ""}`}>
+      <span className="hub-box-icon"><Icon /></span>
+      {counts.waiting > 0 && <span data-state="waiting">{counts.waiting}</span>}
+      {(["working", "done", "error"] as const).map((state) => (
+        <span key={state} data-state={counts[state] ? state : "none"}>{counts[state]}</span>
+      ))}
+    </button>
+  );
+}
+
+/** The line over the middle column. It dips to hold the logo, the way to the main hub, and has
+ *  room for two workspaces on each side. */
+export function HubBar({ projects, workspace, onOpen }: { projects: ShellController[]; workspace: WorkspaceId | null; onOpen: (id: WorkspaceId | null) => void }) {
+  const counts: Partial<Record<WorkspaceId, AgentCounts>> = { coding: useAgentCounts(projects) };
+  const side = (from: number) => (
+    <div className="grid min-w-0 flex-1 grid-cols-2 justify-items-center overflow-hidden border-t border-edge">
+      {WORKSPACES.slice(from, from + 2).map(({ id }) => {
+        const now = counts[id];
+        return <div key={id}>{now && <WorkspaceBox id={id} counts={now} here={workspace === id} onOpen={() => onOpen(id)} />}</div>;
+      })}
+    </div>
+  );
+  return (
+    <div className="flex h-10 min-w-0">
+      {side(0)}
+      {/* A press leaves the keyboard where it is, for the way back. */}
+      <button onClick={() => onOpen(null)} onMouseDown={(e) => e.preventDefault()} title="Main hub" className="group relative flex h-9 w-32 shrink-0 items-center justify-center">
+        <svg aria-hidden viewBox="0 0 128 36" className="absolute inset-0 fill-panel stroke-edge transition-colors group-hover:stroke-accent group-focus-visible:stroke-accent">
+          <path d="M0 .5H14L36 35.5H92L114 .5H128" />
+        </svg>
+        <img src={logoUrl} alt="" className="relative -mt-0.5 h-[26px] w-[26px]" />
+      </button>
+      {side(2)}
+    </div>
+  );
+}

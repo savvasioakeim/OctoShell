@@ -13,8 +13,6 @@ type Point = [number, number];
 type Colour = readonly [number, number, number];
 
 export interface ArmState {
-  /** There is a workspace at its end. Without one the arm is dim. */
-  lit: boolean;
   /** Holds the node tight. */
   tight: boolean;
   /** What its suckers shine with. Null is their own magenta. */
@@ -77,6 +75,10 @@ const ARMS: Arm[] = [
 const RING = { start: 50, end: 37 };
 const MAX_JOINTS = Math.max(...ARMS.map((a) => a.mid.length * 2 - 1));
 const GRID: Point = [110, 74];
+
+/** About 30 frames a second. Everything here moves slowly, and the hub can stay open for hours. The
+ *  few milliseconds less are because a screen's frames don't come exactly on time. */
+const FRAME_MS = 1000 / 30 - 4;
 
 const smooth = (a: number, b: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -231,7 +233,7 @@ void main() {
 const ARM_FRAGMENT = `${HEAD}
 in vec2 uv; in vec2 place;
 uniform sampler2D picture;
-uniform float lit, time, rim;
+uniform float time, rim;
 uniform vec4 colour;
 out vec4 pixel;
 void main() {
@@ -239,9 +241,7 @@ void main() {
   float magenta = smoothstep(.05, .25, min(c.r, c.b) - c.g) * smoothstep(rim, rim + .2, place.y) * colour.a;
   // While it shines in a colour, light runs down the suckers to the node.
   float run = fract(place.x * 1.6 - time * .32), flow = .85 + .75 * smoothstep(.55, 1., run) * smoothstep(1., .97, run);
-  c.rgb = min(mix(c.rgb, colour.rgb * max(c.r, c.b) * flow * 1.15, magenta), vec3(c.a));
-  float grey = dot(c.rgb, vec3(.3, .5, .2));
-  pixel = vec4(mix(vec3(grey), c.rgb, mix(.5, 1., lit)) * mix(.42, 1., lit), c.a);
+  pixel = vec4(min(mix(c.rgb, colour.rgb * max(c.r, c.b) * flow * 1.15, magenta), vec3(c.a)), c.a);
 }`;
 const BODY_VERTEX = `${HEAD}
 layout(location=0) in vec4 point;
@@ -374,11 +374,12 @@ export function startOctopus(host: HTMLElement, read: () => ArmState[]): () => v
     const drawBody = mesh(gl, ...plainGrid(48, 40)), drawSign = mesh(gl, ...plainGrid(1, 1));
     const drawn = shapes.map((s) => new Float32Array(s.joints.flatMap((p, i) => [...p, ...s.headings[i]])));
     const joints = new Float32Array(MAX_JOINTS * 4);
-    const eased = ARMS.map(() => ({ grip: 0, lit: -1, shine: 0, rgb: [1, 1, 1] }));
+    const eased = ARMS.map(() => ({ grip: 0, shine: 0, rgb: [1, 1, 1] }));
 
     let time = 0, before = performance.now(), last = "";
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
+      if (now - before < FRAME_MS) return;
       const dt = Math.min(0.05, (now - before) / 1000);
       before = now;
       const move = still.matches ? 0 : 1;
@@ -387,9 +388,8 @@ export function startOctopus(host: HTMLElement, read: () => ArmState[]): () => v
         const next = move ? to + (from - to) * Math.exp(-dt * speed) : to;
         return Math.abs(next - to) < 0.002 ? to : next;
       };
-      read().forEach(({ lit, tight, colour }, i) => {
+      read().forEach(({ tight, colour }, i) => {
         const e = eased[i];
-        e.lit = e.lit < 0 ? Number(lit) : near(e.lit, Number(lit), 5);
         // It takes hold faster than it lets go.
         e.grip = near(e.grip, Number(tight), tight ? 7 : 3.5);
         if (colour) e.rgb = e.shine ? e.rgb.map((v, k) => near(v, colour[k], 5)) : [...colour];
@@ -424,7 +424,6 @@ export function startOctopus(host: HTMLElement, read: () => ArmState[]): () => v
         gl.uniform1f(armP.at("scale"), s.scale);
         gl.uniform1f(armP.at("wide"), arm.wide);
         gl.uniform1f(armP.at("flip"), arm.mirrored ? -1 : 1);
-        gl.uniform1f(armP.at("lit"), e.lit);
         gl.uniform1f(armP.at("rim"), arm.rim ?? 0.22);
         gl.uniform4f(armP.at("colour"), e.rgb[0], e.rgb[1], e.rgb[2], e.shine);
         gl.bindTexture(gl.TEXTURE_2D, skins[i]);

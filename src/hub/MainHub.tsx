@@ -1,11 +1,13 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import hubUrl from "../assets/hub.webp";
 import type { ShellController } from "../shell/ShellController";
-import { useCodingStatus, type WorkspaceStatus } from "./codingStatus";
+import { sayCounts, useAgentCounts, type AgentCounts } from "./agentCounts";
 import { NODES, STAGE, startOctopus, type ArmState } from "./octopus";
 import { WORKSPACES, type WorkspaceId } from "./workspaces";
 
-const SHINE: Record<WorkspaceStatus["state"], ArmState["colour"]> = {
+/** The one thing the colour of a card and its arm shows: first what needs the user. */
+const stateOf = (c?: AgentCounts) => (c?.waiting ? "waiting" : c?.error ? "error" : c?.working ? "working" : "idle");
+const SHINE: Record<ReturnType<typeof stateOf>, ArmState["colour"]> = {
   idle: null,
   working: [0.13, 0.83, 0.93],
   waiting: [1, 0.72, 0.15],
@@ -14,15 +16,15 @@ const SHINE: Record<WorkspaceStatus["state"], ArmState["colour"]> = {
 
 /** The first page: the octopus, with an arm to the card of each workspace. */
 export function MainHub({ projects, onOpen }: { projects: ShellController[]; onOpen: (id: WorkspaceId) => void }) {
-  const status: Partial<Record<WorkspaceId, WorkspaceStatus>> = { coding: useCodingStatus(projects) };
+  const counts: Partial<Record<WorkspaceId, AgentCounts>> = { coding: useAgentCounts(projects) };
   const stage = useRef<HTMLDivElement>(null);
   const hovered = useRef<WorkspaceId | null>(null);
-  const latest = useRef(status);
-  latest.current = status;
+  const latest = useRef(counts);
+  latest.current = counts;
 
-  useEffect(() => startOctopus(stage.current!, () => WORKSPACES.map(({ id, ready }) => {
+  useEffect(() => startOctopus(stage.current!, () => WORKSPACES.map(({ id }) => {
     const now = latest.current[id];
-    return { lit: ready, tight: ready && (hovered.current === id || !!now?.busy), colour: SHINE[now?.state ?? "idle"] };
+    return { tight: hovered.current === id || !!now?.working, colour: SHINE[stateOf(now)] };
   })), []);
 
   return (
@@ -33,31 +35,43 @@ export function MainHub({ projects, onOpen }: { projects: ShellController[]; onO
     >
       <h1 className="sr-only">Choose a workspace</h1>
       {WORKSPACES.map(({ id, name, about, Icon, ready }, i) => {
-        const now = status[id];
-        return ready && (
+        const now = counts[id];
+        const [x, y] = NODES[i];
+        const place = {
+          "data-side": x < 0 ? "left" : "right",
+          "data-row": y < 0 ? "upper" : "lower",
+          "data-state": ready ? stateOf(now) : "soon",
+          style: { "--x": x, "--y": y } as CSSProperties,
+          onPointerEnter: () => { hovered.current = id; },
+          onPointerLeave: () => { hovered.current = null; },
+        };
+        const inside = (
+          <>
+            <span className="hub-node"><Icon /></span>
+            <span className="hub-text">
+              <span className="hub-name font-semibold text-gray-100">{name}</span>
+              <span id={`workspace-${id}`} className="hub-agents text-muted">
+                {!ready ? "Coming soon"
+                  : !projects.length ? "No projects yet"
+                  : now && sayCounts(now).map((s) => <span key={s.state} data-state={s.state}>{s.text}</span>)}
+              </span>
+            </span>
+          </>
+        );
+        const look = "hub-card border border-edge bg-card/95 text-left";
+        if (!ready) return <div key={id} {...place} className={look}>{inside}</div>;
+        return (
           <button
             key={id}
+            {...place}
             autoFocus={i === 0}
             aria-label={`Open ${name}`}
             aria-describedby={`workspace-${id}`}
             title={about}
             onClick={() => onOpen(id)}
-            onPointerEnter={() => { hovered.current = id; }}
-            onPointerLeave={() => { hovered.current = null; }}
-            data-side={NODES[i][0] < 0 ? "left" : "right"}
-            data-row={NODES[i][1] < 0 ? "upper" : "lower"}
-            data-state={now?.state ?? "idle"}
-            style={{ "--x": NODES[i][0], "--y": NODES[i][1] } as CSSProperties}
-            className="hub-card border border-edge bg-card/95 text-left transition-colors hover:border-accent focus-visible:border-accent"
+            className={`${look} transition-colors hover:border-accent focus-visible:border-accent`}
           >
-            <span className="hub-node"><Icon /></span>
-            <span className="hub-text">
-              <span className="hub-name font-semibold text-gray-100">{name}</span>
-              <span id={`workspace-${id}`} className="block text-muted">
-                {now?.about}
-                {now?.agents && <span className="hub-agents block">{now.agents}</span>}
-              </span>
-            </span>
+            {inside}
           </button>
         );
       })}

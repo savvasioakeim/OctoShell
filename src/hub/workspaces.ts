@@ -1,5 +1,5 @@
 // The workspaces of OctoShell, one entry each, in the order of the hub's four places: up left,
-// up right, down left, down right. One that is not `ready` keeps its place, and is not shown.
+// up right, down left, down right. One that is not `ready` says that it is coming.
 import { EditorIcon, ImageIcon, RecordingIcon, UnrealIcon } from "../ui/icons";
 
 export type WorkspaceId = "coding" | "unreal" | "media" | "recording";

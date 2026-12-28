@@ -42,7 +42,7 @@ import { setHighlightTheme } from "./util/highlight";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
 import { FirstSteps } from "./onboarding/FirstSteps";
 import { MainHub } from "./hub/MainHub";
-import { HubButton } from "./hub/HubButton";
+import { HubBar } from "./hub/HubBar";
 import { readWorkspace, type WorkspaceId } from "./hub/workspaces";
 import { hasModKey, isTestBuild } from "./platform/platform";
 import type { BridgeHost } from "./testbridge/testBridge";
@@ -1182,7 +1182,7 @@ export function App({ initial }: { initial: ShellController }) {
               {/* Every column has the same wrapper, so that a new order moves them
                   and doesn't make them again. */}
               <div className={`grid min-h-0 ${i === 1 ? "grid-rows-[auto_minmax(0,1fr)]" : "grid-rows-[minmax(0,1fr)]"} ${id === "work" ? "min-w-0 flex-1 grid-cols-[minmax(0,1fr)]" : "shrink-0"}`}>
-                {i === 1 && <HubButton key="hub" onClick={() => goTo(null)} />}
+                {i === 1 && <HubBar key="hub" projects={all.map((t) => t.controller)} workspace={workspace} onOpen={goTo} />}
                 <Fragment key="panel">{panels[id]}</Fragment>
               </div>
             </Fragment>

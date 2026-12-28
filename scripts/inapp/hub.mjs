@@ -4,7 +4,7 @@ import { call, installStub, launch, quit, removeStub, sandbox, screenshot, sleep
 import { appears, check, scenario } from "./lib.mjs";
 
 const active = (s) => s.tabs.find((t) => t.active);
-const has = async (what) => (await call("find", what)).matches.length > 0;
+const has = async (what) => (await call("find", typeof what === "string" ? { text: what } : what)).matches.length > 0;
 const opened = async () => (await call("state")).tabs.some((t) => t.name === "hub");
 const HUB = { role: "button", name: "Main hub", exact: true };
 const CODING = { role: "button", name: "Open Coding", exact: true };
@@ -32,13 +32,19 @@ await scenario(async () => {
   check("Ctrl+W closes nothing from the hub", await opened(), (await call("state")).tabs.map((t) => [t.name, t.cwd]));
   const done = await until("the end of the turn", (s) => !active(s).agent.busy && active(s));
   check("the turn ends behind the hub", done.blocks.at(-1).text === "stub: a long job [wait 6000]", done.blocks);
-  check("and the card says so", await appears("no agent at work"));
+  check("and the card says so", (await appears("no agent at work")) && (await has("1 done")) && !(await has("with an error")));
+  check("a workspace that is not ready can't be opened", (await has("Coming soon")) && !(await has({ role: "button", name: "Unreal Engine" })));
 
   await call("click", CODING);
   check("the workspace is as it was left", (await appears("stub: a long job")) && active(await call("state")).input === "half a thought");
   const page = await call("find", { role: "textbox" });
   check("with the keyboard in the input", page.matches.some((m) => m.flags.includes("focused")), page.matches);
   console.log(`      ${screenshot("hub-coding")}`);
+
+  const box = (say) => ({ role: "button", name: `Coding: ${say}`, exact: true });
+  check("the line over the middle column has the same numbers", await appears(box("no agent at work, 1 done")));
+  await call("type", { text: "go wrong [fail]", submit: true });
+  check("and an agent that fails is counted there", await appears(box("no agent at work, 1 with an error")));
 
   // Whichever column is in the middle has the button, and moving them rebuilds none.
   await call("settings_set", { section: "appearance", value: { columns: ["projects", "orchestrator", "work"] } });
