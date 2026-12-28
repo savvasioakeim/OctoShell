@@ -1,14 +1,13 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import hubUrl from "../assets/hub.webp";
 import type { ShellController } from "../shell/ShellController";
-import { sayCounts, useAgentCounts, type AgentCounts } from "./agentCounts";
+import { sayCounts, stateOf, useAgentCounts, type AgentCounts, type AgentState } from "./agentCounts";
 import { NODES, STAGE, startOctopus, type ArmState } from "./octopus";
 import { WORKSPACES, type WorkspaceId } from "./workspaces";
 
-/** The one thing the colour of a card and its arm shows: first what needs the user. */
-const stateOf = (c?: AgentCounts) => (c?.waiting ? "waiting" : c?.error ? "error" : c?.working ? "working" : "idle");
-const SHINE: Record<ReturnType<typeof stateOf>, ArmState["colour"]> = {
+const SHINE: Record<AgentState, ArmState["colour"]> = {
   idle: null,
+  done: null,
   working: [0.13, 0.83, 0.93],
   waiting: [1, 0.72, 0.15],
   error: [1, 0.27, 0.27],

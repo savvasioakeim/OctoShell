@@ -396,11 +396,13 @@ html {
   flex-wrap: wrap;
   column-gap: 0.75em;
 }
-:is(.hub, .hub-box) [data-state="working"] { --state: var(--color-cyan-400, #22d3ee); }
-:is(.hub, .hub-box) [data-state="waiting"] { --state: var(--color-amber-400, #fbbf24); }
-:is(.hub, .hub-box) [data-state="done"] { --state: var(--color-green-400, #4ade80); }
-:is(.hub, .hub-box) [data-state="error"] { --state: var(--color-red-400, #f87171); }
-:is(.hub-agents, .hub-box) :is([data-state="working"], [data-state="waiting"], [data-state="done"], [data-state="error"]) {
+:is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="working"] { --state: var(--color-cyan-400, #22d3ee); }
+:is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="waiting"] { --state: var(--color-amber-400, #fbbf24); }
+:is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="done"] { --state: var(--color-green-400, #4ade80); }
+:is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="error"] { --state: var(--color-red-400, #f87171); }
+.hub-agents > :not([data-state="idle"]),
+.hub-tab:not([data-state="idle"]) .hub-tab-icon,
+.hub-tab-count {
   color: var(--state);
 }
 .hub-card:is([data-state="working"], [data-state="waiting"], [data-state="error"]) .hub-node {
@@ -438,57 +440,127 @@ html {
   }
 }
 
-/* A workspace in the line over the middle column: its icon on the edge of a small box, and
-   under it how many agents work, are done and failed. */
-.hub-box {
+/* A workspace in the line over the middle column: a small tab in the shape of the logo's, two
+   to a side. --state is the colour of what its agents do. */
+.hub-side {
+  /* The lines go over the logo's part of the edge. */
   position: relative;
+  z-index: 1;
+  container-type: inline-size;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  justify-items: center;
+}
+.hub-tab {
+  position: relative;
+  isolation: isolate;
   display: flex;
-  justify-content: space-evenly;
-  align-items: flex-end;
-  width: 92px;
-  height: 27px;
-  margin-top: 10px;
-  padding: 0 4px 3px;
-  border: 1px solid var(--color-edge);
-  border-radius: 6px;
-  background: var(--color-panel);
+  align-items: center;
+  gap: 9px;
+  height: 29px;
+  margin-top: -1px;
+  padding: 0 25px;
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   line-height: 1;
-  transition: border-color 0.15s;
 }
-.hub-box:hover,
-.hub-box:focus-visible {
-  border-color: var(--color-accent);
-}
-.hub-box-icon {
+/* The edge, and on it the tab itself, a little smaller. */
+.hub-tab::before,
+.hub-tab::after {
+  content: "";
   position: absolute;
-  top: -11px;
-  left: 50%;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  translate: -50% 0;
-  border-radius: 50%;
+  z-index: -1;
+  inset: 0;
+  background: var(--color-edge);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 17px) 100%, 17px 100%);
+  transition: background-color 0.15s;
+}
+.hub-tab::after {
   background: var(--color-panel);
-  color: var(--color-accent);
-  font-size: 10px;
-  box-shadow: 0 0 0 1px var(--color-edge);
+  clip-path: polygon(1.2px 0, calc(100% - 1.2px) 0, calc(100% - 17.6px) calc(100% - 1px), 17.6px calc(100% - 1px));
 }
-.hub-box-blinks {
-  animation: hub-box-blink 1s ease-in-out infinite;
+.hub-tab:is(:hover, :focus-visible)::before {
+  background: var(--color-accent);
 }
-@keyframes hub-box-blink {
-  50% {
-    border-color: var(--color-accent);
-    background: color-mix(in oklab, var(--color-accent) 35%, var(--color-panel));
-  }
+/* From the edge of the tab to the logo's. The tabs are in the middle of the side's two halves,
+   and 14px of the line are the logo's own. */
+.hub-line {
+  --long: calc(25cqw - 50% + 14px);
+  position: absolute;
+  top: 0;
+  left: 100%;
+  width: var(--long);
+  height: 1px;
+  background: color-mix(in srgb, var(--state) 55%, transparent);
+  pointer-events: none;
+}
+.hub-line.far {
+  --long: calc(75cqw - 50% + 14px);
+}
+.hub-side[data-side="right"] .hub-line {
+  left: auto;
+  right: 100%;
+}
+.hub-line.over {
+  top: -4px;
+}
+.hub-line.over::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  border: solid color-mix(in srgb, var(--state) 55%, transparent);
+  border-width: 0 1px;
+}
+/* A light that goes from the logo to the tab, and then rests. */
+.hub-line > span {
+  position: absolute;
+  inset: -1px 0;
+  overflow: hidden;
+}
+.hub-line > span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, var(--state), transparent) no-repeat 0 / 28px;
+  animation: hub-line-run 6s linear infinite;
+}
+.hub-side[data-side="right"] .hub-line > span::after {
+  background: linear-gradient(to left, var(--state), transparent) no-repeat 100% / 28px;
+  animation-name: hub-line-run-right;
+}
+@keyframes hub-line-run {
+  0% { translate: 100%; }
+  70%, 100% { translate: -28px; }
+}
+@keyframes hub-line-run-right {
+  0% { translate: -100%; }
+  70%, 100% { translate: 28px; }
+}
+.hub-tab-blinks::after {
+  animation: hub-tab-blink 1s ease-in-out infinite;
+}
+@keyframes hub-tab-blink {
+  50% { background: color-mix(in oklab, var(--state, var(--color-accent)) 45%, var(--color-panel)); }
+}
+/* Too narrow for the numbers, or for a light on the short lines. */
+@container (max-width: 250px) {
+  .hub-line.near > span { display: none; }
+  .hub-side:not([data-alone]) .hub-tab { padding: 0 22px; gap: 6px; }
+}
+@container (max-width: 225px) {
+  .hub-side:not([data-alone]) .hub-tab-count { display: none; }
+}
+@container (max-width: 125px) {
+  .hub-tab-count { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hub-box-blinks {
-    border-color: var(--color-accent);
+  .hub-line > span { display: none; }
+  .hub-tab-blinks::after {
+    background: color-mix(in oklab, var(--state, var(--color-accent)) 35%, var(--color-panel));
     animation: none;
   }
 }

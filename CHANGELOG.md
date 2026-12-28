@@ -18,7 +18,8 @@ in a release; it becomes the next version's heading when that release is cut.
   agent works or the mouse is on the card, and the suckers change colour: blue for working,
   amber when an agent waits for you, red after an error. It stays still if Windows is set to
   show no animations. What is done or failed counts until you open its project.
-- The same numbers are in a small box next to the logo, over the middle column.
+- The same numbers are on a small tab next to the logo, over the middle column, with a line
+  that joins it to the logo while an agent works, waits for you or failed.
 - Settings has fewer entries down the side and categories across the top: what is for the
   whole app first, then what is for the coding workspace.
 

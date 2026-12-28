@@ -2,7 +2,7 @@ import { useEffect, useReducer } from "react";
 import { atWork } from "../shell/agentStatus";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 
-type AgentState = "waiting" | "working" | "done" | "error" | "idle";
+export type AgentState = "waiting" | "working" | "done" | "error" | "idle";
 
 /** How many turns of a project's agent had ended when the user last had it on screen. */
 const seen = new WeakMap<ShellController, number>();
@@ -62,6 +62,11 @@ export function useAgentCounts(controllers: ShellController[]): AgentCounts {
   const states = controllers.map((c) => agentState(c.getSnapshot(), seen.get(c)));
   const count = (state: AgentState) => states.filter((s) => s === state).length;
   return { waiting: count("waiting"), working: count("working"), done: count("done"), error: count("error"), each: states.join() };
+}
+
+/** The one thing a colour shows of them: first what needs the user. */
+export function stateOf(c?: AgentCounts): AgentState {
+  return c?.waiting ? "waiting" : c?.error ? "error" : c?.working ? "working" : c?.done ? "done" : "idle";
 }
 
 /** The counts in words, without those that are zero. */
