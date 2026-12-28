@@ -27,3 +27,8 @@ test("only the last turn counts", () => {
 test("a command of the user is news of the project, not of its agent", () => {
   assert.deepEqual(both([say("finished"), command("error")]), ["error", "done"]);
 });
+
+test("an agent that asks the user is not just working", () => {
+  assert.equal(statusOf({ blocks: [], agentBusy: true, agentNeedsInput: true, touched: true }), "waiting");
+  assert.equal(statusOf({ blocks: [], agentBusy: true, agentNeedsInput: false, touched: true }), "active");
+});

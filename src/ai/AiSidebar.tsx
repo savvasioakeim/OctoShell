@@ -1987,18 +1987,19 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
   }, [overSpend, spendLimit, totalCostUsd]);
 
   // Agents panel: tag each project with its status, count per status (for the
-  // filter tabs), then filter + float the important ones up (active → error →
+  // filter tabs), then filter + float the important ones up (waiting → active → error →
   // done → idle). Idle rows render dimmed so the working ones read first.
   const agentRows = tabs.map((p) => ({ p, status: statusOf(snaps.get(p.id)) }));
   const agentCounts = agentRows.reduce(
     (acc, r) => ((acc[r.status] += 1), acc),
-    { active: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
+    { waiting: 0, active: 0, error: 0, done: 0, idle: 0 } as Record<AgentStatus, number>,
   );
   const visibleAgents = agentRows
     .filter((r) => agentFilter === "all" || r.status === agentFilter)
     .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
   const agentTabs: { id: AgentStatus | "all"; label: string; count: number }[] = [
     { id: "all", label: "All", count: agentRows.length },
+    { id: "waiting", label: "Waiting for you", count: agentCounts.waiting },
     { id: "active", label: "Working", count: agentCounts.active },
     { id: "error", label: "Error", count: agentCounts.error },
     { id: "done", label: "Done", count: agentCounts.done },
@@ -2264,7 +2265,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
                 <span className="text-[10px]" style={{ color: adapt(STATUS_COLOR[status], 4) }}>
                   {STATUS_SHORT[status]}
                 </span>
-                {running && (
+                {(running || status === "waiting") && (
                   <button
                     onClick={() => p.controller.cancelAgent()}
                     title="Cancel agent"

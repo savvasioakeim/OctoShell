@@ -22,6 +22,10 @@ in a release; it becomes the next version's heading when that release is cut.
   that joins it to the logo while an agent works, waits for you or failed.
 - Settings has fewer entries down the side and categories across the top: what is for the
   whole app first, then what is for the coding workspace.
+- A project whose agent waits for your answer is amber in the list of projects and in the
+  orchestrator's agents. It was blue, as if the agent worked.
+- The list of projects says done after an answer in words, and error when the agent stopped
+  early. It said idle for both. A turn that you stopped is no longer an error.
 
 ## 0.6.0 (2026-12-28)
 

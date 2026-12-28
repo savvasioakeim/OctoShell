@@ -102,7 +102,7 @@ function useAllSnapshots(tabs: ProjectTab[]): Map<string, ShellSnapshot> {
       let s = "";
       for (const t of tabs) {
         const x = t.controller.getSnapshot();
-        s += `${t.id}:${x.busy ? 1 : 0}${atWork(x) ? 1 : 0}${x.agentOrchestrated ? 1 : 0};`;
+        s += `${t.id}:${x.busy ? 1 : 0}${atWork(x) ? 1 : 0}${x.agentNeedsInput ? 1 : 0}${x.agentOrchestrated ? 1 : 0};`;
       }
       return s;
     };
