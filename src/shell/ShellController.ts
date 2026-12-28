@@ -2350,7 +2350,7 @@ export class ShellController {
     const failed = code !== 0;
     if (failed && error) {
       const signedOut = this.agentProvider === "acp-codex" && /authentication required|not logged in|unauthorized/i.test(error);
-      const signIn = !signedOut ? "" : this.lent ? "\n\nSign in to Codex in Settings, Profiles & AI." : SIGN_IN;
+      const signIn = !signedOut ? "" : this.lent ? "\n\nSign in to Codex in Settings, AI & accounts." : SIGN_IN;
       this.blocks.push({
         id: crypto.randomUUID(),
         kind: "agentText",

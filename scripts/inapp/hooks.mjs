@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { call, installStub, launch, quit, removeStub, sandbox, screenshot } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const account = path.join(sandbox("hooks-account"), "my account");
 const main = path.join(account, "settings.json");
@@ -27,7 +27,7 @@ await scenario(async () => {
   await call("open_tab", { cwd: sandbox("tabby") });
   await call("click", { text: "tabby", exact: true, button: "right" });
   await call("click", { role: "button", text: "Project scripts" });
-  await button("Hooks");
+  await settingsTab("AI & accounts", "Hooks");
   // Never past here on a real account's file.
   if (!(await appears(main))) throw new Error("the page is not on the throwaway account");
 

@@ -19,7 +19,7 @@ import { applyFonts } from "./util/fonts";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 import { Titlebar } from "./chrome/Titlebar";
 import { serviceStore } from "./services/serviceStore";
-import { SettingsPage } from "./settings/SettingsPage";
+import { SettingsPage, type TabId } from "./settings/SettingsPage";
 import { UpdatePrompt } from "./updates/UpdatePrompt";
 import { ConfirmRemove } from "./ui/ConfirmRemove";
 import { PortBusyDialog } from "./services/PortBusyDialog";
@@ -256,7 +256,7 @@ export function App({ initial }: { initial: ShellController }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // When opening Settings from a deep link (e.g. right-click → Project scripts),
   // which tab to land on and which project row to scroll to / highlight.
-  const [settingsInit, setSettingsInit] = useState<{ tab: string; focusCwd?: string } | null>(null);
+  const [settingsInit, setSettingsInit] = useState<{ tab: TabId; focusCwd?: string } | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
   // Startup preload: once projects are restored we eagerly mount every block of
   // every project (desktop app — it's all local), behind a loading overlay, so
@@ -1043,7 +1043,7 @@ export function App({ initial }: { initial: ShellController }) {
         onNew={newProject}
         onNewWorktree={(id) => { setWorktreeOf(id); setPicking("open"); }}
         onBring={(id) => bring(id)}
-        onOpenSettings={() => { setSettingsInit(null); setSettingsOpen(true); }}
+        onOpenSettings={() => { setSettingsInit({ tab: "agents" }); setSettingsOpen(true); }}
         onOpenProjectScripts={(cwd) => { setSettingsInit({ tab: "projects", focusCwd: cwd }); setSettingsOpen(true); }}
         onTestTogether={(id) => {
           const t = tabs.find((x) => x.id === id);
@@ -1215,11 +1215,13 @@ export function App({ initial }: { initial: ShellController }) {
               }}
               onShowFirstSteps={() => {
                 setSettingsOpen(false);
+                goTo("coding");
                 showFirstSteps(true);
               }}
               onCodexLogin={(dir) => {
                 if (!active.controller.signInToCodex(dir)) return false;
                 setSettingsOpen(false);
+                goTo("coding");
                 return true;
               }}
               onSandboxLogin={() => {
@@ -1234,6 +1236,7 @@ export function App({ initial }: { initial: ShellController }) {
                 active.controller.setMode("shell");
                 active.controller.submit(cmd);
                 setSettingsOpen(false);
+                goTo("coding");
               }}
             />
           </div>

@@ -1,7 +1,7 @@
 // The search in Settings: which settings it finds, and that they work from there.
 // Needs `npm run test:build`.
 import { call, launch, sandbox, screenshot } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const BOX = { name: "Search settings", exact: true };
 const there = async (query) => (await call("find", query)).matches.length > 0;
@@ -12,10 +12,13 @@ await scenario(async () => {
   await launch();
   await call("open_tab", { cwd: sandbox("needle-project") });
   await call("click", { role: "button", name: "Settings" });
-  await call("click", { role: "button", name: "Appearance", exact: true });
+  check("Settings opens at the workspace you came from", await appears("Agents — default"));
+  await settingsTab("General", "Appearance");
+  check("a category shows its own settings only", (await appears("Typography")) && !(await there({ text: "Agents — default" })));
+  console.log(`      ${screenshot("settings-general")}`);
 
   check("a setting is found from another tab", await search("shell terminal", "Default shell"));
-  check("under the name of its tab", await there({ role: "button", name: "Workspace & Git →", exact: true }));
+  check("under the name of its tab", await there({ role: "button", name: "Coding, Terminal →", exact: true }));
   check("and the rest is hidden", !(await there({ text: "Typography", exact: true })) && !(await there({ text: "Worktrees", exact: true })));
 
   check("a word of an explanation counts", await search("goes on from a summary", "Compact a conversation you left"));
@@ -29,9 +32,9 @@ await scenario(async () => {
   check("what opens later is found too", await search("temperature", "Advanced — context & sampling"));
   check("nothing found says so", await search("zzqq", "No setting matches"));
 
-  check("a project is found by its name", await search("needle-project", "Open Project Scripts →"));
-  await call("click", { role: "button", name: "Open Project Scripts →", exact: true });
-  check("its tab opens, and the search is empty", await appears("Pin the exact dev-server") && (await call("find", BOX)).matches.length === 1 && !(await there({ text: "Open Project Scripts →" })));
+  check("a project is found by its name", await search("needle-project", "Open Coding, Project scripts →"));
+  await call("click", { role: "button", name: "Open Coding, Project scripts →", exact: true });
+  check("its tab opens, and the search is empty", await appears("Pin the exact dev-server") && (await call("find", BOX)).matches.length === 1 && !(await there({ text: "Open Coding, Project scripts →" })));
 
   await search("typography", "Typography");
   await call("key", { ...BOX, key: "Escape" });

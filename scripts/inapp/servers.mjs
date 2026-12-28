@@ -5,7 +5,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { call, installStub, kill, launch, quit, removeStub, sandbox, screenshot, sleep } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const SERVER = `require("http").createServer((_, r) => r.end("ok")).listen(process.env.PORT, () => console.log("on http://localhost:" + process.env.PORT));`;
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => r(port)); }); });
@@ -95,7 +95,7 @@ await scenario(async () => {
   await again();
   check("or leaves them stopped", (await quiet()) && !(await answers(red.port)));
   await call("click", { role: "button", name: "Settings" });
-  await call("click", { text: "System & Database", exact: true });
+  await settingsTab("Coding", "Terminal");
   check("Settings has the choice", await appears("Dev servers that were running"));
   console.log(`      ${screenshot("servers-settings")}`);
 }, removeStub);

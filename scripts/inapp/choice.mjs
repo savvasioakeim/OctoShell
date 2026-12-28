@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { STUB_DIR, call, installStub, launch, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const repo = sandbox("choice");
 const one = sandbox("account-one");
@@ -78,7 +78,7 @@ await scenario(async () => {
   check("the next task stays there, in the same conversation", says(s).at(-1).text.includes("account account-two") && !says(s).at(-1).text.includes("takes over"), says(s).at(-1));
 
   await call("click", { role: "button", name: "Settings" });
-  await call("click", { role: "button", name: "Profiles & AI" });
+  await settingsTab("Coding", "Orchestrator");
   await call("scroll", { text: "Accounts that may take over" });
   check("Settings list the accounts that may take over", (await call("find", { role: "checkbox", name: "two" })).matches[0]?.flags?.includes("checked"));
   console.log(`      ${screenshot("choice-settings")}`);

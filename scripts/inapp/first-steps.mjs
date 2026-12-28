@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { STUB_DIR, call, installStub, launch, quit, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const active = (s) => s.tabs.find((t) => t.active);
 const button = (name) => ({ role: "button", name, exact: true });
@@ -14,7 +14,7 @@ const login = path.join(STUB_DIR, "signed-in");
 const providers = async () => [(await call("settings_get", { path: "agent.provider" })).value, (await call("settings_get", { path: "orchestrator.provider" })).value].join();
 const showAgain = async () => {
   await call("click", { role: "button", text: "Settings" });
-  await click("System & Database");
+  await settingsTab("System", "Setup");
   await click("Show the first steps");
 };
 

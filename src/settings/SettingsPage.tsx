@@ -1,4 +1,4 @@
-import { createContext, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, createContext, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -40,18 +40,21 @@ import { CAPTURE_HINT } from "../qa/captureShot";
 import { matches } from "./search";
 import { BranchIcon, CheckIcon, CloseIcon, CopyIcon, DownIcon, DownloadIcon, FolderIcon, LockedIcon, PlansIcon, PlusIcon, RightIcon, TipIcon, WarningIcon } from "../ui/icons";
 
-type TabId = "ai" | "local" | "roles" | "skills" | "hooks" | "projects" | "workspace" | "appearance" | "system";
-const TABS: { id: TabId; label: string }[] = [
-  { id: "ai", label: "Profiles & AI" },
-  { id: "local", label: "Local LLM" },
-  { id: "roles", label: "Strategy Roles" },
-  { id: "skills", label: "Agent Skills" },
-  { id: "hooks", label: "Hooks" },
-  { id: "projects", label: "Project Scripts" },
-  { id: "workspace", label: "Workspace & Git" },
-  { id: "appearance", label: "Appearance" },
-  { id: "system", label: "System & Database" },
-];
+/** The sections down the side, each with its categories across the top: first what is
+ *  true for the whole app, then a section for each workspace. */
+const SECTIONS = [
+  { id: "general", label: "General", tabs: [["appearance", "Appearance"], ["notifications", "Notifications"], ["input", "Keyboard & voice"]] },
+  { id: "ai", label: "AI & accounts", tabs: [["accounts", "Accounts"], ["rules", "Rules & limits"], ["skills", "Skills"], ["hooks", "Hooks"], ["local", "Local models"]] },
+  { id: "system", label: "System", tabs: [["updates", "Updates"], ["phone", "Phone"], ["mods", "Mods"], ["storage", "Storage"], ["setup", "Setup"]] },
+  {
+    id: "coding",
+    label: "Coding",
+    workspace: true,
+    tabs: [["agents", "Agents"], ["orchestrator", "Orchestrator"], ["checks", "Checks & QA"], ["worktrees", "Worktrees"], ["terminal", "Terminal"], ["projects", "Project scripts"], ["layout", "Layout"], ["roles", "Strategy roles"]],
+  },
+] as const;
+export type TabId = (typeof SECTIONS)[number]["tabs"][number][0];
+const TABS = SECTIONS.flatMap((s) => s.tabs.map(([id, label]) => ({ id: id as TabId, label, section: s.label })));
 
 /** Tabs that read files of every project or account when they open. A search does
  *  not open them: it knows them by these words and offers the tab. */
@@ -203,7 +206,7 @@ export function SettingsPage({
   onCodexLogin: (configDir: string | null) => boolean;
   onShowOnboarding: () => void;
   onShowFirstSteps: () => void;
-  initialTab?: string;
+  initialTab?: TabId;
   focusProjectCwd?: string;
   projects?: SettingsProject[];
   /** Push the default profile onto every project that is already open. Without
@@ -211,7 +214,7 @@ export function SettingsPage({
    *  the setting not working. */
   onApplyProfileToAll?: (profileId: string | null) => void;
 }) {
-  const [tab, setTab] = useState<TabId>((initialTab as TabId) || "ai");
+  const [tab, setTab] = useState<TabId>(initialTab ?? "appearance");
   const [typed, setTyped] = useState("");
   const query = useDeferredValue(typed.trim());
   const page = useRef<HTMLDivElement>(null);
@@ -242,17 +245,31 @@ export function SettingsPage({
 
   const body = (t: TabId) => (
     <>
-      {t === "ai" && <AiTab projects={projects} onCodexLogin={onCodexLogin} onApplyProfileToAll={onApplyProfileToAll} />}
-      {t === "local" && <LocalLlmTab />}
-      {t === "roles" && <StrategyRolesTab />}
+      {t === "appearance" && <AppearanceTab />}
+      {t === "notifications" && <NotificationsTab />}
+      {t === "input" && <InputTab />}
+      {t === "accounts" && <AccountsTab onCodexLogin={onCodexLogin} />}
+      {t === "rules" && <RulesTab />}
       {t === "skills" && <SkillsTab projects={projects} />}
       {t === "hooks" && <HooksTab />}
+      {t === "local" && <LocalLlmTab />}
+      {t === "updates" && <UpdatesTab />}
+      {t === "phone" && <MobileSharingSection />}
+      {t === "mods" && <ModsSection />}
+      {t === "storage" && <StorageTab />}
+      {t === "setup" && <SetupTab onSandboxLogin={onSandboxLogin} onShowOnboarding={onShowOnboarding} onShowFirstSteps={onShowFirstSteps} />}
+      {t === "agents" && <AgentsTab projects={projects} onApplyProfileToAll={onApplyProfileToAll} />}
+      {t === "orchestrator" && <OrchestratorTab projects={projects} />}
+      {t === "checks" && <ChecksTab />}
+      {t === "worktrees" && <WorktreesTab />}
+      {t === "terminal" && <TerminalTab />}
       {t === "projects" && <ProjectScriptsTab projects={projects} focusCwd={focusProjectCwd} />}
-      {t === "workspace" && <WorkspaceTab />}
-      {t === "appearance" && <AppearanceTab />}
-      {t === "system" && <SystemTab onSandboxLogin={onSandboxLogin} onShowOnboarding={onShowOnboarding} onShowFirstSteps={onShowFirstSteps} />}
+      {t === "layout" && <LayoutTab />}
+      {t === "roles" && <StrategyRolesTab />}
     </>
   );
+
+  const section = SECTIONS.find((s) => s.tabs.some(([id]) => id === tab))!;
 
   return (
     <div ref={page} tabIndex={-1} className="flex h-full flex-col bg-well text-gray-100 outline-hidden">
@@ -283,24 +300,45 @@ export function SettingsPage({
             placeholder={`Search (${modKeyLabel()}+F)`}
             className="mb-1 w-full rounded-lg border border-edge bg-well px-2.5 py-1.5 text-sm text-gray-100 outline-hidden transition-colors placeholder:text-muted hover:border-accent/40 focus:border-accent"
           />
-          {TABS.map((t) => {
-            const active = !query && tab === t.id;
+          {SECTIONS.map((s) => {
+            const active = !query && s === section;
             return (
-              <button
-                key={t.id}
-                onClick={() => go(t.id)}
-                className={`rounded-lg px-3 py-2 text-left text-sm transition-colors ${
-                  active ? "bg-edge" : "text-muted hover:bg-edge/50 hover:text-gray-200"
-                }`}
-              >
-                <span className={active ? "text-grad font-semibold" : undefined}>{t.label}</span>
-              </button>
+              <Fragment key={s.id}>
+                {"workspace" in s && <p className="mt-3 px-3 pb-1 text-xs text-muted">Workspaces</p>}
+                <button
+                  onClick={() => go(s.tabs[0][0])}
+                  aria-current={active || undefined}
+                  className={`rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                    active ? "bg-edge" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+                  }`}
+                >
+                  <span className={active ? "text-grad font-semibold" : undefined}>{s.label}</span>
+                </button>
+              </Fragment>
             );
           })}
         </nav>
 
         {/* Content — one panel; sections are nested cards inside it. */}
-        <div className="flex-1 overflow-y-auto rounded-xl border border-edge bg-panel p-4">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-edge bg-panel">
+          {!query && (
+            <nav aria-label={section.label} className="flex shrink-0 flex-wrap justify-center gap-1 border-b border-edge px-4 py-2">
+              {section.tabs.map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => go(id)}
+                  aria-current={id === tab || undefined}
+                  className={`rounded-lg px-3 py-1.5 text-sm transition-colors ${
+                    id === tab ? "bg-edge font-semibold text-gray-100" : "text-muted hover:bg-edge/50 hover:text-gray-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+          )}
+          {/* A key per category, so that each opens at its top. */}
+          <div key={query ? "search" : tab} className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-2xl space-y-3">
             {!query && body(tab)}
             {query && (
@@ -313,7 +351,7 @@ export function SettingsPage({
                   return (
                     <div key={t.id} data-card={closed ? "" : undefined} className="hidden space-y-3 data-card:block has-[[data-card]]:block">
                       <button onClick={() => go(t.id)} className="px-1 text-xs font-semibold text-muted transition-colors hover:text-gray-200">
-                        {closed ? `Open ${t.label} →` : `${t.label} →`}
+                        {closed ? `Open ${t.section}, ${t.label} →` : `${t.section}, ${t.label} →`}
                       </button>
                       {!closed && <Search.Provider value={{ query, all: matches(query, t.label) }}>{body(t.id)}</Search.Provider>}
                     </div>
@@ -323,6 +361,7 @@ export function SettingsPage({
               </>
             )}
           </div>
+          </div>
         </div>
       </div>
     </div>
@@ -330,32 +369,186 @@ export function SettingsPage({
 }
 
 // ---------------------------------------------------------------------------
-// Tab 1 — Profiles & AI
+// General
 // ---------------------------------------------------------------------------
-function AiTab({
-  projects,
-  onCodexLogin,
-  onApplyProfileToAll,
-}: {
-  projects: SettingsProject[];
-  onCodexLogin: (configDir: string | null) => boolean;
-  onApplyProfileToAll?: (profileId: string | null) => void;
-}) {
-  const [applied, setApplied] = useState(false);
-  const { profiles, agent, orchestrator, globalRules, spendLimitUsd, reviewAgent, taskChoice, orchestratorReadonly, workspace } = useSettings();
-  const takesOver = (id: string, name: string) => (
-    <label key={id} className="flex cursor-pointer items-center gap-2 py-0.5 text-sm">
-      <input
-        type="checkbox"
-        checked={taskChoice.accounts.includes(id)}
-        onChange={(e) => settingsStore.setTaskChoice({ accounts: e.target.checked ? [...taskChoice.accounts, id] : taskChoice.accounts.filter((x) => x !== id) })}
-      />
-      {name}
-    </label>
-  );
-  const claudeProfiles = profilesFor(profiles, "claude");
-  const codexProfiles = profilesFor(profiles, "acp-codex");
+function AppearanceTab() {
+  const { appearance } = useSettings();
+  const set = (patch: Parameters<typeof settingsStore.setAppearance>[0]) => settingsStore.setAppearance(patch);
+  // Probed once per visit to this tab: a font installed while the app is open
+  // is rare, and probing on every render would run the check two dozen times a
+  // keystroke.
+  const { uiFont, chatFont, fontFamily } = appearance;
+  const fonts = useMemo(() => {
+    const all = [...READING_CANDIDATES, ...FONT_CANDIDATES];
+    return {
+      ui: availableFonts(uiFont, all, "Theme default (Inter)"),
+      chat: availableFonts(chatFont, all, "The same as menus"),
+      code: availableFonts(fontFamily, FONT_CANDIDATES, "Theme default (JetBrains Mono)"),
+    };
+  }, [uiFont, chatFont, fontFamily]);
 
+  return (
+    <>
+      <Section
+        title="Theme"
+        desc="Six palettes, three dark and three light. Each one sets the window, the code blocks and the terminal together, and the label says which kind it is."
+      >
+        <Field label="Colour theme">
+          <Select
+            value={appearance.theme}
+            onChange={(v) => set({ theme: v })}
+            options={THEMES.map((t) => ({ label: t.label, value: t.id }))}
+          />
+        </Field>
+      </Section>
+
+      <Section title="Typography" desc="A font for each kind of text, and the size everything scales from. Only fonts this machine has are listed.">
+        <div className="flex flex-col gap-4">
+          <Field label="Menus and settings">
+            <Select value={uiFont} onChange={(v) => set({ uiFont: v })} options={fonts.ui} />
+          </Field>
+          <Field label="Messages, yours and the agents'">
+            <Select value={chatFont} onChange={(v) => set({ chatFont: v })} options={fonts.chat} />
+          </Field>
+          <Field label="Terminal and code">
+            <Select value={fontFamily} onChange={(v) => set({ fontFamily: v })} options={fonts.code} />
+          </Field>
+          <Field label={`Interface size — ${appearance.fontSize}px`}>
+            <div className="flex items-center gap-3">
+              <input
+                type="range"
+                min={FONT_SIZE_MIN}
+                max={FONT_SIZE_MAX}
+                step={1}
+                value={appearance.fontSize}
+                onChange={(e) => set({ fontSize: Number(e.target.value) })}
+                className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-well accent-accent"
+              />
+              <button
+                type="button"
+                onClick={() => set({ fontSize: FONT_SIZE_DEFAULT })}
+                className="rounded-lg border border-edge px-2 py-1 text-xs text-muted transition-colors hover:border-accent/40 hover:text-gray-100"
+              >
+                Reset
+              </button>
+            </div>
+          </Field>
+          <p className="text-xs leading-relaxed text-muted">
+            Every size and gap in the app is relative to this one number, so it scales the whole interface rather
+            than only the text. It applies as you drag.
+          </p>
+        </div>
+      </Section>
+    </>
+  );
+}
+
+function NotificationsTab() {
+  const { appearance, notifications } = useSettings();
+  const set = (patch: Parameters<typeof settingsStore.setAppearance>[0]) => settingsStore.setAppearance(patch);
+
+  return (
+    <>
+      <Section
+        title="Notifications"
+        desc="Which side may interrupt you while the window is not in front. Agents means every dispatched agent, each one finishing and each approval it waits on. Orchestrator means the turn in the sidebar landing, which on a fanned-out run is one ping instead of five, and it is also what the dot on the taskbar icon follows."
+      >
+        <Field label="Notify me about">
+          <Select
+            value={notifications.scope}
+            onChange={(v) => settingsStore.setNotifications({ scope: v as NotifyScope })}
+            options={[
+              { label: "Everything", value: "all" },
+              { label: "Agents only", value: "agents" },
+              { label: "Orchestrator only", value: "orchestrator" },
+              { label: "Nothing", value: "off" },
+            ]}
+          />
+        </Field>
+        <div className="mt-3">
+          <ToggleRow
+            label="While you were away"
+            desc="When you come back to OctoShell after 15 minutes or more in other windows, a card says what each agent finished, what failed and what waits for you. It is put together from the feeds, so it uses none of your plan."
+            checked={notifications.awayCard}
+            onChange={(v) => settingsStore.setNotifications({ awayCard: v })}
+          />
+        </div>
+      </Section>
+
+      <Section title="Sound effects" desc="Subtle retro sci-fi sounds when a task completes or an error hits.">
+        <ToggleRow
+          label="SFX"
+          desc="A subtle beep on agent completion / error."
+          checked={appearance.sfx}
+          onChange={(v) => set({ sfx: v })}
+        />
+      </Section>
+    </>
+  );
+}
+
+function InputTab() {
+  const { dictationLanguage } = useSettings();
+
+  return (
+    <>
+      <Section title="Keyboard shortcuts" desc="Those of the window and of the message box.">
+        <dl className="space-y-1.5 text-xs">
+          {([
+            [`${modKeyLabel()}+T`, "New project"],
+            [`${modKeyLabel()}+W`, "Close the project"],
+            [`${modKeyLabel()}+1 to 9`, "Go to that project"],
+            [`${modKeyLabel()}+Shift+K`, "Clear the feed"],
+            ["Shift+Enter", "New line in a message"],
+            ["↑ and ↓", "Messages and commands you sent before. In the shell, those that start with what you typed"],
+            ["Tab or →", "Take the suggested command"],
+            ["Shift+Tab", "All the choices for a command"],
+            ["Ctrl+C", "Stop the command that runs"],
+            [`${modKeyLabel()}+F`, "Search in Settings"],
+            [CAPTURE_HINT, "Take a picture for a QA report, from any window, while the QA window is open"],
+          ] as const).map(([keys, what]) => (
+            <div key={keys} className="flex items-baseline gap-3">
+              <dt className="w-32 shrink-0 font-mono text-gray-200">{keys}</dt>
+              <dd className="text-muted">{what}</dd>
+            </div>
+          ))}
+        </dl>
+      </Section>
+
+      <Section
+        title="Speech-to-text (dictation)"
+        desc="The microphone button in the input and in QA notes. Recognition runs through the webview’s own speech service: free, with text appearing as you speak, and nothing to install."
+      >
+        <Field label="Language">
+          <Select
+            value={dictationLanguage}
+            onChange={(v) => settingsStore.setDictationLanguage(v)}
+            options={[
+              { label: "Same as this computer", value: "auto" },
+              { label: "English", value: "en" },
+              { label: "Greek — Ελληνικά", value: "el" },
+              { label: "German — Deutsch", value: "de" },
+              { label: "French — Français", value: "fr" },
+              { label: "Spanish — Español", value: "es" },
+              { label: "Italian — Italiano", value: "it" },
+            ]}
+          />
+          <p className="mt-1 text-[11px] leading-snug text-muted">
+            What you intend to speak, which is not always what the computer is set to: running an
+            English Windows is no reason to dictate in English. The recogniser is told this language
+            outright rather than left to guess, and guessing wrong returns the right sounds spelled
+            in the wrong language.
+          </p>
+        </Field>
+      </Section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// AI & accounts
+// ---------------------------------------------------------------------------
+function AccountsTab({ onCodexLogin }: { onCodexLogin: (configDir: string | null) => boolean }) {
   return (
     <>
       <Section title="Claude Code Profiles" desc="Accounts (CLAUDE_CONFIG_DIR) — shared by agents and the orchestrator.">
@@ -368,7 +561,172 @@ function AiTab({
       >
         <Accounts provider="acp-codex" onSignIn={onCodexLogin} />
       </Section>
+    </>
+  );
+}
 
+function RulesTab() {
+  const { globalRules, spendLimitUsd } = useSettings();
+
+  return (
+    <>
+      <Section
+        title="Global rules (system prompt)"
+        desc="Rules appended to EVERY agent’s and the orchestrator’s instructions — e.g. “Write only TypeScript with strict types”."
+      >
+        <textarea
+          value={globalRules}
+          onChange={(e) => settingsStore.setGlobalRules(e.target.value)}
+          placeholder={"- Follow the project's linting rules\n- Don't add dependencies without a reason"}
+          className="min-h-[120px] w-full resize-y rounded-sm border border-edge bg-well px-2 py-1.5 text-sm leading-relaxed text-gray-100 outline-hidden focus:border-accent"
+        />
+      </Section>
+
+      <Section
+        title="Token spend limit (safety brake)"
+        desc="Cost limit ($) per session. When exceeded, OctoShell stops the orchestrator + agents. Only applies with per-token billing (API key); on a subscription no cost is reported."
+      >
+        <div className="flex items-center gap-3">
+          <Toggle
+            checked={spendLimitUsd != null}
+            onChange={(on) => settingsStore.setSpendLimit(on ? 5 : null)}
+            label={spendLimitUsd != null ? "Enabled" : "Disabled"}
+          />
+          {spendLimitUsd != null && (
+            <div className="flex items-center gap-1">
+              <span className="text-sm text-muted">$</span>
+              <input
+                type="number"
+                min={0.5}
+                step={0.5}
+                value={spendLimitUsd}
+                onChange={(e) => settingsStore.setSpendLimit(Math.max(0, Number(e.target.value) || 0))}
+                className="w-24 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
+              />
+              <span className="text-sm text-muted">/ session</span>
+            </div>
+          )}
+        </div>
+      </Section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// System
+// ---------------------------------------------------------------------------
+function UpdatesTab() {
+  return (
+    <>
+      <UpdatesSection />
+
+      <ChangelogSection />
+    </>
+  );
+}
+
+function SetupTab({ onSandboxLogin, onShowOnboarding, onShowFirstSteps }: { onSandboxLogin: () => void; onShowOnboarding: () => void; onShowFirstSteps: () => void }) {
+  const { system } = useSettings();
+
+  return (
+    <>
+      <EnvVarsSection />
+
+      <Section
+        title="Docker sandbox for ACP agents"
+        desc="When ON, ACP agents’ shell commands run inside a throwaway Docker container (host isolation: capped CPU/RAM/PIDs, dropped capabilities) instead of directly on the host. Needs Docker Desktop running; otherwise the command fails with a clear message. Does not protect the worktree itself or against exfiltration."
+      >
+        <ToggleRow
+          label="Sandbox agent commands"
+          desc="Runs the ENTIRE ACP agent inside a container (every command isolated). Off = host execution."
+          checked={system.sandboxAgentCommands}
+          onChange={(v) => settingsStore.setSystem({ sandboxAgentCommands: v })}
+        />
+        <div className="mt-3 flex items-center gap-3">
+          <button
+            onClick={onSandboxLogin}
+            className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium"
+          >
+            Sandbox agent login (one-time)
+          </button>
+          <span className="text-xs text-muted">
+            Opens a login in the active project's terminal, for that project's selected agent CLI
+            (Claude/Gemini/Codex — otherwise Claude). Authorize in the browser; the login is stored
+            separately from your host login and covers every worktree.
+          </span>
+        </div>
+      </Section>
+
+      <Section
+        title="First launch"
+        desc={`What a new installation shows: a check that the tools OctoShell uses are here (an agent, ${isWindows() ? "PowerShell 7" : "your shell"}, git, GitHub CLI), and then three steps to a first task.`}
+      >
+        <button
+          onClick={onShowOnboarding}
+          className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium"
+        >
+          Check the tools again
+        </button>
+        <button onClick={onShowFirstSteps} className="btn-grad ml-2 rounded-sm px-3 py-1.5 text-sm font-medium">
+          Show the first steps
+        </button>
+      </Section>
+    </>
+  );
+}
+
+function StorageTab() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<VacuumResult | null>(null);
+
+  const runVacuum = async () => {
+    setBusy(true);
+    setResult(null);
+    try {
+      setResult(await vacuumDb());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fmtKB = (n: number) => `${(n / 1024).toFixed(0)} KB`;
+
+  return (
+    <>
+      <Section
+        title="Compact database (Vacuum)"
+        desc="Compacts stored history — trims agents’ heavy intermediate tool-output streams while keeping the essence — and reclaims database space."
+      >
+        <button
+          onClick={() => void runVacuum()}
+          disabled={busy}
+          className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium disabled:opacity-60"
+        >
+          {busy ? "Compacting…" : "Compact now"}
+        </button>
+        {result && (
+          <p className="mt-2 text-xs text-muted">
+            {result.sessions} sessions · {result.trimmed} tool-outputs compacted ·{" "}
+            {fmtKB(result.before)} → <span className="text-emerald-300/90">{fmtKB(result.after)}</span>
+          </p>
+        )}
+      </Section>
+
+      <WorkspaceTransferSection />
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Coding
+// ---------------------------------------------------------------------------
+function AgentsTab({ projects, onApplyProfileToAll }: { projects: SettingsProject[]; onApplyProfileToAll?: (profileId: string | null) => void }) {
+  const [applied, setApplied] = useState(false);
+  const { profiles, agent, workspace } = useSettings();
+  const set = (patch: Parameters<typeof settingsStore.setWorkspace>[0]) => settingsStore.setWorkspace(patch);
+
+  return (
+    <>
       <Section title="Agents — default" desc="What new agents start with (applies to new sessions).">
         <div className="grid grid-cols-3 gap-3">
           <Field label="Provider">
@@ -428,6 +786,72 @@ function AiTab({
         </div>
       </Section>
 
+      <Section title="Messages to a working agent" desc="What happens when you send one before its turn has ended. Codex reads one you send now without stopping.">
+        <Field label={`Enter (${modKeyLabel()}+Enter does the other)`}>
+          <Select
+            value={workspace.whileAgentWorks}
+            onChange={(v) => set({ whileAgentWorks: v as typeof workspace.whileAgentWorks })}
+            options={[
+              { label: "Queue it: it runs when the turn ends", value: "queue" },
+              { label: "Interrupt: stop the turn and send it now", value: "interrupt" },
+            ]}
+          />
+        </Field>
+      </Section>
+
+      <Section title="Steps of a task" desc="The plan an agent writes before it starts, and the bar above the feed that follows it.">
+        <Field label="Plan the steps">
+          <Select
+            value={workspace.taskSteps}
+            onChange={(v) => set({ taskSteps: v as typeof workspace.taskSteps })}
+            options={[
+              { label: "For every message", value: "always" },
+              { label: "Only for bigger tasks", value: "bigger" },
+              { label: "Never, and hide the bar", value: "off" },
+            ]}
+          />
+        </Field>
+        <p className="mt-2 text-xs text-muted">
+          Planning takes the agent a few extra steps, so a quick question answers sooner and uses less of your plan without
+          it. For Claude and ACP agents, from their next message.
+        </p>
+      </Section>
+
+      <Section title="Long conversations" desc="An agent reads its whole conversation again with every step.">
+        <ToggleRow
+          label="Warn when a conversation gets long"
+          desc="Adds a word beside the context reading at 250k, 400k and 600k tokens, whatever share of the window that is."
+          checked={workspace.contextWarnings}
+          onChange={(v) => set({ contextWarnings: v })}
+        />
+        <ToggleRow
+          label="Compact a conversation you left"
+          desc="Claude reads a conversation cheaply for an hour after its last step, and then pays for all of it again. This compacts a Claude agent's conversation of 200k tokens or more after 54 minutes without work. The agent goes on from a summary, so it loses details, and a conversation you never return to is compacted for nothing. It does not run with less than 20% of your plan left."
+          checked={workspace.idleCompact}
+          onChange={(v) => set({ idleCompact: v })}
+        />
+      </Section>
+    </>
+  );
+}
+
+function OrchestratorTab({ projects }: { projects: SettingsProject[] }) {
+  const { profiles, orchestrator, orchestratorReadonly, taskChoice, workspace } = useSettings();
+  const takesOver = (id: string, name: string) => (
+    <label key={id} className="flex cursor-pointer items-center gap-2 py-0.5 text-sm">
+      <input
+        type="checkbox"
+        checked={taskChoice.accounts.includes(id)}
+        onChange={(e) => settingsStore.setTaskChoice({ accounts: e.target.checked ? [...taskChoice.accounts, id] : taskChoice.accounts.filter((x) => x !== id) })}
+      />
+      {name}
+    </label>
+  );
+  const claudeProfiles = profilesFor(profiles, "claude");
+  const codexProfiles = profilesFor(profiles, "acp-codex");
+
+  return (
+    <>
       <Section title="Orchestrator — default" desc="What the Workspace Assistant runs with.">
         <div className="grid grid-cols-3 gap-3">
           <Field label="Provider">
@@ -480,8 +904,6 @@ function AiTab({
 
       <OrchestratorMcpSection cwds={projects.map((p) => p.cwd)} />
 
-      <MemorySection />
-
       <Section
         title="Model and account for each task"
         desc="For the tasks the orchestrator sends to Claude and Codex agents."
@@ -527,6 +949,16 @@ function AiTab({
         <p className="mt-1.5 text-xs text-muted">The agents of every chat count. What you send yourself never waits.</p>
       </Section>
 
+      <MemorySection />
+    </>
+  );
+}
+
+function ChecksTab() {
+  const { profiles, reviewAgent } = useSettings();
+
+  return (
+    <>
       <Section
         title="Checks when a task ends"
         desc="For the tasks the orchestrator sends. It goes on with its plan once these have ended."
@@ -580,44 +1012,179 @@ function AiTab({
           onChange={(v) => settingsStore.setReviewAgent({ checkQa: v })}
         />
       </Section>
+    </>
+  );
+}
 
-      <Section
-        title="Global rules (system prompt)"
-        desc="Rules appended to EVERY agent’s and the orchestrator’s instructions — e.g. “Write only TypeScript with strict types”."
-      >
-        <textarea
-          value={globalRules}
-          onChange={(e) => settingsStore.setGlobalRules(e.target.value)}
-          placeholder={"- Follow the project's linting rules\n- Don't add dependencies without a reason"}
-          className="min-h-[120px] w-full resize-y rounded-sm border border-edge bg-well px-2 py-1.5 text-sm leading-relaxed text-gray-100 outline-hidden focus:border-accent"
-        />
+function WorktreesTab() {
+  const { workspace } = useSettings();
+  const set = (patch: Parameters<typeof settingsStore.setWorkspace>[0]) => settingsStore.setWorkspace(patch);
+
+  return (
+    <>
+      <Section title="Worktrees" desc="How the orchestrator isolates and cleans up work.">
+        <div className="space-y-3">
+          <ToggleRow
+            label="Orchestrator creates worktrees"
+            desc="Each task runs in its own git worktree (isolated/parallel) instead of the project’s own agent."
+            checked={workspace.orchestratorWorktrees}
+            onChange={(v) => set({ orchestratorWorktrees: v })}
+          />
+          <ToggleRow
+            label="Auto-copy .env* into new worktrees"
+            desc="Copies .env / .env.local etc. (untracked secrets) so the app runs inside the worktree."
+            checked={workspace.copyEnv}
+            onChange={(v) => set({ copyEnv: v })}
+          />
+          <ToggleRow
+            label="Copy dependencies into new worktrees"
+            desc="Copies the base repo's installed deps (node_modules, vendor, …) so the worktree's dev server / tests run without a reinstall. A git worktree never inherits these."
+            checked={workspace.copyDeps}
+            onChange={(v) => set({ copyDeps: v })}
+          />
+          {platform().os === "macos" && (
+            <ToggleRow
+              label="Keep agents out of macOS protected folders"
+              desc="macOS treats OctoShell as responsible for every shell and agent it runs, so an agent that reads another app's data, Mail, Music or Pictures makes the system show a permission prompt with OctoShell's name on it — one per folder. On: agents are told those folders are off limits. Off: they may read anything and you answer the prompts. Your projects in Desktop, Documents and Downloads are never restricted."
+              checked={workspace.guardProtectedFolders}
+              onChange={(v) => set({ guardProtectedFolders: v })}
+            />
+          )}
+          <TrackedPortsField ports={workspace.trackedPorts} onChange={(v) => set({ trackedPorts: v })} />
+          <Field label="Auto-clean — when a worktree is deleted">
+            <Select
+              value={workspace.autoClean}
+              onChange={(v) => set({ autoClean: v as AutoCleanMode })}
+              options={[
+                { label: "Never (manual)", value: "off" },
+                { label: "After review approve", value: "onApprove" },
+                { label: "After PR merge/close", value: "onMerge" },
+              ]}
+            />
+          </Field>
+          <Field label="Base branch for new worktrees">
+            <input
+              value={workspace.baseBranch}
+              onChange={(e) => set({ baseBranch: e.target.value })}
+              placeholder="(default: main worktree HEAD, e.g. main/dev)"
+              className="rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
+            />
+          </Field>
+        </div>
+      </Section>
+    </>
+  );
+}
+
+function TerminalTab() {
+  const { workspace, system } = useSettings();
+  const set = (patch: Parameters<typeof settingsStore.setWorkspace>[0]) => settingsStore.setWorkspace(patch);
+
+  return (
+    <>
+      <Section title="Terminal" desc="Which shell the native PTY spawns.">
+        <Field label="Default shell">
+          <Select
+            value={effectiveShell(workspace.defaultShell).id}
+            onChange={(v) => set({ defaultShell: v as DefaultShell })}
+            options={platform().shells.map((s) => ({
+              label: s.available ? s.label : `${s.label} (not installed)`,
+              value: s.id,
+            }))}
+          />
+        </Field>
+        {!effectiveShell(workspace.defaultShell).semantic && (
+          <p className="mt-2 text-xs text-amber-300/80">
+            <WarningIcon /> Per-command blocks & exit codes need a shell OctoShell integrates with (
+            {platform().shells.filter((s) => s.semantic).map((s) => s.label).join(", ")}). In{" "}
+            {effectiveShell(workspace.defaultShell).label} the terminal works, but without semantic
+            command parsing. Applies to NEW terminals.
+          </p>
+        )}
       </Section>
 
-      <Section
-        title="Token spend limit (safety brake)"
-        desc="Cost limit ($) per session. When exceeded, OctoShell stops the orchestrator + agents. Only applies with per-token billing (API key); on a subscription no cost is reported."
-      >
-        <div className="flex items-center gap-3">
-          <Toggle
-            checked={spendLimitUsd != null}
-            onChange={(on) => settingsStore.setSpendLimit(on ? 5 : null)}
-            label={spendLimitUsd != null ? "Enabled" : "Disabled"}
+      <Section title="Scrollback buffer" desc="How many lines of terminal output each terminal keeps in memory (bigger = more history, a bit more RAM). Applies to new terminals.">
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min={200}
+            max={50000}
+            step={500}
+            value={system.scrollback}
+            onChange={(e) =>
+              settingsStore.setSystem({ scrollback: Math.max(200, Math.min(50000, Number(e.target.value) || 1000)) })
+            }
+            className="w-32 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
           />
-          {spendLimitUsd != null && (
-            <div className="flex items-center gap-1">
-              <span className="text-sm text-muted">$</span>
-              <input
-                type="number"
-                min={0.5}
-                step={0.5}
-                value={spendLimitUsd}
-                onChange={(e) => settingsStore.setSpendLimit(Math.max(0, Number(e.target.value) || 0))}
-                className="w-24 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
-              />
-              <span className="text-sm text-muted">/ session</span>
-            </div>
-          )}
+          <span className="text-sm text-muted">lines</span>
         </div>
+      </Section>
+
+      <Section title="When OctoShell opens" desc="Closing OctoShell stops the dev servers in its Services panel.">
+        <Field label="Dev servers that were running">
+          <Select
+            value={system.devServers}
+            onChange={(v) => settingsStore.setSystem({ devServers: v as typeof system.devServers })}
+            options={[
+              { value: "ask", label: "Ask" },
+              { value: "restart", label: "Start them again" },
+              { value: "stop", label: "Leave them stopped" },
+            ]}
+          />
+        </Field>
+      </Section>
+    </>
+  );
+}
+
+function LayoutTab() {
+  const { appearance } = useSettings();
+
+  return (
+    <>
+      <Section
+        title="Layout"
+        desc="Which panel sits in which column. Pick a panel for a position and the others slide along, so the three are never left overlapping or missing."
+      >
+        <div className="flex flex-col gap-4">
+          <div className="flex gap-2">
+            {appearance.columns.map((id, i) => (
+              <div
+                key={id}
+                className={`flex h-16 items-center justify-center rounded-lg border border-edge bg-well px-2 text-center text-[11px] text-muted ${
+                  id === "work" ? "flex-[2]" : "flex-1"
+                }`}
+              >
+                {COLUMN_LABELS.find((c) => c.id === id)?.label}
+                <span className="sr-only">{` in position ${i + 1}`}</span>
+              </div>
+            ))}
+          </div>
+          {POSITIONS.map((label, i) => (
+            <Field key={label} label={label}>
+              <Select
+                value={appearance.columns[i]}
+                onChange={(v) => settingsStore.moveColumn(v as ColumnId, i)}
+                options={COLUMN_LABELS.map((c) => ({ label: c.label, value: c.id }))}
+              />
+            </Field>
+          ))}
+        </div>
+      </Section>
+
+      <Section title="PCB trace animation" desc="How fast the circuit-board traces flow while agents are working.">
+        <Field label="Speed">
+          <Select
+            value={appearance.traceSpeed}
+            onChange={(v) => settingsStore.setAppearance({ traceSpeed: v as TraceSpeed })}
+            options={[
+              { label: "Fast", value: "fast" },
+              { label: "Normal", value: "normal" },
+              { label: "Stealth (slow)", value: "stealth" },
+              { label: "Static (none)", value: "static" },
+            ]}
+          />
+        </Field>
       </Section>
     </>
   );
@@ -1352,344 +1919,6 @@ function AdvancedLocal({ ollama }: { ollama: OllamaSettings }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Tab 3 — Workspace & Git
-// ---------------------------------------------------------------------------
-function WorkspaceTab() {
-  const { workspace } = useSettings();
-  const set = (patch: Parameters<typeof settingsStore.setWorkspace>[0]) => settingsStore.setWorkspace(patch);
-
-  return (
-    <>
-      <Section title="Worktrees" desc="How the orchestrator isolates and cleans up work.">
-        <div className="space-y-3">
-          <ToggleRow
-            label="Orchestrator creates worktrees"
-            desc="Each task runs in its own git worktree (isolated/parallel) instead of the project’s own agent."
-            checked={workspace.orchestratorWorktrees}
-            onChange={(v) => set({ orchestratorWorktrees: v })}
-          />
-          <ToggleRow
-            label="Auto-copy .env* into new worktrees"
-            desc="Copies .env / .env.local etc. (untracked secrets) so the app runs inside the worktree."
-            checked={workspace.copyEnv}
-            onChange={(v) => set({ copyEnv: v })}
-          />
-          <ToggleRow
-            label="Copy dependencies into new worktrees"
-            desc="Copies the base repo's installed deps (node_modules, vendor, …) so the worktree's dev server / tests run without a reinstall. A git worktree never inherits these."
-            checked={workspace.copyDeps}
-            onChange={(v) => set({ copyDeps: v })}
-          />
-          {platform().os === "macos" && (
-            <ToggleRow
-              label="Keep agents out of macOS protected folders"
-              desc="macOS treats OctoShell as responsible for every shell and agent it runs, so an agent that reads another app's data, Mail, Music or Pictures makes the system show a permission prompt with OctoShell's name on it — one per folder. On: agents are told those folders are off limits. Off: they may read anything and you answer the prompts. Your projects in Desktop, Documents and Downloads are never restricted."
-              checked={workspace.guardProtectedFolders}
-              onChange={(v) => set({ guardProtectedFolders: v })}
-            />
-          )}
-          <TrackedPortsField ports={workspace.trackedPorts} onChange={(v) => set({ trackedPorts: v })} />
-          <Field label="Auto-clean — when a worktree is deleted">
-            <Select
-              value={workspace.autoClean}
-              onChange={(v) => set({ autoClean: v as AutoCleanMode })}
-              options={[
-                { label: "Never (manual)", value: "off" },
-                { label: "After review approve", value: "onApprove" },
-                { label: "After PR merge/close", value: "onMerge" },
-              ]}
-            />
-          </Field>
-          <Field label="Base branch for new worktrees">
-            <input
-              value={workspace.baseBranch}
-              onChange={(e) => set({ baseBranch: e.target.value })}
-              placeholder="(default: main worktree HEAD, e.g. main/dev)"
-              className="rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
-            />
-          </Field>
-        </div>
-      </Section>
-
-      <Section title="Messages to a working agent" desc="What happens when you send one before its turn has ended. Codex reads one you send now without stopping.">
-        <Field label={`Enter (${modKeyLabel()}+Enter does the other)`}>
-          <Select
-            value={workspace.whileAgentWorks}
-            onChange={(v) => set({ whileAgentWorks: v as typeof workspace.whileAgentWorks })}
-            options={[
-              { label: "Queue it: it runs when the turn ends", value: "queue" },
-              { label: "Interrupt: stop the turn and send it now", value: "interrupt" },
-            ]}
-          />
-        </Field>
-      </Section>
-
-      <Section title="Keyboard shortcuts" desc="Those of the window and of the message box.">
-        <dl className="space-y-1.5 text-xs">
-          {([
-            [`${modKeyLabel()}+T`, "New project"],
-            [`${modKeyLabel()}+W`, "Close the project"],
-            [`${modKeyLabel()}+1 to 9`, "Go to that project"],
-            [`${modKeyLabel()}+Shift+K`, "Clear the feed"],
-            ["Shift+Enter", "New line in a message"],
-            ["↑ and ↓", "Messages and commands you sent before. In the shell, those that start with what you typed"],
-            ["Tab or →", "Take the suggested command"],
-            ["Shift+Tab", "All the choices for a command"],
-            ["Ctrl+C", "Stop the command that runs"],
-            [`${modKeyLabel()}+F`, "Search in Settings"],
-            [CAPTURE_HINT, "Take a picture for a QA report, from any window, while the QA window is open"],
-          ] as const).map(([keys, what]) => (
-            <div key={keys} className="flex items-baseline gap-3">
-              <dt className="w-32 shrink-0 font-mono text-gray-200">{keys}</dt>
-              <dd className="text-muted">{what}</dd>
-            </div>
-          ))}
-        </dl>
-      </Section>
-
-      <Section title="Steps of a task" desc="The plan an agent writes before it starts, and the bar above the feed that follows it.">
-        <Field label="Plan the steps">
-          <Select
-            value={workspace.taskSteps}
-            onChange={(v) => set({ taskSteps: v as typeof workspace.taskSteps })}
-            options={[
-              { label: "For every message", value: "always" },
-              { label: "Only for bigger tasks", value: "bigger" },
-              { label: "Never, and hide the bar", value: "off" },
-            ]}
-          />
-        </Field>
-        <p className="mt-2 text-xs text-muted">
-          Planning takes the agent a few extra steps, so a quick question answers sooner and uses less of your plan without
-          it. For Claude and ACP agents, from their next message.
-        </p>
-      </Section>
-
-      <Section title="Long conversations" desc="An agent reads its whole conversation again with every step.">
-        <ToggleRow
-          label="Warn when a conversation gets long"
-          desc="Adds a word beside the context reading at 250k, 400k and 600k tokens, whatever share of the window that is."
-          checked={workspace.contextWarnings}
-          onChange={(v) => set({ contextWarnings: v })}
-        />
-        <ToggleRow
-          label="Compact a conversation you left"
-          desc="Claude reads a conversation cheaply for an hour after its last step, and then pays for all of it again. This compacts a Claude agent's conversation of 200k tokens or more after 54 minutes without work. The agent goes on from a summary, so it loses details, and a conversation you never return to is compacted for nothing. It does not run with less than 20% of your plan left."
-          checked={workspace.idleCompact}
-          onChange={(v) => set({ idleCompact: v })}
-        />
-      </Section>
-
-      <Section title="Terminal" desc="Which shell the native PTY spawns.">
-        <Field label="Default shell">
-          <Select
-            value={effectiveShell(workspace.defaultShell).id}
-            onChange={(v) => set({ defaultShell: v as DefaultShell })}
-            options={platform().shells.map((s) => ({
-              label: s.available ? s.label : `${s.label} (not installed)`,
-              value: s.id,
-            }))}
-          />
-        </Field>
-        {!effectiveShell(workspace.defaultShell).semantic && (
-          <p className="mt-2 text-xs text-amber-300/80">
-            <WarningIcon /> Per-command blocks & exit codes need a shell OctoShell integrates with (
-            {platform().shells.filter((s) => s.semantic).map((s) => s.label).join(", ")}). In{" "}
-            {effectiveShell(workspace.defaultShell).label} the terminal works, but without semantic
-            command parsing. Applies to NEW terminals.
-          </p>
-        )}
-      </Section>
-    </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Tab 3 — Appearance
-// ---------------------------------------------------------------------------
-function AppearanceTab() {
-  const { appearance, dictationLanguage, notifications } = useSettings();
-  const set = (patch: Parameters<typeof settingsStore.setAppearance>[0]) => settingsStore.setAppearance(patch);
-  // Probed once per visit to this tab: a font installed while the app is open
-  // is rare, and probing on every render would run the check two dozen times a
-  // keystroke.
-  const { uiFont, chatFont, fontFamily } = appearance;
-  const fonts = useMemo(() => {
-    const all = [...READING_CANDIDATES, ...FONT_CANDIDATES];
-    return {
-      ui: availableFonts(uiFont, all, "Theme default (Inter)"),
-      chat: availableFonts(chatFont, all, "The same as menus"),
-      code: availableFonts(fontFamily, FONT_CANDIDATES, "Theme default (JetBrains Mono)"),
-    };
-  }, [uiFont, chatFont, fontFamily]);
-
-  return (
-    <>
-      <Section
-        title="Theme"
-        desc="Six palettes, three dark and three light. Each one sets the window, the code blocks and the terminal together, and the label says which kind it is."
-      >
-        <Field label="Colour theme">
-          <Select
-            value={appearance.theme}
-            onChange={(v) => set({ theme: v })}
-            options={THEMES.map((t) => ({ label: t.label, value: t.id }))}
-          />
-        </Field>
-      </Section>
-
-      <Section title="Typography" desc="A font for each kind of text, and the size everything scales from. Only fonts this machine has are listed.">
-        <div className="flex flex-col gap-4">
-          <Field label="Menus and settings">
-            <Select value={uiFont} onChange={(v) => set({ uiFont: v })} options={fonts.ui} />
-          </Field>
-          <Field label="Messages, yours and the agents'">
-            <Select value={chatFont} onChange={(v) => set({ chatFont: v })} options={fonts.chat} />
-          </Field>
-          <Field label="Terminal and code">
-            <Select value={fontFamily} onChange={(v) => set({ fontFamily: v })} options={fonts.code} />
-          </Field>
-          <Field label={`Interface size — ${appearance.fontSize}px`}>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                min={FONT_SIZE_MIN}
-                max={FONT_SIZE_MAX}
-                step={1}
-                value={appearance.fontSize}
-                onChange={(e) => set({ fontSize: Number(e.target.value) })}
-                className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-well accent-accent"
-              />
-              <button
-                type="button"
-                onClick={() => set({ fontSize: FONT_SIZE_DEFAULT })}
-                className="rounded-lg border border-edge px-2 py-1 text-xs text-muted transition-colors hover:border-accent/40 hover:text-gray-100"
-              >
-                Reset
-              </button>
-            </div>
-          </Field>
-          <p className="text-xs leading-relaxed text-muted">
-            Every size and gap in the app is relative to this one number, so it scales the whole interface rather
-            than only the text. It applies as you drag.
-          </p>
-        </div>
-      </Section>
-
-      <Section
-        title="Layout"
-        desc="Which panel sits in which column. Pick a panel for a position and the others slide along, so the three are never left overlapping or missing."
-      >
-        <div className="flex flex-col gap-4">
-          <div className="flex gap-2">
-            {appearance.columns.map((id, i) => (
-              <div
-                key={id}
-                className={`flex h-16 items-center justify-center rounded-lg border border-edge bg-well px-2 text-center text-[11px] text-muted ${
-                  id === "work" ? "flex-[2]" : "flex-1"
-                }`}
-              >
-                {COLUMN_LABELS.find((c) => c.id === id)?.label}
-                <span className="sr-only">{` in position ${i + 1}`}</span>
-              </div>
-            ))}
-          </div>
-          {POSITIONS.map((label, i) => (
-            <Field key={label} label={label}>
-              <Select
-                value={appearance.columns[i]}
-                onChange={(v) => settingsStore.moveColumn(v as ColumnId, i)}
-                options={COLUMN_LABELS.map((c) => ({ label: c.label, value: c.id }))}
-              />
-            </Field>
-          ))}
-        </div>
-      </Section>
-
-      <Section title="PCB trace animation" desc="How fast the circuit-board traces flow while agents are working.">
-        <Field label="Speed">
-          <Select
-            value={appearance.traceSpeed}
-            onChange={(v) => set({ traceSpeed: v as TraceSpeed })}
-            options={[
-              { label: "Fast", value: "fast" },
-              { label: "Normal", value: "normal" },
-              { label: "Stealth (slow)", value: "stealth" },
-              { label: "Static (none)", value: "static" },
-            ]}
-          />
-        </Field>
-      </Section>
-
-      <Section title="Sound effects" desc="Subtle retro sci-fi sounds when a task completes or an error hits.">
-        <ToggleRow
-          label="SFX"
-          desc="A subtle beep on agent completion / error."
-          checked={appearance.sfx}
-          onChange={(v) => set({ sfx: v })}
-        />
-      </Section>
-
-      <Section
-        title="Notifications"
-        desc="Which side may interrupt you while the window is not in front. Agents means every dispatched agent, each one finishing and each approval it waits on. Orchestrator means the turn in the sidebar landing, which on a fanned-out run is one ping instead of five, and it is also what the dot on the taskbar icon follows."
-      >
-        <Field label="Notify me about">
-          <Select
-            value={notifications.scope}
-            onChange={(v) => settingsStore.setNotifications({ scope: v as NotifyScope })}
-            options={[
-              { label: "Everything", value: "all" },
-              { label: "Agents only", value: "agents" },
-              { label: "Orchestrator only", value: "orchestrator" },
-              { label: "Nothing", value: "off" },
-            ]}
-          />
-        </Field>
-        <div className="mt-3">
-          <ToggleRow
-            label="While you were away"
-            desc="When you come back to OctoShell after 15 minutes or more in other windows, a card says what each agent finished, what failed and what waits for you. It is put together from the feeds, so it uses none of your plan."
-            checked={notifications.awayCard}
-            onChange={(v) => settingsStore.setNotifications({ awayCard: v })}
-          />
-        </div>
-      </Section>
-
-      <Section
-        title="Speech-to-text (dictation)"
-        desc="The microphone button in the input and in QA notes. Recognition runs through the webview’s own speech service: free, with text appearing as you speak, and nothing to install."
-      >
-        <Field label="Language">
-          <Select
-            value={dictationLanguage}
-            onChange={(v) => settingsStore.setDictationLanguage(v)}
-            options={[
-              { label: "Same as this computer", value: "auto" },
-              { label: "English", value: "en" },
-              { label: "Greek — Ελληνικά", value: "el" },
-              { label: "German — Deutsch", value: "de" },
-              { label: "French — Français", value: "fr" },
-              { label: "Spanish — Español", value: "es" },
-              { label: "Italian — Italiano", value: "it" },
-            ]}
-          />
-          <p className="mt-1 text-[11px] leading-snug text-muted">
-            What you intend to speak, which is not always what the computer is set to: running an
-            English Windows is no reason to dictate in English. The recogniser is told this language
-            outright rather than left to guess, and guessing wrong returns the right sounds spelled
-            in the wrong language.
-          </p>
-        </Field>
-      </Section>
-    </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Tab 4 — System & Database
-// ---------------------------------------------------------------------------
 /** Names of extra environment variables to take from the login shell.
  *
  *  A GUI-launched app gets none of the user's shell environment, so OctoShell
@@ -1867,128 +2096,6 @@ function ChangelogSection() {
         })}
       </div>
     </Section>
-  );
-}
-
-function SystemTab({ onSandboxLogin, onShowOnboarding, onShowFirstSteps }: { onSandboxLogin: () => void; onShowOnboarding: () => void; onShowFirstSteps: () => void }) {
-  const { system } = useSettings();
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<VacuumResult | null>(null);
-
-  const runVacuum = async () => {
-    setBusy(true);
-    setResult(null);
-    try {
-      setResult(await vacuumDb());
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const fmtKB = (n: number) => `${(n / 1024).toFixed(0)} KB`;
-
-  return (
-    <>
-      <Section title="When OctoShell opens" desc="Closing OctoShell stops the dev servers in its Services panel.">
-        <Field label="Dev servers that were running">
-          <Select
-            value={system.devServers}
-            onChange={(v) => settingsStore.setSystem({ devServers: v as typeof system.devServers })}
-            options={[
-              { value: "ask", label: "Ask" },
-              { value: "restart", label: "Start them again" },
-              { value: "stop", label: "Leave them stopped" },
-            ]}
-          />
-        </Field>
-      </Section>
-
-      <UpdatesSection />
-      <ChangelogSection />
-      <EnvVarsSection />
-
-      <Section title="Scrollback buffer" desc="How many lines of terminal output each terminal keeps in memory (bigger = more history, a bit more RAM). Applies to new terminals.">
-        <div className="flex items-center gap-2">
-          <input
-            type="number"
-            min={200}
-            max={50000}
-            step={500}
-            value={system.scrollback}
-            onChange={(e) =>
-              settingsStore.setSystem({ scrollback: Math.max(200, Math.min(50000, Number(e.target.value) || 1000)) })
-            }
-            className="w-32 rounded-sm border border-edge bg-well px-2 py-1.5 text-sm text-gray-100 outline-hidden focus:border-accent"
-          />
-          <span className="text-sm text-muted">lines</span>
-        </div>
-      </Section>
-
-      <Section
-        title="Docker sandbox for ACP agents"
-        desc="When ON, ACP agents’ shell commands run inside a throwaway Docker container (host isolation: capped CPU/RAM/PIDs, dropped capabilities) instead of directly on the host. Needs Docker Desktop running; otherwise the command fails with a clear message. Does not protect the worktree itself or against exfiltration."
-      >
-        <ToggleRow
-          label="Sandbox agent commands"
-          desc="Runs the ENTIRE ACP agent inside a container (every command isolated). Off = host execution."
-          checked={system.sandboxAgentCommands}
-          onChange={(v) => settingsStore.setSystem({ sandboxAgentCommands: v })}
-        />
-        <div className="mt-3 flex items-center gap-3">
-          <button
-            onClick={onSandboxLogin}
-            className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium"
-          >
-            Sandbox agent login (one-time)
-          </button>
-          <span className="text-xs text-muted">
-            Opens a login in the active project's terminal, for that project's selected agent CLI
-            (Claude/Gemini/Codex — otherwise Claude). Authorize in the browser; the login is stored
-            separately from your host login and covers every worktree.
-          </span>
-        </div>
-      </Section>
-
-      <MobileSharingSection />
-
-      <ModsSection />
-
-      <WorkspaceTransferSection />
-
-      <Section
-        title="First launch"
-        desc={`What a new installation shows: a check that the tools OctoShell uses are here (an agent, ${isWindows() ? "PowerShell 7" : "your shell"}, git, GitHub CLI), and then three steps to a first task.`}
-      >
-        <button
-          onClick={onShowOnboarding}
-          className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium"
-        >
-          Check the tools again
-        </button>
-        <button onClick={onShowFirstSteps} className="btn-grad ml-2 rounded-sm px-3 py-1.5 text-sm font-medium">
-          Show the first steps
-        </button>
-      </Section>
-
-      <Section
-        title="Compact database (Vacuum)"
-        desc="Compacts stored history — trims agents’ heavy intermediate tool-output streams while keeping the essence — and reclaims database space."
-      >
-        <button
-          onClick={() => void runVacuum()}
-          disabled={busy}
-          className="btn-grad rounded-sm px-3 py-1.5 text-sm font-medium disabled:opacity-60"
-        >
-          {busy ? "Compacting…" : "Compact now"}
-        </button>
-        {result && (
-          <p className="mt-2 text-xs text-muted">
-            {result.sessions} sessions · {result.trimmed} tool-outputs compacted ·{" "}
-            {fmtKB(result.before)} → <span className="text-emerald-300/90">{fmtKB(result.after)}</span>
-          </p>
-        )}
-      </Section>
-    </>
   );
 }
 
