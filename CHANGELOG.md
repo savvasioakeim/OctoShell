@@ -8,7 +8,7 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
-## Unreleased
+## 0.7.0 (2026-12-28)
 
 - OctoShell has a main hub, with a card for each workspace. What there was until now is the
   coding workspace. The logo over the middle column goes to the hub, and the agents go on
