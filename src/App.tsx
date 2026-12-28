@@ -41,6 +41,10 @@ import { applyTheme } from "./util/theme";
 import { setHighlightTheme } from "./util/highlight";
 import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
 import { FirstSteps } from "./onboarding/FirstSteps";
+import { MainHub } from "./hub/MainHub";
+import { HubButton } from "./hub/HubButton";
+import { CodingStatus } from "./hub/CodingStatus";
+import { readWorkspace, type WorkspaceId } from "./hub/workspaces";
 import { hasModKey, isTestBuild } from "./platform/platform";
 import type { BridgeHost } from "./testbridge/testBridge";
 import {
@@ -269,6 +273,13 @@ export function App({ initial }: { initial: ShellController }) {
     saveJSON(KEY.firstSteps, on);
     setFirstSteps(on);
   }, []);
+  const [workspace, setWorkspace] = useState(() => readWorkspace(loadJSON(KEY.openWorkspace, ""), loadJSON<unknown[]>(KEY.projects, []).length > 0));
+  const hadKeys = useRef<Element | null>(null);
+  const goTo = useCallback((to: WorkspaceId | null) => {
+    if (!to) hadKeys.current = document.activeElement;
+    saveJSON(KEY.openWorkspace, to ?? "hub");
+    setWorkspace(to);
+  }, []);
   const closeFirstSteps = useCallback(() => showFirstSteps(false), [showFirstSteps]);
   // User-resizable panel widths (px), persisted across restarts. Keyed by PANEL
   // rather than by side, because either sidebar can now be on either side (see
@@ -397,6 +408,7 @@ export function App({ initial }: { initial: ShellController }) {
   };
   /** Go to a project, in this chat or in one that has it. */
   const reveal = (id: string) => {
+    goTo("coding");
     const b = bookRef.current;
     const chat = projectsOf(b, b.open).includes(id) ? null : alsoIn(b, id);
     if (chat) {
@@ -970,7 +982,8 @@ export function App({ initial }: { initial: ShellController }) {
   // Workspace keyboard shortcuts: Ctrl+… on Windows/Linux, ⌘… on macOS.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!hasModKey(e)) return;
+      // From the hub they would act on projects that are not on screen.
+      if (!hasModKey(e) || workspace !== "coding") return;
       if (e.key === "t") { e.preventDefault(); void newProject(); }
       else if (e.key === "w") { e.preventDefault(); if (projects.length) closeHere(activeId); }
       else if (e.shiftKey && (e.key === "K" || e.key === "k")) { e.preventDefault(); active.controller.clear(); }
@@ -982,7 +995,17 @@ export function App({ initial }: { initial: ShellController }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, book, activeId]);
+  }, [tabs, book, activeId, workspace]);
+
+  // Going out of sight took the keyboard from whatever had it: a terminal, an input.
+  useEffect(() => {
+    if (workspace !== "coding") return;
+    const had = hadKeys.current;
+    hadKeys.current = null;
+    if (had instanceof HTMLElement && had !== document.body && had.isConnected) had.focus();
+    else if (!active.controller.getSnapshot().interacting) active.controller.focusInput?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace]);
 
   // Attach the managed-services event stream once, so the bottom ServiceBar shows
   // any server OctoShell starts (from the shell offer or, later, QA mode).
@@ -1147,7 +1170,9 @@ export function App({ initial }: { initial: ShellController }) {
       {!onboarding && preloading && <StartupOverlay progress={preloadProgress} count={tabs.length} />}
       <Titlebar />
       <div className="relative flex flex-1 flex-col overflow-hidden bg-well">
-        <div className="relative flex flex-1 overflow-hidden p-2">
+        {/* Out of sight and not taken away while the hub is in front: agents and terminals
+            go on, and coming back has nothing to lay out again. */}
+        <div className={`relative flex flex-1 overflow-hidden p-2 ${workspace === "coding" ? "" : "invisible"}`}>
           {columns.map((id, i) => (
             <Fragment key={id}>
               {/* A handle sits between two columns and resizes whichever of them is
@@ -1155,7 +1180,12 @@ export function App({ initial }: { initial: ShellController }) {
                   right shrinks. With two sidebars side by side the left one wins,
                   which keeps the direction of a drag predictable. */}
               {i > 0 && <ResizeHandle onDrag={(dx) => resizeAt(i, dx)} onReset={() => resetAt(i)} />}
-              {panels[id]}
+              {/* Every column has the same wrapper, so that a new order moves them
+                  and doesn't make them again. */}
+              <div className={`grid min-h-0 ${i === 1 ? "grid-rows-[auto_minmax(0,1fr)]" : "grid-rows-[minmax(0,1fr)]"} ${id === "work" ? "min-w-0 flex-1 grid-cols-[minmax(0,1fr)]" : "shrink-0"}`}>
+                {i === 1 && <HubButton key="hub" onClick={() => goTo(null)} />}
+                <Fragment key="panel">{panels[id]}</Fragment>
+              </div>
             </Fragment>
           ))}
         {strategyOpen && (
@@ -1166,6 +1196,7 @@ export function App({ initial }: { initial: ShellController }) {
           />
         )}
         </div>
+        {!workspace && <MainHub status={{ coding: <CodingStatus controllers={all.map((t) => t.controller)} /> }} onOpen={goTo} />}
         {settingsOpen && (
           <div className="absolute inset-0 z-40">
             <SettingsPage

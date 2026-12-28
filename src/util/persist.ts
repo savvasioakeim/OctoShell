@@ -76,6 +76,8 @@ export const KEY = {
   onboardingDone: "octoshell.onboardingDone",
   /** True from the first launch until its steps are done or closed. */
   firstSteps: "octoshell.firstSteps",
+  /** The workspace in front, or "hub". */
+  openWorkspace: "octoshell.openWorkspace",
   agentCommands: (id: string) => `octoshell.commands.${id}`,
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
   codexNote: (id: string) => `octoshell.codexnote.${id}`,
