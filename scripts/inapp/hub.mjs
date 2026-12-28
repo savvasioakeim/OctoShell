@@ -25,14 +25,14 @@ await scenario(async () => {
   await until("the agent at work", (s) => active(s).agent.busy);
   await call("type", { text: "half a thought" });
   await call("click", HUB);
-  check("the card says who is at work", await appears("1 project, 1 working"));
+  check("the card says who is at work", await appears("1 working"));
   console.log(`      ${screenshot("hub")}`);
   await call("key", { key: "Ctrl+w", force: true });
   await sleep(500);
   check("Ctrl+W closes nothing from the hub", await opened(), (await call("state")).tabs.map((t) => [t.name, t.cwd]));
   const done = await until("the end of the turn", (s) => !active(s).agent.busy && active(s));
   check("the turn ends behind the hub", done.blocks.at(-1).text === "stub: a long job [wait 6000]", done.blocks);
-  check("and the card says so", await appears("1 project, no agent at work"));
+  check("and the card says so", await appears("no agent at work"));
 
   await call("click", CODING);
   check("the workspace is as it was left", (await appears("stub: a long job")) && active(await call("state")).input === "half a thought");

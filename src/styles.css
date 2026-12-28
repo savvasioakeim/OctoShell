@@ -337,3 +337,94 @@ html {
   color-scheme: light;
 }
 
+/* ---- Main hub ----
+   Its cards sit on the same stage as the octopus: --u is one unit of it, --x and --y are
+   where the card's node is from the middle (see hub/octopus.ts). */
+.hub {
+  container-type: size;
+}
+.hub-card {
+  position: absolute;
+  top: calc(50% + (var(--y) - 59) * var(--u));
+  width: calc(320 * var(--u));
+  height: calc(118 * var(--u));
+  border-radius: calc(16 * var(--u));
+  font-size: max(12px, calc(16 * var(--u)));
+  line-height: 1.35;
+}
+.hub-card[data-side="left"] {
+  right: calc(50% - (var(--x) + 64) * var(--u));
+}
+.hub-card[data-side="right"] {
+  left: calc(50% + (var(--x) - 48) * var(--u));
+}
+.hub-node {
+  position: absolute;
+  top: 50%;
+  width: calc(44 * var(--u));
+  height: calc(44 * var(--u));
+  display: grid;
+  place-items: center;
+  translate: -50% -50%;
+  border: 2px solid color-mix(in oklab, var(--color-accent) 55%, var(--color-card));
+  border-radius: 50%;
+  background: var(--color-card);
+  color: var(--color-accent);
+  font-size: calc(22 * var(--u));
+  transition: border-color 0.4s, color 0.4s, box-shadow 0.4s;
+}
+.hub-card[data-side="left"] .hub-node {
+  left: calc(100% - 64 * var(--u));
+}
+.hub-card[data-side="right"] .hub-node {
+  left: calc(48 * var(--u));
+}
+.hub-text {
+  position: absolute;
+  inset: calc(12 * var(--u)) calc(132 * var(--u)) auto calc(20 * var(--u));
+}
+.hub-card[data-side="right"] .hub-text {
+  inset-inline: calc(130 * var(--u)) calc(8 * var(--u));
+}
+.hub-name {
+  display: block;
+  font-size: max(14px, calc(23 * var(--u)));
+  white-space: nowrap;
+}
+.hub-card[data-state="working"] { --state: var(--color-cyan-400, #22d3ee); }
+.hub-card[data-state="waiting"] { --state: var(--color-amber-400, #fbbf24); }
+.hub-card[data-state="error"] { --state: var(--color-red-400, #f87171); }
+.hub-card:not([data-state="idle"]) .hub-agents {
+  color: var(--state);
+}
+.hub-card:not([data-state="idle"]) .hub-node {
+  border-color: var(--state);
+  color: var(--state);
+  box-shadow: 0 0 calc(18 * var(--u)) color-mix(in srgb, var(--state) 60%, transparent);
+}
+/* No room for words beside the node: they go under it. */
+@container (max-width: 1050px) or (max-height: 640px) {
+  .hub-card {
+    height: calc(118 * var(--u) + 60px);
+  }
+  .hub-node {
+    top: calc(59 * var(--u));
+  }
+  .hub-card .hub-text,
+  .hub-card[data-side="right"] .hub-text {
+    inset: auto 8px 6px;
+  }
+  .hub-card[data-side="right"] {
+    text-align: right;
+  }
+  /* The lower two have the window's edge below them, and grow upwards. */
+  .hub-card[data-row="lower"] {
+    top: calc(50% + (var(--y) - 59) * var(--u) - 60px);
+  }
+  .hub-card[data-row="lower"] .hub-node {
+    top: calc(100% - 59 * var(--u));
+  }
+  .hub-card[data-row="lower"] .hub-text {
+    inset-block: 4px auto;
+  }
+}

@@ -43,7 +43,6 @@ import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
 import { FirstSteps } from "./onboarding/FirstSteps";
 import { MainHub } from "./hub/MainHub";
 import { HubButton } from "./hub/HubButton";
-import { CodingStatus } from "./hub/CodingStatus";
 import { readWorkspace, type WorkspaceId } from "./hub/workspaces";
 import { hasModKey, isTestBuild } from "./platform/platform";
 import type { BridgeHost } from "./testbridge/testBridge";
@@ -1196,7 +1195,7 @@ export function App({ initial }: { initial: ShellController }) {
           />
         )}
         </div>
-        {!workspace && <MainHub status={{ coding: <CodingStatus controllers={all.map((t) => t.controller)} /> }} onOpen={goTo} />}
+        {!workspace && <MainHub projects={all.map((t) => t.controller)} onOpen={goTo} />}
         {settingsOpen && (
           <div className="absolute inset-0 z-40">
             <SettingsPage

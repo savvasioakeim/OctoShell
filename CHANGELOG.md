@@ -13,6 +13,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - OctoShell has a main hub, with a card for each workspace. What there was until now is the
   coding workspace. The logo over the middle column goes to the hub, and the agents go on
   working meanwhile. OctoShell opens where you closed it.
+- In the hub an octopus holds the card of the workspace. It tightens its hold while an agent works
+  or the mouse is on the card, and its suckers change colour: blue for working, amber when an
+  agent waits for you, red after an error. It stays still if Windows is set to show no animations.
 - Settings has fewer entries down the side and categories across the top: what is for the
   whole app first, then what is for the coding workspace.
 

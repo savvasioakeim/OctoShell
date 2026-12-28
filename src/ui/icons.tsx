@@ -6,12 +6,14 @@
 import {
   Activity,
   Ban,
+  Box,
   Brain,
   Camera,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  CircleDot,
   CircleStop,
   ClipboardCheck,
   Clock,
@@ -119,6 +121,7 @@ export const PinIcon = icon(Pin);
 export const PlansIcon = icon(Library);
 export const PlusIcon = icon(Plus);
 export const QaIcon = icon(ClipboardCheck);
+export const RecordingIcon = icon(CircleDot);
 export const RefuseIcon = icon(Ban);
 export const ReportIcon = icon(FileText);
 export const ResetsIcon = icon(Clock);
@@ -140,6 +143,7 @@ export const TestsIcon = icon(FlaskConical);
 export const TidyIcon = icon(LayoutGrid);
 export const TipIcon = icon(Lightbulb);
 export const TokensIcon = icon(Coins);
+export const UnrealIcon = icon(Box);
 export const UpIcon = icon(ChevronUp);
 export const UploadIcon = icon(Upload);
 export const WarningIcon = icon(TriangleAlert);
