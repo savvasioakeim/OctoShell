@@ -89,5 +89,25 @@ await scenario(async () => {
   await click("Continue");
   check("with a project open they go straight to the task", await appears({ text: "Step 3 of 3" }));
   await click("Close the first steps");
-  check("and close", !(await has({ text: "Step 3 of 3" })));
+
+  fs.rmSync(mark);
+  await call("click", { role: "button", text: "Settings" });
+  await click("System & Database");
+  await click("Show the first steps");
+  await appears(button("Sign in to Claude Code"));
+  // Continue where Codex has an account on this machine, Skip where it has none.
+  await click((await has(button("Continue"))) ? "Continue" : "Skip");
+  check("without the project's account the last step says so", (await appears(button("Back to the sign-in"))) && !(await has(button("Run the tests"))));
+  console.log(`      ${screenshot("first-steps-no-account")}`);
+  await click("Back to the sign-in");
+  check("and leads back", await appears({ text: "Step 1 of 3" }));
+  console.log(`      ${screenshot("first-steps-back")}`);
+  const providers = async () => [(await call("settings_get", { path: "agent.provider" })).value, (await call("settings_get", { path: "orchestrator.provider" })).value].join();
+  const codex = await has(button("Continue"));
+  check("with Codex alone, new projects and the orchestrator use it", (await providers()) === (codex ? "acp-codex,acp-codex" : "claude,claude"), await providers());
+  await signIn();
+  await click("Continue");
+  check("once Claude has an account both go back to it", (await appears({ text: "Step 3 of 3" })) && (await providers()) === "claude,claude", await providers());
+  await click("Close the first steps");
+  check("and close", !(await has({ text: "of 3" })));
 }, removeStub);

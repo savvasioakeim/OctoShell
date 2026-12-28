@@ -2,15 +2,15 @@
 // ask. A card in the middle column and not a window over it, because the sign-in runs in
 // the terminal under it and the first task goes in the input there.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ShellController } from "../shell/ShellController";
 import { useShell } from "../shell/useShell";
-import { settingsStore } from "../settings/settingsStore";
+import { settingsStore, useSettings } from "../settings/settingsStore";
 import { CheckIcon, CloseIcon, FolderIcon } from "../ui/icons";
 
 interface Accounts {
-  claude: boolean | null;
+  claude: "in" | "out" | "missing" | "unknown";
   codex: boolean;
 }
 
@@ -48,16 +48,18 @@ export function FirstSteps({
   const [step, setStep] = useState<"account" | "project" | "task">("account");
   const [accounts, setAccounts] = useState<Accounts | null>(null);
   const [asked, setAsked] = useState(0);
-  const { busy, agentBusy } = useShell(controller);
+  const [codexForAll, setCodexForAll] = useState(true);
+  const { busy, agentBusy, agentProvider } = useShell(controller);
+  const { orchestrator } = useSettings();
 
   // Asked again when the terminal comes to rest: what ran there may be the sign-in.
   // CMD and WSL never tell, so there is a button for it too.
   useEffect(() => {
-    if (step !== "account") return;
+    if (step === "project") return;
     let gone = false;
     const { claude, codex } = defaultDirs();
     invoke<Accounts>("agent_accounts", { claudeDir: claude, codexDir: codex })
-      .catch(() => ({ claude: null, codex: false }))
+      .catch((): Accounts => ({ claude: "unknown", codex: false }))
       .then((a) => {
         if (!gone) setAccounts(a);
       });
@@ -75,11 +77,29 @@ export function FirstSteps({
     if (step === "task" && agentBusy) onClose();
   }, [step, agentBusy, onClose]);
 
-  const ready = !!accounts && (accounts.claude === true || accounts.codex);
-  const onlyCodex = !!accounts && accounts.claude !== true && accounts.codex;
+  const ready = !!accounts && (accounts.claude === "in" || accounts.codex);
+  const onlyCodex = !!accounts && accounts.claude !== "in" && accounts.codex;
+  const claudeOut = accounts?.claude === "out" || accounts?.claude === "missing";
+  // Whom the first task would go to, if it is known to have no account.
+  const signedOut = agentProvider === "claude" && claudeOut ? "Claude Code" : agentProvider === "acp-codex" && accounts && !accounts.codex ? "Codex" : null;
+  // What this card moved to Codex, to move back if Claude gets an account after all.
+  const moved = useRef({ agent: false, orchestrator: false });
   const leaveAccount = () => {
-    if (onlyCodex && settingsStore.getSnapshot().agent.provider === "claude") {
-      settingsStore.setAgentDefaults({ provider: "acp-codex", model: null });
+    const { agent, orchestrator } = settingsStore.getSnapshot();
+    const codex = { provider: "acp-codex", model: null, profileId: null } as const;
+    const claude = { provider: "claude", model: null, profileId: null } as const;
+    if (onlyCodex && agent.provider === "claude") {
+      settingsStore.setAgentDefaults(codex);
+      moved.current.agent = true;
+    }
+    if (onlyCodex && codexForAll && orchestrator.provider === "claude") {
+      settingsStore.setOrchestratorDefaults(codex);
+      moved.current.orchestrator = true;
+    }
+    if (accounts?.claude === "in") {
+      if (moved.current.agent) settingsStore.setAgentDefaults(claude);
+      if (moved.current.orchestrator) settingsStore.setOrchestratorDefaults(claude);
+      moved.current = { agent: false, orchestrator: false };
     }
     setStep(project ? "task" : "project");
   };
@@ -106,15 +126,21 @@ export function FirstSteps({
         {step === "account" && (
           <>
             <p className="mt-1 text-sm leading-relaxed text-muted">
-              {busy && accounts?.claude !== true
+              {busy && accounts?.claude !== "in"
                 ? "The sign-in runs in the terminal below and opens your browser. This goes on when it ends."
                 : "OctoShell has no account of its own. The agents work with yours, and one is enough."}
             </p>
             <ul className="mt-3 space-y-2">
-              <Account name="Claude Code" state={accounts && (accounts.claude ?? "missing")} busy={busy} onSignIn={() => controller.signInTo(defaultDirs().claude)} />
-              <Account name="Codex" state={accounts && accounts.codex} busy={busy} onSignIn={() => controller.signInToCodex(defaultDirs().codex)} />
+              <Account name="Claude Code" state={accounts && accounts.claude} busy={busy} onSignIn={() => controller.signInTo(defaultDirs().claude)} />
+              <Account name="Codex" state={accounts && (accounts.codex ? "in" : "out")} busy={busy} onSignIn={() => controller.signInToCodex(defaultDirs().codex)} />
             </ul>
             {onlyCodex && <p className="mt-2 text-xs text-muted">New projects will use Codex. Each one can change it above its input.</p>}
+            {onlyCodex && orchestrator.provider === "claude" && (
+              <label className="mt-2 flex items-center gap-2 text-xs text-gray-100">
+                <input type="checkbox" checked={codexForAll} onChange={(e) => setCodexForAll(e.target.checked)} className="accent-accent" />
+                Use Codex for the orchestrator too. It works with Claude otherwise.
+              </label>
+            )}
             <div className="mt-4 flex items-center gap-2">
               {ready && <button onClick={leaveAccount} className={MAIN}>Continue</button>}
               {(!ready || busy) && (
@@ -137,7 +163,19 @@ export function FirstSteps({
           </>
         )}
 
-        {step === "task" && (
+        {step === "task" && signedOut && (
+          <>
+            <p className="mt-1 text-sm leading-relaxed text-muted">
+              The agent of {project ?? "this project"} is {signedOut}, which has no account here yet. A task would end with an error.
+            </p>
+            <div className="mt-4 flex items-center gap-2">
+              <button onClick={() => setStep("account")} className={MAIN}>Back to the sign-in</button>
+              <button onClick={onClose} className={SKIP}>Skip</button>
+            </div>
+          </>
+        )}
+
+        {step === "task" && !signedOut && (
           <>
             <p className="mt-1 text-sm leading-relaxed text-muted">
               Choose one and it goes in the input of {project ?? "this project"}, where you can change it. Nothing is sent until you press Enter.
@@ -155,15 +193,16 @@ export function FirstSteps({
   );
 }
 
-function Account({ name, state, busy, onSignIn }: { name: string; state: boolean | "missing" | null; busy: boolean; onSignIn: () => void }) {
+function Account({ name, state, busy, onSignIn }: { name: string; state: Accounts["claude"] | null; busy: boolean; onSignIn: () => void }) {
   return (
     <li className="flex min-h-10 items-center gap-2 rounded-lg border border-edge bg-panel px-3 py-1.5 text-sm">
       <span className="text-gray-100">{name}</span>
       <span className="ml-auto" />
       {state === null && <span className="text-xs text-muted">Checking…</span>}
       {state === "missing" && <span className="text-xs text-muted">Not found on this computer</span>}
-      {state === true && <span className="text-xs font-medium text-emerald-400"><CheckIcon /> Signed in</span>}
-      {state === false && (
+      {state === "unknown" && <span className="text-xs text-muted">Could not tell</span>}
+      {state === "in" && <span className="text-xs font-medium text-emerald-400"><CheckIcon /> Signed in</span>}
+      {(state === "out" || state === "unknown") && (
         <button onClick={onSignIn} disabled={busy} aria-label={`Sign in to ${name}`} className="rounded-md border border-accent/50 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/15 disabled:opacity-50">
           Sign in
         </button>

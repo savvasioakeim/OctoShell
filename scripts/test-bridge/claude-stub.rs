@@ -181,6 +181,10 @@ fn main() {
             if let Some(ms) = mark(last, "wait").and_then(|n| n.parse().ok()) {
                 sleep(Duration::from_millis(ms));
             }
+            if last.contains("[signed out]") {
+                println!(r#"{{"type":"result","is_error":true,"api_error":"no_credential","result":"Not logged in · Please run /login"}}"#);
+                exit(1);
+            }
             if last.contains("[fail]") {
                 println!(r#"{{"type":"result","is_error":true,"result":"stub: told to fail"}}"#);
                 exit(1);
