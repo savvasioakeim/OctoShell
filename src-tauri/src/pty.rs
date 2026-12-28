@@ -105,8 +105,6 @@ impl PtyManager {
         let mut child = None;
         let mut last_err = String::from("no shell to try");
         for builder in shells::commands(shell_id, &start_dir)? {
-            #[cfg(all(debug_assertions, test_bridge))]
-            let builder = crate::testbridge::with_stubs(builder);
             match pair.slave.spawn_command(builder) {
                 Ok(mut c) => {
                     // Tie the shell (and every command it runs) to OctoShell's lifetime

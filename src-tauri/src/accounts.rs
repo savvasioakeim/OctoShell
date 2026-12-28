@@ -9,8 +9,8 @@ use crate::platform;
 
 #[derive(serde::Serialize)]
 pub struct Accounts {
-    /// Null where the CLI is missing or gave no answer.
-    claude: Option<bool>,
+    /// "in", "out", "missing", or "unknown" when the CLI gave no answer, as an old one.
+    claude: &'static str,
     codex: bool,
 }
 
@@ -27,7 +27,18 @@ pub fn agent_accounts(claude_dir: Option<String>, codex_dir: Option<String>) -> 
     }
 }
 
-fn claude(config_dir: Option<String>) -> Option<bool> {
+fn claude(config_dir: Option<String>) -> &'static str {
+    if !platform::which_cmd("claude") {
+        return "missing";
+    }
+    match ask_claude(config_dir) {
+        Some(true) => "in",
+        Some(false) => "out",
+        None => "unknown",
+    }
+}
+
+fn ask_claude(config_dir: Option<String>) -> Option<bool> {
     let mut cmd = Command::new(crate::agent::CLAUDE_BIN);
     cmd.args(["auth", "status", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     match config_dir.filter(|d| !d.is_empty()) {

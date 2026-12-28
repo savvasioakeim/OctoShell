@@ -146,6 +146,10 @@ await scenario(async () => {
   check("Escape closes the account's menu", !(await see("Default (home)")));
   await call("type", { ...box, text: "/compact", submit: true });
   check("/compact says so when there is nothing to go on with", await appears("There is nothing to compact"));
+  await call("type", { ...box, text: "eighteenth [signed out]", submit: true });
+  check("without an account it says how to log in", await appears("to log in to the account the orchestrator uses"));
+  console.log(`      ${screenshot("assistant-signed-out")}`);
+  fs.rmSync(path.join(ASKED, seen().at(-1)));
   await call("type", { ...box, text: "/clear", submit: true });
   check("/clear opens a new chat, and none of the three asked the CLI", (await appears("Ask me about the projects of this chat")) && seen().length === sentBefore, seen().length - sentBefore);
 }, removeStub);

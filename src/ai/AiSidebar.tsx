@@ -15,7 +15,7 @@ import { WorkingNode } from "../blocks/WorkingNode";
 import { Neon } from "../ui/Neon";
 import strategyIcon from "../assets/strategy.png";
 import { parseActions, type OrchestratorAction } from "./actions";
-import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, started, updateContext, type Context, type Conversation } from "./conversation";
+import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, loginAdvice, started, updateContext, type Context, type Conversation } from "./conversation";
 import { fitReports } from "./reports";
 import type { PeerLink } from "../shell/ShellController";
 import { normCwd } from "../agents/contracts";
@@ -1014,7 +1014,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       } catch (err) {
         if (cancelledReqRef.current.has(reqId)) return;
         how = "error";
-        land(chatId, [...next, { role: "assistant", content: `⚠️ ${err}` }]);
+        land(chatId, [...next, { role: "assistant", content: `⚠️ ${err}${loginAdvice(err, aiProvider)}` }]);
       } finally {
         cancelledReqRef.current.delete(reqId);
         if (!conversations.current.has(chatId)) setHeld((h) => ({ ...h, [chatId]: undefined }));
