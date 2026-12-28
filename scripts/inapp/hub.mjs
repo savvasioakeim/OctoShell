@@ -42,9 +42,13 @@ await scenario(async () => {
   console.log(`      ${screenshot("hub-coding")}`);
 
   const box = (say) => ({ role: "button", name: `Coding: ${say}`, exact: true });
-  check("the line over the middle column has the same numbers", await appears(box("no agent at work, 1 done")));
-  await call("type", { text: "go wrong [fail]", submit: true });
-  check("and an agent that fails is counted there", await appears(box("no agent at work, 1 with an error")));
+  check("a project that was opened is no news any more", await appears(box("no agent at work")));
+  await call("type", { text: "go wrong [wait 3000] [fail]", submit: true });
+  check("the line over the middle column counts who is at work", await appears(box("1 working")));
+  await call("click", HUB);
+  check("an agent that failed meanwhile is on the card", await appears("1 with an error"));
+  await call("click", CODING);
+  check("until its project is opened", await appears(box("no agent at work")));
 
   // Whichever column is in the middle has the button, and moving them rebuilds none.
   await call("settings_set", { section: "appearance", value: { columns: ["projects", "orchestrator", "work"] } });

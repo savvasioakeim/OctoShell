@@ -43,6 +43,7 @@ import { OnboardingOverlay } from "./onboarding/OnboardingOverlay";
 import { FirstSteps } from "./onboarding/FirstSteps";
 import { MainHub } from "./hub/MainHub";
 import { HubBar } from "./hub/HubBar";
+import { useSeen } from "./hub/agentCounts";
 import { readWorkspace, type WorkspaceId } from "./hub/workspaces";
 import { hasModKey, isTestBuild } from "./platform/platform";
 import type { BridgeHost } from "./testbridge/testBridge";
@@ -389,6 +390,8 @@ export function App({ initial }: { initial: ShellController }) {
     if (active.id !== activeId) setActiveId(active.id);
     else if (active.id !== initial.sessionId) edit((b) => leftOn(b, b.open, active.id));
   }, [active.id, activeId, initial.sessionId]);
+
+  useSeen(workspace === "coding" ? active.controller : null);
 
   /** Another chat is on screen. */
   const openChat = (chat: string) => {
