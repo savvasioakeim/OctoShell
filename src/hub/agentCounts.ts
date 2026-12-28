@@ -1,5 +1,5 @@
 import { useEffect, useReducer } from "react";
-import { atWork } from "../shell/agentStatus";
+import { atWork, lastTurnOutcome } from "../shell/agentStatus";
 import type { ShellController, ShellSnapshot } from "../shell/ShellController";
 
 export type AgentState = "waiting" | "working" | "done" | "error" | "idle";
@@ -29,11 +29,9 @@ function agentState(s: ShellSnapshot, seenTurns = 0): AgentState {
   if (atWork(s)) return "working";
   // Nothing ended since the user looked, or since the app started: the history has older turns.
   if (s.agentTurns === seenTurns) return "idle";
-  for (let i = s.blocks.length - 1; i >= 0; i--) {
-    const how = s.blocks[i].turn?.how;
-    if (how) return how === "failed" ? "error" : how === "finished" ? "done" : "idle";
-  }
-  return "idle";
+  // The same answer as in the list of projects.
+  const how = lastTurnOutcome(s.blocks);
+  return how === "active" ? "working" : how;
 }
 
 export interface AgentCounts {

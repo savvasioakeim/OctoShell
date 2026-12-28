@@ -2,13 +2,32 @@
 // and the orchestrator's Agents panel (AiSidebar) so they always agree on what a
 // project is doing and render it the same colour.
 
-import type { ShellSnapshot } from "./ShellController";
+import type { Block, ShellSnapshot } from "./ShellController";
 
 export type AgentStatus = "idle" | "active" | "done" | "error";
 
 /** Its agent is working, or the work it just handed in is being checked. */
 export function atWork(s?: ShellSnapshot): boolean {
   return !!s && (s.agentBusy || !!s.agentChecking);
+}
+
+/** How the agent's turn that ends at this block went. An agent can finish its answer after
+ *  the last thing it tried has failed: that is an error too. */
+function turnOutcome(blocks: readonly Block[], end: number): AgentStatus {
+  const how = blocks[end].turn?.how;
+  if (how === "failed") return "error";
+  if (how !== "finished") return "idle";
+  for (let i = end; i >= 0 && (i === end || !blocks[i].turn); i--) {
+    const b = blocks[i];
+    if (b.kind === "agentTool") return b.status === "error" ? "error" : "done";
+  }
+  return "done";
+}
+
+/** How the agent's last turn went, whatever ran in the terminal since. */
+export function lastTurnOutcome(blocks: readonly Block[]): AgentStatus {
+  for (let i = blocks.length - 1; i >= 0; i--) if (blocks[i].turn) return turnOutcome(blocks, i);
+  return "idle";
 }
 
 /** Derive a project's status from its latest snapshot: running now → active,
@@ -23,6 +42,7 @@ export function statusOf(s?: ShellSnapshot): AgentStatus {
   if (!s.touched) return "idle";
   for (let i = s.blocks.length - 1; i >= 0; i--) {
     const b = s.blocks[i];
+    if (b.turn) return turnOutcome(s.blocks, i);
     if (b.kind === "command" || b.kind === "agentTool") {
       if (b.status === "error") return "error";
       if (b.status === "success") return "done";
