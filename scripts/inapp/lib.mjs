@@ -34,6 +34,17 @@ export async function appears(what, seconds = 20) {
   return false;
 }
 
+/** Go to a category of the open Settings. What lies under the page can have the same
+ *  names, so the one that is not covered counts. */
+export async function settingsTab(section, tab) {
+  for (const name of [section, tab]) {
+    const { matches } = await call("find", { role: "button", name, exact: true });
+    const on = matches.find((m) => !m.flags.includes("covered"));
+    if (!on) throw new Error(`Settings has no "${name}"`);
+    await call("click", { id: on.id });
+  }
+}
+
 /** Put the stub first in the open tab's terminal, and stop unless it is what runs
  *  there. The terminal loads the user's profile, which can put the real CLI first,
  *  and that one would use a real account. Asked the way OctoShell runs it. */

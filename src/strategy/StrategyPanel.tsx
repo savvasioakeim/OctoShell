@@ -292,7 +292,7 @@ function ParticipantRow({ p }: { p: StrategyParticipant }) {
         <select
           value={p.roleId}
           onChange={(e) => up({ roleId: e.target.value })}
-          title="Role — this participant's identity/lens in the discussion (managed in Settings → Strategy Roles)"
+          title="Role — this participant's identity/lens in the discussion (managed in Settings → Coding → Strategy roles)"
           className="min-w-0 flex-1 rounded-sm border border-edge bg-panel px-1.5 py-1 text-xs font-semibold text-gray-100 outline-hidden focus:border-accent"
         >
           <optgroup label="Built-in">

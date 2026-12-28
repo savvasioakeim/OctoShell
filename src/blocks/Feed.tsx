@@ -12,7 +12,6 @@ import { TerminalBlock } from "./TerminalBlock";
 import { CommandBlockView } from "./CommandBlock";
 import { PictureFolder } from "./Picture";
 import { TurnFooter } from "./TurnFooter";
-import logoUrl from "../assets/logo.png";
 import { AgentApprovalBlockView, AgentTextBlockView, AgentToolBlockView } from "./AgentBlock";
 
 interface Props {
@@ -100,7 +99,6 @@ export function Feed({ blocks, controller, altScreen, interacting }: Props) {
         <div ref={contentRef} className="space-y-3">
           {blocks.length === 0 && (
             <div className="select-none p-6 text-center text-sm text-muted">
-              <img src={logoUrl} alt="" className="mx-auto mb-2 h-10 w-10 opacity-80" />
               Type a command below to get started.
             </div>
           )}

@@ -8,6 +8,25 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
+## 0.7.0 (2026-12-28)
+
+- OctoShell has a main hub, with a card for each workspace. What there was until now is the
+  coding workspace. The logo over the middle column goes to the hub, and the agents go on
+  working meanwhile. OctoShell opens where you closed it.
+- In the hub an octopus holds the cards of the workspaces: Coding, and three that are coming.
+  A card says how many agents work, are done or failed. The octopus tightens its hold while an
+  agent works or the mouse is on the card, and the suckers change colour: blue for working,
+  amber when an agent waits for you, red after an error. It stays still if Windows is set to
+  show no animations. What is done or failed counts until you open its project.
+- The same numbers are on a small tab next to the logo, over the middle column, with a line
+  that joins it to the logo while an agent works, waits for you or failed.
+- Settings has fewer entries down the side and categories across the top: what is for the
+  whole app first, then what is for the coding workspace.
+- A project whose agent waits for your answer is amber in the list of projects and in the
+  orchestrator's agents. It was blue, as if the agent worked.
+- The list of projects says done after an answer in words, and error when the agent stopped
+  early. It said idle for both. A turn that you stopped is no longer an error.
+
 ## 0.6.0 (2026-12-28)
 
 - Fewer buttons above the agent's input. The agent and its account share a menu, and so do

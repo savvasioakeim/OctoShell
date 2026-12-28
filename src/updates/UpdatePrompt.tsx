@@ -89,7 +89,7 @@ export function UpdatePrompt() {
                   updateStore.dismiss();
                 }}
               />
-              Don&apos;t ask again (Settings → System can turn this back on)
+              Don&apos;t ask again (Settings → System → Updates can turn this back on)
             </label>
           </>
         )}

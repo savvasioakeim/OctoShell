@@ -231,7 +231,7 @@ export function McpMeter({ servers, busy, canSignIn, onSignIn, onDrop, ...menu }
           </div>
         ))}
       </div>
-      <p className="mt-2 text-muted">As of the last message. The agent works without these, and tries them again on the next one. Turn off leaves one out of this project; Settings, Project Scripts, brings it back.</p>
+      <p className="mt-2 text-muted">As of the last message. The agent works without these, and tries them again on the next one. Turn off leaves one out of this project; Settings, Coding, Project scripts, brings it back.</p>
     </Meter>
   );
 }

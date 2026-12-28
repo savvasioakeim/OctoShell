@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { call, installCodexStub, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const repo = sandbox("codex-tasks");
 const one = sandbox("codex-one");
@@ -112,10 +112,11 @@ await scenario(async () => {
   check("after it resets, the same conversation goes on", r.text.includes("turn 3:"), r.text);
 
   await call("click", { role: "button", name: "Settings" });
-  await call("click", { role: "button", name: "Profiles & AI" });
+  await settingsTab("AI & accounts", "Accounts");
   await appears("Codex accounts");
   check("Settings have an account list for Codex, with a way to sign in", (await call("find", { role: "button", name: "Sign in to c-two" })).matches.length === 1 && !(await call("find", { role: "button", name: "Sign in to c-work" })).matches.length);
   console.log(`      ${screenshot("codex-settings")}`);
+  await settingsTab("Coding", "Orchestrator");
   await call("scroll", { text: "Accounts that may take over" });
   check("and list them apart among those that may take over", (await call("find", { role: "checkbox", name: "Codex: c-two" })).matches[0]?.flags?.includes("checked"));
   console.log(`      ${screenshot("codex-take-over")}`);

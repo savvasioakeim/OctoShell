@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { STUB_DIR, call, installStub, launch, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const tab = (s, name) => s.tabs.find((t) => t.name === name);
 const did = (s, name) => tab(s, name).blocks.filter((b) => b.kind === "agentText" && b.role === "assistant").map((b) => b.text);
@@ -93,7 +93,7 @@ await scenario(async () => {
   check("though there is room now", !has(await call("state"), "blue", "never"));
 
   await call("click", { role: "button", name: "Settings" });
-  await call("click", { role: "button", name: "Profiles & AI" });
+  await settingsTab("Coding", "Orchestrator");
   await call("scroll", { text: "Agents at work at once" });
   console.log(`      ${screenshot("queue-settings")}`);
   check("the limit is in Settings", await there("What you send yourself never waits."));

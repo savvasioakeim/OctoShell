@@ -1,7 +1,7 @@
 // A long conversation that nobody goes on with is compacted before Claude lets go
 // of it, when Settings says so. Needs `npm run test:build`.
 import { call, installStub, launch, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const active = (s) => s.tabs.find((t) => t.active);
 const compactions = (t) => t.blocks.filter((b) => b.kind === "agentText" && b.text.includes("compacted by OctoShell")).length;
@@ -43,6 +43,6 @@ await scenario(async () => {
   check("the next message brings the rules again", await appears("stub: rules given"));
 
   await call("click", { role: "button", name: "Settings" });
-  await call("click", { text: "Workspace & Git", exact: true });
+  await settingsTab("Coding", "Agents");
   check("the switch is in Settings", await appears("Compact a conversation you left"));
 }, removeStub);

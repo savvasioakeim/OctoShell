@@ -3,7 +3,7 @@
 See what your agents are doing from your phone, and answer approval prompts while
 you're away from the desk.
 
-**Settings → Phone companion → Start sharing**, then open the address on your
+**Settings → System → Phone → Start sharing**, then open the address on your
 phone and type the code.
 
 ## What it's for
@@ -49,7 +49,7 @@ Two more, worth knowing:
 
 ## On the same WiFi, with no tunnel at all
 
-**Settings → Phone companion → "Also allow phones on this WiFi".**
+**Settings → System → Phone → "Also allow phones on this WiFi".**
 
 By default the server binds to `127.0.0.1` — loopback only. That is why a LAN
 address like `http://192.168.1.x:PORT` is refused no matter what your router
@@ -102,7 +102,7 @@ for security and fatal for one thing: an app saved to your phone's home screen
 would open a dead address tomorrow. If you want to install it, you need a named
 tunnel.
 
-**Settings → Phone companion → Public address → Named tunnel.**
+**Settings → System → Phone → Public address → Named tunnel.**
 
 In Cloudflare: **Zero Trust → Networks → Tunnels → Create**, copy the token, and
 add a public hostname pointing at `http://127.0.0.1:8787` (or whichever port you
@@ -187,7 +187,7 @@ lands on a lock screen, and the detail is one tap away.
 
 ## Sending tasks from the phone
 
-Off by default. **Settings → Phone companion → "Let the phone send tasks to
+Off by default. **Settings → System → Phone → "Let the phone send tasks to
 agents"**.
 
 Without it the phone is a window onto the machine: read, and answer approvals.

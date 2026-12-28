@@ -16,7 +16,7 @@ Drop a folder containing a `mod.json` into:
 %APPDATA%\com.octoshell.app\mods\<your-mod-id>\mod.json
 ```
 
-Then **Settings → Mods → Reload mods**. The folder name must equal the manifest's
+Then **Settings → System → Mods → Reload mods**. The folder name must equal the manifest's
 `id`, so two mods can never fight over one identity.
 
 There is a working example in [`example-elixir-stack/`](mods/example-elixir-stack).
@@ -118,7 +118,7 @@ MCP servers the orchestrator may use, in the same shape as Claude Code's config.
 
 Two limits, both deliberate:
 
-- The user still ticks each one in **Settings → MCP access**. A mod can put a
+- The user still ticks each one in **Settings → Coding → Orchestrator**. A mod can put a
   server in front of you; it can never tick the box for you.
 - **Your own config always wins a name collision.** A mod that declares a server
   called `github` when your Claude config already has one is ignored and shown as
