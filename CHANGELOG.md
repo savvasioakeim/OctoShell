@@ -8,30 +8,30 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
-## Unreleased
+## 0.6.0 (2026-12-28)
 
+- Fewer buttons above the agent's input. The agent and its account share a menu, and so do
+  the model and its effort. New session, Open in terminal and the tokens are under the three dots.
+- The icons are one set of line drawings, in the colours of your theme. They were emoji,
+  which look different on Windows and on a Mac.
+- Titles, the big buttons and the buttons beside the input follow the theme you chose.
+  They stayed violet in all of them. The default theme looks as it did.
+- Menus, settings and replies are set in Inter, which is easier to read. Terminals and code
+  stay in JetBrains Mono. Settings, Appearance has a font for menus, one for messages and one
+  for terminals and code.
+- In a narrow column the buttons of the agent and of the orchestrator stay in order,
+  with icons where the words do not fit.
+- The bar above the conversation is gone while there are no steps to show, and statuses that
+  no agent has are no longer listed.
+- The project list has a search. It also finds projects that are closed or in another chat.
+- New worktree moved into the projects window, and to the right-click menu of a project.
+- The colour of a group can be changed in the projects window: click its dot.
 - An agent's commit no longer fails now and then because OctoShell was reading the state of the
   same folder at that moment.
 - A new installation goes on after the check of the tools with three small steps: whether
   Claude Code and Codex are logged in, a folder, and a first task from a few examples.
   Settings, System shows them again.
 - When the orchestrator's agent is not logged in, its answer says how to log in.
-- The icons are one set of line drawings, in the colours of your theme. They were emoji,
-  which look different on Windows and on a Mac.
-- Titles, the big buttons and the buttons beside the input follow the theme you chose.
-  They stayed violet in all of them. The default theme looks as it did.
-- Fewer buttons above the agent's input. The agent and its account share a menu, and so do
-  the model and its effort. New session, Open in terminal and the tokens are under the three dots.
-- Menus, settings and replies are set in Inter, which is easier to read. Terminals and code
-  stay in JetBrains Mono. Settings, Appearance has a font for menus, one for messages and one
-  for terminals and code.
-- The bar above the conversation is gone while there are no steps to show, and statuses that
-  no agent has are no longer listed.
-- In a narrow column the buttons of the agent and of the orchestrator stay in order,
-  with icons where the words do not fit.
-- The project list has a search. It also finds projects that are closed or in another chat.
-- New worktree moved into the projects window, and to the right-click menu of a project.
-- The colour of a group can be changed in the projects window: click its dot.
 
 ## 0.5.0 (2026-12-27)
 
