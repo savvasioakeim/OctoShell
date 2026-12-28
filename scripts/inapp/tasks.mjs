@@ -76,7 +76,7 @@ console.log("all good");
 
   fs.rmSync(path.join(repo, "broken"));
   r = await task("fix it (wait 1500) (commit three.txt)");
-  check("fixed, both commits are reviewed together", reviews().length === 2 && r.agent.checked.tests === "passed" && git("rev-list", "--count", /NOT REVIEWED YET: the commits (\S+)/.exec(reviews()[1])[1]) === "2", reviews()[1]?.slice(-300));
+  check("fixed, both commits are reviewed together", reviews().length === 2 && r.agent.checked.tests === "passed" && git("rev-list", "--count", /NOT REVIEWED YET: the commits (\S+)/.exec(reviews()[1])[1]) === "2", [reviews().length, r.agent.checked, /NOT REVIEWED YET: .{0,120}/.exec(reviews()[1])?.[0], git("log", "--oneline", "-4")]);
 
   // Stopped, and cut short by more work.
   write("slow", "");

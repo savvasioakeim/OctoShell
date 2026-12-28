@@ -160,8 +160,9 @@ function cleanEnv() {
 }
 
 /** Start the test build. `fresh` (the default) starts from an empty profile and
- *  goes past the welcome screen. Resolves when the window answers. */
-export async function launch({ fresh = true } = {}) {
+ *  goes past the welcome screen, and past its steps too without `steps`. Resolves
+ *  when the window answers. */
+export async function launch({ fresh = true, steps = false } = {}) {
   await quit();
   if (fresh) wipeProfile();
   await copyBuild();
@@ -181,6 +182,7 @@ export async function launch({ fresh = true } = {}) {
       if (Date.now() > end) throw new Error("the welcome screen never offered Get started (is a required tool missing?)");
     }
     await call("click", { role: "button", name: "Get started", exact: true });
+    if (!steps) await call("click", { role: "button", name: "Close the first steps", exact: true });
   }
 }
 

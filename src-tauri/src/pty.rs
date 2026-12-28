@@ -105,6 +105,8 @@ impl PtyManager {
         let mut child = None;
         let mut last_err = String::from("no shell to try");
         for builder in shells::commands(shell_id, &start_dir)? {
+            #[cfg(all(debug_assertions, test_bridge))]
+            let builder = crate::testbridge::with_stubs(builder);
             match pair.slave.spawn_command(builder) {
                 Ok(mut c) => {
                     // Tie the shell (and every command it runs) to OctoShell's lifetime
@@ -734,6 +736,9 @@ pub fn dir_exists(path: String) -> bool {
 pub async fn run_capture(cwd: String, command: String) -> Result<Captured, String> {
     tokio::task::spawn_blocking(move || {
         let mut cmd = platform::script_command(&command);
+        // Reading `git status` here locks the index for a moment to save what it
+        // learned, and an agent's commit in that moment fails.
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
         if !cwd.is_empty() {
             cmd.current_dir(&cwd);
         }
@@ -888,6 +893,7 @@ pub struct HealthCheck {
     claude: bool,
     gemini: bool,
     node: bool,
+    git: bool,
     gh: bool,
     /// PowerShell 7. Required on Windows (the core shell + completion engine);
     /// merely one shell option elsewhere.
@@ -918,6 +924,7 @@ pub fn health_check() -> HealthCheck {
         claude: platform::which_cmd("claude"),
         gemini: platform::which_cmd("gemini"),
         node: platform::which_cmd("node"),
+        git: platform::which_cmd("git"),
         gh: platform::which_cmd("gh"),
         pwsh,
         shell_ok,

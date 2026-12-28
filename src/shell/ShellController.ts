@@ -1584,6 +1584,13 @@ export class ShellController {
     setTimeout(() => this.focusInput?.());
   }
 
+  /** The same with a message for the agent. */
+  proposeTask(text: string): void {
+    this.setMode("agent");
+    this.setInput(text);
+    setTimeout(() => this.focusInput?.());
+  }
+
   /** Which shell the terminal runs: powershell, cmd, wsl, zsh, bash… */
   shellId(): string {
     return effectiveShell(this.shell).id;
