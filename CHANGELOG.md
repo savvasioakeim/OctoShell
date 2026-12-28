@@ -10,6 +10,8 @@ in a release; it becomes the next version's heading when that release is cut.
 
 ## Unreleased
 
+- An agent's commit no longer fails now and then because OctoShell was reading the state of the
+  same folder at that moment.
 - A new installation goes on after the check of the tools with three small steps: sign in to
   Claude Code or Codex, choose a folder, and take a first task from a few examples. Each can be
   skipped, and Settings, System shows them again.

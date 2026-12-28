@@ -294,7 +294,8 @@ fn main() {
     if let Some(file) = mark(last, "commit") {
         std::fs::write(file, prompt).unwrap();
         for args in [&["add", "-A"][..], &["commit", "-qm", file]] {
-            std::process::Command::new("git").args(args).status().unwrap();
+            let done = std::process::Command::new("git").args(args).output().unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
         }
     }
     // An account is at its limit while the file `full` in its folder holds a time to come.

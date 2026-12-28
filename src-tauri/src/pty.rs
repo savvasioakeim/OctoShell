@@ -736,6 +736,9 @@ pub fn dir_exists(path: String) -> bool {
 pub async fn run_capture(cwd: String, command: String) -> Result<Captured, String> {
     tokio::task::spawn_blocking(move || {
         let mut cmd = platform::script_command(&command);
+        // Reading `git status` here locks the index for a moment to save what it
+        // learned, and an agent's commit in that moment fails.
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
         if !cwd.is_empty() {
             cmd.current_dir(&cwd);
         }
