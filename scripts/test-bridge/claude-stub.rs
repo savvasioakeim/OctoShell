@@ -118,7 +118,7 @@ fn quoted(s: &str) -> String {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    // Signed in for the first steps once a login has ended in this folder.
+    // Logged in, for the first steps, while a file here says so.
     let signed_in = env::current_exe().unwrap().with_file_name("signed-in");
     if args[1..].starts_with(&["auth".into(), "status".into()]) {
         println!(r#"{{"loggedIn": {}}}"#, signed_in.exists());
@@ -135,9 +135,6 @@ fn main() {
         std::io::stdout().flush().unwrap();
         std::io::stdin().read_line(&mut String::new()).unwrap();
         println!("Login successful.");
-        if what == "login" {
-            let _ = std::fs::write(signed_in, "");
-        }
         return;
     }
     if args.iter().any(|a| a == "-p") && args.iter().any(|a| a == "stream-json") {

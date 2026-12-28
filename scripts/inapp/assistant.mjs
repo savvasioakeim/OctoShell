@@ -147,7 +147,7 @@ await scenario(async () => {
   await call("type", { ...box, text: "/compact", submit: true });
   check("/compact says so when there is nothing to go on with", await appears("There is nothing to compact"));
   await call("type", { ...box, text: "eighteenth [signed out]", submit: true });
-  check("without an account it says how to sign in", await appears("to sign in to the account the orchestrator uses"));
+  check("without an account it says how to log in", await appears("to log in to the account the orchestrator uses"));
   console.log(`      ${screenshot("assistant-signed-out")}`);
   fs.rmSync(path.join(ASKED, seen().at(-1)));
   await call("type", { ...box, text: "/clear", submit: true });

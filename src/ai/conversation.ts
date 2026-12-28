@@ -52,13 +52,13 @@ export function goesOn(c: Conversation | undefined, now: { as: string; rules: st
 /** The CLI no longer has the conversation. */
 export const isLost = (error: unknown) => /no conversation found/i.test(String(error));
 
-/** What to do about an answer that failed for want of a sign-in, or "" for any other. */
-export function signInAdvice(error: unknown, provider: string): string {
+/** What to do about an answer that failed for want of a login, or "" for any other. */
+export function loginAdvice(error: unknown, provider: string): string {
   if (!/not logged in|please run \/login|failed to authenticate|authentication required|token has expired/i.test(String(error))) return "";
   const other = "or choose another agent for the orchestrator in Settings, Profiles & AI.";
-  if (provider === "claude") return `\n\nSend \`/login\` here to sign in to the account the orchestrator uses, ${other}`;
-  if (provider === "acp-codex") return `\n\nSign in to Codex, ${other}`;
-  return `\n\nSign in with that agent's own tool, ${other}`;
+  if (provider === "claude") return `\n\nSend \`/login\` here to log in to the account the orchestrator uses, ${other}`;
+  if (provider === "acp-codex") return `\n\nLog in to Codex, ${other}`;
+  return `\n\nLog in with that agent's own tool, ${other}`;
 }
 
 /** For a new conversation: everything. Memory goes above the projects because the cap

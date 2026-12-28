@@ -270,7 +270,6 @@ export function App({ initial }: { initial: ShellController }) {
     setFirstSteps(on);
   }, []);
   const closeFirstSteps = useCallback(() => showFirstSteps(false), [showFirstSteps]);
-  const scratchBusy = useShell(initial).busy;
   // User-resizable panel widths (px), persisted across restarts. Keyed by PANEL
   // rather than by side, because either sidebar can now be on either side (see
   // the column order below) and a width belongs to the panel, not to the place
@@ -1000,8 +999,6 @@ export function App({ initial }: { initial: ShellController }) {
   // Each column's content, by id. Built here rather than inline in the loop so
   // the JSX below is the layout and nothing else.
   const asTab = (t: Tab) => ({ id: t.id, name: t.name, parentId: t.worktree?.parentId, controller: t.controller });
-  // With no project and nothing running, the card has the column to itself.
-  const stepsAlone = firstSteps && projects.length === 0 && !scratchBusy;
   const panels: Record<ColumnId, React.ReactNode> = {
     projects: (
       <ProjectSidebar
@@ -1066,11 +1063,9 @@ export function App({ initial }: { initial: ShellController }) {
     // live laid-out DOM stays ≈ one viewport.
     work: (
       <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-edge bg-panel">
-        {firstSteps && <FirstSteps controller={active.controller} project={projects.length ? active.name : null} alone={stepsAlone} onFolder={newProject} onClose={closeFirstSteps} />}
-        <div className={`relative min-h-0 flex-1 ${stepsAlone ? "hidden" : ""}`}>
-        {/* The scratch session, whose terminal the sign-in uses while there is no project. */}
-        {firstSteps && projects.length === 0 && <CenterPanel controller={initial} active />}
-        {projects.length === 0 && !firstSteps && <EmptyWorkspace onNew={newProject} onPick={others.length || closed.length ? () => setPicking("open") : undefined} />}
+        {firstSteps && <FirstSteps controller={active.controller} project={projects.length ? active.name : null} onFolder={newProject} onClose={closeFirstSteps} />}
+        <div className={`relative min-h-0 flex-1 ${firstSteps && projects.length === 0 ? "hidden" : ""}`}>
+        {projects.length === 0 && <EmptyWorkspace onNew={newProject} onPick={others.length || closed.length ? () => setPicking("open") : undefined} />}
         {/* Those of other chats too, so changing chat only shows and hides. */}
         {all.map((t) => (
           <CenterPanel key={t.id} controller={t.controller} active={t.id === active.id} />

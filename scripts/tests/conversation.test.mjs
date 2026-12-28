@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, signInAdvice, started, updateContext } from "../../src/ai/conversation.ts";
+import { afterCommand, carryOver, compacted, fullContext, goesOn, isLost, loginAdvice, started, updateContext } from "../../src/ai/conversation.ts";
 
 const msg = (content, role = "user") => ({ role, content });
 const project = (id, news = "") => ({ id, key: `## ${id} ${news}`, text: `## ${id} ${news}` });
@@ -89,9 +89,9 @@ test("a command of your own goes on, unless the chat had more to tell", () => {
   assert.equal(afterCommand(compacted(c, "s1", 0), got(), [...chat.slice(0, 2), msg("/docs")], 0), null);
 });
 
-test("only an answer without an account says how to sign in", () => {
+test("only an answer without an account says how to log in", () => {
   const out = "claude CLI exited with exit code: 1: Not logged in · Please run /login";
-  assert.match(signInAdvice(out, "claude"), /Send `\/login` here/);
-  assert.doesNotMatch(signInAdvice("authentication required", "acp-codex"), /\/login/);
-  assert.equal(signInAdvice("You've hit your session limit", "claude"), "");
+  assert.match(loginAdvice(out, "claude"), /Send `\/login` here/);
+  assert.doesNotMatch(loginAdvice("authentication required", "acp-codex"), /\/login/);
+  assert.equal(loginAdvice("You've hit your session limit", "claude"), "");
 });

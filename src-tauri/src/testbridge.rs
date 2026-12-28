@@ -48,15 +48,6 @@ pub fn prefer_stubs() {
     }
 }
 
-/// The same for a terminal, which on Windows takes PATH from the registry anew. The
-/// user's shell profile still runs after this and can change it.
-pub fn with_stubs(mut shell: portable_pty::CommandBuilder) -> portable_pty::CommandBuilder {
-    if crate::platform::cache_dir().join("bin").is_dir() {
-        shell.env("PATH", std::env::var_os("PATH").unwrap_or_default());
-    }
-    shell
-}
-
 struct Bridge {
     token: String,
     seq: AtomicU64,

@@ -161,7 +161,7 @@ export interface AgentApprovalBlock extends BaseBlock {
 export type Block = CommandBlock | AgentTextBlock | AgentToolBlock | AgentApprovalBlock;
 
 /** Under the CLI's advice to run its login, which may reach another account. */
-const SIGN_IN = "\n\nSend `/login` here to sign in to the account this agent uses. A login in the terminal can go to a different one.";
+const SIGN_IN = "\n\nSend `/login` here to log in to the account this agent uses. A login in the terminal can go to a different one.";
 
 export function isCommandBlock(b: Block): b is CommandBlock {
   return b.kind === "command";
