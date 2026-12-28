@@ -1,11 +1,16 @@
 import type { ReactNode } from "react";
+import hubUrl from "../assets/hub.webp";
 import { WORKSPACES, type WorkspaceId } from "./workspaces";
 
 /** The first page: a card for each workspace. */
 export function MainHub({ status, onOpen }: { status: Record<WorkspaceId, ReactNode>; onOpen: (id: WorkspaceId) => void }) {
   return (
-    <main aria-label="Main hub" className="absolute inset-0 flex flex-col items-center justify-center gap-8 overflow-y-auto p-8">
-      <h1 className="text-2xl font-semibold text-gray-100">Choose a workspace</h1>
+    <main
+      aria-label="Main hub"
+      style={{ backgroundImage: `url(${hubUrl})` }}
+      className="absolute inset-0 flex flex-col items-center justify-center gap-8 overflow-y-auto bg-black bg-cover bg-center p-8"
+    >
+      <h1 className="text-2xl font-semibold text-white">Choose a workspace</h1>
       <div className="flex flex-wrap justify-center gap-4">
         {WORKSPACES.map(({ id, name, about, Icon }, i) => (
           <button
