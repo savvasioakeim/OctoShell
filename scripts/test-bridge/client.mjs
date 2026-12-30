@@ -129,7 +129,7 @@ function wipeProfile() {
     remove(dir);
   }
   for (const f of fs.existsSync(CACHE) ? fs.readdirSync(CACHE) : []) {
-    if (f !== "models" && f !== "bin") remove(path.join(CACHE, f));
+    if (!["models", "bin", path.basename(OBS_SETTINGS)].includes(f)) remove(path.join(CACHE, f));
   }
 }
 
@@ -187,6 +187,8 @@ export async function launch({ fresh = true, steps = false } = {}) {
   }
 }
 
+/** Where a test build looks for the settings of OBS (obs.rs). */
+export const OBS_SETTINGS = path.join(CACHE, "obs-websocket.json");
 export const STUB_DIR = path.join(CACHE, "bin");
 /** Put a stand-in `claude` where only the test build looks (claude-stub.rs).
  *  Call it before `launch`, and check the first answer: were the stub missing,

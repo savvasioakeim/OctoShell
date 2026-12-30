@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -102,6 +102,7 @@ function call(op, args, cb) {
   });
   sock.on("error", () => finish({ ok: false, error: "OctoShell is not reachable" }));
 }
+const RECORDING = false;
 const TOOLS = [
   { name: "list_dev_servers", description: "List every dev server OctoShell is managing: project, command, status (starting/running/exited), URL, port, pid, and who started it. Call this BEFORE starting one -- the server you need may already be running.", inputSchema: { type: "object", properties: {} } },
   { name: "start_dev_server", description: "Start a dev server for THIS project, managed by OctoShell (visible to the user in the Services panel, stoppable, port-tracked). Use this instead of running a dev server in Bash. If this project already has one starting or running, returns that one instead of starting a duplicate. Waits briefly and returns status, URL and the first log lines.", inputSchema: { type: "object", properties: { command: { type: "string", description: "Command to run. Omit to use the project's configured dev command (else `npm run dev`)." }, port: { type: "number", description: "Port the server uses, if you know it. If another program has that port, the server does not start and you are told who has it." }, restart: { type: "boolean", description: "Restart this project's server even if it is already running." } } } },
@@ -112,7 +113,13 @@ const TOOLS = [
   { name: "declare_contract_change", description: "Tell the agents working on related worktrees that you changed something they depend on -- an API route or response, a GraphQL field, a shared type, a database column, a config key. Call it the moment you make the change, not at the end: they are told at the start of their next turn, so an early declaration is the difference between them adapting and them building on the old shape.", inputSchema: { type: "object", properties: { summary: { type: "string", description: "One sentence: what changed, old shape -> new shape." }, surface: { type: "string", description: "Where exactly: the route, field, type or column by name." }, breaking: { type: "boolean", description: "True when code written against the old shape stops working." }, migration: { type: "string", description: "What the other side should do about it." } }, required: ["summary"] } },
   { name: "list_related_work", description: "The worktrees your task is tied to: where they are on disk, what their agents have been doing, and what they have declared changed. Use it before assuming how another side behaves -- and you may READ their files, but never edit them.", inputSchema: { type: "object", properties: {} } },
 ];
-const OPS = { list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related" };
+if (RECORDING) TOOLS.push(
+  { name: "recordable_windows", description: "The open windows that OBS can record, for start_recording.", inputSchema: { type: "object", properties: {} } },
+  { name: "start_recording", description: "Record a video of what you made, with OBS, without sound. The user finds it in OctoShell's Recording workspace. Give a window to record a program while you or the user works in it, or a url to film a web page that needs no clicks (OBS opens the page itself, on nobody's screen). Get everything ready first: it records from the moment this returns. It returns a picture of the first moment: look at it, and if it doesn't show what you meant, stop and try again. Record only what the user asked to see.", inputSchema: { type: "object", properties: { title: { type: "string", description: "What the video shows, in a few words." }, window: { type: "string", description: "The id of a window from recordable_windows." }, url: { type: "string", description: "The http address of a page, instead of a window." } }, required: ["title"] } },
+  { name: "recording_picture", description: "A picture of what your recording shows right now.", inputSchema: { type: "object", properties: {} } },
+  { name: "stop_recording", description: "End your recording. Returns the video's path and length. It also ends when your turn does.", inputSchema: { type: "object", properties: {} } },
+);
+const OPS = { recordable_windows: "rec_windows", start_recording: "rec_start", recording_picture: "rec_picture", stop_recording: "rec_stop", list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related" };
 function handle(m) {
   if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: (m.params && m.params.protocolVersion) || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "octo_services", version: "1.0.0" } } });
   else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: TOOLS } });
@@ -181,6 +188,9 @@ pub struct ApprovalBridge {
     async_pending: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Decision>>>>,
     /// The dev-server sidecar's path (see SERVICES_JS).
     services_script: Arc<Mutex<Option<String>>>,
+    /// The same with the tools to record, for when the user lets agents record.
+    recording_script: Arc<Mutex<Option<String>>>,
+    may_record: Arc<AtomicBool>,
     /// Dev-server requests waiting for the UI to act and answer.
     services_pending: Arc<Mutex<HashMap<String, Sender<Value>>>>,
 }
@@ -285,6 +295,10 @@ impl ApprovalBridge {
         if std::fs::write(&services_path, SERVICES_JS).is_ok() {
             *self.services_script.lock().unwrap() = Some(services_path.to_string_lossy().to_string());
         }
+        let recording_path = dir.join("services-recording-mcp.cjs");
+        if std::fs::write(&recording_path, SERVICES_JS.replace("const RECORDING = false", "const RECORDING = true")).is_ok() {
+            *self.recording_script.lock().unwrap() = Some(recording_path.to_string_lossy().to_string());
+        }
 
         let token = random_token();
         *self.token.lock().unwrap() = token.clone();
@@ -318,7 +332,8 @@ impl ApprovalBridge {
         self.token.lock().unwrap().clone()
     }
     pub fn services_script_path(&self) -> Option<String> {
-        self.services_script.lock().unwrap().clone()
+        let script = if self.may_record.load(Ordering::Relaxed) { &self.recording_script } else { &self.services_script };
+        script.lock().unwrap().clone()
     }
 }
 
@@ -438,6 +453,12 @@ fn answer_services(
     let _ = writeln!(w, "{reply}");
     let _ = w.flush();
     let _ = w.shutdown(Shutdown::Both);
+}
+
+/// Whether agents get the tools to record, from their next conversation or turn on.
+#[tauri::command]
+pub fn agents_may_record(bridge: State<'_, ApprovalBridge>, on: bool) {
+    bridge.may_record.store(on, Ordering::Relaxed);
 }
 
 /// The UI's answer to a dev-server request from an agent.

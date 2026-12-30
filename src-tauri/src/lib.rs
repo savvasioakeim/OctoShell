@@ -17,6 +17,7 @@ mod macos;
 mod memory;
 mod mobile;
 mod mods;
+mod obs;
 mod ollama;
 mod pictures;
 mod platform;
@@ -310,6 +311,12 @@ pub fn run() {
             mods::mods_list,
             mods::mods_dir_path,
             capture::capture_pointer,
+            obs::obs_setup,
+            obs::obs_open,
+            obs::clip_sizes,
+            obs::clip_delete,
+            obs::record_folder,
+            approval::agents_may_record,
             write_text_file,
             save_dropped_file,
         ])

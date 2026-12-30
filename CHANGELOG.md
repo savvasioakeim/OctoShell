@@ -8,6 +8,19 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
+## Unreleased
+
+- The Recording workspace is open. It records a window, a web page or the scene you have in OBS
+  Studio, shows what is recorded while it goes on, and keeps the videos in a list where they
+  play. OBS has to be installed, with its WebSocket server switched on: the page says how.
+- Agents can record what they make, if you switch it on in that workspace. Ask one to film the
+  result, and the video is in the list with its project. They record a window or a page, never
+  the whole screen, and never with sound. Switched off, which it is at first, they don't have
+  the tools.
+- While something is recorded, a red tab next to the logo says for how long and stops it, from
+  any workspace. OBS gets back the scene and the sound it had. A live stream or a virtual camera
+  in use keeps its scene: only that scene can be recorded meanwhile.
+
 ## 0.7.0 (2026-12-28)
 
 - OctoShell has a main hub, with a card for each workspace. What there was until now is the

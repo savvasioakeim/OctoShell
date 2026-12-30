@@ -1,0 +1,120 @@
+// The Recording workspace, with a stand-in for OBS (obs-stub.mjs) and for the agent: it
+// connects, records what was chosen, and leaves OBS as it was. Needs `npm run test:build`.
+import fs from "node:fs";
+import path from "node:path";
+import { OBS_SETTINGS, call, installStub, launch, quit, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
+import { startObs } from "../test-bridge/obs-stub.mjs";
+import { appears, check, scenario } from "./lib.mjs";
+
+const button = (name) => ({ role: "button", name, exact: true });
+const has = async (what) => (await call("find", typeof what === "string" ? { text: what } : what)).matches.length > 0;
+const active = (s) => s.tabs.find((t) => t.active);
+const soon = async (is) => { for (const end = Date.now() + 10_000; Date.now() < end; await sleep(100)) if (await is()) return true; return false; };
+const asItWas = (obs) => soon(() => obs.scene === "Mine" && !obs.muted.Desktop && !obs.muted.Mic && obs.muted.Off);
+
+let obs;
+await scenario(async () => {
+  // A folder that is gone, as on a new disk.
+  const videos = path.join(sandbox("videos"), "gone");
+  obs = await startObs(OBS_SETTINGS, videos);
+  obs.settings({ server_enabled: false, server_port: 1 });
+  installStub();
+  await launch();
+  await call("open_tab", { cwd: sandbox("film") });
+  await call("click", button("Main hub"));
+  await call("click", button("Open Recording"));
+  check("it says what to switch on in OBS", await appears("OBS does not let OctoShell in yet"));
+  obs.settings({ server_password: "another" });
+  check("and when the password is another", await appears("OBS did not take the password"));
+  obs.settings();
+  check("it connects by itself", await appears({ role: "img", name: "What OBS shows now" }));
+  check("nothing is chosen, so nothing records", (await call("find", button("Record"))).matches[0].flags.includes("disabled"));
+
+  const windows = (await call("find", { role: "combobox", name: "Window", exact: true })).matches[0];
+  await sleep(500);
+  await call("type", { id: windows.id, text: "My game:Class:game.exe" });
+  check("the window comes to the front in OBS", await soon(() => obs.scene === "OctoShell" && obs.items["OctoShell window"] && obs.inputs["OctoShell window"].window === "My game:Class:game.exe"), obs);
+  await call("click", button("Record"));
+  check("it records, also into a folder that was gone", await appears(button("Stop")) && obs.recording);
+  check("without a sound", obs.muted.Desktop && obs.muted.Mic, obs.muted);
+  console.log(`      ${screenshot("recording-live")}`);
+
+  await call("click", button("Main hub"));
+  check("the hub says so", await appears("Recording now"));
+  await call("click", button("Open Coding"));
+  check("a tab next to the logo says it too", await appears({ role: "button", name: "Recording: My game (game.exe)", exact: true }));
+  console.log(`      ${screenshot("recording-tab")}`);
+  await call("click", button("Stop recording"));
+  check("it stops from any workspace", await soon(() => !obs.recording) && await soon(async () => !(await has(button("Stop recording")))));
+  check("and OBS is as it was, scene and sound", await asItWas(obs), obs);
+
+  // ---- agents ----
+  await call("click", button("Agent"));
+  await call("type", { text: "show me [film]", submit: true });
+  let last = (await until("the refusal", (s) => !active(s).agent.busy && active(s).blocks.at(-1)?.text?.startsWith("stub: tools") && active(s))).blocks.at(-1).text;
+  check("an agent has no tools to record, and is refused, until the user says so", last.includes("tools false") && last.includes("does not let agents record") && !obs.recording, last);
+
+  await call("click", button("Main hub"));
+  await call("click", button("Open Recording"));
+  check("the video is in the list", await appears("You · "));
+  await call("click", { role: "switch" });
+  await call("click", button("Main hub"));
+  await call("click", button("Open Coding"));
+  await call("type", { text: "again [film]", submit: true });
+  check("then it records", await soon(() => obs.recording) && obs.muted.Mic);
+  last = (await until("the end", (s) => !active(s).agent.busy && active(s).blocks.at(-1)?.text?.includes("tools true") && active(s))).blocks.at(-1).text;
+  const told = JSON.parse(last.match(/ended (\{.*\})/)[1]);
+  const seen = JSON.parse(last.match(/started (\{.*\}), ended/)[1]);
+  check("and is told where the video and the picture are", told.ok && fs.existsSync(told.path) && fs.existsSync(seen.picture), last);
+
+  await call("type", { text: "and [film and forget]", submit: true });
+  await soon(() => obs.recording);
+  await until("the end of the turn", (s) => !active(s).agent.busy);
+  check("one that forgets to stop is stopped with its turn", await soon(() => !obs.recording) && await asItWas(obs), obs);
+
+  // ---- what must not change under the user ----
+  await call("click", button("Main hub"));
+  await call("click", button("Open Recording"));
+  check("its videos say who made them", await appears("Claude in film"));
+  obs.streaming = true;
+  const again = (await call("find", { role: "combobox", name: "Window", exact: true })).matches[0];
+  await sleep(500);
+  await call("type", { id: again.id, text: "My game:Class:game.exe" });
+  check("a live stream keeps its scene", await appears("OBS is streaming") && obs.scene === "Mine", obs.scene);
+  obs.streaming = false;
+
+  await call("click", { role: "radio", name: "OBS scene", exact: true });
+  await call("click", button("Record"));
+  check("the scene of the user is recorded as it is", await appears(button("Stop")) && obs.scene === "Mine" && !obs.muted.Mic, obs);
+  obs.stop();
+  check("stopped in OBS, it is stopped here", await appears(button("Record")));
+
+  await call("click", { role: "radio", name: "Web page", exact: true });
+  await call("type", { role: "textbox", name: "Address", text: "localhost:3000" });
+  await call("key", { key: "Enter", role: "textbox", name: "Address" });
+  check("a page is shown by OBS itself", await soon(() => obs.scene === "OctoShell" && obs.items["OctoShell page"] && !obs.items["OctoShell window"] && obs.inputs["OctoShell page"].url === "http://localhost:3000"), obs);
+  const { loads } = obs;
+  await call("click", button("Record"));
+  check("and loaded again to be recorded, as it may have changed", await appears(button("Stop")) && obs.loads > loads, obs.loads);
+  await quit();
+  await sleep(300);
+  check("OBS goes on when OctoShell closes", obs.recording);
+  await launch({ fresh: false });
+  check("and it is still there to stop", await appears(button("Stop")));
+  await call("click", button("Stop"));
+  await soon(() => !obs.recording);
+  await call("click", button("Main hub"));
+  check("leaving the workspace gives OBS back", await asItWas(obs), obs);
+
+  await call("click", button("Open Recording"));
+  await appears("Claude in film");
+  console.log(`      ${screenshot("recording-list")}`);
+  const files = () => fs.readdirSync(videos).length;
+  const before = files();
+  await call("click", button("Delete http://localhost:3000"));
+  check("deleting asks first", await appears("can't be brought back") && files() === before);
+  await call("click", button("Delete"));
+  check("and deletes the file", await soon(() => files() === before - 1));
+  const uncaught = (await call("logs")).entries.filter((l) => l.level.startsWith("un"));
+  check("nothing threw", !uncaught.length, uncaught);
+}, () => { obs?.close(); removeStub(); });

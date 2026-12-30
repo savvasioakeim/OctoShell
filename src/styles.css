@@ -399,13 +399,13 @@ html {
 :is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="working"] { --state: var(--color-cyan-400, #22d3ee); }
 :is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="waiting"] { --state: var(--color-amber-400, #fbbf24); }
 :is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="done"] { --state: var(--color-green-400, #4ade80); }
-:is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count)[data-state="error"] { --state: var(--color-red-400, #f87171); }
+:is(.hub-card, .hub-agents > *, .hub-tab, .hub-tab-count):is([data-state="error"], [data-state="recording"]) { --state: var(--color-red-400, #f87171); }
 .hub-agents > :not([data-state="idle"]),
 .hub-tab:not([data-state="idle"]) .hub-tab-icon,
 .hub-tab-count {
   color: var(--state);
 }
-.hub-card:is([data-state="working"], [data-state="waiting"], [data-state="error"]) .hub-node {
+.hub-card:is([data-state="working"], [data-state="waiting"], [data-state="error"], [data-state="recording"]) .hub-node {
   border-color: var(--state);
   color: var(--state);
   box-shadow: 0 0 calc(18 * var(--u)) color-mix(in srgb, var(--state) 60%, transparent);
@@ -484,6 +484,21 @@ html {
 }
 .hub-tab:is(:hover, :focus-visible)::before {
   background: var(--color-accent);
+}
+/* On the tab of what is being recorded, which leaves room for it. */
+.hub-tab-stops {
+  padding-right: 48px;
+}
+.hub-stop {
+  position: absolute;
+  top: 3px;
+  right: 20px;
+  padding: 4px;
+  color: var(--color-red-400, #f87171);
+  font-size: 13px;
+}
+.hub-stop:is(:hover, :focus-visible) {
+  color: var(--color-gray-100);
 }
 /* From the edge of the tab to the logo's. The tabs are in the middle of the side's two halves,
    and 14px of the line are the logo's own. */

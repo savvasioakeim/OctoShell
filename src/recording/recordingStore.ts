@@ -1,0 +1,420 @@
+// Recording with OBS, for the user and for agents. OctoShell has a scene of its own in OBS,
+// brings it to the front to record a window or a page, and puts back what was there.
+import { useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { KEY, loadJSON, saveJSON } from "../util/persist";
+import { Obs, WrongPassword } from "./obs";
+
+export type Target = { kind: "window"; id: string; name: string } | { kind: "page"; url: string } | { kind: "obs" };
+
+/** The agent that records. */
+export interface Owner {
+  id: string;
+  name: string;
+  project: string;
+}
+
+export interface Clip {
+  id: string;
+  path: string;
+  title: string;
+  at: number;
+  seconds: number;
+  /** Null for one the user made. */
+  by: Omit<Owner, "id"> | null;
+  /** Null when the file is gone. Not saved. */
+  size?: number | null;
+}
+
+interface Live {
+  title: string;
+  target: Target;
+  since: number;
+  owner: Owner | null;
+}
+
+/** What was changed in OBS, to be put back. */
+interface Undo {
+  scene?: string;
+  muted: string[];
+}
+
+export interface RecordingState {
+  /** `off` is an OBS whose remote control is switched off, `refused` one with another password. */
+  link: "looking" | "missing" | "closed" | "off" | "refused" | "on";
+  live: Live | null;
+  /** On its way to start or to end. */
+  busy: boolean;
+  clips: Clip[];
+  /** Agents get the tools to record. */
+  agents: boolean;
+}
+
+const SCENE = "OctoShell";
+const WINDOW = "OctoShell window";
+const PAGE = "OctoShell page";
+/** An agent that forgets to stop. */
+const AGENT_LIMIT_MS = 10 * 60_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+class RecordingStore {
+  private state: RecordingState;
+  private listeners = new Set<() => void>();
+  private obs: Obs | null = null;
+  private connecting: Promise<void> | null = null;
+  private watchers = 0;
+  private undo: Undo = { muted: [] };
+  /** One change to OBS at a time. */
+  private turn: Promise<unknown> = Promise.resolve();
+  private onStarted: (() => void) | null = null;
+  private onEnded = new Set<(clip: Clip | null) => void>();
+  private limit: ReturnType<typeof setTimeout> | undefined;
+
+  constructor() {
+    const left = loadJSON<{ live: Live | null; undo: Undo }>(KEY.recordingLeft, { live: null, undo: { muted: [] } });
+    this.undo = left.undo;
+    this.state = { link: "looking", live: left.live, busy: false, clips: loadJSON<Clip[]>(KEY.recordingClips, []), agents: loadJSON<boolean>(KEY.recordingAgents, false) };
+    if (this.state.agents) void invoke("agents_may_record", { on: true }).catch(() => {});
+    // Closed in the middle of one: OBS went on.
+    if (left.live) void this.connect();
+  }
+
+  getSnapshot = () => this.state;
+  subscribe = (cb: () => void) => {
+    this.listeners.add(cb);
+    return () => { this.listeners.delete(cb); };
+  };
+  private set(patch: Partial<RecordingState>) {
+    this.state = { ...this.state, ...patch };
+    this.listeners.forEach((l) => l());
+  }
+  private saveLeft() {
+    saveJSON(KEY.recordingLeft, { live: this.state.live, undo: this.undo });
+  }
+  private setClips(clips: Clip[]) {
+    this.set({ clips });
+    saveJSON(KEY.recordingClips, clips.map(({ size: _, ...c }) => c));
+  }
+
+  setAgents(on: boolean) {
+    this.set({ agents: on });
+    saveJSON(KEY.recordingAgents, on);
+    void invoke("agents_may_record", { on }).catch(() => {});
+  }
+
+  // ---- the link ----
+
+  /** While the workspace is on screen: keep looking for OBS, and leave its scenes as they were. */
+  watch(): () => void {
+    this.watchers++;
+    let over = false;
+    void this.sizes();
+    void (async () => {
+      while (!over) {
+        if (!this.obs) await this.connect();
+        await sleep(2000);
+      }
+    })();
+    return () => {
+      over = true;
+      if (!--this.watchers) void this.alone(async () => { if (!this.state.live) await this.putBack(); }).catch(() => {});
+    };
+  }
+
+  private connect(): Promise<void> {
+    return (this.connecting ??= (async () => {
+      const setup = await invoke<{ installed: boolean; enabled: boolean; port: number | null; password: string | null }>("obs_setup");
+      try {
+        if (!setup.port) throw new Error("OBS has no settings to connect with");
+        const obs = await Obs.connect(setup.port, setup.password, { event: (t, d) => this.event(t, d), closed: () => this.lost() });
+        this.obs = obs;
+        const { outputActive } = await obs.ask("GetRecordStatus");
+        if (!outputActive) {
+          if (this.state.live) this.set({ live: null });
+          await this.putBack();
+        }
+        this.set({ link: "on" });
+        // Its agent ended with the app, and nobody else would stop it.
+        if (this.state.live?.owner) void this.stop().catch(() => {});
+      } catch (e) {
+        this.obs = null;
+        this.set({ link: !setup.installed ? "missing" : e instanceof WrongPassword ? "refused" : setup.enabled ? "closed" : "off" });
+      }
+    })().finally(() => { this.connecting = null; }));
+  }
+
+  private lost() {
+    this.obs = null;
+    this.set({ link: "closed", live: null });
+    this.end(null);
+    this.saveLeft();
+  }
+
+  /** For an agent, that can't open OBS by itself. */
+  private async reach(): Promise<void> {
+    if (!this.obs) await this.connect();
+    if (this.state.link === "closed") {
+      await this.open();
+      for (let i = 0; i < 20 && !this.obs; i++) {
+        await sleep(1000);
+        await this.connect();
+      }
+    }
+    if (this.state.link === "missing") throw new Error("OBS is not installed. Tell the user.");
+    if (this.state.link === "off") throw new Error("OBS does not let other programs in. Tell the user to open the Recording workspace of OctoShell, which says what to switch on.");
+    if (this.state.link === "refused") throw new Error("OBS did not take the password. Tell the user to restart OBS.");
+    if (!this.obs) throw new Error("OBS did not open. Tell the user.");
+  }
+
+  open(): Promise<void> {
+    return invoke("obs_open");
+  }
+
+  private ask(type: string, data?: Record<string, unknown>) {
+    if (!this.obs) throw new Error("OBS is not connected");
+    return this.obs.ask(type, data);
+  }
+
+  private alone<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.turn.then(work, work);
+    this.turn = next.catch(() => {});
+    return next;
+  }
+
+  // ---- what is recorded ----
+
+  /** Our scene, with this in it. Made again when the user removed it or changed collection. */
+  private async build(): Promise<void> {
+    const { scenes } = await this.ask("GetSceneList");
+    if (!scenes.some((s: { sceneName: string }) => s.sceneName === SCENE)) await this.ask("CreateScene", { sceneName: SCENE });
+    const { inputs } = await this.ask("GetInputList");
+    const { sceneItems } = await this.ask("GetSceneItemList", { sceneName: SCENE });
+    const { baseWidth, baseHeight } = await this.ask("GetVideoSettings");
+    const { inputKinds } = await this.ask("GetInputKindList", { unversioned: true });
+    for (const [inputName, inputKind, inputSettings] of [
+      // The title has to match: another window of the same program is not what was chosen.
+      [WINDOW, "window_capture", { method: 2, priority: 1, cursor: true, client_area: true }],
+      [PAGE, "browser_source", { width: baseWidth, height: baseHeight, fps: 60, shutdown: true }],
+    ] as const) {
+      if (sceneItems.some((i: { sourceName: string }) => i.sourceName === inputName) || !inputKinds.includes(inputKind)) continue;
+      const { sceneItemId } = inputs.some((i: { inputName: string }) => i.inputName === inputName)
+        ? await this.ask("CreateSceneItem", { sceneName: SCENE, sourceName: inputName })
+        : await this.ask("CreateInput", { sceneName: SCENE, inputName, inputKind, inputSettings, sceneItemEnabled: false });
+      await this.ask("SetSceneItemTransform", {
+        sceneName: SCENE,
+        sceneItemId,
+        sceneItemTransform: { boundsType: "OBS_BOUNDS_SCALE_INNER", boundsAlignment: 0, boundsWidth: baseWidth, boundsHeight: baseHeight, positionX: 0, positionY: 0, alignment: 5 },
+      });
+    }
+  }
+
+  /** The open windows, as OBS names them. */
+  windows(): Promise<{ id: string; name: string }[]> {
+    return this.alone(async () => {
+      await this.build();
+      const { propertyItems } = await this.ask("GetInputPropertiesListPropertyItems", { inputName: WINDOW, propertyName: "window" }).catch(() => {
+        throw new Error("This OBS can't record a window from here");
+      });
+      return propertyItems
+        .filter((w: { itemValue: string; itemEnabled: boolean }) => w.itemValue && w.itemEnabled)
+        .map((w: { itemName: string; itemValue: string }) => ({ id: w.itemValue, name: w.itemName.replace(/^\[(.+?)\]: (.*)$/, "$2 ($1)") }));
+    });
+  }
+
+  /** Bring it to the front in OBS: a source that is not there has no picture. */
+  show(target: Target): Promise<void> {
+    return this.alone(() => (this.state.live ? Promise.resolve() : this.front(target)));
+  }
+
+  private async front(target: Target): Promise<void> {
+    if (target.kind === "obs") return this.putBack();
+    for (const [ask, what] of [["GetStreamStatus", "streaming"], ["GetVirtualCamStatus", "running its virtual camera"]] as const) {
+      // Without a virtual camera installed, the question is an error.
+      const { outputActive } = await this.ask(ask).catch(() => ({ outputActive: false }));
+      if (outputActive) throw new Error(`OBS is ${what}, and changing its scene would show there. Record the scene it has now, or end that first.`);
+    }
+    await this.build();
+    const [name, other, inputSettings] = target.kind === "window" ? [WINDOW, PAGE, { window: target.id }] : [PAGE, WINDOW, { url: target.url }];
+    await this.ask("SetInputSettings", { inputName: name, inputSettings });
+    // With the address it had, OBS keeps the page as it was before the last change to it.
+    if (name === PAGE) await this.ask("PressInputPropertiesButton", { inputName: PAGE, propertyName: "refreshnocache" });
+    for (const sourceName of [other, name]) {
+      const item = await this.ask("GetSceneItemId", { sceneName: SCENE, sourceName }).catch(() => null);
+      if (item) await this.ask("SetSceneItemEnabled", { sceneName: SCENE, sceneItemId: item.sceneItemId, sceneItemEnabled: sourceName === name });
+    }
+    const { currentProgramSceneName } = await this.ask("GetSceneList");
+    if (currentProgramSceneName === SCENE) return;
+    this.undo.scene = currentProgramSceneName;
+    this.saveLeft();
+    await this.ask("SetCurrentProgramScene", { sceneName: SCENE });
+  }
+
+  private async putBack(): Promise<void> {
+    const { scene, muted } = this.undo;
+    if (!this.obs || (!scene && !muted.length)) return;
+    this.undo = { muted: [] };
+    for (const inputName of muted) await this.ask("SetInputMute", { inputName, inputMuted: false }).catch(() => {});
+    if (scene) {
+      const { currentProgramSceneName } = await this.ask("GetSceneList");
+      // The user went to another scene meanwhile.
+      if (currentProgramSceneName === SCENE) await this.ask("SetCurrentProgramScene", { sceneName: scene }).catch(() => {});
+    }
+    this.saveLeft();
+  }
+
+  /** What OBS shows now, as a `data:` URL. */
+  async picture(imageWidth: number): Promise<string> {
+    const { currentProgramSceneName } = await this.ask("GetSceneList");
+    return (await this.ask("GetSourceScreenshot", { sourceName: currentProgramSceneName, imageFormat: "jpg", imageWidth })).imageData;
+  }
+
+  // ---- recording ----
+
+  start(title: string, target: Target, { owner = null, sound = false }: { owner?: Owner | null; sound?: boolean } = {}): Promise<void> {
+    return this.alone(async () => {
+      const { live } = this.state;
+      if (live) throw new Error(`Already recording "${live.title}"${live.owner ? ` for ${live.owner.project}` : ""}`);
+      this.set({ busy: true });
+      try {
+        if ((await this.ask("GetRecordStatus")).outputActive) throw new Error("OBS is recording something else");
+        await this.front(target);
+        if (!sound && target.kind !== "obs") {
+          for (const inputName of Object.values(await this.ask("GetSpecialInputs"))) {
+            if (!inputName || (await this.ask("GetInputMute", { inputName })).inputMuted) continue;
+            this.undo.muted.push(inputName as string);
+            this.saveLeft();
+            await this.ask("SetInputMute", { inputName, inputMuted: true });
+          }
+        }
+        await invoke("record_folder", { path: (await this.ask("GetRecordDirectory")).recordDirectory });
+        // The window's first picture, or the page to load.
+        await sleep(target.kind === "page" ? 2000 : 800);
+        const started = new Promise<void>((ok, no) => {
+          this.onStarted = ok;
+          setTimeout(() => no(new Error("OBS did not start to record. Try it in OBS: it says why there")), 8000);
+        });
+        await this.ask("StartRecord");
+        await started;
+        this.set({ live: { title, target, since: Date.now(), owner } });
+        this.saveLeft();
+        if (owner) this.limit = setTimeout(() => void this.stop().catch(() => {}), AGENT_LIMIT_MS);
+      } catch (e) {
+        await this.putBack().catch(() => {});
+        throw e;
+      } finally {
+        this.onStarted = null;
+        this.set({ busy: false });
+      }
+    });
+  }
+
+  /** Resolves with the video, once OBS has written it. */
+  stop(): Promise<Clip> {
+    return this.alone(async () => {
+      if (!this.state.live) throw new Error("Nothing is being recorded");
+      this.set({ busy: true });
+      try {
+        const ended = new Promise<Clip | null>((ok) => {
+          this.onEnded.add(ok);
+          setTimeout(() => ok(null), 30_000);
+        });
+        await this.ask("StopRecord");
+        const clip = await ended;
+        if (!clip) throw new Error("OBS did not finish the video");
+        await this.putBack().catch(() => {});
+        return clip;
+      } finally {
+        this.set({ busy: false });
+      }
+    });
+  }
+
+  private event(type: string, data: Record<string, unknown>) {
+    if (type !== "RecordStateChanged") return;
+    if (data.outputState === "OBS_WEBSOCKET_OUTPUT_STARTED") this.onStarted?.();
+    // Also when the user stopped it in OBS.
+    if (data.outputState !== "OBS_WEBSOCKET_OUTPUT_STOPPED") return;
+    const { live } = this.state;
+    if (!live) return;
+    const clip: Clip = {
+      id: crypto.randomUUID(),
+      path: String(data.outputPath),
+      title: live.title,
+      at: live.since,
+      seconds: Math.round((Date.now() - live.since) / 1000),
+      by: live.owner && { name: live.owner.name, project: live.owner.project },
+    };
+    this.set({ live: null });
+    this.setClips([clip, ...this.state.clips]);
+    this.saveLeft();
+    this.end(clip);
+    void this.sizes();
+    if (!this.state.busy) void this.alone(() => this.putBack()).catch(() => {});
+  }
+
+  private end(clip: Clip | null) {
+    clearTimeout(this.limit);
+    this.onEnded.forEach((tell) => tell(clip));
+    this.onEnded.clear();
+  }
+
+  // ---- the videos ----
+
+  private async sizes(): Promise<void> {
+    const { clips } = this.state;
+    const sizes = await invoke<(number | null)[]>("clip_sizes", { paths: clips.map((c) => c.path) }).catch(() => null);
+    if (!sizes) return;
+    const size = new Map(clips.map((c, i) => [c.id, sizes[i]]));
+    this.set({ clips: this.state.clips.map((c) => (size.has(c.id) ? { ...c, size: size.get(c.id) } : c)) });
+  }
+
+  async remove(clip: Clip): Promise<void> {
+    await invoke("clip_delete", { path: clip.path });
+    this.setClips(this.state.clips.filter((c) => c.id !== clip.id));
+  }
+
+  // ---- agents ----
+
+  /** Carry out one request of an agent's recording tools. */
+  async answer(op: string, args: Record<string, unknown>, owner: Owner): Promise<Record<string, unknown>> {
+    const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    const mine = this.state.live?.owner?.id === owner.id;
+    /** A file, as an agent opens pictures by path. */
+    const look = async () => invoke<string>("save_dropped_file", { name: "recording.jpg", data: (await this.picture(1280)).split(",")[1] });
+    try {
+      if (!this.state.agents) throw new Error("The user does not let agents record. It is a switch in OctoShell's Recording workspace.");
+      if (op === "rec_stop") {
+        if (!mine) throw new Error("You are not recording");
+        const { path, seconds } = await this.stop();
+        return { ok: true, path, seconds };
+      }
+      if (op === "rec_picture") {
+        if (!mine) throw new Error("You are not recording");
+        return { ok: true, picture: await look() };
+      }
+      await this.reach();
+      if (op === "rec_windows") return { ok: true, windows: await this.windows() };
+      if (op !== "rec_start") throw new Error(`unknown request ${op}`);
+      const title = text(args.title);
+      if (!title) throw new Error("title is required");
+      const url = text(args.url);
+      if (url && !/^https?:\/\//i.test(url)) throw new Error("url must start with http:// or https://");
+      const chosen = text(args.window) && (await this.windows()).find((w) => w.id === args.window);
+      if (!url && !chosen) throw new Error("give a url, or the id of a window that is open now, from recordable_windows");
+      await this.start(title, chosen ? { kind: "window", ...chosen } : { kind: "page", url }, { owner });
+      return { ok: true, recording: true, picture: await look().catch(() => null), note: "It is recording. Call stop_recording when you have shown it. It stops by itself after 10 minutes." };
+    } catch (e) {
+      return { ok: false, error: words(e) };
+    }
+  }
+
+  /** An agent's turn ended, and it can't stop its recording any more. */
+  turnEnded(id: string): void {
+    if (this.state.live?.owner?.id === id) void this.stop().catch(() => {});
+  }
+}
+
+export const recordingStore = new RecordingStore();
+export const useRecording = () => useSyncExternalStore(recordingStore.subscribe, recordingStore.getSnapshot);

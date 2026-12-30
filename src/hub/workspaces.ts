@@ -8,7 +8,7 @@ export const WORKSPACES: { id: WorkspaceId; name: string; about: string; Icon: t
   { id: "coding", name: "Coding", about: "Agents, terminals and git for your projects.", Icon: EditorIcon, ready: true },
   { id: "unreal", name: "Unreal Engine", about: "", Icon: UnrealIcon, ready: false },
   { id: "media", name: "Media", about: "", Icon: ImageIcon, ready: false },
-  { id: "recording", name: "Recording", about: "", Icon: RecordingIcon, ready: false },
+  { id: "recording", name: "Recording", about: "Film what you and your agents make, with OBS.", Icon: RecordingIcon, ready: true },
 ];
 
 /** What was in front when the app closed, from its stored form. Null is the hub. */

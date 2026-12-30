@@ -16,6 +16,7 @@ import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/p
 import { stepRules } from "../agents/taskSteps";
 import { agentFolders } from "../projects/projectConfig";
 import { mcpOff, noteMcp, setMcpOff } from "../projects/projectMcp";
+import { recordingStore } from "../recording/recordingStore";
 import { isCommand, isCompact, isReport, isUpkeep, codexLoginCommand, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
 import { accountKey, current as currentLimits, limitsOf, noteLimits, type PlanLimits } from "../agents/planLimits";
 import { COMPACT_AFTER, COMPACT_FROM, worthCompacting } from "../agents/idleCompact";
@@ -1050,6 +1051,11 @@ export class ShellController {
     const all = () => serviceStore.getSnapshot();
     const same = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
     const find = (id: unknown) => all().find((e) => e.id === id);
+
+    if (op.startsWith("rec_")) {
+      const name = { claude: "Claude", gemini: "Gemini", "acp-codex": "Codex" }[this.agentProvider as string] ?? "An agent";
+      return recordingStore.answer(op, args, { id: this.sessionId, name, project: this.serviceLabel() });
+    }
 
     try {
       if (op === "list") {
@@ -2339,6 +2345,7 @@ export class ShellController {
 
     if (code !== 0 && this.goOnElsewhere()) return;
 
+    recordingStore.turnEnded(this.sessionId);
     this.agentBusy = false;
     this.takingOver = "";
     if (!this.upkeepTurn) this.agentTurns++;

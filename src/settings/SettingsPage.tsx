@@ -3143,7 +3143,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
 }
 
 /** A labelled toggle row with a description. */
-function ToggleRow({
+export function ToggleRow({
   label,
   desc,
   checked,
