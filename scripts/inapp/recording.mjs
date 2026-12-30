@@ -50,6 +50,7 @@ await scenario(async () => {
   check("and OBS is as it was, scene and sound", await asItWas(obs), obs);
 
   // ---- agents ----
+  check("the tab stays when nothing is recorded", await appears(button("Recording: nothing now")));
   await call("click", button("Agent"));
   await call("type", { text: "show me [film]", submit: true });
   let last = (await until("the refusal", (s) => !active(s).agent.busy && active(s).blocks.at(-1)?.text?.startsWith("stub: tools") && active(s))).blocks.at(-1).text;
@@ -110,6 +111,7 @@ await scenario(async () => {
   await call("type", { role: "textbox", name: "Address", text: "localhost:3000" });
   await call("key", { key: "Enter", role: "textbox", name: "Address" });
   check("a page is shown by OBS itself", await soon(() => obs.scene === "OctoShell" && obs.items["OctoShell page"] && !obs.items["OctoShell window"] && obs.inputs["OctoShell page"].url === "http://localhost:3000"), obs);
+  check("as it looks in a browser, on white", obs.inputs["OctoShell page"].css === "" && await soon(() => obs.items["OctoShell paper"]), obs);
   const { loads } = obs;
   await call("click", button("Record"));
   check("and loaded again to be recorded, as it may have changed", await appears(button("Stop")) && obs.loads > loads, obs.loads);

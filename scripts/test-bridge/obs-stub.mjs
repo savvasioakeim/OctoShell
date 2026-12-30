@@ -7,6 +7,7 @@ import path from "node:path";
 
 /** A page of 640x400 at 60 frames per second: something flashes for one frame, a box moves, a word changes. */
 const VIDEO = new URL("./recording.mp4", import.meta.url);
+const KINDS = ["color_source_v3", "window_capture", "browser_source"];
 const PASSWORD = "stub password";
 const sha = (t) => crypto.createHash("sha256").update(t).digest("base64");
 const PIXEL = "data:image/jpg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z";
@@ -52,9 +53,10 @@ export async function startObs(at, videos) {
     CreateScene: (d) => { obs.scenes.push(d.sceneName); return {}; },
     GetInputList: () => ({ inputs: Object.keys(obs.inputs).map((inputName) => ({ inputName })) }),
     GetSceneItemList: () => ({ sceneItems: Object.keys(obs.items).map((sourceName) => ({ sourceName })) }),
-    GetInputKindList: () => ({ inputKinds: ["window_capture", "browser_source"] }),
+    GetInputKindList: () => ({ inputKinds: KINDS }),
     GetVideoSettings: () => mine().video,
-    CreateInput: (d) => { obs.inputs[d.inputName] = d.inputSettings; obs.items[d.inputName] = d.sceneItemEnabled; return { sceneItemId: Object.keys(obs.items).length }; },
+    CreateInput: (d) => { if (!KINDS.includes(d.inputKind)) return null; obs.inputs[d.inputName] = d.inputSettings; obs.items[d.inputName] = d.sceneItemEnabled; return { sceneItemId: Object.keys(obs.items).length }; },
+    SetSceneItemIndex: () => ({}),
     SetSceneItemTransform: (d) => { obs.placed = d.sceneItemTransform; return {}; },
     GetInputPropertiesListPropertyItems: () => ({ propertyItems: obs.windows }),
     SetInputSettings: (d) => { Object.assign(obs.inputs[d.inputName], d.inputSettings); return {}; },

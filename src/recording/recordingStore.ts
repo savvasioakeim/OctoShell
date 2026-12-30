@@ -57,6 +57,8 @@ const SCENE = "OctoShell";
 const PROFILE = "OctoShell";
 const WINDOW = "OctoShell window";
 const PAGE = "OctoShell page";
+/** Behind the page: OBS shows one without a background of its own as see-through. */
+const PAPER = "OctoShell paper";
 /** An agent that forgets to stop. */
 const AGENT_LIMIT_MS = 10 * 60_000;
 /** What encoders take. */
@@ -280,16 +282,24 @@ class RecordingStore {
     const { inputs } = await this.ask("GetInputList");
     const { sceneItems } = await this.ask("GetSceneItemList", { sceneName: SCENE });
     const { baseWidth, baseHeight } = await this.ask("GetVideoSettings");
-    const { inputKinds } = await this.ask("GetInputKindList", { unversioned: true });
-    for (const [inputName, inputKind, inputSettings] of [
+    const { inputKinds } = await this.ask("GetInputKindList");
+    // A kind that OBS has changed is only known with its version, as in color_source_v3.
+    const newest = (kind: string) => (inputKinds as string[]).filter((k) => k.replace(/_v\d+$/, "") === kind).sort().pop();
+    for (const [inputName, kind, inputSettings] of [
+      [PAPER, "color_source", { color: 0xffffffff, width: baseWidth, height: baseHeight }],
       // The title has to match: another window of the same program is not what was chosen.
       [WINDOW, "window_capture", { method: 2, priority: 1, cursor: true, client_area: true }],
       [PAGE, "browser_source", { width: baseWidth, height: baseHeight, fps: 60, shutdown: true }],
     ] as const) {
-      if (sceneItems.some((i: { sourceName: string }) => i.sourceName === inputName) || !inputKinds.includes(inputKind)) continue;
+      if (sceneItems.some((i: { sourceName: string }) => i.sourceName === inputName)) continue;
+      const inputKind = newest(kind);
+      if (!inputKind) continue;
       inputs.some((i: { inputName: string }) => i.inputName === inputName)
         ? await this.ask("CreateSceneItem", { sceneName: SCENE, sourceName: inputName })
         : await this.ask("CreateInput", { sceneName: SCENE, inputName, inputKind, inputSettings, sceneItemEnabled: false });
+      if (inputName !== PAPER) continue;
+      const { sceneItemId } = await this.ask("GetSceneItemId", { sceneName: SCENE, sourceName: PAPER });
+      await this.ask("SetSceneItemIndex", { sceneName: SCENE, sceneItemId, sceneItemIndex: 0 });
     }
   }
 
@@ -321,13 +331,14 @@ class RecordingStore {
     const sized = await this.enter();
     await this.build();
     const page = target.kind === "page" && sized ? { width: target.width ?? 1920, height: target.height ?? 1080 } : {};
-    const [name, other, inputSettings] = target.kind === "window" ? [WINDOW, PAGE, { window: target.id }] : [PAGE, WINDOW, { url: target.url, ...page }];
+    const [name, other, inputSettings] = target.kind === "window" ? [WINDOW, PAGE, { window: target.id }] : [PAGE, WINDOW, { url: target.url, ...page, css: "" }];
     await this.ask("SetInputSettings", { inputName: name, inputSettings });
+    // Its own css takes the background, the margins and the scrolling of a page away.
     // With the address it had, OBS keeps the page as it was before the last change to it.
     if (name === PAGE) await this.ask("PressInputPropertiesButton", { inputName: PAGE, propertyName: "refreshnocache" });
-    for (const sourceName of [other, name]) {
+    for (const sourceName of [other, PAPER, name]) {
       const item = await this.ask("GetSceneItemId", { sceneName: SCENE, sourceName }).catch(() => null);
-      if (item) await this.ask("SetSceneItemEnabled", { sceneName: SCENE, sceneItemId: item.sceneItemId, sceneItemEnabled: sourceName === name });
+      if (item) await this.ask("SetSceneItemEnabled", { sceneName: SCENE, sceneItemId: item.sceneItemId, sceneItemEnabled: sourceName === name || (sourceName === PAPER && name === PAGE) });
     }
     const { currentProgramSceneName } = await this.ask("GetSceneList");
     if (currentProgramSceneName !== SCENE) {
@@ -341,6 +352,12 @@ class RecordingStore {
       if (size) await this.resize(size.width, size.height, fps);
     }
     await this.fit(sceneItemId);
+    if (name !== PAGE) return;
+    const paper = await this.ask("GetSceneItemId", { sceneName: SCENE, sourceName: PAPER }).catch(() => null);
+    if (!paper) return;
+    const { baseWidth: width, baseHeight: height } = await this.ask("GetVideoSettings");
+    await this.ask("SetInputSettings", { inputName: PAPER, inputSettings: { width, height } });
+    await this.fit(paper.sceneItemId);
   }
 
   private async putBack(): Promise<void> {

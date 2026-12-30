@@ -23,8 +23,8 @@ in a release; it becomes the next version's heading when that release is cut.
 - Agents can look at a recording frame by frame. They are told when the picture changed, down to
   a flicker of one frame, and get pictures of those moments with their times. That is for tests
   and bugs where a screenshot is not enough.
-- While something is recorded, a red tab next to the logo says for how long and stops it, from
-  any workspace. OBS gets back the scene and the sound it had. A live stream or a virtual camera
+- A tab next to the logo leads to the recordings from any workspace. While something is recorded it
+  is red, says for how long and can stop it. OBS gets back the scene and the sound it had. A live stream or a virtual camera
   in use keeps its scene: only that scene can be recorded meanwhile.
 
 ## 0.7.0 (2026-12-28)

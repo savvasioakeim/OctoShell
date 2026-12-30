@@ -43,10 +43,9 @@ function WorkspaceTab({ id, counts, here, line, onOpen }: { id: WorkspaceId; cou
   );
 }
 
-/** While something is recorded, wherever the user is: for how long, and a way to end it. */
+/** The way to the recordings. While something is recorded it says for how long, and can end it. */
 function RecordingTab({ here, line, onOpen }: { here: boolean; line: string; onOpen: () => void }) {
   const { live, busy } = useRecording();
-  if (!live && !here) return null;
   const say = live ? `Recording: ${live.title}` : "Recording: nothing now";
   return (
     <>
