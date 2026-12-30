@@ -1,10 +1,12 @@
 // A stand-in for OBS: the part of obs-websocket 5 that OctoShell uses, with a password. What
-// it answers follows what OBS 33.1 answered on 2026-12-30.
+// it answers follows what OBS 33.1 answered on 2026-12-30 and 31.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
+/** A page of 640x400 at 60 frames per second: something flashes for one frame, a box moves, a word changes. */
+const VIDEO = new URL("./recording.mp4", import.meta.url);
 const PASSWORD = "stub password";
 const sha = (t) => crypto.createHash("sha256").update(t).digest("base64");
 const PIXEL = "data:image/jpg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z";
@@ -14,6 +16,8 @@ export async function startObs(at, videos) {
   const obs = {
     asked: [], recording: false, streaming: false, scene: "Mine", scenes: ["Mine"],
     inputs: {}, items: {}, loads: 0, muted: { Desktop: false, Mic: false, Off: true }, file: "",
+    profile: "Theirs", wrote: [], window: [1001, 700],
+    profiles: { Theirs: { video: { baseWidth: 1920, baseHeight: 1080, outputWidth: 1920, outputHeight: 1080, fpsNumerator: 60, fpsDenominator: 1 }, "Audio.SampleRate": "48000", "Audio.ChannelSetup": "Stereo" } },
     windows: [{ itemName: "[game.exe]: My game", itemValue: "My game:Class:game.exe", itemEnabled: true }],
   };
   const sockets = new Set();
@@ -28,7 +32,20 @@ export async function startObs(at, videos) {
     setTimeout(() => state("OBS_WEBSOCKET_OUTPUT_STOPPED"), 200);
     return { outputPath: obs.file };
   };
+  const mine = () => obs.profiles[obs.profile];
+  const change = (d) => { obs.wrote.push(obs.profile); Object.assign(mine(), d); return {}; };
   const answers = {
+    GetProfileList: () => ({ currentProfileName: obs.profile, profiles: Object.keys(obs.profiles) }),
+    // It answers first and changes later.
+    CreateProfile: (d) => { setTimeout(() => { obs.profiles[d.profileName] = { ...structuredClone(obs.profiles.Theirs), "SimpleOutput.RecQuality": "Stream", "SimpleOutput.RecEncoder": "nvenc" }; obs.profile = d.profileName; obs.quality = "Stream"; }, 150); return {}; },
+    SetCurrentProfile: (d) => { obs.profile = d.profileName; obs.quality = mine()["SimpleOutput.RecQuality"]; return {}; },
+    GetProfileParameter: (d) => ({ parameterValue: mine()[`${d.parameterCategory}.${d.parameterName}`] ?? null }),
+    SetProfileParameter: (d) => change({ [`${d.parameterCategory}.${d.parameterName}`]: d.parameterValue }),
+    SetRecordDirectory: () => change({}),
+    SetVideoSettings: (d) => (obs.recording ? null : change({ video: d })),
+    GetReplayBufferStatus: () => ({ outputActive: false }),
+    GetInputSettings: (d) => ({ inputSettings: obs.inputs[d.inputName] }),
+    GetSceneItemTransform: () => ({ sceneItemTransform: { sourceWidth: obs.window[0], sourceHeight: obs.window[1] } }),
     GetRecordStatus: () => ({ outputActive: obs.recording }),
     GetStreamStatus: () => ({ outputActive: obs.streaming }),
     GetSceneList: () => ({ currentProgramSceneName: obs.scene, scenes: obs.scenes.map((sceneName) => ({ sceneName })) }),
@@ -36,9 +53,9 @@ export async function startObs(at, videos) {
     GetInputList: () => ({ inputs: Object.keys(obs.inputs).map((inputName) => ({ inputName })) }),
     GetSceneItemList: () => ({ sceneItems: Object.keys(obs.items).map((sourceName) => ({ sourceName })) }),
     GetInputKindList: () => ({ inputKinds: ["window_capture", "browser_source"] }),
-    GetVideoSettings: () => ({ baseWidth: 1920, baseHeight: 1080 }),
+    GetVideoSettings: () => mine().video,
     CreateInput: (d) => { obs.inputs[d.inputName] = d.inputSettings; obs.items[d.inputName] = d.sceneItemEnabled; return { sceneItemId: Object.keys(obs.items).length }; },
-    SetSceneItemTransform: () => ({}),
+    SetSceneItemTransform: (d) => { obs.placed = d.sceneItemTransform; return {}; },
     GetInputPropertiesListPropertyItems: () => ({ propertyItems: obs.windows }),
     SetInputSettings: (d) => { Object.assign(obs.inputs[d.inputName], d.inputSettings); return {}; },
     PressInputPropertiesButton: (d) => { if (d.propertyName === "refreshnocache") obs.loads++; return {}; },
@@ -52,10 +69,11 @@ export async function startObs(at, videos) {
     GetSourceScreenshot: () => ({ imageData: PIXEL }),
     StartRecord: () => {
       // As OBS does: it says yes, and then nothing.
-      if (!fs.existsSync(videos)) return {};
+      if (!fs.existsSync(videos) || obs.quality !== mine()["SimpleOutput.RecQuality"]) return {};
       obs.recording = true;
       obs.file = `${videos.replace(/\\/g, "/")}/${Date.now()}.mp4`;
-      fs.writeFileSync(obs.file, "not a real video");
+      fs.copyFileSync(VIDEO, obs.file);
+      obs.size = `${mine().video.baseWidth}x${mine().video.baseHeight}`;
       setTimeout(() => state("OBS_WEBSOCKET_OUTPUT_STARTED"), 100);
       return {};
     },

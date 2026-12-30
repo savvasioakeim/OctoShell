@@ -10,7 +10,7 @@ const button = (name) => ({ role: "button", name, exact: true });
 const has = async (what) => (await call("find", typeof what === "string" ? { text: what } : what)).matches.length > 0;
 const active = (s) => s.tabs.find((t) => t.active);
 const soon = async (is) => { for (const end = Date.now() + 10_000; Date.now() < end; await sleep(100)) if (await is()) return true; return false; };
-const asItWas = (obs) => soon(() => obs.scene === "Mine" && !obs.muted.Desktop && !obs.muted.Mic && obs.muted.Off);
+const asItWas = (obs) => soon(() => obs.scene === "Mine" && obs.profile === "Theirs" && !obs.muted.Desktop && !obs.muted.Mic && obs.muted.Off);
 
 let obs;
 await scenario(async () => {
@@ -36,6 +36,7 @@ await scenario(async () => {
   check("the window comes to the front in OBS", await soon(() => obs.scene === "OctoShell" && obs.items["OctoShell window"] && obs.inputs["OctoShell window"].window === "My game:Class:game.exe"), obs);
   await call("click", button("Record"));
   check("it records, also into a folder that was gone", await appears(button("Stop")) && obs.recording);
+  check("as large as the window, which is sharp", obs.size === "1000x700" && obs.placed.scaleX === 1 && obs.placed.boundsWidth === 1000, [obs.size, obs.placed]);
   check("without a sound", obs.muted.Desktop && obs.muted.Mic, obs.muted);
   console.log(`      ${screenshot("recording-live")}`);
 
@@ -66,6 +67,22 @@ await scenario(async () => {
   const told = JSON.parse(last.match(/ended (\{.*\})/)[1]);
   const seen = JSON.parse(last.match(/started (\{.*\}), ended/)[1]);
   check("and is told where the video and the picture are", told.ok && fs.existsSync(told.path) && fs.existsSync(seen.picture), last);
+  const look = async (ask) => {
+    const n = active(await call("state")).blocks.length;
+    await call("type", { text: `[frames ${ask}]`, submit: true });
+    const { text } = (await until("the frames", (s) => !active(s).agent.busy && active(s).blocks.length > n && active(s).blocks.at(-1).text?.startsWith("stub: obs") && active(s))).blocks.at(-1);
+    return JSON.parse(text.slice(text.indexOf("{")));
+  };
+  const frames = await look("{}");
+  console.log(`      ${frames.overview}`);
+  check("it is told of what lasted one frame", frames.ok && frames.size === "640x400" && frames.changes.some((c) => c.frames === 2 && c.to - c.from < 0.02), last);
+  check("and gets the pictures", frames.pictures.length === 7 && [frames.overview, ...frames.pictures.map((p) => p.file)].every((f) => fs.statSync(f).size > 1000), [frames.changes, frames.pictures.map((p) => [p.at, fs.statSync(p.file).size]), fs.statSync(frames.overview).size]);
+  const close = await look('{"from":1,"to":1.1,"every_ms":1}');
+  check("or of every frame between two moments", close.ok && close.pictures.length === 7 && close.pictures[1].at - close.pictures[0].at < 0.018, last);
+
+  await call("type", { text: 'now [obs {"quality":"small","cursor":false}]', submit: true });
+  last = (await until("the settings", (s) => !active(s).agent.busy && active(s).blocks.at(-1)?.text?.includes("encoder") && active(s))).blocks.at(-1).text;
+  check("it can change how OBS records", last.includes('"quality":"small"') && last.includes('"cursor":false') && obs.profiles.OctoShell["SimpleOutput.RecQuality"] === "Small", last);
 
   await call("type", { text: "and [film and forget]", submit: true });
   await soon(() => obs.recording);
@@ -115,6 +132,7 @@ await scenario(async () => {
   check("deleting asks first", await appears("can't be brought back") && files() === before);
   await call("click", button("Delete"));
   check("and deletes the file", await soon(() => files() === before - 1));
+  check("the settings of the user were never touched", !obs.wrote.includes("Theirs") && obs.wrote.length > 0, obs.wrote);
   const uncaught = (await call("logs")).entries.filter((l) => l.level.startsWith("un"));
   check("nothing threw", !uncaught.length, uncaught);
 }, () => { obs?.close(); removeStub(); });

@@ -17,6 +17,12 @@ in a release; it becomes the next version's heading when that release is cut.
   result, and the video is in the list with its project. They record a window or a page, never
   the whole screen, and never with sound. Switched off, which it is at first, they don't have
   the tools.
+- Recordings are sharp: a video has the real size of the window or page. OBS gets a profile of its
+  own for OctoShell, so your settings, scenes and streaming there stay as they are. Agents can
+  change how that profile records, such as the quality, the encoder or the mouse pointer.
+- Agents can look at a recording frame by frame. They are told when the picture changed, down to
+  a flicker of one frame, and get pictures of those moments with their times. That is for tests
+  and bugs where a screenshot is not enough.
 - While something is recorded, a red tab next to the logo says for how long and stops it, from
   any workspace. OBS gets back the scene and the sound it had. A live stream or a virtual camera
   in use keeps its scene: only that scene can be recorded meanwhile.

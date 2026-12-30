@@ -1,11 +1,13 @@
 // Recording with OBS, for the user and for agents. OctoShell has a scene of its own in OBS,
-// brings it to the front to record a window or a page, and puts back what was there.
+// brings it to the front to record a window or a page, and puts back what was there. It has a
+// profile of its own too: a video as large as what it shows is sharp, and the user's stays as it is.
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
+import { lookAt } from "./frames";
 import { Obs, WrongPassword } from "./obs";
 
-export type Target = { kind: "window"; id: string; name: string } | { kind: "page"; url: string } | { kind: "obs" };
+export type Target = { kind: "window"; id: string; name: string } | { kind: "page"; url: string; width?: number; height?: number } | { kind: "obs" };
 
 /** The agent that records. */
 export interface Owner {
@@ -36,6 +38,7 @@ interface Live {
 /** What was changed in OBS, to be put back. */
 interface Undo {
   scene?: string;
+  profile?: string;
   muted: string[];
 }
 
@@ -51,10 +54,15 @@ export interface RecordingState {
 }
 
 const SCENE = "OctoShell";
+const PROFILE = "OctoShell";
 const WINDOW = "OctoShell window";
 const PAGE = "OctoShell page";
 /** An agent that forgets to stop. */
 const AGENT_LIMIT_MS = 10 * 60_000;
+/** What encoders take. */
+const [LEAST, MOST] = [160, 4096];
+const QUALITY = { high: "HQ", small: "Small" };
+const ENCODERS = ["x264", "nvenc", "amd", "qsv", "apple_h264"];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -185,6 +193,86 @@ class RecordingStore {
 
   // ---- what is recorded ----
 
+  private async profile(): Promise<string> {
+    return (await this.ask("GetProfileList")).currentProfileName;
+  }
+
+  /** OBS answers before it has changed, and what is set meanwhile goes to the profile it had. */
+  private async toProfile(profileName: string, how: "SetCurrentProfile" | "CreateProfile" = "SetCurrentProfile"): Promise<void> {
+    await this.ask(how, { profileName });
+    for (let i = 0; i < 50; i++) {
+      if ((await this.profile()) === profileName) return;
+      await sleep(100);
+    }
+    throw new Error(`OBS did not change to its profile ${profileName}`);
+  }
+
+  private async parameter(parameterCategory: string, parameterName: string): Promise<string | null> {
+    return (await this.ask("GetProfileParameter", { parameterCategory, parameterName })).parameterValue;
+  }
+
+  private async setParameter(parameterCategory: string, parameterName: string, parameterValue: string): Promise<void> {
+    if ((await this.profile()) !== PROFILE) throw new Error("OBS changed its profile meanwhile");
+    await this.ask("SetProfileParameter", { parameterCategory, parameterName, parameterValue });
+  }
+
+  /** Into our profile, made the first time. False when OBS can't change now: it records with the user's then. */
+  private async enter(): Promise<boolean> {
+    const { currentProfileName: theirs, profiles } = await this.ask("GetProfileList");
+    if (theirs === PROFILE) return true;
+    const { outputActive } = await this.ask("GetReplayBufferStatus").catch(() => ({ outputActive: false }));
+    // With another sound than a new profile has, OBS asks its user to restart it.
+    if (outputActive || (await this.parameter("Audio", "SampleRate")) !== "48000" || (await this.parameter("Audio", "ChannelSetup")) !== "Stereo") return false;
+    const { recordDirectory } = await this.ask("GetRecordDirectory");
+    this.undo.profile = theirs;
+    this.saveLeft();
+    if (!profiles.includes(PROFILE)) {
+      await this.toProfile(PROFILE, "CreateProfile");
+      await this.setParameter("SimpleOutput", "RecQuality", QUALITY.high);
+      // OBS takes the quality when it comes into a profile, and doesn't record until then.
+      await this.toProfile(theirs);
+    }
+    await this.toProfile(PROFILE);
+    await this.ask("SetRecordDirectory", { recordDirectory });
+    return true;
+  }
+
+  /** Make the picture of OBS as large as this. */
+  private async resize(width: number, height: number, fps: number): Promise<void> {
+    const shrink = Math.min(1, MOST / Math.max(width, height));
+    // Encoders want it even.
+    const [w, h] = [width, height].map((n) => Math.max(LEAST, 2 * Math.floor((n * shrink) / 2)));
+    const now = await this.ask("GetVideoSettings");
+    if (now.baseWidth === w && now.baseHeight === h && now.outputWidth === w && now.outputHeight === h && now.fpsNumerator === fps && now.fpsDenominator === 1) return;
+    if ((await this.profile()) !== PROFILE) throw new Error("OBS changed its profile meanwhile");
+    await this.ask("SetVideoSettings", { baseWidth: w, baseHeight: h, outputWidth: w, outputHeight: h, fpsNumerator: fps, fpsDenominator: 1 });
+  }
+
+  /** Smaller when it doesn't fit, never larger: that blurs. OBS scales its sources when the size
+   *  of its picture changes, so that has to be said too. */
+  private async fit(sceneItemId: number): Promise<void> {
+    const { baseWidth, baseHeight } = await this.ask("GetVideoSettings");
+    await this.ask("SetSceneItemTransform", {
+      sceneName: SCENE,
+      sceneItemId,
+      sceneItemTransform: { scaleX: 1, scaleY: 1, boundsType: "OBS_BOUNDS_MAX_ONLY", boundsAlignment: 0, boundsWidth: baseWidth, boundsHeight: baseHeight, positionX: 0, positionY: 0, alignment: 5 },
+    });
+  }
+
+  /** How large the window is, once OBS has it. */
+  private async measure(sceneItemId: number): Promise<{ width: number; height: number } | null> {
+    let before = "";
+    for (let i = 0; i < 15; i++) {
+      await sleep(200);
+      const { sourceWidth: width, sourceHeight: height } = (await this.ask("GetSceneItemTransform", { sceneName: SCENE, sceneItemId })).sceneItemTransform;
+      const now = `${width}x${height}`;
+      // At first it may be the size of the window before.
+      if (width > 0 && height > 0 && now === before && i > 1) return { width, height };
+      before = now;
+    }
+    return null;
+  }
+
   /** Our scene, with this in it. Made again when the user removed it or changed collection. */
   private async build(): Promise<void> {
     const { scenes } = await this.ask("GetSceneList");
@@ -199,14 +287,9 @@ class RecordingStore {
       [PAGE, "browser_source", { width: baseWidth, height: baseHeight, fps: 60, shutdown: true }],
     ] as const) {
       if (sceneItems.some((i: { sourceName: string }) => i.sourceName === inputName) || !inputKinds.includes(inputKind)) continue;
-      const { sceneItemId } = inputs.some((i: { inputName: string }) => i.inputName === inputName)
+      inputs.some((i: { inputName: string }) => i.inputName === inputName)
         ? await this.ask("CreateSceneItem", { sceneName: SCENE, sourceName: inputName })
         : await this.ask("CreateInput", { sceneName: SCENE, inputName, inputKind, inputSettings, sceneItemEnabled: false });
-      await this.ask("SetSceneItemTransform", {
-        sceneName: SCENE,
-        sceneItemId,
-        sceneItemTransform: { boundsType: "OBS_BOUNDS_SCALE_INNER", boundsAlignment: 0, boundsWidth: baseWidth, boundsHeight: baseHeight, positionX: 0, positionY: 0, alignment: 5 },
-      });
     }
   }
 
@@ -228,15 +311,17 @@ class RecordingStore {
     return this.alone(() => (this.state.live ? Promise.resolve() : this.front(target)));
   }
 
-  private async front(target: Target): Promise<void> {
+  private async front(target: Target, fps = 60): Promise<void> {
     if (target.kind === "obs") return this.putBack();
     for (const [ask, what] of [["GetStreamStatus", "streaming"], ["GetVirtualCamStatus", "running its virtual camera"]] as const) {
       // Without a virtual camera installed, the question is an error.
       const { outputActive } = await this.ask(ask).catch(() => ({ outputActive: false }));
       if (outputActive) throw new Error(`OBS is ${what}, and changing its scene would show there. Record the scene it has now, or end that first.`);
     }
+    const sized = await this.enter();
     await this.build();
-    const [name, other, inputSettings] = target.kind === "window" ? [WINDOW, PAGE, { window: target.id }] : [PAGE, WINDOW, { url: target.url }];
+    const page = target.kind === "page" && sized ? { width: target.width ?? 1920, height: target.height ?? 1080 } : {};
+    const [name, other, inputSettings] = target.kind === "window" ? [WINDOW, PAGE, { window: target.id }] : [PAGE, WINDOW, { url: target.url, ...page }];
     await this.ask("SetInputSettings", { inputName: name, inputSettings });
     // With the address it had, OBS keeps the page as it was before the last change to it.
     if (name === PAGE) await this.ask("PressInputPropertiesButton", { inputName: PAGE, propertyName: "refreshnocache" });
@@ -245,15 +330,22 @@ class RecordingStore {
       if (item) await this.ask("SetSceneItemEnabled", { sceneName: SCENE, sceneItemId: item.sceneItemId, sceneItemEnabled: sourceName === name });
     }
     const { currentProgramSceneName } = await this.ask("GetSceneList");
-    if (currentProgramSceneName === SCENE) return;
-    this.undo.scene = currentProgramSceneName;
-    this.saveLeft();
-    await this.ask("SetCurrentProgramScene", { sceneName: SCENE });
+    if (currentProgramSceneName !== SCENE) {
+      this.undo.scene = currentProgramSceneName;
+      this.saveLeft();
+      await this.ask("SetCurrentProgramScene", { sceneName: SCENE });
+    }
+    const { sceneItemId } = await this.ask("GetSceneItemId", { sceneName: SCENE, sourceName: name });
+    if (sized) {
+      const size = target.kind === "page" ? { width: target.width ?? 1920, height: target.height ?? 1080 } : await this.measure(sceneItemId);
+      if (size) await this.resize(size.width, size.height, fps);
+    }
+    await this.fit(sceneItemId);
   }
 
   private async putBack(): Promise<void> {
-    const { scene, muted } = this.undo;
-    if (!this.obs || (!scene && !muted.length)) return;
+    const { scene, profile, muted } = this.undo;
+    if (!this.obs || (!scene && !profile && !muted.length)) return;
     this.undo = { muted: [] };
     for (const inputName of muted) await this.ask("SetInputMute", { inputName, inputMuted: false }).catch(() => {});
     if (scene) {
@@ -261,6 +353,7 @@ class RecordingStore {
       // The user went to another scene meanwhile.
       if (currentProgramSceneName === SCENE) await this.ask("SetCurrentProgramScene", { sceneName: scene }).catch(() => {});
     }
+    if (profile && (await this.profile()) === PROFILE) await this.toProfile(profile).catch(() => {});
     this.saveLeft();
   }
 
@@ -272,14 +365,14 @@ class RecordingStore {
 
   // ---- recording ----
 
-  start(title: string, target: Target, { owner = null, sound = false }: { owner?: Owner | null; sound?: boolean } = {}): Promise<void> {
+  start(title: string, target: Target, { owner = null, sound = false, fps }: { owner?: Owner | null; sound?: boolean; fps?: number } = {}): Promise<void> {
     return this.alone(async () => {
       const { live } = this.state;
       if (live) throw new Error(`Already recording "${live.title}"${live.owner ? ` for ${live.owner.project}` : ""}`);
       this.set({ busy: true });
       try {
         if ((await this.ask("GetRecordStatus")).outputActive) throw new Error("OBS is recording something else");
-        await this.front(target);
+        await this.front(target, fps);
         if (!sound && target.kind !== "obs") {
           for (const inputName of Object.values(await this.ask("GetSpecialInputs"))) {
             if (!inputName || (await this.ask("GetInputMute", { inputName })).inputMuted) continue;
@@ -360,6 +453,39 @@ class RecordingStore {
     this.onEnded.clear();
   }
 
+  /** How OBS records in our profile. Nothing given only asks. */
+  settings(change: { quality?: keyof typeof QUALITY; bitrate?: number; encoder?: string; cursor?: boolean }): Promise<Record<string, unknown>> {
+    return this.alone(async () => {
+      if (this.state.live) throw new Error("Something is being recorded. Try again when it ends");
+      const { profile, scene } = this.undo;
+      try {
+        if (!(await this.enter())) throw new Error("OBS can't change its profile now: its replay buffer runs, or its sound is not 48 kHz stereo. It records with the user's own settings");
+        await this.build();
+        if (change.bitrate) {
+          await this.setParameter("SimpleOutput", "RecQuality", "Stream");
+          await this.setParameter("SimpleOutput", "VBitrate", String(change.bitrate));
+        } else if (change.quality) await this.setParameter("SimpleOutput", "RecQuality", QUALITY[change.quality]);
+        for (const name of change.encoder ? ["RecEncoder", "StreamEncoder"] : []) await this.setParameter("SimpleOutput", name, change.encoder!);
+        if (change.cursor !== undefined) await this.ask("SetInputSettings", { inputName: WINDOW, inputSettings: { cursor: change.cursor } }).catch(() => {});
+        const quality = await this.parameter("SimpleOutput", "RecQuality");
+        const { inputSettings } = await this.ask("GetInputSettings", { inputName: WINDOW }).catch(() => ({ inputSettings: {} }));
+        return {
+          ...(quality === "Stream" ? { bitrate: Number(await this.parameter("SimpleOutput", "VBitrate")) } : { quality: quality === QUALITY.small ? "small" : "high" }),
+          encoder: await this.parameter("SimpleOutput", "RecEncoder"),
+          cursor: inputSettings.cursor ?? true,
+          folder: (await this.ask("GetRecordDirectory")).recordDirectory,
+        };
+      } finally {
+        // It takes them when it comes in again. With our scene on screen that is at once.
+        const theirs = this.undo.profile;
+        if (theirs && (profile || scene)) {
+          await this.toProfile(theirs).catch(() => {});
+          await this.toProfile(PROFILE).catch(() => {});
+        } else await this.putBack().catch(() => {});
+      }
+    });
+  }
+
   // ---- the videos ----
 
   private async sizes(): Promise<void> {
@@ -381,6 +507,7 @@ class RecordingStore {
   async answer(op: string, args: Record<string, unknown>, owner: Owner): Promise<Record<string, unknown>> {
     const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
     const mine = this.state.live?.owner?.id === owner.id;
+    const number = (v: unknown, least: number, most: number) => (typeof v === "number" && isFinite(v) ? Math.min(most, Math.max(least, v)) : undefined);
     /** A file, as an agent opens pictures by path. */
     const look = async () => invoke<string>("save_dropped_file", { name: "recording.jpg", data: (await this.picture(1280)).split(",")[1] });
     try {
@@ -390,12 +517,26 @@ class RecordingStore {
         const { path, seconds } = await this.stop();
         return { ok: true, path, seconds };
       }
+      if (op === "rec_frames") {
+        const path = text(args.path).replace(/\\/g, "/");
+        const clip = this.state.clips.find((c) => (path ? c.path.replace(/\\/g, "/") === path : c.by?.project === owner.project));
+        if (!clip) throw new Error(path ? "that is not a video of OctoShell's Recording workspace" : "this project has no recording yet");
+        await this.sizes();
+        const every = number(args.every_ms, 1, 3_600_000);
+        return { ok: true, video: clip.path, ...(await lookAt(clip.path, clip.at, { from: number(args.from, 0, 1e6), to: number(args.to, 0, 1e6), every })) };
+      }
       if (op === "rec_picture") {
         if (!mine) throw new Error("You are not recording");
         return { ok: true, picture: await look() };
       }
       await this.reach();
       if (op === "rec_windows") return { ok: true, windows: await this.windows() };
+      if (op === "rec_settings") {
+        const { quality, encoder, cursor } = args;
+        if (quality !== undefined && !Object.keys(QUALITY).includes(quality as string)) throw new Error("quality is high or small");
+        if (encoder !== undefined && !ENCODERS.includes(encoder as string)) throw new Error(`encoder is one of ${ENCODERS.join(", ")}`);
+        return { ok: true, ...(await this.settings({ quality, encoder, bitrate: number(args.bitrate, 500, 200_000), cursor: typeof cursor === "boolean" ? cursor : undefined } as Parameters<RecordingStore["settings"]>[0])) };
+      }
       if (op !== "rec_start") throw new Error(`unknown request ${op}`);
       const title = text(args.title);
       if (!title) throw new Error("title is required");
@@ -403,7 +544,7 @@ class RecordingStore {
       if (url && !/^https?:\/\//i.test(url)) throw new Error("url must start with http:// or https://");
       const chosen = text(args.window) && (await this.windows()).find((w) => w.id === args.window);
       if (!url && !chosen) throw new Error("give a url, or the id of a window that is open now, from recordable_windows");
-      await this.start(title, chosen ? { kind: "window", ...chosen } : { kind: "page", url }, { owner });
+      await this.start(title, chosen ? { kind: "window", ...chosen } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60) });
       return { ok: true, recording: true, picture: await look().catch(() => null), note: "It is recording. Call stop_recording when you have shown it. It stops by itself after 10 minutes." };
     } catch (e) {
       return { ok: false, error: words(e) };

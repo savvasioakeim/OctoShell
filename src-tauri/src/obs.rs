@@ -1,6 +1,7 @@
 //! What the Recording workspace needs from this machine: where OBS is, how to reach its
 //! remote control, and the video files. The page talks to OBS itself (src/recording/obs.ts).
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -106,6 +107,22 @@ pub fn clip_sizes(app: AppHandle, paths: Vec<String>) -> Vec<Option<u64>> {
             Some(file.len())
         })
         .collect()
+}
+
+/// A part of a video, for the page to take it apart into frames. Less at the end of the file.
+#[tauri::command(async)]
+pub fn clip_bytes(app: AppHandle, path: String, from: u64, size: u64) -> Result<tauri::ipc::Response, String> {
+    if !is_video(&path) || !app.asset_protocol_scope().is_allowed(&path) {
+        return Err("not a video of the list".into());
+    }
+    let read = || {
+        let mut file = std::fs::File::open(&path)?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut part = Vec::new();
+        file.take(size.min(64 << 20)).read_to_end(&mut part)?;
+        Ok::<_, std::io::Error>(part)
+    };
+    read().map(tauri::ipc::Response::new).map_err(|e| format!("could not read the video: {e}"))
 }
 
 #[tauri::command]

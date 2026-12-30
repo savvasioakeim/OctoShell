@@ -314,6 +314,7 @@ pub fn run() {
             obs::obs_setup,
             obs::obs_open,
             obs::clip_sizes,
+            obs::clip_bytes,
             obs::clip_delete,
             obs::record_folder,
             approval::agents_may_record,

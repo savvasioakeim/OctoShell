@@ -13,7 +13,8 @@
 //! `[as?]` answers its model, effort and account, and whether it takes over from another.
 //! `[folders?]` answers which extra folders it was given.
 //! `[server]` asks OctoShell for a dev server, and answers what it was told.
-//! `[film]` records a window with OBS and answers all it was told; `[film and forget]` never stops it.
+//! `[film]` records a window with OBS and answers all it was told;
+//! `[film and forget]` never stops it. `[obs {..}]` asks for these settings of OBS, `[frames {..}]` for these frames.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[commit a.txt]` writes that file and commits it, after a wait. As the review agent it keeps its prompt in
 //! `reviews/` and passes the work, or blocks it when the task has `[block]`.
@@ -358,6 +359,8 @@ fn main() {
         sleep(Duration::from_millis(3000));
         let ended = if last.contains("[film and forget]") { String::new() } else { octo(&args, "rec_stop", "{}") };
         format!("stub: tools {has}, windows {windows}, started {started}, ended {ended}")
+    } else if let Some((op, ask)) = [("rec_settings", "[obs "), ("rec_frames", "[frames ")].iter().find_map(|(op, t)| Some((op, &last[last.find(t)? + t.len()..last.rfind(']')?]))) {
+        format!("stub: obs {}", octo(&args, op, ask))
     } else if last.contains("[folders?]") {
         let names = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].rsplit(['/', '\\']).next().unwrap());
         format!("stub: folders {}", names.collect::<Vec<_>>().join(" "))
