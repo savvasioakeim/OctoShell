@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { browserStore, useAgentsBrowse } from "../browser/browserStore";
 import { useServices } from "../services/serviceStore";
 import { ToggleRow } from "../settings/SettingsPage";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
@@ -66,6 +67,7 @@ function Picture({ link, live }: { link: RecordingState["link"]; live: boolean }
 
 function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
   const [unplayable, setUnplayable] = useState(false);
+  const video = useRef<HTMLVideoElement>(null);
   // OBS writes S:/videos, which Windows' own Explorer does not take.
   const open = (path: string) => void invoke("open_in_file_manager", { path: /^[a-z]:/i.test(path) ? path.replace(/\//g, "\\") : path }).catch(() => {});
   const folder = clip.path.replace(/[\\/][^\\/]*$/, "");
@@ -75,7 +77,7 @@ function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
       <div className="flex aspect-video items-center justify-center bg-black text-xs text-muted">
         {clip.size === null ? "The file is gone"
           : unplayable ? "This format plays only in your own player"
-          : clip.size !== undefined && <video controls preload="metadata" src={`${convertFileSrc(clip.path)}#t=0.1`} onError={() => setUnplayable(true)} aria-label={clip.title} className="h-full w-full" />}
+          : clip.size !== undefined && <video ref={video} controls preload="metadata" src={`${convertFileSrc(clip.path)}#t=0.1`} onError={() => setUnplayable(true)} aria-label={clip.title} className="h-full w-full" />}
       </div>
       <div className="flex items-center gap-1 px-3 py-2">
         <div className="min-w-0 flex-1">
@@ -89,6 +91,21 @@ function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
         <button onClick={() => open(folder)} title="Open its folder" aria-label="Open its folder" className={button}><OpenFolderIcon /></button>
         <button onClick={onDelete} title="Delete" aria-label={`Delete ${clip.title}`} className={button}><DeleteIcon /></button>
       </div>
+      {!!clip.steps?.length && (
+        <details className="border-t border-edge text-xs">
+          <summary className="cursor-pointer px-3 py-1.5 text-muted transition-colors hover:text-gray-100">What the agent did</summary>
+          <ol className="max-h-48 overflow-y-auto pb-1.5">
+            {clip.steps.map((s, i) => (
+              <li key={i}>
+                <button onClick={() => { if (video.current) video.current.currentTime = s.at; }} title={s.text} className="flex w-full gap-2 px-3 py-0.5 text-left transition-colors hover:bg-edge">
+                  <span className="w-10 shrink-0 tabular-nums text-muted">{s.at.toFixed(1)}s</span>
+                  <span className={`min-w-0 truncate ${/^(error|network|failed):/.test(s.text) ? "text-red-300" : "text-gray-200"}`}>{s.text}</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </li>
   );
 }
@@ -96,6 +113,7 @@ function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
 /** Record with OBS, and the videos that you and your agents made. */
 export function RecordingWorkspace() {
   const { link, live, busy, clips, agents } = useRecording();
+  const browse = useAgentsBrowse();
   const [kind, setKind] = useState<Target["kind"]>("window");
   const [windows, setWindows] = useState<{ id: string; name: string }[]>([]);
   const [windowId, setWindowId] = useState("");
@@ -203,6 +221,12 @@ export function RecordingWorkspace() {
               desc="They can film any open window or a page of what they make, always without sound. Off, they don't have the tools at all. It counts from their next message, or their next conversation with Codex and Gemini."
               checked={agents}
               onChange={(on) => recordingStore.setAgents(on)}
+            />
+            <ToggleRow
+              label="Agents may use a browser"
+              desc="They test what they make in a window of Edge or Chrome that is only theirs, without your accounts and tabs. You see it and can use it too. Pages of this computer open freely, for any other site you are asked. What they do there is kept with the videos of it."
+              checked={browse}
+              onChange={(on) => browserStore.setOn(on)}
             />
           </div>
         </div>

@@ -16,6 +16,7 @@ import { enqueue, hold, promote, takeNext, type QueuedPrompt } from "../agents/p
 import { stepRules } from "../agents/taskSteps";
 import { agentFolders } from "../projects/projectConfig";
 import { mcpOff, noteMcp, setMcpOff } from "../projects/projectMcp";
+import { browserStore } from "../browser/browserStore";
 import { recordingStore } from "../recording/recordingStore";
 import { isCommand, isCompact, isReport, isUpkeep, codexLoginCommand, loginCommand, mcpLoginCommand, pickModel, resumeCommand, type ContextUsage, type McpServer } from "../agents/slash";
 import { accountKey, current as currentLimits, limitsOf, noteLimits, type PlanLimits } from "../agents/planLimits";
@@ -1054,8 +1055,12 @@ export class ShellController {
 
     if (op.startsWith("rec_")) {
       const name = { claude: "Claude", gemini: "Gemini", "acp-codex": "Codex" }[this.agentProvider as string] ?? "An agent";
-      return recordingStore.answer(op, args, { id: this.sessionId, name, project: this.serviceLabel() });
+      const owner = { id: this.sessionId, name, project: this.serviceLabel() };
+      if (op !== "rec_start" || args.browser !== true) return recordingStore.answer(op, args, owner);
+      return browserStore.named(this.tester(), (title) => recordingStore.answer(op, { title: args.title, fps: args.fps }, owner, title))
+        .catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
     }
+    if (op.startsWith("br_")) return browserStore.answer(op, args, this.tester());
 
     try {
       if (op === "list") {
@@ -1205,7 +1210,7 @@ export class ShellController {
     const toolInput =
       p.toolName === "Bash" && typeof inp?.command === "string"
         ? inp.command
-        : JSON.stringify(p.input ?? {}, null, 2);
+        : typeof p.input === "string" ? p.input : JSON.stringify(p.input ?? {}, null, 2);
     this.blocks.push({
       id: crypto.randomUUID(),
       kind: "agentApproval",
@@ -1220,15 +1225,35 @@ export class ShellController {
     notify(`🛡 ${where}: the agent needs approval`, `${p.toolName} — waiting for your ✓`);
   }
 
+  private tester() {
+    return { id: this.sessionId, cwd: this.cwd, ask: (host: string) => this.askSite(host) };
+  }
+
+  /** Questions of our own, not of the agent's CLI. */
+  private asked = new Map<string, (yes: boolean) => void>();
+
+  /** Whether the agent may open a site that is not of this computer. */
+  private askSite(host: string): Promise<boolean> {
+    const requestId = `site-${crypto.randomUUID()}`;
+    return new Promise((answer) => {
+      this.asked.set(requestId, answer);
+      this.onApprovalRequest({ requestId, toolName: `Open ${host}`, input: `${host} in the agent's browser. If you approve, it may go there until OctoShell closes.` });
+    });
+  }
+
   /** Send the user's approve/deny decision back to the waiting agent. */
   respondApproval(requestId: string, allow: boolean): void {
+    const ours = this.asked.get(requestId);
     const block = this.blocks.find(
       (b) => b.kind === "agentApproval" && b.requestId === requestId,
     );
     if (block && block.kind === "agentApproval") {
       block.status = allow ? "approved" : "denied";
     }
-    invoke("approval_respond", { requestId, allow }).catch(console.error);
+    if (ours) {
+      this.asked.delete(requestId);
+      ours(allow);
+    } else invoke("approval_respond", { requestId, allow }).catch(console.error);
     this.emit();
   }
 
@@ -2317,6 +2342,8 @@ export class ShellController {
       if (b.kind === "agentTool" && b.status === "running") b.status = "error";
       if (b.kind === "agentApproval" && b.status === "pending") b.status = "denied";
     }
+    this.asked.forEach((answer) => answer(false));
+    this.asked.clear();
     this.agentTools.clear();
   }
 

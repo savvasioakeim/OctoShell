@@ -26,6 +26,13 @@ in a release; it becomes the next version's heading when that release is cut.
 - A tab next to the logo leads to the recordings from any workspace. While something is recorded it
   is red, says for how long and can stop it. OBS gets back the scene and the sound it had. A live stream or a virtual camera
   in use keeps its scene: only that scene can be recorded meanwhile.
+- Agents can test what they make in a browser of their own, a window of Edge or Chrome without your
+  accounts and tabs, one for each project. They click, type and drag as you would, and see what
+  changed on the page, its errors and its failed requests. You see the window and can use it too.
+  Pages of this computer open freely, and for any other site you are asked first. It is off until you
+  turn it on in the Recording workspace.
+- When an agent records its browser, what it did is kept with the video. Click a step to go to
+  that moment.
 
 ## 0.7.0 (2026-12-28)
 

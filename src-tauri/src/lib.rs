@@ -3,6 +3,7 @@ mod acp;
 mod agent;
 mod ai;
 mod approval;
+mod browser;
 mod badge;
 mod capture;
 mod checks;
@@ -318,6 +319,9 @@ pub fn run() {
             obs::clip_delete,
             obs::record_folder,
             approval::agents_may_record,
+            approval::agents_may_browse,
+            browser::browser_start,
+            browser::browser_forget,
             write_text_file,
             save_dropped_file,
         ])

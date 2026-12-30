@@ -14,7 +14,9 @@
 //! `[folders?]` answers which extra folders it was given.
 //! `[server]` asks OctoShell for a dev server, and answers what it was told.
 //! `[film]` records a window with OBS and answers all it was told;
-//! `[film and forget]` never stops it. `[obs {..}]` asks for these settings of OBS, `[frames {..}]` for these frames.
+//! `[film and forget]` never stops it. `[obs {..}]` asks for these settings of OBS, `[frames {..}]` for these frames, and
+//! `[do br_open {..}]` for anything by its name.
+//! `[taped {..}]` does this in its browser while it records it.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[commit a.txt]` writes that file and commits it, after a wait. As the review agent it keeps its prompt in
 //! `reviews/` and passes the work, or blocks it when the task has `[block]`.
@@ -359,6 +361,15 @@ fn main() {
         sleep(Duration::from_millis(3000));
         let ended = if last.contains("[film and forget]") { String::new() } else { octo(&args, "rec_stop", "{}") };
         format!("stub: tools {has}, windows {windows}, started {started}, ended {ended}")
+    } else if let Some(at) = last.find("[taped ") {
+        let started = octo(&args, "rec_start", r#"{"title":"The browser","browser":true}"#);
+        octo(&args, "br_act", &last[at + 7..last.rfind(']').unwrap()]);
+        sleep(Duration::from_millis(500));
+        octo(&args, "rec_stop", "{}");
+        let frames = octo(&args, "rec_frames", "{}");
+        format!("stub: taped {} {started}", &frames[..frames.find("\"size\"").unwrap_or(frames.len())])
+    } else if let Some((op, ask)) = last.find("[do ").and_then(|at| last[at + 4..last.rfind(']')?].split_once(' ')) {
+        format!("stub: did {}", octo(&args, op, ask))
     } else if let Some((op, ask)) = [("rec_settings", "[obs "), ("rec_frames", "[frames ")].iter().find_map(|(op, t)| Some((op, &last[last.find(t)? + t.len()..last.rfind(']')?]))) {
         format!("stub: obs {}", octo(&args, op, ask))
     } else if last.contains("[folders?]") {

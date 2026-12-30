@@ -24,6 +24,8 @@ export interface Clip {
   seconds: number;
   /** Null for one the user made. */
   by: Omit<Owner, "id"> | null;
+  /** What the agent did in its browser and what came of it, in seconds from the start. */
+  steps?: { at: number; text: string }[];
   /** Null when the file is gone. Not saved. */
   size?: number | null;
 }
@@ -33,6 +35,7 @@ interface Live {
   target: Target;
   since: number;
   owner: Owner | null;
+  steps: { at: number; text: string }[];
 }
 
 /** What was changed in OBS, to be put back. */
@@ -407,7 +410,7 @@ class RecordingStore {
         });
         await this.ask("StartRecord");
         await started;
-        this.set({ live: { title, target, since: Date.now(), owner } });
+        this.set({ live: { title, target, since: Date.now(), owner, steps: [] } });
         this.saveLeft();
         if (owner) this.limit = setTimeout(() => void this.stop().catch(() => {}), AGENT_LIMIT_MS);
       } catch (e) {
@@ -454,6 +457,7 @@ class RecordingStore {
       title: live.title,
       at: live.since,
       seconds: Math.round((Date.now() - live.since) / 1000),
+      ...(live.steps?.length ? { steps: live.steps } : {}),
       by: live.owner && { name: live.owner.name, project: live.owner.project },
     };
     this.set({ live: null });
@@ -503,6 +507,13 @@ class RecordingStore {
     });
   }
 
+  /** Something that an agent did in its browser, or that happened there. */
+  note(id: string, text: string): void {
+    const { live } = this.state;
+    if (live?.owner?.id !== id || live.steps.length >= 300) return;
+    live.steps.push({ at: Math.round(Date.now() - live.since) / 1000, text });
+  }
+
   // ---- the videos ----
 
   private async sizes(): Promise<void> {
@@ -521,7 +532,7 @@ class RecordingStore {
   // ---- agents ----
 
   /** Carry out one request of an agent's recording tools. */
-  async answer(op: string, args: Record<string, unknown>, owner: Owner): Promise<Record<string, unknown>> {
+  async answer(op: string, args: Record<string, unknown>, owner: Owner, titled = ""): Promise<Record<string, unknown>> {
     const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
     const mine = this.state.live?.owner?.id === owner.id;
     const number = (v: unknown, least: number, most: number) => (typeof v === "number" && isFinite(v) ? Math.min(most, Math.max(least, v)) : undefined);
@@ -540,7 +551,9 @@ class RecordingStore {
         if (!clip) throw new Error(path ? "that is not a video of OctoShell's Recording workspace" : "this project has no recording yet");
         await this.sizes();
         const every = number(args.every_ms, 1, 3_600_000);
-        return { ok: true, video: clip.path, ...(await lookAt(clip.path, clip.at, { from: number(args.from, 0, 1e6), to: number(args.to, 0, 1e6), every })) };
+        const [from, to] = [number(args.from, 0, 1e6), number(args.to, 0, 1e6)];
+        const steps = clip.steps?.filter((s) => s.at >= (from ?? 0) - 0.5 && s.at <= (to ?? Infinity));
+        return { ok: true, video: clip.path, ...(steps?.length ? { did: steps.slice(0, 100).map((s) => `${s.at} ${s.text}`) } : {}), ...(await lookAt(clip.path, clip.at, { from, to, every })) };
       }
       if (op === "rec_picture") {
         if (!mine) throw new Error("You are not recording");
@@ -559,7 +572,14 @@ class RecordingStore {
       if (!title) throw new Error("title is required");
       const url = text(args.url);
       if (url && !/^https?:\/\//i.test(url)) throw new Error("url must start with http:// or https://");
-      const chosen = text(args.window) && (await this.windows()).find((w) => w.id === args.window);
+      let chosen = (text(args.window) && (await this.windows()).find((w) => w.id === args.window)) || undefined;
+      // The window of its browser, which has this title for a moment.
+      for (let i = 0; titled && !chosen && i < 15; i++) {
+        await sleep(200);
+        chosen = (await this.windows()).find((w) => w.id.startsWith(titled));
+        if (chosen) chosen = { ...chosen, name: "Browser" };
+      }
+      if (titled && !chosen) throw new Error("the browser's window was not found");
       if (!url && !chosen) throw new Error("give a url, or the id of a window that is open now, from recordable_windows");
       await this.start(title, chosen ? { kind: "window", ...chosen } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60) });
       return { ok: true, recording: true, picture: await look().catch(() => null), note: "It is recording. Call stop_recording when you have shown it. It stops by itself after 10 minutes." };

@@ -1,0 +1,156 @@
+// The browser of the agents: the real Edge or Chrome of this computer, and a page with all that
+// makes a test hard. The agent is a stand-in that asks for what it is told. Needs `npm run test:build`.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import { OBS_SETTINGS, call, installStub, launch, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
+import { startObs } from "../test-bridge/obs-stub.mjs";
+import { appears, check, scenario } from "./lib.mjs";
+
+const PAGE = `<!doctype html><title>Shop</title><style>#cover{position:fixed;inset:0;display:none;background:#0008}</style>
+<h1>Orders</h1><label>Name <input id=name></label><label>Password <input id=pw type=password></label>
+<select id=size aria-label="Size"><option>Small<option>Large</select>
+<button id=save onclick="saved.textContent='Saved '+document.getElementById('name').value+' '+size.value">Save</button><p id=saved></p>
+<button onclick="setTimeout(()=>{const b=document.createElement('button');b.textContent='Late';b.onclick=()=>saved.textContent='late one';document.body.append(b)},700)">Slow</button>
+<button onclick="cover.style.display='block';setTimeout(()=>cover.style.display='none',600)">Cover</button>
+<button onclick="cover.style.display='block'">Cover for good</button>
+<button onclick="fetch('/broken')">Broken</button><button onclick="nothing.here()">Throws</button>
+<button onclick="saved.textContent=confirm('Sure?')?'sure':'not sure'">Asks</button>
+<button disabled>Off</button><p style="display:none">hidden words</p>
+<div style="cursor:pointer;width:80px" id=card>Card</div>
+<div id=drag style="width:60px;height:30px;background:#06c">Drag me</div>
+<a href="/second" target="_blank">New tab</a> <a id=out href="">Elsewhere</a>
+<iframe srcdoc="<button onclick=&quot;parent.saved.textContent='from the frame'&quot;>Framed</button>"></iframe>
+<div id=cover></div><div id=host></div><script>
+card.addEventListener('click',()=>saved.textContent='card');
+host.attachShadow({mode:'open'}).innerHTML='<button>In the shadow</button>';host.shadowRoot.firstChild.onclick=()=>saved.textContent='shadow';
+drag.onpointerdown=(e)=>{drag.setPointerCapture(e.pointerId);drag.onpointermove=(m)=>{drag.style.transform='translateX('+(m.clientX-e.clientX)+'px)'};drag.onpointerup=(u)=>{drag.onpointermove=null;saved.textContent='moved '+Math.round(u.clientX-e.clientX)}};
+out.href=location.href.replace('127.0.0.1','[::ffff:127.0.0.1]')+'elsewhere';
+if(localStorage.seen)document.body.append('been here');localStorage.seen=1</script>`;
+const server = http.createServer((q, r) => {
+  r.setHeader("content-type", "text/html");
+  if (q.url === "/broken") { r.statusCode = 500; return r.end("no"); }
+  r.end(q.url === "/second" ? "<meta name=viewport content='width=device-width'><title>Second</title><h1>Second page</h1><button onclick='window.close()'>Close me</button>" : q.url === "/elsewhere" ? "<h1>Another site</h1>" : PAGE);
+});
+await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+const url = `http://127.0.0.1:${server.address().port}/`;
+
+const button = (name) => ({ role: "button", name, exact: true });
+const active = (s) => s.tabs.find((t) => t.active);
+const send = async (op, args = {}) => {
+  const n = active(await call("state")).blocks.length;
+  await call("type", { text: `[do ${op} ${JSON.stringify(args)}]`, submit: true });
+  return async () => {
+    const { text } = (await until(`the answer to ${op}`, (s) => !active(s).agent.busy && active(s).blocks.length > n && active(s).blocks.at(-1).text?.startsWith("stub: did") && active(s), { ms: 90_000 })).blocks.at(-1);
+    return JSON.parse(text.slice(text.indexOf("{")));
+  };
+};
+const ask = async (op, args) => (await send(op, args))();
+const act = (...steps) => ask("br_act", { steps });
+const click = (text) => ({ do: "click", text });
+const has = (r, words) => JSON.stringify(r ?? "").includes(words);
+
+let obs;
+await scenario(async () => {
+  obs = await startObs(OBS_SETTINGS, sandbox("videos"));
+  installStub();
+  await launch();
+  await call("open_tab", { cwd: sandbox("shop") });
+  await call("click", button("Agent"));
+  let r = await ask("br_open", { url });
+  check("without the user's word there is no browser", !r.ok && has(r, "does not let agents"), r);
+  await call("click", button("Recording: nothing now"));
+  await appears("Agents may use a browser");
+  const switches = (await call("find", { role: "switch" })).matches;
+  for (const s of switches) await call("click", { id: s.id });
+  console.log(`      ${screenshot("browser-switch")}`);
+  await call("click", button("Main hub"));
+  await call("click", button("Open Coding"));
+
+  r = await ask("br_open", { url, width: 1000, height: 700 });
+  check("it opens a page, in the size asked for", r.ok && r.size === "1000x700" && r.title === "Shop", r);
+  check("and says what is there, not what is hidden", has(r, "# Orders") && /\[e\d+ button \\"Save\\"\]/.test(JSON.stringify(r)) && has(r, "disabled") && !has(r, "hidden words"), r.page);
+  check("also in frames and shadow roots", has(r, "Framed") && has(r, "In the shadow") && has(r, "clickable \\\"Card"), r.page);
+  const ref = r.page.match(/\[(e\d+) button "Save"/)[1];
+
+  r = await act({ do: "type", into: "Name", value: "Άννα B" }, { do: "select", text: "Size", value: "Large" }, { do: "click", ref });
+  check("it types, chooses and clicks, and tells only what changed", r.ok && r.did.length === 3 && has(r.appeared, "Saved Άννα B Large") && !has(r, "# Orders"), r);
+  r = await act({ do: "type", into: "Password", value: "secret" });
+  check("a password is not repeated", r.ok && !has(r, "secret"), r);
+  r = await act(click("Slow"), click("Late"));
+  check("it waits for what comes late", has(r.appeared, "late one"), r);
+  r = await act(click("Cover"), click("Card"));
+  check("and until nothing covers it", has(r.appeared, "card"), r);
+  r = await act(click("Framed"), { do: "wait", text: "from the frame" }, click("In the shadow"));
+  check("it clicks in a frame and in a shadow root", r.ok && !r.failed && has(r.appeared, "shadow"), r);
+  r = await act({ do: "drag", text: "Drag me", x: 120, y: 0 });
+  check("it drags", has(r.appeared, "moved 120"), r);
+  r = await act(click("Broken"), click("Throws"));
+  check("it hears of failed requests and errors", has(r.happened, "500 GET") && has(r.happened, "nothing is not defined"), r);
+  r = await ask("br_act", { steps: [click("Asks")], dialogs: "dismiss" });
+  check("it answers dialogs", has(r.appeared, "not sure") && has(r.happened, "Sure?"), r);
+  r = await act(click("Off"), click("Save"));
+  check("what a person could not click fails, and nothing after it is done", has(r.failed, "disabled") && r.did.length === 0, r);
+  r = await act(click("Broken"), { do: "script", code: "await Promise.resolve(localStorage.seen)" });
+  check("a script can look at what is not seen", has(r.did, "script: \\\"1"), r);
+
+  r = await act(click("New tab"));
+  check("it follows into a new tab", r.title === "Second" && has(r.happened, "new tab"), r);
+  r = await act(click("Close me"));
+  r = await ask("br_read", { find: "orders" });
+  check("and comes back when that closes", r.title === "Shop" && has(r.page, "# Orders"), r);
+
+  // ---- other sites ----
+  let later = await send("br_act", { steps: [click("Elsewhere")] });
+  check("another site: the user is asked", await appears(button("Deny")) && await appears("Open [::ffff:7f00:1]"));
+  console.log(`      ${screenshot("browser-ask")}`);
+  await call("click", button("Deny"));
+  r = await later();
+  check("and the agent, who waited, hears the no", has(r.failed, "did not allow"), r);
+  r = await ask("br_read", { find: "orders" });
+  check("nothing of it was opened", r.url === url, r);
+  later = await send("br_open", { url: `${url.replace("127.0.0.1", "[::ffff:127.0.0.1]")}elsewhere` });
+  await sleep(500);
+  await call("click", button("Approve"));
+  r = await later();
+  check("with a yes it opens", r.ok && has(r.page, "Another site"), r);
+  r = await act({ do: "script", code: "document.cookie" });
+  check("but scripts are only for pages of this computer", has(r.failed, "only in pages of this computer"), r);
+
+  // ---- looks ----
+  r = await ask("br_open", { url: `${url}second`, phone: true });
+  check("as a phone", r.size === "390x844", r);
+  r = await ask("br_open", { url });
+  r = await act(click("Card"));
+  check("a page not made for phones is shrunk as on one, and clicks still hit", r.size.startsWith("980x") && has(r.appeared, "card"), r);
+  r = await ask("br_picture");
+  check("a picture", r.ok && fs.statSync(r.picture).size > 2000, r);
+  console.log(`      ${r.picture}`);
+  await ask("br_open", { width: 1000, height: 700 });
+
+  // ---- with a video ----
+  if (process.platform === "win32") {
+    // As OBS lists them.
+    obs.more = () => execFileSync("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Process msedge,chrome -EA 0 | % MainWindowTitle | ? { $_ }; exit 0"]).toString().split(/\r?\n/).filter(Boolean)
+      .map((t) => ({ itemName: `[msedge.exe]: ${t}`, itemValue: `${t}:Chrome_WidgetWin_1:msedge.exe`, itemEnabled: true }));
+    // One turn: a recording ends with the turn of its agent.
+    const n = active(await call("state")).blocks.length;
+    await call("type", { text: `[taped ${JSON.stringify({ steps: [click("Save"), click("Broken")] })}]`, submit: true });
+    const { text } = (await until("the video", (s) => !active(s).agent.busy && active(s).blocks.length > n && active(s).blocks.at(-1).text?.startsWith("stub: taped") && active(s), { ms: 90_000 })).blocks.at(-1);
+    check("its window is found among all, and recorded", /octo [0-9a-f]{8} .*msedge/.test(obs.inputs["OctoShell window"].window), [obs.inputs, text]);
+    check("and what it did is kept with the time", /"did":\["[\d.]+ click [^]*[\d.]+ network: 500 GET/.test(text), text);
+    await call("click", button("Recording: nothing now"));
+    check("the user sees it with the video", await appears("What the agent did"));
+    await call("click", { text: "What the agent did" });
+    console.log(`      ${screenshot("browser-steps")}`);
+    await call("click", button("Main hub"));
+    await call("click", button("Open Coding"));
+  }
+
+  r = await ask("br_close", { forget: true });
+  check("it closes", r.ok, r);
+  r = await ask("br_open", { url });
+  check("and starts as a new visitor", r.ok && !has(r.page, "been here"), r);
+  const uncaught = (await call("logs")).entries.filter((l) => l.level.startsWith("un"));
+  check("nothing threw", !uncaught.length, uncaught);
+}, () => { obs?.close(); removeStub(); server.closeAllConnections(); server.close(); });

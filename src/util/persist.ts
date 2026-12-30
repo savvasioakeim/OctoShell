@@ -80,6 +80,8 @@ export const KEY = {
   openWorkspace: "octoshell.openWorkspace",
   recordingClips: "octoshell.recording.clips",
   recordingAgents: "octoshell.recording.agents",
+  /** Agents get a browser to test with. */
+  agentsBrowse: "octoshell.agentsBrowse",
   /** A recording that goes on, and what to put back in OBS after it. */
   recordingLeft: "octoshell.recording.left",
   agentCommands: (id: string) => `octoshell.commands.${id}`,

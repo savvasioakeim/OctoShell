@@ -58,7 +58,7 @@ export async function startObs(at, videos) {
     CreateInput: (d) => { if (!KINDS.includes(d.inputKind)) return null; obs.inputs[d.inputName] = d.inputSettings; obs.items[d.inputName] = d.sceneItemEnabled; return { sceneItemId: Object.keys(obs.items).length }; },
     SetSceneItemIndex: () => ({}),
     SetSceneItemTransform: (d) => { obs.placed = d.sceneItemTransform; return {}; },
-    GetInputPropertiesListPropertyItems: () => ({ propertyItems: obs.windows }),
+    GetInputPropertiesListPropertyItems: () => ({ propertyItems: [...obs.windows, ...(obs.more?.() ?? [])] }),
     SetInputSettings: (d) => { Object.assign(obs.inputs[d.inputName], d.inputSettings); return {}; },
     PressInputPropertiesButton: (d) => { if (d.propertyName === "refreshnocache") obs.loads++; return {}; },
     GetSceneItemId: (d) => ({ sceneItemId: Object.keys(obs.items).indexOf(d.sourceName) + 1 }),

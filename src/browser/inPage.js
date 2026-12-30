@@ -1,0 +1,197 @@
+// Runs inside the page an agent tests, in a world of its own: the page can't see it. It says
+// what is on the page in few words and finds where to click. Loaded as text (page.ts).
+(() => {
+  if (globalThis.octo) return;
+  const byRef = new Map();
+  const refs = new WeakMap();
+  let count = 0;
+  let changed = Date.now();
+  new MutationObserver(() => { changed = Date.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+
+  const refOf = (el) => {
+    if (!refs.has(el)) { refs.set(el, `e${++count}`); byRef.set(`e${count}`, new WeakRef(el)); }
+    return refs.get(el);
+  };
+  const short = (s, n = 90) => { s = (s ?? "").replace(/\s+/g, " ").trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
+  const seen = (el) => el.checkVisibility({ visibilityProperty: true }) && (el.getClientRects().length > 0 || getComputedStyle(el).display === "contents");
+  const parentOf = (el) => el.assignedSlot ?? el.parentElement ?? el.getRootNode().host ?? null;
+
+  const ROLES = { A: "link", BUTTON: "button", SELECT: "select", TEXTAREA: "field", SUMMARY: "button" };
+  const ACTIVE = /^(button|link|checkbox|radio|switch|tab|menuitem|menuitemcheckbox|menuitemradio|option|combobox|textbox|searchbox|slider|spinbutton|treeitem|gridcell)$/;
+  /** What it is for a user, or "" for something that only shows. */
+  function kind(el) {
+    const role = el.getAttribute("role");
+    if (role && ACTIVE.test(role)) return role;
+    if (el.tagName === "INPUT") return { checkbox: "checkbox", radio: "radio", range: "slider", button: "button", submit: "button", reset: "button", image: "button", hidden: "", file: "file field" }[el.type] ?? "field";
+    if (el.tagName === "A" && !el.hasAttribute("href")) return "";
+    if (ROLES[el.tagName]) return ROLES[el.tagName];
+    if (el.isContentEditable && !el.parentElement?.isContentEditable) return "field";
+    if (el.onclick || el.hasAttribute("onclick") || (el.hasAttribute("tabindex") && el.tabIndex >= 0)) return "clickable";
+    // What a framework listens to shows only in its pointer.
+    if (getComputedStyle(el).cursor === "pointer" && el.parentElement && getComputedStyle(el.parentElement).cursor !== "pointer" && !el.closest("label")) return "clickable";
+    return "";
+  }
+  function nameOf(el) {
+    const by = el.getAttribute("aria-labelledby")?.split(/\s+/).map((id) => el.getRootNode().getElementById?.(id)?.textContent).join(" ");
+    const typed = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    return short(by || el.getAttribute("aria-label") || (typed ? [...(el.labels ?? [])].map((l) => l.innerText).join(" ") || el.placeholder || (/^(submit|button|reset)$/.test(el.type) ? el.value : "") || el.name : el.innerText) || el.title || el.querySelector("img[alt]")?.alt || el.querySelector("title")?.textContent);
+  }
+  function describe(el, what) {
+    const is = [];
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") is.push("disabled");
+    if (el.checked || el.getAttribute("aria-checked") === "true") is.push("checked");
+    if (el.getAttribute("aria-selected") === "true") is.push("selected");
+    if (el.hasAttribute("aria-expanded")) is.push(el.getAttribute("aria-expanded") === "true" ? "open" : "closed");
+    if (el.getAttribute("aria-invalid") === "true" || (el.matches(":user-invalid") && el.validationMessage)) is.push(`invalid${el.validationMessage ? `: ${short(el.validationMessage)}` : ""}`);
+    if (el === el.getRootNode().activeElement) is.push("focused");
+    if (el.tagName === "SELECT") is.push(`"${short(el.selectedOptions[0]?.text)}" of ${short([...el.options].slice(0, 12).map((o) => o.text).join(", "), 200)}${el.options.length > 12 ? ", …" : ""}`);
+    else if (/field|box|slider|spin/.test(what) && what !== "checkbox") {
+      const value = el.isContentEditable ? el.innerText : el.value;
+      if (value) is.push(`= "${el.type === "password" ? "•".repeat(value.length) : short(value)}"`);
+    }
+    return `[${refOf(el)} ${what} "${nameOf(el)}"${is.length ? ` ${is.join(", ")}` : ""}]`;
+  }
+
+  /** The visible page, a line for each block. */
+  function lines() {
+    const out = [];
+    let line = "";
+    const flush = () => { const l = line.replace(/\s+/g, " ").trim(); if (l && l !== "-") out.push(l); line = ""; };
+    const walk = (node) => {
+      if (node.nodeType === 3) { line += node.data; return; }
+      if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD)$/.test(node.tagName)) return;
+      if (!seen(node)) return;
+      const css = getComputedStyle(node).display;
+      const block = !/^(inline|contents|ruby)/.test(css);
+      if (block && css !== "table-cell") flush();
+      const what = kind(node);
+      if (what) {
+        line += ` ${describe(node, what)} `;
+        // A card that can be clicked can have its own buttons.
+        if (!/^(clickable|gridcell|treeitem)$/.test(what) || !node.querySelector("a[href],button,input,select,textarea,[role]")) { if (block && css !== "table-cell") flush(); return; }
+        flush();
+      }
+      if (/^H[1-6]$/.test(node.tagName)) line += "# ";
+      if (node.tagName === "LI") line += "- ";
+      if (node.tagName === "IMG" && node.alt) line += ` (picture: ${short(node.alt)}) `;
+      if (node.tagName === "CANVAS" || node.tagName === "VIDEO") line += ` (${node.tagName.toLowerCase()}) `;
+      if (node.tagName === "DIALOG" || /^(dialog|alertdialog|alert|status)$/.test(node.getAttribute("role") ?? "")) line += `(${node.getAttribute("role") ?? "dialog"}) `;
+      if (node.tagName === "IFRAME") {
+        const inside = node.contentDocument;
+        line += `(frame${inside ? "" : ` of ${node.src.slice(0, 80)}, which can't be read`}) `;
+        flush();
+        if (inside?.body) walk(inside.body);
+      }
+      const children = node.shadowRoot ? node.shadowRoot.childNodes : node.tagName === "SLOT" && node.assignedNodes().length ? node.assignedNodes() : node.childNodes;
+      for (const c of children) walk(c);
+      if (css === "table-cell") line += " | ";
+      else if (block) flush();
+    };
+    if (document.body) walk(document.body);
+    flush();
+    return out;
+  }
+
+  const all = function* (root = document) {
+    for (const el of root.querySelectorAll("*")) {
+      yield el;
+      if (el.shadowRoot) yield* all(el.shadowRoot);
+      if (el.tagName === "IFRAME" && el.contentDocument) yield* all(el.contentDocument);
+    }
+  };
+
+  /** By ref, or by the words on it. */
+  function find({ ref, text }) {
+    if (ref) {
+      const el = byRef.get(ref)?.deref();
+      if (!el?.isConnected) throw new Error(`${ref} is not on the page any more. Read it again.`);
+      return el;
+    }
+    if (!text) throw new Error("say what: a ref, or the text on it");
+    const wanted = short(text, 1e4).toLowerCase();
+    const can = [...all()].filter((el) => seen(el));
+    const named = can.filter((el) => kind(el)).map((el) => ({ el, name: nameOf(el).toLowerCase() }));
+    let hits = named.filter((n) => n.name === wanted);
+    if (!hits.length) hits = named.filter((n) => n.name.includes(wanted));
+    if (!hits.length) {
+      const any = can.filter((el) => short(el.innerText, 1e4).toLowerCase() === wanted);
+      hits = any.filter((el) => !any.some((o) => o !== el && el.contains(o))).map((el) => ({ el }));
+    }
+    if (!hits.length) throw new Error(`nothing visible says "${text}"`);
+    if (hits.length > 1) throw new Error(`${hits.length} things say "${text}": ${hits.slice(0, 6).map((h) => describe(h.el, kind(h.el) || "text")).join(" ")}. Use a ref.`);
+    return hits[0].el;
+  }
+
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Its place in the window, frames counted in. */
+  function place(el) {
+    const r = el.getBoundingClientRect();
+    let [x, y] = [r.x, r.y];
+    for (let w = el.ownerDocument.defaultView; w !== globalThis && w?.frameElement; w = w.parent) {
+      const f = w.frameElement.getBoundingClientRect();
+      x += f.x + w.frameElement.clientLeft;
+      y += f.y + w.frameElement.clientTop;
+    }
+    return { x, y, width: r.width, height: r.height };
+  }
+
+  /** Where to click it, once it stands still and nothing covers it, as for a person. */
+  async function target(what) {
+    let el, why = "";
+    for (const end = Date.now() + 4000; Date.now() < end; await wait(80)) {
+      try { el = find(what); } catch (e) { why = e.message; if (/things say/.test(why)) break; continue; }
+      if (el.disabled || el.getAttribute("aria-disabled") === "true") { why = `${describe(el, kind(el) || "it")} is disabled`; continue; }
+      const a = place(el);
+      if (a.y < 0 || a.x < 0 || a.y + a.height > innerHeight || a.x + a.width > innerWidth) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      const b = place(el);
+      await wait(50);
+      const c = place(el);
+      if (b.x !== c.x || b.y !== c.y) { why = "it keeps moving"; continue; }
+      if (!c.width || !c.height) { why = "it has no size"; continue; }
+      const [x, y] = [c.x + c.width / 2, c.y + c.height / 2];
+      const own = el.getBoundingClientRect();
+      let top = el.ownerDocument.elementFromPoint(own.x + own.width / 2, own.y + own.height / 2);
+      while (top?.shadowRoot) { const deeper = top.shadowRoot.elementFromPoint(own.x + own.width / 2, own.y + own.height / 2); if (!deeper || deeper === top) break; top = deeper; }
+      let up = top;
+      while (up && up !== el) up = parentOf(up);
+      const label = top?.closest?.("label");
+      if (!up && !el.contains(top) && !(label && label.control === el)) { why = `${top ? describe(top, kind(top) || top.tagName.toLowerCase()) : "something"} covers it`; continue; }
+      return { x, y, box: c, name: describe(el, kind(el) || "text") };
+    }
+    throw new Error(why);
+  }
+
+  globalThis.octo = {
+    lines,
+    element: find,
+    target,
+    page: () => ({ title: document.title, url: location.href, width: innerWidth, height: innerHeight, scrolled: Math.round(scrollY), long: Math.round(document.documentElement.scrollHeight) }),
+    quietFor: () => Date.now() - changed,
+    says: (text) => (document.body?.innerText ?? "").toLowerCase().includes(text.toLowerCase()),
+    clear(what) {
+      const el = find(what);
+      el.focus();
+      if (el.select) el.select();
+      else getSelection().selectAllChildren(el);
+    },
+    choose(what, option) {
+      const el = find(what);
+      if (el.tagName !== "SELECT") throw new Error("that is not a select: click it and then its option");
+      const o = [...el.options].find((x) => x.text.trim() === option || x.value === option);
+      if (!o) throw new Error(`it has no "${option}", only: ${short([...el.options].map((x) => x.text).join(", "), 400)}`);
+      el.value = o.value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return describe(el, "select");
+    },
+    scroll(to) {
+      scrollTo({ top: to === "top" ? 0 : document.documentElement.scrollHeight, behavior: "instant" });
+    },
+    async show(what) {
+      const el = find(what);
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+      await wait(100);
+      return { box: place(el) };
+    },
+  };
+})();
