@@ -165,6 +165,11 @@ await scenario(async () => {
     check("its window is found among all, and recorded", /octo [0-9a-f]{8} .*msedge/.test(obs.inputs["OctoShell window"].window), [obs.inputs, text]);
     check("without the user's own mouse, as the agent's is in the page", obs.inputs["OctoShell window"].cursor === false, obs.inputs);
     check("and what it did is kept with the time", /"did":\["[\d.]+ click [^]*[\d.]+ network: 500 GET/.test(text), text);
+    await call("type", { text: "[thinks]", submit: true });
+    const thought = (await until("the thinking", (s) => !active(s).agent.busy && active(s).blocks.at(-1).text?.startsWith("stub: thinks") && active(s), { ms: 90_000 })).blocks.at(-1).text;
+    const [first, second] = [...thought.matchAll(/"([\d.]+) click/g)].map((m) => Number(m[1]));
+    check("the time in which the agent thinks is not in it", second - first > 0.5 && second - first < 4, [first, second, thought.slice(0, 300)]);
+    check("and it went on for the next click", obs.resumed && obs.paused, obs.paused);
     await call("click", button("Recording: nothing now"));
     check("the user sees it with the video", await appears("What the agent did"));
     await call("click", { text: "What the agent did" });

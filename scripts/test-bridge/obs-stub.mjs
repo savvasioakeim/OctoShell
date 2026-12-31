@@ -30,6 +30,7 @@ export async function startObs(at, videos) {
   };
   const state = (outputState) => sockets.forEach((s) => send(s, { op: 5, d: { eventType: "RecordStateChanged", eventIntent: 64, eventData: { outputActive: obs.recording, outputState, outputPath: obs.file || null } } }));
   const stop = () => {
+    obs.halted = false;
     obs.recording = false;
     setTimeout(() => state("OBS_WEBSOCKET_OUTPUT_STOPPED"), 200);
     return { outputPath: obs.file };
@@ -80,8 +81,8 @@ export async function startObs(at, videos) {
       setTimeout(() => state("OBS_WEBSOCKET_OUTPUT_STARTED"), 100);
       return {};
     },
-    PauseRecord: () => { obs.paused = Date.now(); return {}; },
-    ResumeRecord: () => { obs.resumed = Date.now(); return {}; },
+    PauseRecord: () => { if (obs.halted) return null; obs.halted = true; obs.paused = Date.now(); return {}; },
+    ResumeRecord: () => { if (!obs.halted) return null; obs.halted = false; obs.resumed = Date.now(); return {}; },
     StopRecord: () => (obs.recording ? stop() : null),
   };
   const server = http.createServer();

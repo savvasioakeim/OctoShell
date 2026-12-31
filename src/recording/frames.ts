@@ -128,7 +128,7 @@ async function differences(path: string, track: Track, chosen: Sample[][], from:
   return { changed, seen, frames };
 }
 
-export async function lookAt(path: string, since: number, ask: Ask): Promise<Answer> {
+export async function lookAt(path: string, clock: (at: number) => number, ask: Ask): Promise<Answer> {
   const track = await readTrack((at, size) => bytes(path, at, size));
   const times = track.samples.map((s) => s.time).sort((a, b) => a - b);
   const last = times[times.length - 1];
@@ -213,7 +213,7 @@ export async function lookAt(path: string, since: number, ask: Ask): Promise<Ans
     looked_at: { from: round(inRange[0]), to: round(inRange[inRange.length - 1]), frames: inRange.length },
     changes,
     overview: await save(sheet.c, "frames.jpg"),
-    pictures: files.map((file, i) => ({ at: round(picks[i]), clock: new Date(since + picks[i] * 1000).toISOString(), file })),
+    pictures: files.map((file, i) => ({ at: round(picks[i]), clock: new Date(clock(picks[i])).toISOString(), file })),
     note,
   };
 }

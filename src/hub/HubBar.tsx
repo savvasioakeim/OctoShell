@@ -52,7 +52,7 @@ function RecordingTab({ here, line, onOpen }: { here: boolean; line: string; onO
       <button onClick={onOpen} onMouseDown={(e) => e.preventDefault()} title={say} aria-label={say} data-state={live ? "recording" : "idle"} className={`hub-tab ${live && !here ? "hub-tab-stops" : ""}`}>
         {live && <span className={`hub-line ${line}`}><span /></span>}
         <RecordingIcon className="hub-tab-icon" />
-        {live && <span data-state="recording" className="hub-tab-count"><Elapsed since={live.since} /></span>}
+        {live && <span data-state="recording" className="hub-tab-count"><Elapsed since={live.since} until={live.pausedAt} /></span>}
       </button>
       {live && !here && (
         <button onClick={() => void recordingStore.stop().catch(() => {})} onMouseDown={(e) => e.preventDefault()} disabled={busy} title="Stop recording" aria-label="Stop recording" className="hub-stop">

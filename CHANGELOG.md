@@ -36,7 +36,7 @@ in a release; it becomes the next version's heading when that release is cut.
   and they find it signed in. When it runs out, the agent asks you and waits, and nothing is
   recorded while you sign in.
 - When an agent records its browser, what it did is kept with the video. Click a step to go to
-  that moment.
+  that moment. The time in which the agent only thinks is left out.
 - The window opens in the size and place you left it, and so do the columns. It always opened small
   before, which made them narrower.
 

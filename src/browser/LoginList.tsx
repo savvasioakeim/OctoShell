@@ -61,7 +61,7 @@ export function LoginList() {
       {adding ? (
         <form onSubmit={(e) => { e.preventDefault(); add(); }} className="mt-2 flex flex-col gap-1.5">
           <input autoFocus aria-label="Name" placeholder="Name, such as Admin" value={name} onChange={(e) => setName(e.target.value)} className={FIELD} />
-          <input aria-label="Address" placeholder="Address where you sign in" value={url} onChange={(e) => setUrl(e.target.value)} className={FIELD} />
+          <input aria-label="Link of the app" placeholder="Link of the app, https://…" value={url} onChange={(e) => setUrl(e.target.value)} className={FIELD} />
           {projects.length > 1 && (
             <select aria-label="For the project" value={cwd} onChange={(e) => setCwd(e.target.value)} className={FIELD}>
               {projects.map((p) => <option key={p.id} value={p.cwd}>{p.name}</option>)}

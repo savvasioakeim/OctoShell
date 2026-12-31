@@ -26,6 +26,7 @@ export interface Clip {
   by: Omit<Owner, "id"> | null;
   /** What the agent did in its browser and what came of it, in seconds from the start. */
   steps?: { at: number; text: string }[];
+  gaps?: Gap[];
   /** Null when the file is gone. Not saved. */
   size?: number | null;
 }
@@ -36,6 +37,18 @@ interface Live {
   since: number;
   owner: Owner | null;
   steps: { at: number; text: string }[];
+  /** When it began. `since` moves on by each pause. */
+  begun: number;
+  pausedAt?: number;
+  gaps: Gap[];
+  /** Also while the agent thinks. */
+  whole?: boolean;
+}
+
+/** A pause: where it is in the video, in seconds, and how long it was. */
+interface Gap {
+  at: number;
+  ms: number;
 }
 
 /** What was changed in OBS, to be put back. */
@@ -83,7 +96,8 @@ class RecordingStore {
   private turn: Promise<unknown> = Promise.resolve();
   private onStarted: (() => void) | null = null;
   private onEnded = new Set<(clip: Clip | null) => void>();
-  private pausedAt: number | null = null;
+  private holds = new Set<string>();
+  private holding: Promise<void> = Promise.resolve();
   private limit: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -386,7 +400,7 @@ class RecordingStore {
 
   // ---- recording ----
 
-  start(title: string, target: Target, { owner = null, sound = false, fps }: { owner?: Owner | null; sound?: boolean; fps?: number } = {}): Promise<void> {
+  start(title: string, target: Target, { owner = null, sound = false, fps, whole }: { owner?: Owner | null; sound?: boolean; fps?: number; whole?: boolean } = {}): Promise<void> {
     return this.alone(async () => {
       const { live } = this.state;
       if (live) throw new Error(`Already recording "${live.title}"${live.owner ? ` for ${live.owner.project}` : ""}`);
@@ -411,7 +425,7 @@ class RecordingStore {
         });
         await this.ask("StartRecord");
         await started;
-        this.set({ live: { title, target, since: Date.now(), owner, steps: [] } });
+        this.set({ live: { title, target, since: Date.now(), begun: Date.now(), gaps: [], owner, steps: [], whole } });
         this.saveLeft();
         if (owner) this.limit = setTimeout(() => void this.stop().catch(() => {}), AGENT_LIMIT_MS);
       } catch (e) {
@@ -456,11 +470,13 @@ class RecordingStore {
       id: crypto.randomUUID(),
       path: String(data.outputPath),
       title: live.title,
-      at: live.since,
-      seconds: Math.round(((this.pausedAt ?? Date.now()) - live.since) / 1000),
+      at: live.begun ?? live.since,
+      seconds: Math.round(((live.pausedAt ?? Date.now()) - live.since) / 1000),
       ...(live.steps?.length ? { steps: live.steps } : {}),
+      ...(live.gaps?.length ? { gaps: live.gaps } : {}),
       by: live.owner && { name: live.owner.name, project: live.owner.project },
     };
+    this.holds.clear();
     this.set({ live: null });
     this.setClips([clip, ...this.state.clips]);
     this.saveLeft();
@@ -508,33 +524,49 @@ class RecordingStore {
     });
   }
 
-  /** Not a frame while the user signs in. Resolves with what goes on again. */
-  async pause(id: string): Promise<() => Promise<void>> {
-    const nothing = async () => {};
-    if (!id || this.state.live?.owner?.id !== id) return nothing;
-    try {
-      await this.ask("PauseRecord");
-    } catch {
-      // Rather no video than one with that in it.
-      await this.stop().catch(() => {});
-      return nothing;
-    }
-    this.pausedAt = Date.now();
-    return async () => {
-      const away = Date.now() - (this.pausedAt ?? Date.now());
-      this.pausedAt = null;
-      if (!this.state.live) return;
-      await this.ask("ResumeRecord").catch(() => {});
+  /** Not a frame while one of these goes on: the user signs in, or the agent thinks. */
+  hold(id: string, why: "signIn" | "thinking"): Promise<void> {
+    if (!id || this.state.live?.owner?.id !== id) return Promise.resolve();
+    this.holds.add(why);
+    return this.settleHolds();
+  }
+  release(why: "signIn" | "thinking"): Promise<void> {
+    return this.holds.delete(why) ? this.settleHolds() : this.holding;
+  }
+  private settleHolds(): Promise<void> {
+    this.holding = this.holding.then(async () => {
+      const { live } = this.state;
+      if (!live || this.holds.size > 0 === !!live.pausedAt) return;
+      try {
+        await this.ask(live.pausedAt ? "ResumeRecord" : "PauseRecord");
+      } catch {
+        const secret = this.holds.has("signIn");
+        this.holds.clear();
+        // Rather no video than one with that in it.
+        if (secret || live.pausedAt) void this.stop().catch(() => {});
+        return;
+      }
+      const now = Date.now();
+      const { live: still } = this.state;
+      if (!still) return;
+      if (!still.pausedAt) return this.set({ live: { ...still, pausedAt: now } });
       // The video knows nothing of that time.
-      if (this.state.live) this.set({ live: { ...this.state.live, since: this.state.live.since + away } });
-    };
+      const away = now - still.pausedAt;
+      this.set({ live: { ...still, pausedAt: undefined, since: still.since + away, gaps: [...(still.gaps ?? []), { at: (still.pausedAt - still.since) / 1000, ms: away }] } });
+    });
+    return this.holding;
+  }
+  /** Whether what this agent does in its browser is filmed, without the time it thinks. */
+  skipsThinking(id: string): boolean {
+    const { live } = this.state;
+    return !!live && live.owner?.id === id && live.target.kind === "window" && live.target.mouse === false && !live.whole;
   }
 
   /** Something that an agent did in its browser, or that happened there. */
   note(id: string, text: string): void {
     const { live } = this.state;
     if (live?.owner?.id !== id || live.steps.length >= 300) return;
-    live.steps.push({ at: Math.round(Date.now() - live.since) / 1000, text });
+    live.steps.push({ at: Math.round((live.pausedAt ?? Date.now()) - live.since) / 1000, text });
   }
 
   // ---- the videos ----
@@ -576,7 +608,7 @@ class RecordingStore {
         const every = number(args.every_ms, 1, 3_600_000);
         const [from, to] = [number(args.from, 0, 1e6), number(args.to, 0, 1e6)];
         const steps = clip.steps?.filter((s) => s.at >= (from ?? 0) - 0.5 && s.at <= (to ?? Infinity));
-        return { ok: true, video: clip.path, ...(steps?.length ? { did: steps.slice(0, 100).map((s) => `${s.at} ${s.text}`) } : {}), ...(await lookAt(clip.path, clip.at, { from, to, every })) };
+        return { ok: true, video: clip.path, ...(steps?.length ? { did: steps.slice(0, 100).map((s) => `${s.at} ${s.text}`) } : {}), ...(await lookAt(clip.path, (t) => clip.at + t * 1000 + (clip.gaps ?? []).reduce((sum, g) => sum + (g.at < t ? g.ms : 0), 0), { from, to, every })) };
       }
       if (op === "rec_picture") {
         if (!mine) throw new Error("You are not recording");
@@ -604,7 +636,7 @@ class RecordingStore {
       }
       if (titled && !chosen) throw new Error("the browser's window was not found");
       if (!url && !chosen) throw new Error("give a url, or the id of a window that is open now, from recordable_windows");
-      await this.start(title, chosen ? { kind: "window", ...chosen, ...(titled ? { mouse: false as const } : {}) } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60) });
+      await this.start(title, chosen ? { kind: "window", ...chosen, ...(titled ? { mouse: false as const } : {}) } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60), whole: args.waits === true });
       return { ok: true, recording: true, picture: await look().catch(() => null), note: "It is recording. Call stop_recording when you have shown it. It stops by itself after 10 minutes." };
     } catch (e) {
       return { ok: false, error: words(e) };

@@ -73,7 +73,7 @@ await scenario(async () => {
 
   await call("click", button("Add a sign-in"));
   await call("type", { name: "Name", text: "Anna" });
-  await call("type", { name: "Address", text: url });
+  await call("type", { name: "Link of the app", text: url });
   await call("click", button("Open and sign in"));
   check("its window opens, and the page says what to do", await appears(button("Done with Anna")));
   await enterCode();
@@ -103,7 +103,7 @@ await scenario(async () => {
   const later = await send("[signs]");
   check("the user is asked to sign in", await appears(button("Continue")));
   const filmed = process.platform === "win32";
-  if (filmed) check("and nothing is recorded meanwhile", obs.recording && obs.paused && !obs.resumed, [obs.recording, obs.paused, obs.resumed]);
+  if (filmed) check("and nothing is recorded meanwhile", obs.recording && obs.halted, [obs.recording, obs.halted]);
   console.log(`      ${screenshot("logins-ask")}`);
   await enterCode();
   await call("click", button("Continue"));

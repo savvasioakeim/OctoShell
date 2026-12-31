@@ -379,7 +379,7 @@ class BrowserStore {
     const { login, id } = b.tester;
     let finish = (_: boolean) => {};
     const over = new Promise<boolean>((ok) => { finish = ok; });
-    const filming = recordingStore.pause(id);
+    void recordingStore.hold(id, "signIn");
     // The user can also just close the window.
     const keeping = setInterval(() => void this.keep(b), 3000);
     const mark = (on: boolean) => {
@@ -400,7 +400,7 @@ class BrowserStore {
         b.signing = null;
         mark(false);
         if (yes && login) this.setLogins(this.logins.all.map((l) => (l.id === login.id ? { ...l, at: Date.now() } : l)));
-        await filming.then((goOn) => goOn());
+        await recordingStore.release("signIn");
         return yes;
       }),
       finish,
@@ -452,6 +452,32 @@ class BrowserStore {
     return { user_is_done: true, ...(await this.read(b, {})) };
   }
 
+  /** A number for each thing an agent does, so that an older wait knows it is over. */
+  private doing = new Map<string, number>();
+  private begin(key: string): number {
+    const n = (this.doing.get(key) ?? 0) + 1;
+    this.doing.set(key, n);
+    return n;
+  }
+  /** While the agent thinks and the page rests, a video of it stands still. */
+  private async rests(b: Browser): Promise<void> {
+    const { key, id } = b.tester;
+    const n = this.begin(key);
+    const now = () => this.doing.get(key) === n && this.open.has(key) && !b.signing && recordingStore.skipsThinking(id);
+    let still = false;
+    while (now()) {
+      await sleep(still ? 200 : 400);
+      if (!now()) return;
+      const quiet: number = b.page.loading.size ? 0 : await b.inPage("octo.quietFor()").catch(() => 0);
+      if (!now()) return;
+      const rest: boolean = quiet > (still ? 300 : 1200);
+      if (rest === still) continue;
+      still = rest;
+      await (still ? recordingStore.hold(id, "thinking") : recordingStore.release("thinking"));
+      if (!now() && still) await recordingStore.release("thinking");
+    }
+  }
+
   /** Give the window a title that no other has while `look` finds it among all windows. */
   async named<T>(who: Tester, look: (title: string) => Promise<T>): Promise<T> {
     const b = await this.reach(this.place(who), false);
@@ -467,6 +493,7 @@ class BrowserStore {
     try {
       return await look(title);
     } finally {
+      void this.rests(b).catch(() => {});
       await main(`if (document.title === ${js(title)}) document.title = ${js(before)}`).catch(() => {});
     }
   }
@@ -494,6 +521,8 @@ class BrowserStore {
     } catch (e) {
       return { ok: false, error: words(e) };
     }
+    this.begin(tester.key);
+    if (recordingStore.skipsThinking(who.id)) await recordingStore.release("thinking");
     // Two agents of one project share the window, one after the other.
     const before = this.turns.get(tester.key) ?? Promise.resolve();
     const work = before.then(() => this.carryOut(op, args, tester));
@@ -504,6 +533,7 @@ class BrowserStore {
       return { ok: false, error: words(e) };
     } finally {
       if (this.open.has(tester.key)) this.rest(tester.key);
+      if (recordingStore.skipsThinking(who.id)) void this.open.get(tester.key)?.then((b) => this.rests(b)).catch(() => {});
     }
   }
 

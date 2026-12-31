@@ -171,7 +171,7 @@ export function RecordingWorkspace() {
           <div className="flex min-w-0 flex-col gap-3">
             {live ? (
               <div className="rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2.5 text-xs">
-                <div className="flex items-center gap-2 text-sm font-medium text-red-300"><RecordingIcon /> Recording <Elapsed since={live.since} /></div>
+                <div className="flex items-center gap-2 text-sm font-medium text-red-300"><RecordingIcon /> Recording <Elapsed since={live.since} until={live.pausedAt} /></div>
                 <div className="mt-1 break-words text-gray-200">{live.title}</div>
                 {live.owner && <div className="mt-0.5 text-muted">{live.owner.name} in {live.owner.project}</div>}
               </div>

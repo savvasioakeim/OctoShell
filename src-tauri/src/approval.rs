@@ -133,6 +133,7 @@ if (BROWSER) TOOLS.push(
 );
 if (BROWSER && RECORDING) {
   const start = TOOLS.find((t) => t.name === "start_recording");
+  start.inputSchema.properties.waits = { type: "boolean", description: "Of your browser, the time in which you think and the page rests is left out of the video. true films that too, for what moves without changing the page, such as an animation or a drawing." };
   start.inputSchema.properties.browser = { type: "boolean", description: "Record the window of browser_open, instead of a window or url. What you do there with browser_act is kept with its time in the video, and recording_frames returns it next to what changed on screen." };
 }
 const OPS = { browser_open: "br_open", browser_act: "br_act", browser_read: "br_read", browser_picture: "br_picture", browser_log: "br_log", browser_sign_in: "br_sign_in", browser_close: "br_close", recordable_windows: "rec_windows", start_recording: "rec_start", recording_picture: "rec_picture", stop_recording: "rec_stop", recording_frames: "rec_frames", recording_settings: "rec_settings", list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related" };

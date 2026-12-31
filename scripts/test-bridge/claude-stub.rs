@@ -17,7 +17,7 @@
 //! `[film and forget]` never stops it. `[obs {..}]` asks for these settings of OBS, `[frames {..}]` for these frames, and
 //! `[do br_open {..}]` for anything by its name.
 //! `[taped {..}]` does this in its browser while it records it.
-//! `[signs]` asks the user to sign in there, also while it records.
+//! `[thinks]` thinks for a while between two clicks in a recording. `[signs]` asks the user to sign in there, also while it records.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[commit a.txt]` writes that file and commits it, after a wait. As the review agent it keeps its prompt in
 //! `reviews/` and passes the work, or blocks it when the task has `[block]`.
@@ -362,6 +362,15 @@ fn main() {
         sleep(Duration::from_millis(3000));
         let ended = if last.contains("[film and forget]") { String::new() } else { octo(&args, "rec_stop", "{}") };
         format!("stub: tools {has}, windows {windows}, started {started}, ended {ended}")
+    } else if last.contains("[thinks]") {
+        let step = r#"{"steps":[{"do":"click","text":"Save"}]}"#;
+        octo(&args, "rec_start", r#"{"title":"Thinking","browser":true}"#);
+        octo(&args, "br_act", step);
+        sleep(Duration::from_millis(7000));
+        octo(&args, "br_act", step);
+        sleep(Duration::from_millis(3000));
+        octo(&args, "rec_stop", "{}");
+        format!("stub: thinks {}", octo(&args, "rec_frames", "{}"))
     } else if last.contains("[signs]") {
         octo(&args, "rec_start", r#"{"title":"With a sign-in","browser":true}"#);
         let signed = octo(&args, "br_sign_in", r#"{"why":"To test the orders"}"#);
