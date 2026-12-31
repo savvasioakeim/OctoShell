@@ -4,10 +4,25 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
+import { WHOLE, way, type View } from "./camera";
 import { lookAt } from "./frames";
 import { Obs, WrongPassword } from "./obs";
 
-export type Target = { kind: "window"; id: string; name: string; mouse?: false } | { kind: "page"; url: string; width?: number; height?: number } | { kind: "obs" };
+export type Target = { kind: "window"; id: string; name: string; mouse?: false; /** Only the page, of this many pixels, for a promo. */ promo?: { width: number; height: number } } | { kind: "page"; url: string; width?: number; height?: number } | { kind: "obs" };
+
+/** A window of which only the page is filmed, and from where. */
+interface Camera {
+  sceneItemId: number;
+  fps: number;
+  view: View;
+  /** Of the video. */
+  width: number;
+  height: number;
+  /** From the page's pixels to those of the video. */
+  scale: number;
+  cropRight: number;
+  cropBottom: number;
+}
 
 /** The agent that records. */
 export interface Owner {
@@ -272,12 +287,42 @@ class RecordingStore {
 
   /** Smaller when it doesn't fit, never larger: that blurs. OBS scales its sources when the size
    *  of its picture changes, so that has to be said too. */
+  // ---- the camera of a promo ----
+
+  private camera: Camera | null = null;
+  private panning: Promise<unknown> = Promise.resolve();
+  private seenFrom(c: Camera, { x, y, z }: View) {
+    const scale = c.scale * z;
+    return {
+      sceneName: SCENE,
+      sceneItemId: c.sceneItemId,
+      sceneItemTransform: {
+        boundsType: "OBS_BOUNDS_NONE", alignment: 5, cropLeft: 0, cropTop: 0, cropRight: c.cropRight, cropBottom: c.cropBottom, scaleX: scale, scaleY: scale,
+        positionX: c.width / 2 - x * c.width * z, positionY: c.height / 2 - y * c.height * z,
+      },
+    };
+  }
+  /** Where it looks, when it films a promo. */
+  get view(): View | null {
+    return this.camera?.view ?? null;
+  }
+  /** Look there, smoothly. Resolves on arrival. */
+  look(to: View, ms = 800): Promise<void> {
+    const { camera: c } = this;
+    if (!c || (c.view.x === to.x && c.view.y === to.y && c.view.z === to.z)) return Promise.resolve();
+    const path = way(c.view, to, Math.round((ms / 1000) * c.fps));
+    c.view = to;
+    const mine = this.panning.then(() => (this.camera === c ? this.obs?.frames("SetSceneItemTransform", path.map((v) => this.seenFrom(c, v))) : undefined)).then(() => {}, () => {});
+    this.panning = mine;
+    return mine;
+  }
+
   private async fit(sceneItemId: number): Promise<void> {
     const { baseWidth, baseHeight } = await this.ask("GetVideoSettings");
     await this.ask("SetSceneItemTransform", {
       sceneName: SCENE,
       sceneItemId,
-      sceneItemTransform: { scaleX: 1, scaleY: 1, boundsType: "OBS_BOUNDS_MAX_ONLY", boundsAlignment: 0, boundsWidth: baseWidth, boundsHeight: baseHeight, positionX: 0, positionY: 0, alignment: 5 },
+      sceneItemTransform: { cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0, scaleX: 1, scaleY: 1, boundsType: "OBS_BOUNDS_MAX_ONLY", boundsAlignment: 0, boundsWidth: baseWidth, boundsHeight: baseHeight, positionX: 0, positionY: 0, alignment: 5 },
     });
   }
 
@@ -342,6 +387,7 @@ class RecordingStore {
   }
 
   private async front(target: Target, fps = 60): Promise<void> {
+    this.camera = null;
     if (target.kind === "obs") return this.putBack();
     for (const [ask, what] of [["GetStreamStatus", "streaming"], ["GetVirtualCamStatus", "running its virtual camera"]] as const) {
       // Without a virtual camera installed, the question is an error.
@@ -369,6 +415,16 @@ class RecordingStore {
     const { sceneItemId } = await this.ask("GetSceneItemId", { sceneName: SCENE, sourceName: name });
     if (sized) {
       const size = target.kind === "page" ? { width: target.width ?? 1920, height: target.height ?? 1080 } : await this.measure(sceneItemId);
+      const promo = target.kind === "window" ? target.promo : undefined;
+      if (size && promo) {
+        const [w, h] = [Math.min(size.width, Math.round(promo.width)), Math.min(size.height, Math.round(promo.height))];
+        const shrink = Math.min(1, 1920 / Math.max(w, h));
+        await this.resize(w * shrink, h * shrink, fps);
+        const { baseWidth, baseHeight } = await this.ask("GetVideoSettings");
+        this.camera = { sceneItemId, fps, view: WHOLE, width: baseWidth, height: baseHeight, scale: Math.max(baseWidth / w, baseHeight / h), cropRight: Math.round(size.width - w), cropBottom: Math.round(size.height - h) };
+        await this.ask("SetSceneItemTransform", this.seenFrom(this.camera, WHOLE));
+        return;
+      }
       if (size) await this.resize(size.width, size.height, fps);
     }
     await this.fit(sceneItemId);
@@ -479,6 +535,7 @@ class RecordingStore {
       by: live.owner && { name: live.owner.name, project: live.owner.project },
     };
     this.holds.clear();
+    this.camera = null;
     this.set({ live: null });
     this.setClips([clip, ...this.state.clips]);
     this.saveLeft();
@@ -595,7 +652,7 @@ class RecordingStore {
   // ---- agents ----
 
   /** Carry out one request of an agent's recording tools. */
-  async answer(op: string, args: Record<string, unknown>, owner: Owner, titled = ""): Promise<Record<string, unknown>> {
+  async answer(op: string, args: Record<string, unknown>, owner: Owner, titled = "", promo?: { width: number; height: number }): Promise<Record<string, unknown>> {
     const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
     const mine = this.state.live?.owner?.id === owner.id;
     const number = (v: unknown, least: number, most: number) => (typeof v === "number" && isFinite(v) ? Math.min(most, Math.max(least, v)) : undefined);
@@ -605,6 +662,11 @@ class RecordingStore {
       if (!this.state.agents && !owner.asked) throw new Error("The user does not let agents record. It is a switch in OctoShell's Recording workspace.");
       if (op === "rec_stop") {
         if (!mine) throw new Error("You are not recording");
+        if (this.camera) {
+          await this.release("thinking");
+          await this.look(WHOLE);
+          await sleep(900);
+        }
         const { path, seconds } = await this.stop();
         return { ok: true, path, seconds };
       }
@@ -644,7 +706,7 @@ class RecordingStore {
       }
       if (titled && !chosen) throw new Error("the browser's window was not found");
       if (!url && !chosen) throw new Error("give a url, or the id of a window that is open now, from recordable_windows");
-      await this.start(title, chosen ? { kind: "window", ...chosen, ...(titled ? { mouse: false as const } : {}) } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60), whole: args.waits === true });
+      await this.start(title, chosen ? { kind: "window", ...chosen, ...(titled ? { mouse: false as const, promo } : {}) } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60), whole: args.waits === true });
       return { ok: true, recording: true, picture: await look().catch(() => null), note: "It is recording. Call stop_recording when you have shown it. It stops by itself after 10 minutes." };
     } catch (e) {
       return { ok: false, error: words(e) };

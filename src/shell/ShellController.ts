@@ -1059,7 +1059,7 @@ export class ShellController {
       const name = { claude: "Claude", gemini: "Gemini", "acp-codex": "Codex" }[this.agentProvider as string] ?? "An agent";
       const owner = { id: this.sessionId, name, project: this.serviceLabel() };
       if (op !== "rec_start" || args.browser !== true) return recordingStore.answer(op, args, owner);
-      return browserStore.named(this.tester(), (title) => recordingStore.answer(op, { title: args.title, fps: args.fps, waits: args.waits }, owner, title))
+      return browserStore.named(this.tester(), (title, promo) => recordingStore.answer(op, { title: args.title, fps: args.fps, waits: args.waits }, owner, title, promo), args.promo === true)
         .catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
     }
     if (op.startsWith("br_")) return browserStore.answer(op, args, this.tester());

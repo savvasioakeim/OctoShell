@@ -3,6 +3,7 @@
 // user opens stay the user's. Pages of this computer open freely, for others the user is asked.
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { WHOLE, shows, toward } from "../recording/camera";
 import { recordingStore } from "../recording/recordingStore";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Cdp } from "./cdp";
@@ -69,6 +70,10 @@ class Browser {
   /** The user has the window, to sign in. */
   signing: Signing | null = null;
   drag: ((data: unknown) => void) | null = null;
+  /** It is filmed for others to see: slower, on the whole screen, with a camera that goes along. */
+  promo = false;
+  /** Nothing has moved in it yet. */
+  opening = false;
   /** What came up on the page, with its place in the video. */
   seen: { line: string; at?: number }[] = [];
   constructor(readonly cdp: Cdp, readonly allowed: Set<string>, public tester: Placed) {}
@@ -489,23 +494,69 @@ class BrowserStore {
   }
 
   /** Give the window a title that no other has while `look` finds it among all windows. */
-  async named<T>(who: Tester, look: (title: string) => Promise<T>): Promise<T> {
+  async named<T extends Args>(who: Tester, look: (title: string, promo?: { width: number; height: number }) => Promise<T>, promo = false): Promise<T> {
     const b = await this.reach(this.place(who), false);
     const title = `octo ${crypto.randomUUID().slice(0, 8)}`;
     const main = (expression: string) => b.ask("Runtime.evaluate", { expression, returnByValue: true });
     const before = (await main("document.title")).result.value;
     // A small window would be blurred by whoever watches the video on the whole screen.
-    if (b.shape) await this.reshape(b);
+    const leave = promo ? await this.stage(b) : null;
+    if (promo) { /* it is as large as it gets */ }
+    else if (b.shape) await this.reshape(b);
     else await this.enlarge(b);
     // Only the tab in front gives the window its title.
     await b.ask("Page.bringToFront");
     await main(`document.title = ${js(title)}`);
+    let filmed = false;
     try {
-      return await look(title);
+      const said = await look(title, leave?.size);
+      filmed = said.ok === true;
+      return said;
     } finally {
+      if (filmed && leave) {
+        const off = recordingStore.subscribe(() => {
+          if (recordingStore.getSnapshot().live) return;
+          off();
+          void leave.stage().catch(() => {});
+        });
+      } else await leave?.stage().catch(() => {});
       void this.rests(b).catch(() => {});
       await main(`if (document.title === ${js(title)}) document.title = ${js(before)}`).catch(() => {});
     }
+  }
+
+  /** The whole screen for the page, without the browser around it, until `stage` is called. */
+  private async stage(b: Browser) {
+    const { shape } = b;
+    const width = shape?.width ?? 1600;
+    b.shape = { width, height: shape?.height ?? Math.round((width * 9) / 16), phone: !!shape?.phone };
+    const full = async (windowState: "fullscreen" | "normal") => {
+      const { windowId } = await b.cdp.ask("Browser.getWindowForTarget", { targetId: b.page.target });
+      await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { windowState } });
+      await sleep(600);
+    };
+    await this.enlarge(b);
+    await full("fullscreen");
+    const size = await this.reshape(b);
+    b.promo = true;
+    b.opening = true;
+    await b.ask("Emulation.setScrollbarsHidden", { hidden: true }).catch(() => {});
+    return {
+      size,
+      stage: async () => {
+        b.promo = false;
+        b.shape = shape;
+        await b.ask("Emulation.setScrollbarsHidden", { hidden: false }).catch(() => {});
+        await full("normal");
+        await this.reshape(b);
+      },
+    };
+  }
+
+  /** What a page of this size shows of it, for the camera. */
+  private part(b: Browser, { x, y, width, height }: Point["box"]): Point["box"] {
+    const [w, h] = [b.shape?.width ?? 1, b.shape?.height ?? 1];
+    return { x: x / w, y: y / h, width: width / w, height: height / h };
   }
 
   // ---- what an agent asks ----
@@ -642,7 +693,7 @@ class BrowserStore {
   }
 
   /** The page in the size asked for, drawn as large as the window allows: letters stay sharp, as they are drawn anew. */
-  private async reshape(b: Browser): Promise<void> {
+  private async reshape(b: Browser): Promise<{ width: number; height: number } | undefined> {
     const { page, shape } = b;
     await b.ask("Emulation.clearDeviceMetricsOverride");
     await b.ask("Emulation.setTouchEmulationEnabled", { enabled: !!shape?.phone });
@@ -650,7 +701,7 @@ class BrowserStore {
     page.at = null;
     await this.enlarge(b);
     if (!shape) return;
-    const { w, h, dw, dh } = (await b.ask("Runtime.evaluate", { expression: "({ w: innerWidth, h: innerHeight, dw: outerWidth - innerWidth, dh: outerHeight - innerHeight })", returnByValue: true })).result.value;
+    const { w, h, dw, dh, d } = (await b.ask("Runtime.evaluate", { expression: "({ w: innerWidth, h: innerHeight, dw: outerWidth - innerWidth, dh: outerHeight - innerHeight, d: devicePixelRatio })", returnByValue: true })).result.value;
     const [width, height] = [shape.width ?? w, shape.height ?? h];
     page.scale = Math.min(w / width, h / height);
     await b.ask("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: shape.phone, scale: page.scale, dontSetVisibleSize: true });
@@ -658,6 +709,7 @@ class BrowserStore {
     const { windowId, bounds } = await b.cdp.ask("Browser.getWindowForTarget", { targetId: page.target });
     if (bounds.windowState === "normal") await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { width: Math.ceil(width * page.scale + dw), height: Math.ceil(height * page.scale + dh) } });
     await sleep(150);
+    return { width: width * page.scale * d, height: height * page.scale * d };
   }
 
   private async read(b: Browser, args: Args): Promise<Args> {
@@ -709,13 +761,18 @@ class BrowserStore {
     const did: string[] = [];
     let failed: string | undefined;
     const end = Date.now() + PATIENCE_MS;
+    // Whoever watches sees first where they are.
+    if (b.promo && b.opening) await sleep(1000);
+    b.opening = false;
     for (const step of steps) {
       const clock = new Date().toISOString().slice(11, 23);
       try {
         if (Date.now() > end) throw new Error("there was no time left for this and what follows");
+        const [since, at] = [await b.inPage("Date.now()"), b.promo ? (await b.inPage("octo.page()")).url : ""];
         const done = await this.step(b, step, end);
         did.push(`${clock} ${done}`);
         await b.settle();
+        if (b.promo) await this.follow(b, since, at);
         if (b.waitingFor.size) {
           const hosts = [...b.waitingFor.keys()].join(", ");
           const may = await b.answered([...b.waitingFor.values()], end - Date.now());
@@ -756,11 +813,33 @@ class BrowserStore {
     await b.ask("Input.dispatchMouseEvent", { type, x: x * scale, y: y * scale, ...more });
   }
 
+  /** After a step of a promo: show what came of it, and leave time to see it. */
+  private async follow(b: Browser, since: number, url: string): Promise<void> {
+    const view = recordingStore.view;
+    if (view && view.z > 1) {
+      const box: Point["box"] | null = await b.inPage(`octo.changedSince(${since})`);
+      if ((await b.inPage("octo.page()")).url !== url || (box && !shows(view, this.part(b, box)))) await recordingStore.look(WHOLE);
+    }
+    await sleep(700);
+  }
+
   /** The mouse goes there as a hand moves it, over all that lies between, and is seen in the page. */
   private async glide(b: Browser, x: number, y: number, move = (x: number, y: number) => this.mouse(b, "mouseMoved", x, y)): Promise<void> {
     const { page } = b;
     page.at ??= await b.inPage("octo.page()").then((p) => ({ x: p.width / 2, y: p.height / 2 }));
     const from = page.at!;
+    if (b.promo) {
+      const ms = Math.min(1100, Math.max(450, Math.hypot(x - from.x, y - from.y) * 1.1));
+      const began = performance.now();
+      if (page.world !== null) void b.ask("Runtime.evaluate", { expression: `octo.travel(${from.x}, ${from.y}, ${x}, ${y}, ${ms})`, contextId: page.world }).catch(() => {});
+      for (let t = 0; t < 1; await sleep(25)) {
+        t = Math.min(1, (performance.now() - began) / ms);
+        const part = t * t * (3 - 2 * t);
+        await move(from.x + (x - from.x) * part, from.y + (y - from.y) * part);
+      }
+      page.at = { x, y };
+      return sleep(120);
+    }
     const steps = Math.min(18, Math.max(5, Math.round(Math.hypot(x - from.x, y - from.y) / 50)));
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
@@ -788,15 +867,24 @@ class BrowserStore {
 
   /** Move onto it. What comes under the mouse can move, so look again on arrival. */
   private async reachFor(b: Browser, step: Args, what: string): Promise<Point> {
+    if (b.promo && (step.ref || step.text)) await this.bring(b, what);
     let p = await this.aim(b, step, what);
     for (let i = 0; i < 3; i++) {
-      await this.glide(b, p.x, p.y);
+      const seen = b.promo && recordingStore.view;
+      await Promise.all([this.glide(b, p.x, p.y), seen && recordingStore.look(toward(seen, this.part(b, p.box)), 900)]);
       if (!p.ref) return p;
       const again = await this.aim(b, { ...step, ref: p.ref }, js({ ref: p.ref }));
       if (Math.hypot(again.x - p.x, again.y - p.y) < 3) return p;
       p = { ...again, name: p.name };
     }
     return p;
+  }
+
+  /** Scroll there as a person would, with the whole page in the picture. */
+  private async bring(b: Browser, what: string): Promise<void> {
+    if (!(await b.inPage(`octo.far(${what})`).catch(() => false))) return;
+    await recordingStore.look(WHOLE);
+    await b.inPage(`octo.far(${what}, true)`);
   }
 
   private async tap(b: Browser, { x, y }: { x: number; y: number }, button = "left", times = 1) {
@@ -825,7 +913,7 @@ class BrowserStore {
         const p = await this.reachFor(b, step, what);
         const said = note(`${step.do} ${p.name}`);
         // Many hints come only after a while.
-        if (step.do === "hover") await sleep(num(step.ms, 0, 10_000) ?? 600);
+        if (step.do === "hover") await sleep(num(step.ms, 0, 10_000) ?? (b.promo ? 1200 : 600));
         else await this.tap(b, p, step.do === "right_click" ? "right" : "left", step.do === "double_click" ? 2 : 1);
         return said;
       }
@@ -846,7 +934,10 @@ class BrowserStore {
         const letters = [...value];
         // Key by key, as pages listen to keys. A long text at once.
         if (letters.length > 300) await b.ask("Input.insertText", { text: value });
-        else for (const c of letters) await this.press(b, c === "\n" ? "Enter" : c === " " ? "Space" : c);
+        else for (const c of letters) {
+          await this.press(b, c === "\n" ? "Enter" : c === " " ? "Space" : c);
+          if (b.promo && letters.length < 80) await sleep(45 + Math.random() * 50);
+        }
         if (step.enter === true) await this.press(b, "Enter");
         return said;
       }
@@ -857,18 +948,27 @@ class BrowserStore {
         return said;
       }
       case "select": {
+        if (b.promo) await this.reachFor(b, step, what);
         const name = await b.inPage(`octo.choose(${what}, ${js(str(step.value))})`);
         return note(`select ${js(step.value)} in ${name}`);
       }
       case "scroll": {
+        if (b.promo) await recordingStore.look(WHOLE);
         if (step.to === "top" || step.to === "bottom") {
-          await b.inPage(`octo.scroll(${js(step.to)})`);
+          await b.inPage(`octo.scroll(${js(step.to)}, ${b.promo})`);
           return note(`scroll to the ${step.to}`);
         }
         const deltaY = num(step.by, -20_000, 20_000) ?? 600;
         const over = step.ref || step.text ? await point() : await b.inPage("octo.page()").then((p) => ({ x: p.width / 2, y: p.height / 2 }));
         if (step.ref || step.text) await this.glide(b, over.x, over.y);
-        await this.mouse(b, "mouseWheel", over.x, over.y, { deltaX: 0, deltaY });
+        const parts = b.promo ? 30 : 1;
+        for (let i = 0, done = 0; i < parts; i++) {
+          const t = (i + 1) / parts;
+          const to = Math.round(deltaY * t * t * (3 - 2 * t));
+          await this.mouse(b, "mouseWheel", over.x, over.y, { deltaX: 0, deltaY: to - done });
+          done = to;
+          if (b.promo) await sleep(16);
+        }
         await sleep(150);
         return note(`scroll by ${deltaY}`);
       }

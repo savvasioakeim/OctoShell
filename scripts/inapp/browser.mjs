@@ -170,6 +170,16 @@ await scenario(async () => {
     const [first, second] = [...thought.matchAll(/"([\d.]+) click/g)].map((m) => Number(m[1]));
     check("the time in which the agent thinks is not in it", second - first > 0.5 && second - first < 4, [first, second, thought.slice(0, 300)]);
     check("and it went on for the next click", obs.resumed && obs.paused, obs.paused);
+    const size = async () => (await ask("br_read")).size;
+    const normal = await size();
+    await call("type", { text: `[promo ${JSON.stringify({ steps: [click("Save"), click("Card")] })}]`, submit: true });
+    const promo = (await until("the promo", (s) => !active(s).agent.busy && active(s).blocks.at(-1).text?.startsWith("stub: taped") && active(s), { ms: 90_000 })).blocks.at(-1).text;
+    const [closer, back] = [obs.moves?.[0], obs.moves?.at(-1)];
+    check("a promo goes closer to the click, frame by frame", closer?.length > 30 && closer.at(-1).scaleX / closer[0].scaleX > 1.5 && closer.every((m, i) => !i || m.scaleX >= closer[i - 1].scaleX), [obs.moves?.length, closer?.length, promo.slice(0, 300)]);
+    check("never past the edge of the page", obs.moves?.flat().every((m) => m.positionX <= 0.01 && m.positionY <= 0.01));
+    check("and ends with the whole page", back && Math.abs(back.at(-1).positionX) < 0.01 && back.at(-1).scaleX < closer.at(-1).scaleX);
+    await sleep(2500);
+    check("after it the browser is as before", (await size()) === normal, [normal, await size()]);
     await call("click", button("Recording: nothing now"));
     check("the user sees it with the video", await appears("What the agent did"));
     await call("click", { text: "What the agent did" });

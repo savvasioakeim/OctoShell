@@ -109,6 +109,10 @@ export async function startObs(at, videos) {
         if (op === 1) {
           if (d.authentication === sha(sha(PASSWORD + salt) + challenge)) { sockets.add(s); send(s, { op: 2, d: { negotiatedRpcVersion: 1 } }); }
           else s.end(Buffer.from([0x88, 2, 4009 >> 8, 4009 & 255]));
+        } else if (op === 8) {
+          const moves = d.requests.filter((r) => r.requestType !== "Sleep");
+          obs.moves = [...(obs.moves ?? []), moves.map((r) => r.requestData.sceneItemTransform)];
+          setTimeout(() => send(s, { op: 9, d: { requestId: d.requestId, results: [] } }), moves.length * 16);
         } else if (op === 6) {
           obs.asked.push(d.requestType);
           const responseData = answers[d.requestType]?.(d.requestData ?? {});

@@ -42,6 +42,9 @@ export class Obs {
           ok(obs);
         } else if (op === 5) {
           on.event(d.eventType, d.eventData ?? {});
+        } else if (op === 9) {
+          obs.waiting.get(d.requestId)?.ok({});
+          obs.waiting.delete(d.requestId);
         } else if (op === 7) {
           const w = obs.waiting.get(d.requestId);
           obs.waiting.delete(d.requestId);
@@ -49,6 +52,18 @@ export class Obs {
           else w?.no(new Error(`OBS refused ${d.requestType}${d.requestStatus.comment ? `: ${d.requestStatus.comment}` : ` (${d.requestStatus.code})`}`));
         }
       };
+    });
+  }
+
+  /** One request for each frame that OBS draws. Done when the last one is. */
+  frames(requestType: string, each: Data[]): Promise<Data> {
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("OBS closed"));
+    const requestId = String(++this.n);
+    const requests = each.flatMap((requestData) => [{ requestType, requestData }, { requestType: "Sleep", requestData: { sleepFrames: 1 } }]);
+    return new Promise((ok, no) => {
+      this.waiting.set(requestId, { ok, no });
+      // 1: in step with its frames.
+      this.ws.send(JSON.stringify({ op: 8, d: { requestId, executionType: 1, haltOnFailure: false, requests } }));
     });
   }
 

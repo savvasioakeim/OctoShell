@@ -393,8 +393,9 @@ fn main() {
         let signed = octo(&args, "br_sign_in", r#"{"why":"To test the orders"}"#);
         octo(&args, "rec_stop", "{}");
         format!("stub: signs {signed}")
-    } else if let Some(at) = last.find("[taped ") {
-        let started = octo(&args, "rec_start", r#"{"title":"The browser","browser":true}"#);
+    } else if let Some(at) = last.find("[taped ").or(last.find("[promo ")) {
+        let promo = last.contains("[promo ");
+        let started = octo(&args, "rec_start", &format!(r#"{{"title":"The browser","browser":true,"promo":{promo}}}"#));
         octo(&args, "br_act", &last[at + 7..last.rfind(']').unwrap()]);
         sleep(Duration::from_millis(500));
         octo(&args, "rec_stop", "{}");

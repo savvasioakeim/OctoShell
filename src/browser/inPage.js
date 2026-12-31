@@ -8,7 +8,16 @@
   let changed = Date.now();
   let pointer = null;
   let ring = null;
-  new MutationObserver((all) => { if (all.some((m) => ![...m.addedNodes, ...m.removedNodes].includes(pointer))) changed = Date.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  let drawn = null;
+  /** What changed last, for a camera that should not miss it. */
+  let touched = [];
+  new MutationObserver((all) => {
+    const own = all.filter((m) => ![...m.addedNodes, ...m.removedNodes].includes(pointer));
+    if (!own.length) return;
+    changed = Date.now();
+    for (const m of own) for (const n of m.addedNodes.length ? m.addedNodes : [m.target]) touched.push({ at: changed, el: n.nodeType === 1 ? n : n.parentElement });
+    if (touched.length > 400) touched = touched.slice(-200);
+  }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
   const refOf = (el) => {
     if (!refs.has(el)) { refs.set(el, `e${++count}`); byRef.set(`e${count}`, new WeakRef(el)); }
@@ -164,6 +173,28 @@
     throw new Error(why);
   }
 
+  /** What `jump` scrolls, scrolled at the pace of a hand. */
+  async function rolled(jump, from) {
+    const boxes = [];
+    for (let el = from; el; el = parentOf(el)) boxes.push([el, el.scrollLeft, el.scrollTop]);
+    jump();
+    const ways = boxes.map(([el, x, y]) => ({ el, x, y, dx: el.scrollLeft - x, dy: el.scrollTop - y })).filter((w) => w.dx || w.dy);
+    if (!ways.length) return;
+    const ms = Math.min(1400, 500 + Math.max(...ways.map((w) => Math.abs(w.dx) + Math.abs(w.dy))) * 0.6);
+    const to = (part) => { for (const w of ways) w.el.scrollTo({ left: w.x + w.dx * part, top: w.y + w.dy * part, behavior: "instant" }); };
+    to(0);
+    await new Promise((ok) => {
+      const began = performance.now();
+      const frame = (now) => {
+        const t = Math.min(1, Math.max(0, (now - began) / ms));
+        to(t * t * (3 - 2 * t));
+        if (t < 1) requestAnimationFrame(frame);
+        else ok();
+      };
+      requestAnimationFrame(frame);
+    });
+  }
+
   /** The mouse as the user sees it, also in videos: above all, and in nobody's way. */
   function drawMouse() {
     pointer = document.createElement("octo-mouse");
@@ -176,7 +207,7 @@
       for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v);
       return parent.appendChild(el);
     };
-    const root = svg("svg", { width: 60, height: 60, viewBox: "-30 -30 60 60" }, pointer.attachShadow({ mode: "closed" }));
+    const root = drawn = svg("svg", { width: 60, height: 60, viewBox: "-30 -30 60 60" }, pointer.attachShadow({ mode: "closed" }));
     Object.assign(root.style, { position: "absolute", left: "-30px", top: "-30px", pointerEvents: "none" });
     ring = svg("circle", { r: 16, fill: "#7c5cff55", stroke: "#7c5cff", "stroke-width": 2, opacity: 0 }, root);
     svg("path", { d: "M0 0V19L4.6 14.8L7.6 21.6L11 20.1L8.1 13.5H14.2Z", fill: "#111", stroke: "#fff", "stroke-width": 1.6, "stroke-linejoin": "round" }, root);
@@ -196,6 +227,32 @@
     element: find,
     target,
     page: () => ({ title: document.title, url: location.href, width: innerWidth, height: innerHeight, scrolled: Math.round(scrollY), long: Math.round(document.documentElement.scrollHeight) }),
+    /** The part of the page that changed since then, if any of it can be seen. */
+    changedSince(at) {
+      let box = null;
+      for (const { el } of touched.filter((t) => t.at >= at && t.el?.isConnected && t.el !== document.body && t.el !== document.documentElement && t.el.closest("body") && seen(t.el))) {
+        const r = el.getBoundingClientRect();
+        const [l, t, right, b] = [Math.max(0, r.left), Math.max(0, r.top), Math.min(innerWidth, r.right), Math.min(innerHeight, r.bottom)];
+        if (right <= l || b <= t) continue;
+        box = box ? [Math.min(box[0], l), Math.min(box[1], t), Math.max(box[2], right), Math.max(box[3], b)] : [l, t, right, b];
+      }
+      return box && { x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] };
+    },
+    /** Whether one has to scroll to it, and with `go` do so as a person would. */
+    async far(what, go) {
+      const el = find(what);
+      const r = el.getBoundingClientRect();
+      if (r.top >= 60 && r.bottom <= innerHeight - 60 && r.left >= 0 && r.right <= innerWidth) return false;
+      if (!go) return true;
+      await rolled(() => el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }), el);
+      return true;
+    },
+    /** The mouse on its way, drawn by the browser itself: no frame is missed. */
+    travel(x0, y0, x1, y1, ms) {
+      this.mouse(x1, y1, true);
+      // The pointer itself takes no animation, as its own style comes before all others.
+      drawn.animate(Array.from({ length: 31 }, (_, i) => { const t = i / 30, p = 1 - t * t * (3 - 2 * t); return { translate: `${(x0 - x1) * p}px ${(y0 - y1) * p}px` }; }), { duration: ms });
+    },
     quietFor: () => Date.now() - changed,
     says: (text) => (document.body?.innerText ?? "").toLowerCase().includes(text.toLowerCase()),
     clear(what) {
@@ -214,8 +271,9 @@
       el.dispatchEvent(new Event("change", { bubbles: true }));
       return describe(el, "select");
     },
-    scroll(to) {
-      scrollTo({ top: to === "top" ? 0 : document.documentElement.scrollHeight, behavior: "instant" });
+    scroll(to, slow) {
+      const go = () => scrollTo({ top: to === "top" ? 0 : document.documentElement.scrollHeight, behavior: "instant" });
+      return slow ? rolled(go, document.documentElement) : go();
     },
     async show(what) {
       const el = find(what);
