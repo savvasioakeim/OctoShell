@@ -53,9 +53,11 @@ test("steps after the end of the video do no harm", () => {
   assert.ok(plan([], {}, 3).seconds === 3);
 });
 
-test("the size is even and at most 1920", () => {
-  assert.deepEqual(sizeOf(2560, 1440), { width: 1920, height: 1080 });
-  assert.deepEqual(sizeOf(663, 1435), { width: 664, height: 1436 });
+test("the size is even, as large as was chosen, and never larger than it was filmed", () => {
+  assert.deepEqual(sizeOf(2560, 1440, 1920), { width: 1920, height: 1080 });
+  assert.deepEqual(sizeOf(663, 1435, 1920), { width: 664, height: 1436 });
+  assert.deepEqual(sizeOf(2560, 1440, 0), { width: 2560, height: 1440 });
+  assert.deepEqual(sizeOf(1920, 1080, 2560), { width: 1920, height: 1080 });
 });
 
 test("a video that is written can be read again", async () => {

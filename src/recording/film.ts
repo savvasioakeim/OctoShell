@@ -34,6 +34,30 @@ export interface Effect {
 }
 export type Effects = Record<number, Effect>;
 
+/** How the words and the highlights of a promo look. */
+export interface Look {
+  /** The middle of the words, in parts of the picture from 0 to 1. Null is next to what the step uses. */
+  at: { x: number; y: number } | null;
+  font: string;
+  /** In pixels of a picture that is 1920 wide. */
+  size: number;
+  text: string;
+  back: string;
+  light: string;
+  /** The longer side of the finished video, at most. 0 is as large as it was filmed. */
+  most: number;
+}
+export const LOOK: Look = { at: null, font: "Segoe UI", size: 38, text: "#ffffff", back: "#1c1634", light: "#7c5cff", most: 1920 };
+/** Inter and JetBrains Mono come with the app, the others with Windows. */
+export const FONTS = ["Segoe UI", "Inter", "Arial", "Verdana", "Trebuchet MS", "Georgia", "Impact", "JetBrains Mono"];
+export const SIZES = [[1280, "720p"], [1920, "1080p"], [2560, "1440p"], [0, "As filmed"]] as const;
+export const PLACES = {
+  "top left": { x: 0, y: 0 }, top: { x: 0.5, y: 0 }, "top right": { x: 1, y: 0 },
+  middle: { x: 0.5, y: 0.5 },
+  "bottom left": { x: 0, y: 1 }, bottom: { x: 0.5, y: 1 }, "bottom right": { x: 1, y: 1 },
+};
+export const fontOf = ({ font }: Look, px: number) => `600 ${px}px "${font}", ${font === "Inter" || font === "JetBrains Mono" ? `"${font} Variable", ` : ""}"Segoe UI", system-ui, sans-serif`;
+
 interface Move {
   at: number;
   for: number;
@@ -140,8 +164,9 @@ function lines(g: Canvas, text: string, most: number): string[] {
   return [...all, line];
 }
 
-/** The picture at this moment of the finished video. */
-export function draw(g: Canvas, picture: CanvasImageSource, from: { width: number; height: number }, p: Plan, at: number): void {
+/** The picture at this moment of the finished video. Returns where words are in it. */
+export function draw(g: Canvas, picture: CanvasImageSource, from: { width: number; height: number }, p: Plan, look: Look, at: number): Box | null {
+  let words: Box | null = null;
   const { width: W, height: H } = g.canvas;
   const v = viewAt(p, at);
   const [w, h] = [from.width / v.z, from.height / v.z];
@@ -164,37 +189,40 @@ export function draw(g: Canvas, picture: CanvasImageSource, from: { width: numbe
       g.fill("evenodd");
       g.beginPath();
       g.roundRect(x, y, bw, bh, 12 * unit);
-      g.strokeStyle = "#7c5cff";
+      g.strokeStyle = look.light;
       g.lineWidth = 4 * unit;
       g.stroke();
     }
     if (m.text) {
-      const size = 38 * unit;
-      g.font = `600 ${size}px "Segoe UI", system-ui, sans-serif`;
+      const size = look.size * unit;
+      g.font = fontOf(look, size);
       g.textBaseline = "middle";
-      const all = lines(g, m.text, Math.min(W * 0.8, 760 * unit));
+      const all = lines(g, m.text, Math.min(W * 0.8, 20 * size));
       const [tw, th] = [Math.max(...all.map((l) => g.measureText(l).width)) + 44 * unit, all.length * size * 1.3 + 26 * unit];
       const edge = 24 * unit;
       const gap = 16 * unit;
       const below = y + bh + gap + th < H - edge;
-      const tx = Math.max(edge, Math.min(W - tw - edge, x + bw / 2 - tw / 2));
-      const ty = below ? y + bh + gap : Math.max(edge, y - gap - th);
+      const within = (v: number, long: number, all: number) => Math.max(edge, Math.min(all - long - edge, v));
+      const tx = within(look.at ? look.at.x * W - tw / 2 : x + bw / 2 - tw / 2, tw, W);
+      const ty = look.at ? within(look.at.y * H - th / 2, th, H) : below ? y + bh + gap : Math.max(edge, y - gap - th);
+      words = { x: tx / W, y: ty / H, width: tw / W, height: th / H };
       g.shadowColor = "rgba(0, 0, 0, 0.35)";
       g.shadowBlur = 24 * unit;
       g.beginPath();
       g.roundRect(tx, ty, tw, th, 14 * unit);
-      g.fillStyle = "#1c1634";
+      g.fillStyle = look.back;
       g.fill();
       g.shadowColor = "transparent";
-      g.fillStyle = "#fff";
+      g.fillStyle = look.text;
       all.forEach((l, i) => g.fillText(l, tx + 22 * unit, ty + 13 * unit + size * 1.3 * (i + 0.5)));
     }
     g.restore();
   }
+  return words;
 }
 
 /** The size of the finished video. */
-export function sizeOf(width: number, height: number): { width: number; height: number } {
-  const shrink = Math.min(1, 1920 / Math.max(width, height));
+export function sizeOf(width: number, height: number, most: number): { width: number; height: number } {
+  const shrink = Math.min(1, (most || 4096) / Math.max(width, height));
   return { width: 2 * Math.round((width * shrink) / 2), height: 2 * Math.round((height * shrink) / 2) };
 }

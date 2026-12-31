@@ -3,16 +3,23 @@ import { browserStore, useAgentsBrowse } from "../browser/browserStore";
 import { LoginList } from "../browser/LoginList";
 import { ToggleRow } from "../settings/SettingsPage";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
-import { DeleteIcon, EditIcon, MediaIcon, StartIcon, StopIcon } from "../ui/icons";
+import { DeleteIcon, EditIcon, MediaIcon, SettingsIcon, StartIcon, StopIcon } from "../ui/icons";
 import { fmtDuration } from "../util/duration";
 import { aboutOf, ClipPlayer, srcOf } from "./ClipPlayer";
 import { Elapsed } from "./Elapsed";
+import { LookFields, LookSample } from "./LookFields";
 import { PromoEditor } from "./PromoEditor";
 import { RecordView } from "./RecordView";
-import { isMade, recordingStore, useRecording, type Clip } from "./recordingStore";
+import { isMade, kindOf, recordingStore, useRecording, type Clip, type Kind } from "./recordingStore";
 
 const VIEWS = [["videos", "Videos"], ["record", "Record"], ["agents", "Agents"]] as const;
-type View = (typeof VIEWS)[number][0];
+type View = (typeof VIEWS)[number][0] | "settings";
+const KINDS: [Kind | "", string, string][] = [
+  ["", "All", "No videos of this project."],
+  ["promo", "Promos", "No promos yet. Ask an agent to film one, for a video to show to others."],
+  ["debugging", "Debugging", "None yet. Here is what agents film to test and to find bugs."],
+  ["yours", "Yours", "None yet. Here is what you record yourself."],
+];
 
 const BADGE = "pointer-events-none absolute rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-gray-100";
 const BUTTON = "rounded-md p-1.5 text-muted transition-colors hover:bg-edge hover:text-gray-100";
@@ -74,11 +81,27 @@ function AgentsView() {
   );
 }
 
+function SettingsView() {
+  const { look } = useRecording();
+  const set = (l: typeof look) => recordingStore.setLook(l);
+  return (
+    <section aria-label="Look of promos" className="mx-auto w-full max-w-5xl">
+      <h2 className="text-sm font-semibold text-gray-100">Look of promos</h2>
+      <p className="mb-4 mt-1 text-xs leading-relaxed text-muted">For the texts and highlights of new promos. Those you have stay as they are: each has its own look, under its pencil. You can drag the text in the picture.</p>
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <LookSample look={look} onChange={set} />
+        <LookFields look={look} onChange={set} />
+      </div>
+    </section>
+  );
+}
+
 /** The videos that you and your agents made, and how to make them. */
 export function MediaWorkspace() {
   const { live, busy, clips } = useRecording();
   const [view, setView] = useState<View>(live ? "record" : "videos");
   const [project, setProject] = useState("");
+  const [kind, setKind] = useState<Kind | "">("");
   const [open, setOpen] = useState<{ id: string; as: "play" | "edit" } | null>(null);
   const [deleting, setDeleting] = useState<Clip | null>(null);
   const [error, setError] = useState("");
@@ -88,7 +111,8 @@ export function MediaWorkspace() {
   useEffect(() => recordingStore.watch(), []);
 
   const projects = [...new Set(clips.flatMap((c) => c.by?.project ?? []))].sort();
-  const shown = project ? clips.filter((c) => c.by?.project === project) : clips;
+  const ofProject = project ? clips.filter((c) => c.by?.project === project) : clips;
+  const shown = kind ? ofProject.filter((c) => kindOf(c) === kind) : ofProject;
   const quiet = "rounded-lg border border-edge px-3 py-1.5 text-sm text-gray-200 transition-colors hover:bg-edge";
 
   return (
@@ -99,8 +123,7 @@ export function MediaWorkspace() {
             <button key={id} role="tab" aria-selected={view === id} aria-label={name} onClick={() => setView(id)}
               className={`-mb-px flex items-center gap-1.5 border-b-2 text-sm font-medium transition-colors ${view === id ? "border-accent text-gray-100" : "border-transparent text-muted hover:text-gray-100"}`}>
               {name}
-              {id === "videos" && clips.length > 0 && <span className="rounded-full bg-edge px-1.5 text-[11px] tabular-nums text-muted">{clips.length}</span>}
-            </button>
+                          </button>
           ))}
         </div>
         <div className="flex-1" />
@@ -114,22 +137,38 @@ export function MediaWorkspace() {
             <button onClick={() => void recordingStore.stop().catch(fail)} disabled={busy} title="Stop recording" aria-label="Stop recording" className="rounded-md bg-red-500/20 p-1.5 transition-colors hover:bg-red-500/30 disabled:opacity-50"><StopIcon /></button>
           </div>
         )}
-        {view === "videos" && projects.length > 0 && (
-          <select aria-label="Project" value={project} onChange={(e) => setProject(e.target.value)} className="max-w-56 rounded-lg border border-edge bg-well px-2 py-1 text-xs text-gray-100 outline-hidden transition-colors hover:border-accent/40 focus:border-accent">
-            <option value="">All projects</option>
-            {projects.map((p) => <option key={p}>{p}</option>)}
-          </select>
-        )}
+        <button onClick={() => setView("settings")} aria-pressed={view === "settings"} className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors ${view === "settings" ? "border-accent bg-accent/10 text-gray-100" : "border-edge text-muted hover:bg-edge hover:text-gray-100"}`}>
+          <SettingsIcon /> Settings
+        </button>
       </div>
 
-      <div role="tabpanel" aria-label={VIEWS.find(([id]) => id === view)![1]} className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div role="tabpanel" aria-label={VIEWS.find(([id]) => id === view)?.[1] ?? "Settings"} className="min-h-0 flex-1 overflow-y-auto p-5">
         {error && <p role="alert" className="mb-3 text-xs leading-relaxed text-red-300">{error}</p>}
         {view === "record" ? <RecordView onVideos={() => setView("videos")} />
           : view === "agents" ? <AgentsView />
-          : shown.length ? (
+          : view === "settings" ? <SettingsView />
+          : clips.length ? (<>
+            <div className="mb-4 flex flex-wrap items-center gap-1.5">
+              <div role="radiogroup" aria-label="Which videos" className="flex flex-wrap gap-1.5">
+                {KINDS.map(([id, name]) => (
+                  <button key={id} role="radio" aria-checked={kind === id} aria-label={name} onClick={() => setKind(id)}
+                    className={`rounded-full border px-3 py-1 text-xs transition-colors ${kind === id ? "border-accent bg-accent/15 text-gray-100" : "border-edge text-muted hover:bg-edge hover:text-gray-100"}`}>
+                    {name} <span className="tabular-nums text-muted">{id ? ofProject.filter((c) => kindOf(c) === id).length : ofProject.length}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex-1" />
+              {projects.length > 0 && (
+                <select aria-label="Project" value={project} onChange={(e) => setProject(e.target.value)} className="max-w-56 rounded-lg border border-edge bg-well px-2 py-1 text-xs text-gray-100 outline-hidden transition-colors hover:border-accent/40 focus:border-accent">
+                  <option value="">All projects</option>
+                  {projects.map((p) => <option key={p}>{p}</option>)}
+                </select>
+              )}
+            </div>
+            {!shown.length && <p className="py-16 text-center text-xs text-muted">{KINDS.find(([id]) => id === kind)![2]}</p>}
             <ul className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-4">
               {shown.map((c) => <ClipCard key={c.id} clip={c} onPlay={() => setOpen({ id: c.id, as: "play" })} onEdit={() => setOpen({ id: c.id, as: "edit" })} onDelete={() => setDeleting(c)} />)}
-            </ul>
+            </ul></>
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <MediaIcon className="text-3xl text-muted" />

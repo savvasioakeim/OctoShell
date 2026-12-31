@@ -17,6 +17,9 @@ in a release; it becomes the next version's heading when that release is cut.
   step, a highlight, and a few words, with the picture standing still while they are read. The agent
   proposes them, you change them in the Media workspace, and what you set stays. What was filmed
   is kept next to the finished video.
+- You choose how the texts and highlights of promos look: font, size, colours, resolution, and where
+  the text is, also by dragging it in the picture. Settings in the Media workspace is for new promos,
+  and each promo has its own under its pencil. Agents change it only when you ask.
 - "Try it in a browser" in the QA window has an agent click through the steps that no command could
   check. It is another agent than the one that wrote the code, and it can't change anything. Next to
   each step you see whether it passed, failed or is for you to judge. A pass counts only when

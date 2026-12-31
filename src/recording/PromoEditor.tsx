@@ -2,15 +2,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { CloseIcon, StartIcon, StopIcon } from "../ui/icons";
-import { draw, plan, sizeOf, toOut, toSource, type Effect } from "./film";
-import { isMade, recordingStore, type Clip, type Film } from "./recordingStore";
+import { LOOK, draw, plan, sizeOf, toOut, toSource, type Effect, type Look } from "./film";
+import { LookFields, useDrag } from "./LookFields";
+import { isMade, recordingStore, useRecording, type Clip, type Film } from "./recordingStore";
 
 const FIELD = "min-w-0 rounded-md border border-edge bg-well px-2 py-1 text-xs text-gray-100 outline-hidden transition-colors hover:border-accent/40 focus:border-accent";
 const ZOOMS = [["", "Automatic"], ["1", "Whole page"], ["1.3", "Close"], ["1.6", "Closer"], ["2", "Very close"]];
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 export function PromoEditor({ clip, film, onClose }: { clip: Clip; film: Film; onClose: () => void }) {
-  const { shots, effects } = film;
+  const { shots, effects, look = LOOK } = film;
+  const { look: usual } = useRecording();
+  const [side, setSide] = useState<"steps" | "look">("steps");
   const [chosen, setChosen] = useState(() => shots.findIndex((s) => s.box));
   const [playing, setPlaying] = useState(false);
   const [length, setLength] = useState(film.seconds);
@@ -23,6 +26,15 @@ export function PromoEditor({ clip, film, onClose }: { clip: Clip; film: Film; o
   const p = useMemo(() => plan(shots, effects, length), [shots, effects, length]);
   const now = useRef(p);
   now.current = p;
+  const looks = useRef(look);
+  looks.current = look;
+  const setLook = (l: Look) => recordingStore.setFilmLook(clip.id, l);
+  const { words, drag, handlers } = useDrag((at) => setLook({ ...looks.current, at }));
+  const resize = () => {
+    const v = video.current;
+    if (canvas.current && v?.videoWidth) Object.assign(canvas.current, sizeOf(v.videoWidth, v.videoHeight, looks.current.most));
+  };
+  useEffect(resize, [look.most]);
 
   const go = (to: number) => {
     at.current = Math.min(Math.max(0, to), now.current.seconds - 0.01);
@@ -58,7 +70,7 @@ export function PromoEditor({ clip, film, onClose }: { clip: Clip; film: Film; o
         }
         if (v.ended || at.current >= q.seconds - 0.02) setPlaying(false);
       } else if (!v.paused) v.pause();
-      if (v.readyState >= 2 && c.width > 1) draw(g, v, { width: v.videoWidth, height: v.videoHeight }, q, at.current);
+      if (v.readyState >= 2 && c.width > 1) words.current = draw(g, v, { width: v.videoWidth, height: v.videoHeight }, q, drag.current ? { ...looks.current, at: drag.current } : looks.current, at.current);
       if (slider.current) slider.current.value = String(at.current);
       if (time.current) time.current.textContent = `${clock(at.current)} / ${clock(q.seconds)}`;
       frame = requestAnimationFrame(tick);
@@ -109,11 +121,11 @@ export function PromoEditor({ clip, film, onClose }: { clip: Clip; film: Film; o
           <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-4">
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-black">
               {error ? <p role="alert" className="p-6 text-center text-xs text-red-300">{error}</p>
-                : <canvas ref={canvas} width={1} height={1} aria-label="How it will be" className="max-h-full max-w-full" />}
+                : <canvas ref={canvas} width={1} height={1} {...handlers} title="Drag the text to put it elsewhere" aria-label="How it will be" className="max-h-full max-w-full touch-none" />}
               <video ref={video} src={convertFileSrc(film.raw)} muted playsInline preload="auto" className="hidden"
                 onLoadedMetadata={(e) => {
                   const v = e.currentTarget;
-                  if (canvas.current) Object.assign(canvas.current, sizeOf(v.videoWidth, v.videoHeight));
+                  resize();
                   setLength(v.duration);
                   if (chosen >= 0) goTo(chosen, plan(shots, effects, v.duration));
                 }}
@@ -126,7 +138,26 @@ export function PromoEditor({ clip, film, onClose }: { clip: Clip; film: Film; o
               <span ref={time} className="shrink-0 text-xs tabular-nums text-muted" />
             </div>
           </div>
-          <ol aria-label="Steps" className="max-h-60 shrink-0 overflow-y-auto border-t border-edge p-2 lg:max-h-none lg:w-80 lg:border-l lg:border-t-0">
+          <div className="flex max-h-60 shrink-0 flex-col border-t border-edge lg:max-h-none lg:w-80 lg:border-l lg:border-t-0">
+          <div role="tablist" aria-label="What to change" className="flex shrink-0 gap-4 border-b border-edge px-4">
+            {([["steps", "Steps"], ["look", "Look"]] as const).map(([id, name]) => (
+              <button key={id} role="tab" aria-selected={side === id} onClick={() => setSide(id)}
+                className={`-mb-px border-b-2 py-2 text-xs font-medium transition-colors ${side === id ? "border-accent text-gray-100" : "border-transparent text-muted hover:text-gray-100"}`}>{name}</button>
+            ))}
+          </div>
+          {side === "look" ? (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <p className="mb-3 text-xs leading-relaxed text-muted">For all texts and highlights of this video. You can also drag the text in the picture.</p>
+              <LookFields look={look} onChange={setLook} />
+              {JSON.stringify(look) !== JSON.stringify(usual) && (
+                <div className="mt-4 flex flex-col items-start gap-2 border-t border-edge pt-3">
+                  <button onClick={() => recordingStore.setLook(look)} className="rounded-md border border-edge px-2 py-1 text-xs text-gray-200 transition-colors hover:bg-edge">Use it for new promos too</button>
+                  <button onClick={() => setLook(usual)} className="rounded-md border border-edge px-2 py-1 text-xs text-gray-200 transition-colors hover:bg-edge">Take the one from Settings</button>
+                </div>
+              )}
+            </div>
+          ) : (
+          <ol aria-label="Steps" className="min-h-0 flex-1 overflow-y-auto p-2">
             {shots.map((s, i) => {
               const e = effects[i] ?? {};
               const has = [e.zoom !== undefined && ZOOMS.find(([z]) => Number(z) === e.zoom)?.[1], e.light && "Highlight", e.text && `“${e.text}”`].filter(Boolean).join(" · ");
@@ -160,6 +191,8 @@ export function PromoEditor({ clip, film, onClose }: { clip: Clip; film: Film; o
               );
             })}
           </ol>
+          )}
+          </div>
         </div>
       </div>
     </div>

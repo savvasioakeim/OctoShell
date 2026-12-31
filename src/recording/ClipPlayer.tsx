@@ -4,7 +4,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { CloseIcon, DeleteIcon, EditIcon, OpenFolderIcon, OpenLinkIcon } from "../ui/icons";
 import { fmtAgo, fmtDuration } from "../util/duration";
 import { plan, toOut } from "./film";
-import type { Clip } from "./recordingStore";
+import { madeWith, type Clip } from "./recordingStore";
 
 /** Where its file is, new when it was made again. */
 export const srcOf = (clip: Clip) => `${convertFileSrc(clip.path)}?${clip.film?.made?.length ?? 0}-${clip.size}`;
@@ -18,7 +18,7 @@ const BUTTON = "rounded-md p-1.5 text-muted transition-colors hover:bg-edge hove
 
 export function ClipPlayer({ clip, onEdit, onDelete, onClose }: { clip: Clip; onEdit: () => void; onDelete: () => void; onClose: () => void }) {
   const { film, steps } = clip;
-  const p = useMemo(() => (film?.made ? plan(film.shots, JSON.parse(film.made), film.seconds) : { holds: [] }), [film?.made]);
+  const p = useMemo(() => (film?.made ? plan(film.shots, madeWith(film), film.seconds) : { holds: [] }), [film?.made]);
   const [unplayable, setUnplayable] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   // OBS writes S:/videos, which Windows' own Explorer does not take.
@@ -50,7 +50,7 @@ export function ClipPlayer({ clip, onEdit, onDelete, onClose }: { clip: Clip; on
           <button onClick={() => open(clip.path.replace(/[\\/][^\\/]*$/, ""))} title="Open its folder" aria-label="Open its folder" className={BUTTON}><OpenFolderIcon /></button>
           <button onClick={onDelete} title="Delete" aria-label="Delete" className={BUTTON}><DeleteIcon /></button>
           <span className="mx-1 h-5 w-px bg-edge" />
-          <button autoFocus onClick={onClose} title="Close" aria-label="Close the video" className={BUTTON}><CloseIcon /></button>
+          <button onClick={onClose} title="Close" aria-label="Close the video" className={BUTTON}><CloseIcon /></button>
         </div>
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-4">

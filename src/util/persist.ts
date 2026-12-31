@@ -80,6 +80,7 @@ export const KEY = {
   openWorkspace: "octoshell.openWorkspace",
   recordingClips: "octoshell.recording.clips",
   recordingAgents: "octoshell.recording.agents",
+  recordingLook: "octoshell.recording.look",
   /** Agents get a browser to test with. */
   agentsBrowse: "octoshell.agentsBrowse",
   /** The names and addresses of sign-ins for tests, nothing secret. */

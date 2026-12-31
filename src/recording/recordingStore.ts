@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
-import { plan, toOut, toSource, type Effect, type Effects, type Shot } from "./film";
+import { FONTS, LOOK, PLACES, SIZES, plan, toOut, toSource, type Effect, type Effects, type Look, type Shot } from "./film";
 import { lookAt } from "./frames";
 import { makeFilm, Stopped } from "./makeFilm";
 import { Obs, WrongPassword } from "./obs";
@@ -42,7 +42,9 @@ export interface Film {
   seconds: number;
   shots: Shot[];
   effects: Effects;
-  /** The effects that are in the finished video. */
+  /** Without one it is as `LOOK`. */
+  look?: Look;
+  /** The effects and the look that are in the finished video, as `version` writes them. */
   made?: string;
   /** How far it is with the finished video, from 0 to 1. Not saved. */
   making?: number;
@@ -51,7 +53,18 @@ export interface Film {
 }
 
 /** Whether the finished video is as the effects are now. */
-export const isMade = (f: Film) => f.made === JSON.stringify(f.effects);
+export const isMade = (f: Film) => f.made === version(f);
+/** The first promos had effects only. */
+const version = (f: Film) => JSON.stringify(f.look ? { effects: f.effects, look: f.look } : f.effects);
+/** The effects that are in the finished video. */
+export function madeWith(f: Film): Effects {
+  const made = JSON.parse(f.made ?? "{}");
+  return made.look ? made.effects : made;
+}
+
+/** What a video is for. */
+export type Kind = "promo" | "debugging" | "yours";
+export const kindOf = (c: Clip): Kind => (c.film ? "promo" : c.by ? "debugging" : "yours");
 
 interface Live {
   title: string;
@@ -91,6 +104,8 @@ export interface RecordingState {
   clips: Clip[];
   /** Agents get the tools to record. */
   agents: boolean;
+  /** Of new promos. */
+  look: Look;
 }
 
 const SCENE = "OctoShell";
@@ -136,7 +151,7 @@ class RecordingStore {
   constructor() {
     const left = loadJSON<{ live: Live | null; undo: Undo }>(KEY.recordingLeft, { live: null, undo: { muted: [] } });
     this.undo = left.undo;
-    this.state = { link: "looking", live: left.live, busy: false, clips: loadJSON<Clip[]>(KEY.recordingClips, []), agents: loadJSON<boolean>(KEY.recordingAgents, false) };
+    this.state = { link: "looking", live: left.live, busy: false, clips: loadJSON<Clip[]>(KEY.recordingClips, []), agents: loadJSON<boolean>(KEY.recordingAgents, false), look: { ...LOOK, ...loadJSON<Partial<Look>>(KEY.recordingLook, {}) } };
     if (this.state.agents) void invoke("agents_may_record", { on: true }).catch(() => {});
     // Closed in the middle of one: OBS went on.
     if (left.live) void this.connect();
@@ -163,6 +178,11 @@ class RecordingStore {
     this.set({ agents: on });
     saveJSON(KEY.recordingAgents, on);
     void invoke("agents_may_record", { on }).catch(() => {});
+  }
+
+  setLook(look: Look) {
+    this.set({ look });
+    saveJSON(KEY.recordingLook, look);
   }
 
   // ---- the link ----
@@ -517,7 +537,7 @@ class RecordingStore {
     const clip: Clip = {
       id: crypto.randomUUID(),
       path,
-      ...(live.shots?.length ? { film: { raw: path, seconds: ((live.pausedAt ?? Date.now()) - live.since) / 1000, shots: live.shots, effects: {} } } : {}),
+      ...(live.shots?.length ? { film: { raw: path, seconds: ((live.pausedAt ?? Date.now()) - live.since) / 1000, shots: live.shots, effects: {}, look: this.state.look } } : {}),
       title: live.title,
       at: live.begun ?? live.since,
       seconds: Math.round(((live.pausedAt ?? Date.now()) - live.since) / 1000),
@@ -663,7 +683,8 @@ class RecordingStore {
     const film = this.state.clips.find((c) => c.id === id)?.film;
     if (!film) return Promise.resolve();
     const effects = film.effects;
-    const want = JSON.stringify(effects);
+    const look = film.look ?? LOOK;
+    const want = version(film);
     if (this.wanted.get(id) === want) return this.making;
     this.wanted.set(id, want);
     this.film(id, { making: 0.001, failed: undefined });
@@ -671,7 +692,7 @@ class RecordingStore {
       const over = () => this.wanted.get(id) !== want;
       try {
         if (over()) return;
-        const seconds = await makeFilm(film.raw, film.shots, effects, (making) => { if (!over()) this.film(id, { making }); }, over);
+        const seconds = await makeFilm(film.raw, film.shots, effects, look, (making) => { if (!over()) this.film(id, { making }); }, over);
         if (over()) return;
         this.film(id, { made: want, making: undefined }, { path: finished(film), seconds: Math.round(seconds) });
         await this.sizes();
@@ -692,6 +713,10 @@ class RecordingStore {
     else delete effects[shot];
     this.film(id, { effects });
   }
+  /** How the words and highlights of this one look. */
+  setFilmLook(id: string, look: Look): void {
+    this.film(id, { look });
+  }
 
   // ---- agents ----
 
@@ -708,6 +733,32 @@ class RecordingStore {
     for (const end = Date.now() + 30_000; now().film?.making; await sleep(200)) if (Date.now() > end) throw new Error("the finished video is still being made. Call it again");
     if (now().film?.failed) throw new Error(`the finished video could not be made: ${now().film!.failed}. What was filmed is in ${clip.film!.raw}`);
     return now();
+  }
+
+  private readLook(want: Record<string, unknown>, now: Look): Look {
+    const look = { ...now };
+    const { place, font, size, resolution } = want;
+    if (place === "near") look.at = null;
+    else if (typeof place === "string") {
+      if (!(place in PLACES)) throw new Error(`place is near or one of ${Object.keys(PLACES).join(", ")}`);
+      look.at = PLACES[place as keyof typeof PLACES];
+    }
+    if (font !== undefined) {
+      if (!FONTS.includes(font as string)) throw new Error(`font is one of ${FONTS.join(", ")}`);
+      look.font = font as string;
+    }
+    if (typeof size === "number" && isFinite(size)) look.size = Math.round(Math.min(90, Math.max(20, size)));
+    for (const [name, key] of [["text_color", "text"], ["back_color", "back"], ["highlight_color", "light"]] as const) {
+      if (want[name] === undefined) continue;
+      if (!/^#[0-9a-f]{6}$/i.test(String(want[name]))) throw new Error(`${name} is a colour such as #7c5cff`);
+      look[key] = String(want[name]).toLowerCase();
+    }
+    if (resolution !== undefined) {
+      const found = SIZES.find(([, name]) => name === resolution);
+      if (!found) throw new Error(`resolution is one of ${SIZES.map(([, name]) => name).join(", ")}`);
+      look.most = found[0];
+    }
+    return look;
   }
 
   /** What an agent wants to be laid over its promo. */
@@ -738,10 +789,15 @@ class RecordingStore {
       }
       next[i] = e;
     }
-    this.film(clip.id, { effects: next });
-    const film = { ...clip.film, effects: next };
+    let look = clip.film.look ?? LOOK;
+    if (args.look && typeof args.look === "object") {
+      if (args.user_asked !== true) kept.push("the look is the user's choice, and stays");
+      else look = this.readLook(args.look as Record<string, unknown>, look);
+    }
+    const film = { ...clip.film, effects: next, ...(clip.film.look || look !== LOOK ? { look } : {}) };
+    this.film(clip.id, { effects: next, look: film.look });
     if (!isMade(film)) void this.make(clip.id);
-    return { ok: true, path: finished(film), steps: listed(film), ...(kept.length ? { kept } : {}), note: "The finished video is being made again. Look at it with recording_frames." };
+    return { ok: true, path: finished(film), steps: listed(film), look: { place: Object.entries(PLACES).find(([, p]) => p.x === look.at?.x && p.y === look.at?.y)?.[0] ?? look.at ?? "near", font: look.font, size: look.size, text_color: look.text, back_color: look.back, highlight_color: look.light, resolution: SIZES.find(([n]) => n === look.most)?.[1] }, ...(kept.length ? { kept } : {}), note: "The finished video is being made again. Look at it with recording_frames." };
   }
 
   /** Carry out one request of an agent's recording tools. */
