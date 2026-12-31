@@ -26,6 +26,14 @@ export function shows(v: View, b: Box, room = 0): boolean {
   return b.x >= v.x - half && b.x + b.width <= v.x + half && b.y >= v.y - half && b.y + b.height <= v.y + half;
 }
 
+/** Whether enough of it is in the picture to see what came of it. */
+export function partly(v: View, b: Box): boolean {
+  const half = 0.5 / v.z;
+  const across = Math.min(b.x + b.width, v.x + half) - Math.max(b.x, v.x - half);
+  const down = Math.min(b.y + b.height, v.y + half) - Math.max(b.y, v.y - half);
+  return across > 0 && down > 0 && across * down >= Math.min(b.width * b.height * 0.5, 0.1 / v.z ** 2);
+}
+
 /** Closer to this part, or as it is when it can be seen well already. */
 export function toward(now: View, b: Box): View {
   if (now.z > 1 && shows(now, b, 0.1)) return now;

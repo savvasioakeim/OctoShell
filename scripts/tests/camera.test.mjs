@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { WHOLE, held, shows, toward, way } from "../../src/recording/camera.ts";
+import { WHOLE, held, partly, shows, toward, way } from "../../src/recording/camera.ts";
 
 const button = { x: 0.9, y: 0.9, width: 0.05, height: 0.03 };
 
@@ -20,6 +20,12 @@ test("it stays when the next thing is in the picture already", () => {
   const v = held({ x: 0.5, y: 0.5, z: 1.6 });
   assert.equal(toward(v, { x: 0.5, y: 0.5, width: 0.05, height: 0.03 }), v);
   assert.notEqual(toward(v, button), v);
+});
+
+test("it goes back only for what can't be seen from here", () => {
+  const v = held({ x: 0.9, y: 0.4, z: 1.6 });
+  assert.ok(partly(v, { x: 0.7, y: 0, width: 0.3, height: 1 }), "the panel it looks at");
+  assert.ok(!partly(v, { x: 0.02, y: 0.9, width: 0.2, height: 0.08 }), "a message in the other corner");
 });
 
 test("the way ends where it should, slow at both ends", () => {

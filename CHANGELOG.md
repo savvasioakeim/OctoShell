@@ -11,8 +11,8 @@ in a release; it becomes the next version's heading when that release is cut.
 ## Unreleased
 
 - Agents can film a promo: ask one for a video to show to others. The page fills the picture without
-  the browser around it, the mouse and the typing are slower, and the picture moves closer to where
-  it clicks, then back to show what came of it.
+  the browser around it, each step takes about two seconds, and the picture moves closer to
+  where it clicks, and back when what came of it is elsewhere.
 - "Try it in a browser" in the QA window has an agent click through the steps that no command could
   check. It is another agent than the one that wrote the code, and it can't change anything. Next to
   each step you see whether it passed, failed or is for you to judge. A pass counts only when

@@ -3,7 +3,7 @@
 // user opens stay the user's. Pages of this computer open freely, for others the user is asked.
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { WHOLE, shows, toward } from "../recording/camera";
+import { WHOLE, partly, toward } from "../recording/camera";
 import { recordingStore } from "../recording/recordingStore";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Cdp } from "./cdp";
@@ -52,7 +52,7 @@ interface Page {
   session: string;
   /** Our world in the page that is loaded now. */
   world: number | null;
-  loading: Map<string, string>;
+  loading: Map<string, { what: string; at: number }>;
   /** How much larger than its own size it is drawn. */
   scale: number;
   /** Where the mouse was left. */
@@ -131,12 +131,17 @@ class Browser {
     }
   }
 
+  /** Whether something loads that began not long ago. Of some, such as what other sites put in a page, the end is never told. */
+  busy(most: number): boolean {
+    return [...this.page.loading.values()].some((l) => Date.now() - l.at < most);
+  }
+
   /** Until nothing loads and nothing changes, or it is clear that it never stops. */
   async settle(most = 3000): Promise<void> {
     await sleep(60);
     for (const end = Date.now() + most; Date.now() < end; await sleep(60)) {
       if (this.waitingFor.size) return;
-      if (this.page.loading.size === 0 && (await this.inPage("document.readyState !== 'loading' && octo.quietFor() > 200"))) return;
+      if (!this.busy(most) && (await this.inPage("document.readyState !== 'loading' && octo.quietFor() > 200"))) return;
     }
   }
 
@@ -282,16 +287,16 @@ class BrowserStore {
         if (p.entry.level === "error" && p.entry.source !== "network") b.say("error", p.entry.text);
         break;
       case "Network.requestWillBeSent":
-        if (p.type !== "EventSource" && p.type !== "WebSocket" && p.type !== "Ping") page.loading.set(p.requestId, `${p.request.method} ${cut(p.request.url, 200)}`);
+        if (!["EventSource", "WebSocket", "Ping", "Preflight"].includes(p.type)) page.loading.set(p.requestId, { what: `${p.request.method} ${cut(p.request.url, 200)}`, at: Date.now() });
         break;
       case "Network.responseReceived":
-        if (p.response.status >= 400) b.say("network", `${p.response.status} ${page.loading.get(p.requestId) ?? p.response.url}`);
+        if (p.response.status >= 400) b.say("network", `${p.response.status} ${page.loading.get(p.requestId)?.what ?? p.response.url}`);
         break;
       case "Network.loadingFinished":
         page.loading.delete(p.requestId);
         break;
       case "Network.loadingFailed":
-        if (!p.canceled && page.loading.has(p.requestId)) b.say("network", `failed (${p.errorText}) ${page.loading.get(p.requestId)}`);
+        if (!p.canceled && page.loading.has(p.requestId)) b.say("network", `failed (${p.errorText}) ${page.loading.get(p.requestId)!.what}`);
         page.loading.delete(p.requestId);
         break;
       case "Page.javascriptDialogOpening":
@@ -483,7 +488,7 @@ class BrowserStore {
     while (now()) {
       await sleep(still ? 200 : 400);
       if (!now()) return;
-      const quiet: number = b.page.loading.size ? 0 : await b.inPage("octo.quietFor()").catch(() => 0);
+      const quiet: number = b.busy(8000) ? 0 : await b.inPage("octo.quietFor()").catch(() => 0);
       if (!now()) return;
       const rest: boolean = quiet > (still ? 300 : 1200);
       if (rest === still) continue;
@@ -626,7 +631,7 @@ class BrowserStore {
     if (op === "br_picture") return this.picture(b, args);
     if (op === "br_log") {
       const lines = num(args.lines, 1, 200) ?? 50;
-      return { log: b.said.slice(-lines).map((s) => `${new Date(s.at).toISOString().slice(11, 23)} ${s.kind}: ${s.text}`), loading: [...b.page.loading.values()].slice(0, 10) };
+      return { log: b.said.slice(-lines).map((s) => `${new Date(s.at).toISOString().slice(11, 23)} ${s.kind}: ${s.text}`), loading: [...b.page.loading.values()].slice(0, 10).map((l) => l.what) };
     }
     throw new Error(`unknown request ${op}`);
   }
@@ -762,17 +767,18 @@ class BrowserStore {
     let failed: string | undefined;
     const end = Date.now() + PATIENCE_MS;
     // Whoever watches sees first where they are.
-    if (b.promo && b.opening) await sleep(1000);
+    if (b.promo && b.opening) await sleep(600);
     b.opening = false;
     for (const step of steps) {
       const clock = new Date().toISOString().slice(11, 23);
       try {
         if (Date.now() > end) throw new Error("there was no time left for this and what follows");
+        const began = Date.now();
         const [since, at] = [await b.inPage("Date.now()"), b.promo ? (await b.inPage("octo.page()")).url : ""];
         const done = await this.step(b, step, end);
         did.push(`${clock} ${done}`);
         await b.settle();
-        if (b.promo) await this.follow(b, since, at);
+        if (b.promo) await this.follow(b, since, at, step.do === "press" || step.do === "wait" ? 0 : began + 1800);
         if (b.waitingFor.size) {
           const hosts = [...b.waitingFor.keys()].join(", ");
           const may = await b.answered([...b.waitingFor.values()], end - Date.now());
@@ -814,13 +820,14 @@ class BrowserStore {
   }
 
   /** After a step of a promo: show what came of it, and leave time to see it. */
-  private async follow(b: Browser, since: number, url: string): Promise<void> {
+  private async follow(b: Browser, since: number, url: string, until: number): Promise<void> {
     const view = recordingStore.view;
     if (view && view.z > 1) {
       const box: Point["box"] | null = await b.inPage(`octo.changedSince(${since})`);
-      if ((await b.inPage("octo.page()")).url !== url || (box && !shows(view, this.part(b, box)))) await recordingStore.look(WHOLE);
+      if ((await b.inPage("octo.page()")).url !== url || (box && !partly(view, this.part(b, box)))) await recordingStore.look(WHOLE, 500);
     }
-    await sleep(700);
+    // An even pace, whatever the step was.
+    await sleep(Math.max(300, until - Date.now()));
   }
 
   /** The mouse goes there as a hand moves it, over all that lies between, and is seen in the page. */
@@ -829,7 +836,7 @@ class BrowserStore {
     page.at ??= await b.inPage("octo.page()").then((p) => ({ x: p.width / 2, y: p.height / 2 }));
     const from = page.at!;
     if (b.promo) {
-      const ms = Math.min(1100, Math.max(450, Math.hypot(x - from.x, y - from.y) * 1.1));
+      const ms = Math.min(600, Math.max(280, Math.hypot(x - from.x, y - from.y) * 0.7));
       const began = performance.now();
       if (page.world !== null) void b.ask("Runtime.evaluate", { expression: `octo.travel(${from.x}, ${from.y}, ${x}, ${y}, ${ms})`, contextId: page.world }).catch(() => {});
       for (let t = 0; t < 1; await sleep(25)) {
@@ -838,7 +845,7 @@ class BrowserStore {
         await move(from.x + (x - from.x) * part, from.y + (y - from.y) * part);
       }
       page.at = { x, y };
-      return sleep(120);
+      return sleep(60);
     }
     const steps = Math.min(18, Math.max(5, Math.round(Math.hypot(x - from.x, y - from.y) / 50)));
     for (let i = 1; i <= steps; i++) {
@@ -871,7 +878,7 @@ class BrowserStore {
     let p = await this.aim(b, step, what);
     for (let i = 0; i < 3; i++) {
       const seen = b.promo && recordingStore.view;
-      await Promise.all([this.glide(b, p.x, p.y), seen && recordingStore.look(toward(seen, this.part(b, p.box)), 900)]);
+      await Promise.all([this.glide(b, p.x, p.y), seen && recordingStore.look(toward(seen, this.part(b, p.box)), 550)]);
       if (!p.ref) return p;
       const again = await this.aim(b, { ...step, ref: p.ref }, js({ ref: p.ref }));
       if (Math.hypot(again.x - p.x, again.y - p.y) < 3) return p;
@@ -883,8 +890,7 @@ class BrowserStore {
   /** Scroll there as a person would, with the whole page in the picture. */
   private async bring(b: Browser, what: string): Promise<void> {
     if (!(await b.inPage(`octo.far(${what})`).catch(() => false))) return;
-    await recordingStore.look(WHOLE);
-    await b.inPage(`octo.far(${what}, true)`);
+    await Promise.all([recordingStore.look(WHOLE, 500), b.inPage(`octo.far(${what}, true)`)]);
   }
 
   private async tap(b: Browser, { x, y }: { x: number; y: number }, button = "left", times = 1) {
@@ -913,7 +919,7 @@ class BrowserStore {
         const p = await this.reachFor(b, step, what);
         const said = note(`${step.do} ${p.name}`);
         // Many hints come only after a while.
-        if (step.do === "hover") await sleep(num(step.ms, 0, 10_000) ?? (b.promo ? 1200 : 600));
+        if (step.do === "hover") await sleep(num(step.ms, 0, 10_000) ?? (b.promo ? 700 : 600));
         else await this.tap(b, p, step.do === "right_click" ? "right" : "left", step.do === "double_click" ? 2 : 1);
         return said;
       }
@@ -936,7 +942,7 @@ class BrowserStore {
         if (letters.length > 300) await b.ask("Input.insertText", { text: value });
         else for (const c of letters) {
           await this.press(b, c === "\n" ? "Enter" : c === " " ? "Space" : c);
-          if (b.promo && letters.length < 80) await sleep(45 + Math.random() * 50);
+          if (b.promo && letters.length < 80) await sleep(Math.min(40, 500 / letters.length) * (0.6 + Math.random() * 0.8));
         }
         if (step.enter === true) await this.press(b, "Enter");
         return said;
@@ -953,7 +959,7 @@ class BrowserStore {
         return note(`select ${js(step.value)} in ${name}`);
       }
       case "scroll": {
-        if (b.promo) await recordingStore.look(WHOLE);
+        if (b.promo) void recordingStore.look(WHOLE, 500);
         if (step.to === "top" || step.to === "bottom") {
           await b.inPage(`octo.scroll(${js(step.to)}, ${b.promo})`);
           return note(`scroll to the ${step.to}`);
@@ -961,7 +967,7 @@ class BrowserStore {
         const deltaY = num(step.by, -20_000, 20_000) ?? 600;
         const over = step.ref || step.text ? await point() : await b.inPage("octo.page()").then((p) => ({ x: p.width / 2, y: p.height / 2 }));
         if (step.ref || step.text) await this.glide(b, over.x, over.y);
-        const parts = b.promo ? 30 : 1;
+        const parts = b.promo ? 24 : 1;
         for (let i = 0, done = 0; i < parts; i++) {
           const t = (i + 1) / parts;
           const to = Math.round(deltaY * t * t * (3 - 2 * t));

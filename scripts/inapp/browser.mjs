@@ -14,7 +14,7 @@ const PAGE = `<!doctype html><title>Shop</title><style>#menu>div{display:none}#m
 <button onclick="setTimeout(()=>{const b=document.createElement('button');b.textContent='Late';b.onclick=()=>saved.textContent='late one';document.body.append(b)},700)">Slow</button>
 <button onclick="cover.style.display='block';setTimeout(()=>cover.style.display='none',600)">Cover</button>
 <button onclick="cover.style.display='block'">Cover for good</button>
-<button onclick="fetch('/broken')">Broken</button><button onclick="nothing.here()">Throws</button>
+<button onclick="fetch('/broken')">Broken</button><button onclick="fetch('/never')">Hangs</button><button onclick="nothing.here()">Throws</button>
 <button onclick="saved.textContent=confirm('Sure?')?'sure':'not sure'">Asks</button>
 <button disabled>Off</button><p style="display:none">hidden words</p>
 <div style="cursor:pointer;width:80px" id=card>Card</div>
@@ -35,6 +35,7 @@ out.href=location.href.replace('127.0.0.1','[::ffff:127.0.0.1]')+'elsewhere';
 if(localStorage.seen)document.body.append('been here');localStorage.seen=1</script>`;
 const server = http.createServer((q, r) => {
   r.setHeader("content-type", "text/html");
+  if (q.url === "/never") return;
   if (q.url === "/broken") { r.statusCode = 500; return r.end("no"); }
   r.end(q.url === "/second" ? "<meta name=viewport content='width=device-width'><title>Second</title><i style='position:fixed;right:0;bottom:0;width:20px;height:20px;background:#0f0'></i><h1>Second page</h1><button onclick='window.close()'>Close me</button>" : q.url === "/elsewhere" ? "<h1>Another site</h1>" : PAGE);
 });
@@ -188,6 +189,10 @@ await scenario(async () => {
     await call("click", button("Open Coding"));
   }
 
+  await act(click("Hangs"));
+  const from = Date.now();
+  r = await act(...Array(4).fill({ do: "press", key: "Shift" }));
+  check("what never ends to load does not slow each step", r.ok && Date.now() - from < 4000, [Date.now() - from, r]);
   r = await ask("br_close", { forget: true });
   check("it closes", r.ok, r);
   r = await ask("br_open", { url });

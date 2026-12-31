@@ -180,7 +180,7 @@
     jump();
     const ways = boxes.map(([el, x, y]) => ({ el, x, y, dx: el.scrollLeft - x, dy: el.scrollTop - y })).filter((w) => w.dx || w.dy);
     if (!ways.length) return;
-    const ms = Math.min(1400, 500 + Math.max(...ways.map((w) => Math.abs(w.dx) + Math.abs(w.dy))) * 0.6);
+    const ms = Math.min(800, 350 + Math.max(...ways.map((w) => Math.abs(w.dx) + Math.abs(w.dy))) * 0.4);
     const to = (part) => { for (const w of ways) w.el.scrollTo({ left: w.x + w.dx * part, top: w.y + w.dy * part, behavior: "instant" }); };
     to(0);
     await new Promise((ok) => {
