@@ -7,7 +7,7 @@ import { OBS_SETTINGS, call, installStub, launch, removeStub, sandbox, screensho
 import { startObs } from "../test-bridge/obs-stub.mjs";
 import { appears, check, scenario } from "./lib.mjs";
 
-const PAGE = `<!doctype html><title>Shop</title><style>#cover{position:fixed;inset:0;display:none;background:#0008}</style>
+const PAGE = `<!doctype html><title>Shop</title><style>#menu>div{display:none}#menu:hover>div{display:block}#cover{position:fixed;inset:0;display:none;background:#0008}</style>
 <h1>Orders</h1><label>Name <input id=name></label><label>Password <input id=pw type=password></label>
 <select id=size aria-label="Size"><option>Small<option>Large</select>
 <button id=save onclick="saved.textContent='Saved '+document.getElementById('name').value+' '+size.value">Save</button><p id=saved></p>
@@ -21,8 +21,14 @@ const PAGE = `<!doctype html><title>Shop</title><style>#cover{position:fixed;ins
 <div id=drag style="width:60px;height:30px;background:#06c">Drag me</div>
 <a href="/second" target="_blank">New tab</a> <a id=out href="">Elsewhere</a>
 <iframe srcdoc="<button onclick=&quot;parent.saved.textContent='from the frame'&quot;>Framed</button>"></iframe>
+<div id=menu style="width:120px">Menu<div><button onclick="saved.textContent='from the menu'">Inside the menu</button></div></div>
+<button id=hint>Hint</button><canvas id=chart width=200 height=60 style="background:#ddd"></canvas>
+<div id=row draggable=true style="width:80px">Row one</div><div id=bin style="width:120px;height:40px;background:#eee">Bin</div>
 <div id=cover></div><div id=host></div><script>
 card.addEventListener('click',()=>saved.textContent='card');
+let passed=0;menu.addEventListener('mousemove',()=>passed++);let soon;hint.onmouseenter=()=>soon=setTimeout(()=>saved.textContent='a hint after '+passed,500);hint.onmouseleave=()=>clearTimeout(soon);
+chart.onclick=(e)=>saved.textContent='chart '+Math.round(e.offsetX)+','+Math.round(e.offsetY);
+row.ondragstart=(e)=>e.dataTransfer.setData('text','row');bin.ondragover=(e)=>e.preventDefault();bin.ondrop=(e)=>saved.textContent='dropped '+e.dataTransfer.getData('text');
 host.attachShadow({mode:'open'}).innerHTML='<button>In the shadow</button>';host.shadowRoot.firstChild.onclick=()=>saved.textContent='shadow';
 drag.onpointerdown=(e)=>{drag.setPointerCapture(e.pointerId);drag.onpointermove=(m)=>{drag.style.transform='translateX('+(m.clientX-e.clientX)+'px)'};drag.onpointerup=(u)=>{drag.onpointermove=null;saved.textContent='moved '+Math.round(u.clientX-e.clientX)}};
 out.href=location.href.replace('127.0.0.1','[::ffff:127.0.0.1]')+'elsewhere';
@@ -85,6 +91,17 @@ await scenario(async () => {
   check("it clicks in a frame and in a shadow root", r.ok && !r.failed && has(r.appeared, "shadow"), r);
   r = await act({ do: "drag", text: "Drag me", x: 120, y: 0 });
   check("it drags", has(r.appeared, "moved 120"), r);
+  r = await act({ do: "drag", text: "Row one", to: { text: "Bin" } });
+  check("also where the page uses the system's drag and drop", has(r.appeared, "dropped row"), r);
+  r = await act({ do: "hover", text: "Menu" }, click("Inside the menu"));
+  check("a menu that opens under the mouse stays open on the way into it", has(r.appeared, "from the menu"), r);
+  r = await act({ do: "hover", text: "Orders" }, { do: "hover", text: "Hint" });
+  check("a hint that comes after a while is seen, and the mouse passed over what lies between", /a hint after [1-9]/.test(JSON.stringify(r.appeared)), r);
+  const canvas = (await act({ do: "script", code: "(({ x, y }) => [x, y])(chart.getBoundingClientRect())" })).did[0].match(/\[([\d.]+),([\d.]+)\]/).slice(1).map(Number);
+  r = await act({ do: "click", x: canvas[0] + 50, y: canvas[1] + 20 });
+  check("it clicks at a place in a drawing", has(r.appeared, "chart 50,20"), r);
+  r = await ask("br_picture");
+  console.log(`      ${r.picture}`);
   r = await act(click("Broken"), click("Throws"));
   check("it hears of failed requests and errors", has(r.happened, "500 GET") && has(r.happened, "nothing is not defined"), r);
   r = await ask("br_act", { steps: [click("Asks")], dialogs: "dismiss" });
@@ -126,7 +143,9 @@ await scenario(async () => {
   r = await ask("br_picture");
   check("a picture", r.ok && fs.statSync(r.picture).size > 2000, r);
   console.log(`      ${r.picture}`);
-  await ask("br_open", { width: 1000, height: 700 });
+  r = await ask("br_open", { phone: false });
+  const [wide, high] = r.size.split("x").map(Number);
+  check("without a size, the window is as large as the screen", wide > 1200 && high > 600, r.size);
 
   // ---- with a video ----
   if (process.platform === "win32") {
@@ -138,6 +157,7 @@ await scenario(async () => {
     await call("type", { text: `[taped ${JSON.stringify({ steps: [click("Save"), click("Broken")] })}]`, submit: true });
     const { text } = (await until("the video", (s) => !active(s).agent.busy && active(s).blocks.length > n && active(s).blocks.at(-1).text?.startsWith("stub: taped") && active(s), { ms: 90_000 })).blocks.at(-1);
     check("its window is found among all, and recorded", /octo [0-9a-f]{8} .*msedge/.test(obs.inputs["OctoShell window"].window), [obs.inputs, text]);
+    check("without the user's own mouse, as the agent's is in the page", obs.inputs["OctoShell window"].cursor === false, obs.inputs);
     check("and what it did is kept with the time", /"did":\["[\d.]+ click [^]*[\d.]+ network: 500 GET/.test(text), text);
     await call("click", button("Recording: nothing now"));
     check("the user sees it with the video", await appears("What the agent did"));

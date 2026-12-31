@@ -7,7 +7,7 @@ import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { lookAt } from "./frames";
 import { Obs, WrongPassword } from "./obs";
 
-export type Target = { kind: "window"; id: string; name: string } | { kind: "page"; url: string; width?: number; height?: number } | { kind: "obs" };
+export type Target = { kind: "window"; id: string; name: string; mouse?: false } | { kind: "page"; url: string; width?: number; height?: number } | { kind: "obs" };
 
 /** The agent that records. */
 export interface Owner {
@@ -334,7 +334,7 @@ class RecordingStore {
     const sized = await this.enter();
     await this.build();
     const page = target.kind === "page" && sized ? { width: target.width ?? 1920, height: target.height ?? 1080 } : {};
-    const [name, other, inputSettings] = target.kind === "window" ? [WINDOW, PAGE, { window: target.id }] : [PAGE, WINDOW, { url: target.url, ...page, css: "" }];
+    const [name, other, inputSettings] = target.kind === "window" ? [WINDOW, PAGE, { window: target.id, cursor: target.mouse ?? true }] : [PAGE, WINDOW, { url: target.url, ...page, css: "" }];
     await this.ask("SetInputSettings", { inputName: name, inputSettings });
     // Its own css takes the background, the margins and the scrolling of a page away.
     // With the address it had, OBS keeps the page as it was before the last change to it.
@@ -581,7 +581,7 @@ class RecordingStore {
       }
       if (titled && !chosen) throw new Error("the browser's window was not found");
       if (!url && !chosen) throw new Error("give a url, or the id of a window that is open now, from recordable_windows");
-      await this.start(title, chosen ? { kind: "window", ...chosen } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60) });
+      await this.start(title, chosen ? { kind: "window", ...chosen, ...(titled ? { mouse: false as const } : {}) } : { kind: "page", url, width: number(args.width, LEAST, MOST), height: number(args.height, LEAST, MOST) }, { owner, fps: Math.round(number(args.fps, 1, 120) ?? 60) });
       return { ok: true, recording: true, picture: await look().catch(() => null), note: "It is recording. Call stop_recording when you have shown it. It stops by itself after 10 minutes." };
     } catch (e) {
       return { ok: false, error: words(e) };

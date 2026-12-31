@@ -44,6 +44,10 @@ use pty::{CompletionEngine, PtyManager};
 use service::ServiceManager;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+/// What the window opens with again.
+const WINDOW_KEPT: StateFlags = StateFlags::SIZE.union(StateFlags::POSITION).union(StateFlags::MAXIMIZED);
 
 /// SQLite schema for local block history (one JSON blob per session) — async +
 /// no localStorage size cap. Prefs stay in localStorage (small).
@@ -165,6 +169,14 @@ pub fn run() {
     let builder = builder.menu(macos::build_menu);
 
     builder
+        // The window opens as it was left. The columns are as wide as the window lets them.
+        .plugin(tauri_plugin_window_state::Builder::new().with_state_flags(WINDOW_KEPT).build())
+        .on_window_event(|window, event| {
+            // The plugin writes it at a normal exit only, and an update is none.
+            if let tauri::WindowEvent::Focused(false) = event {
+                let _ = window.app_handle().save_window_state(WINDOW_KEPT);
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

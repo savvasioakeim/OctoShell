@@ -19,7 +19,7 @@ export interface Tester {
 
 type Args = Record<string, unknown>;
 type Said = { at: number; kind: "console" | "error" | "network" | "dialog" | "tab" | "site"; text: string };
-type Point = { x: number; y: number; name: string; box: { x: number; y: number; width: number; height: number } };
+type Point = { x: number; y: number; ref?: string; name: string; box: { x: number; y: number; width: number; height: number } };
 
 const WORLD = "octo";
 const IDLE_MS = 20 * 60_000;
@@ -41,6 +41,10 @@ interface Page {
   /** Our world in the page that is loaded now. */
   world: number | null;
   loading: Map<string, string>;
+  /** How much larger than its own size it is drawn. */
+  scale: number;
+  /** Where the mouse was left. */
+  at: { x: number; y: number } | null;
 }
 
 class Browser {
@@ -48,6 +52,8 @@ class Browser {
   said: Said[] = [];
   told = 0;
   dialogs: "accept" | "dismiss" = "accept";
+  /** The size that pages are told, when it is not that of the window. */
+  shape: { width?: number; height?: number; phone: boolean } | null = null;
   waitingFor = new Map<string, Promise<boolean>>();
   drag: ((data: unknown) => void) | null = null;
   constructor(readonly cdp: Cdp, readonly allowed: Set<string>, public tester: Tester) {}
@@ -162,7 +168,7 @@ class BrowserStore {
 
   private async start(tester: Tester): Promise<Browser> {
     const { cwd } = tester;
-    const { port, path } = await invoke<{ port: number; path: string }>("browser_start", { project: cwd, origin: location.origin });
+    const { port, path, fresh } = await invoke<{ port: number; path: string; fresh: boolean }>("browser_start", { project: cwd, origin: location.origin });
     if (!this.allowed.has(cwd)) this.allowed.set(cwd, new Set());
     let browser: Browser | null = null;
     const early: [string, Args, string | undefined][] = [];
@@ -179,12 +185,13 @@ class BrowserStore {
     await cdp.ask("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "page" }] });
     // A test starts where the last one can't disturb it, but keeps who is logged in.
     await cdp.ask("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true }).catch(() => {});
+    if (fresh) await this.enlarge(browser);
     for (const [m, p, s] of early) void this.event(browser, m, p, s).catch(() => {});
     return browser;
   }
 
   private async adopt(b: Browser, target: string, session: string): Promise<void> {
-    const page: Page = { target, session, world: null, loading: new Map() };
+    const page: Page = { target, session, world: null, loading: new Map(), scale: 1, at: null };
     b.pages.push(page);
     const ask = (m: string, p: Args = {}) => b.cdp.ask(m, p, session);
     await Promise.all([
@@ -210,6 +217,7 @@ class BrowserStore {
       }
       b.say("tab", "a new tab opened, and you are in it now. When it closes, you are back in the one before");
       await this.adopt(b, targetInfo.targetId, sessionId);
+      if (b.shape) await this.reshape(b);
       return;
     }
     if (method === "Target.detachedFromTarget") {
@@ -301,6 +309,9 @@ class BrowserStore {
     const title = `octo ${crypto.randomUUID().slice(0, 8)}`;
     const main = (expression: string) => b.ask("Runtime.evaluate", { expression, returnByValue: true });
     const before = (await main("document.title")).result.value;
+    // A small window would be blurred by whoever watches the video on the whole screen.
+    await this.enlarge(b);
+    if (b.shape) await this.reshape(b);
     // Only the tab in front gives the window its title.
     await b.ask("Page.bringToFront");
     await main(`document.title = ${js(title)}`);
@@ -367,17 +378,34 @@ class BrowserStore {
     const width = num(args.width, 240, 3840) ?? (phone ? 390 : undefined);
     const height = num(args.height, 240, 2160) ?? (phone ? 844 : undefined);
     if (args.dark !== undefined) await b.ask("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: args.dark ? "dark" : "light" }] });
-    if (!width && !height) return;
-    const now = (await b.ask("Runtime.evaluate", { expression: "({w: innerWidth, h: innerHeight, dw: outerWidth - innerWidth, dh: outerHeight - innerHeight})", returnByValue: true })).result.value;
-    // A window can't be as narrow as a phone.
-    const small = phone || (width ?? now.w) < 500;
-    await b.ask("Emulation.setTouchEmulationEnabled", { enabled: phone });
-    if (small) return void (await b.ask("Emulation.setDeviceMetricsOverride", { width: width ?? now.w, height: height ?? now.h, deviceScaleFactor: 0, mobile: phone }));
+    if (width || height) b.shape = { width, height, phone };
+    else if (args.phone === false) b.shape = null;
+    else return;
+    await this.reshape(b);
+  }
+
+  /** The window as large as the screen, without taking the keyboard from the user. */
+  private async enlarge(b: Browser): Promise<void> {
+    const { windowId, bounds } = await b.cdp.ask("Browser.getWindowForTarget", { targetId: b.page.target });
+    if (bounds.windowState === "maximized" || bounds.windowState === "fullscreen") return;
+    if (bounds.windowState === "minimized") await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
+    const { value } = (await b.ask("Runtime.evaluate", { expression: "({ left: screen.availLeft, top: screen.availTop, width: screen.availWidth, height: screen.availHeight })", returnByValue: true })).result;
+    await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: value });
+    await sleep(200);
+  }
+
+  /** The page in the size asked for, drawn as large as the window allows: letters stay sharp, as they are drawn anew. */
+  private async reshape(b: Browser): Promise<void> {
+    const { page, shape } = b;
     await b.ask("Emulation.clearDeviceMetricsOverride");
-    const { windowId } = await b.cdp.ask("Browser.getWindowForTarget", { targetId: b.page.target });
-    await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
-    const out = (await b.ask("Runtime.evaluate", { expression: "({dw: outerWidth - innerWidth, dh: outerHeight - innerHeight})", returnByValue: true })).result.value;
-    await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { width: Math.round((width ?? now.w) + out.dw), height: Math.round((height ?? now.h) + out.dh) } });
+    await b.ask("Emulation.setTouchEmulationEnabled", { enabled: !!shape?.phone });
+    page.scale = 1;
+    page.at = null;
+    if (!shape) return;
+    const { w, h } = (await b.ask("Runtime.evaluate", { expression: "({ w: innerWidth, h: innerHeight })", returnByValue: true })).result.value;
+    const [width, height] = [shape.width ?? w, shape.height ?? h];
+    page.scale = Math.min(w / width, h / height);
+    await b.ask("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: shape.phone, scale: page.scale });
     await sleep(150);
   }
 
@@ -471,7 +499,60 @@ class BrowserStore {
   }
 
   private async mouse(b: Browser, type: string, x: number, y: number, more: Args = {}) {
-    await b.ask("Input.dispatchMouseEvent", { type, x, y, ...more });
+    const { scale } = b.page;
+    await b.ask("Input.dispatchMouseEvent", { type, x: x * scale, y: y * scale, ...more });
+  }
+
+  /** The mouse goes there as a hand moves it, over all that lies between, and is seen in the page. */
+  private async glide(b: Browser, x: number, y: number, move = (x: number, y: number) => this.mouse(b, "mouseMoved", x, y)): Promise<void> {
+    const { page } = b;
+    page.at ??= await b.inPage("octo.page()").then((p) => ({ x: p.width / 2, y: p.height / 2 }));
+    const from = page.at!;
+    const steps = Math.min(18, Math.max(5, Math.round(Math.hypot(x - from.x, y - from.y) / 50)));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const part = t * t * (3 - 2 * t);
+      const [px, py] = [from.x + (x - from.x) * part, from.y + (y - from.y) * part];
+      this.showMouse(b, `${px}, ${py}, ${i === 1}`);
+      await move(px, py);
+      await sleep(14);
+    }
+    page.at = { x, y };
+  }
+
+  private showMouse(b: Browser, args: string) {
+    if (b.page.world !== null) void b.ask("Runtime.evaluate", { expression: `octo.mouse(${args})`, contextId: b.page.world }).catch(() => {});
+  }
+
+  /** Where a step points: at an element, at a place in it, or at a place of the page. */
+  private async aim(b: Browser, step: Args, what: string): Promise<Point> {
+    const [dx, dy] = [num(step.x, -1e5, 1e5), num(step.y, -1e5, 1e5)];
+    if (dx === undefined || dy === undefined) return b.inPage(`octo.target(${what})`);
+    if (!step.ref && !step.text) return { x: dx, y: dy, name: `at ${dx}, ${dy}`, box: { x: dx, y: dy, width: 0, height: 0 } };
+    const p: Point = await b.inPage(`octo.target(${what})`);
+    return { ...p, x: p.box.x + dx, y: p.box.y + dy };
+  }
+
+  /** Move onto it. What comes under the mouse can move, so look again on arrival. */
+  private async reachFor(b: Browser, step: Args, what: string): Promise<Point> {
+    let p = await this.aim(b, step, what);
+    for (let i = 0; i < 3; i++) {
+      await this.glide(b, p.x, p.y);
+      if (!p.ref) return p;
+      const again = await this.aim(b, { ...step, ref: p.ref }, js({ ref: p.ref }));
+      if (Math.hypot(again.x - p.x, again.y - p.y) < 3) return p;
+      p = { ...again, name: p.name };
+    }
+    return p;
+  }
+
+  private async tap(b: Browser, { x, y }: { x: number; y: number }, button = "left", times = 1) {
+    for (let clickCount = 1; clickCount <= times; clickCount++) {
+      this.showMouse(b, `${x}, ${y}, false, true`);
+      await this.mouse(b, "mousePressed", x, y, { button, clickCount });
+      await sleep(50);
+      await this.mouse(b, "mouseReleased", x, y, { button, clickCount });
+    }
   }
 
   private async press(b: Browser, said: string) {
@@ -488,25 +569,20 @@ class BrowserStore {
     const note = (text: string) => { recordingStore.note(b.tester.id, cut(text.replace(/\[e\d+ (\S+(?: field)? ".*?")[^\]]*\]/g, "$1"), 160)); return text; };
     switch (step.do) {
       case "click": case "double_click": case "right_click": case "hover": {
-        const { x, y, name } = await point();
-        await this.mouse(b, "mouseMoved", x, y);
-        const said = note(`${step.do} ${name}`);
-        if (step.do === "hover") return said;
-        const button = step.do === "right_click" ? "right" : "left";
-        for (let clickCount = 1; clickCount <= (step.do === "double_click" ? 2 : 1); clickCount++) {
-          await this.mouse(b, "mousePressed", x, y, { button, clickCount });
-          await this.mouse(b, "mouseReleased", x, y, { button, clickCount });
-        }
+        const p = await this.reachFor(b, step, what);
+        const said = note(`${step.do} ${p.name}`);
+        // Many hints come only after a while.
+        if (step.do === "hover") await sleep(num(step.ms, 0, 10_000) ?? 600);
+        else await this.tap(b, p, step.do === "right_click" ? "right" : "left", step.do === "double_click" ? 2 : 1);
         return said;
       }
       case "type": {
         const value = str(step.value);
         let into = "";
         if (step.ref || step.into) {
-          const p = await point();
+          const p = await this.reachFor(b, { ref: step.ref, text: step.into }, what);
           into = ` into ${p.name}`;
-          await this.mouse(b, "mousePressed", p.x, p.y, { button: "left", clickCount: 1 });
-          await this.mouse(b, "mouseReleased", p.x, p.y, { button: "left", clickCount: 1 });
+          await this.tap(b, p);
           if (step.keep !== true) {
             await b.inPage(`octo.clear(${what})`);
             if (!value) await this.press(b, "Backspace");
@@ -538,6 +614,7 @@ class BrowserStore {
         }
         const deltaY = num(step.by, -20_000, 20_000) ?? 600;
         const over = step.ref || step.text ? await point() : await b.inPage("octo.page()").then((p) => ({ x: p.width / 2, y: p.height / 2 }));
+        if (step.ref || step.text) await this.glide(b, over.x, over.y);
         await this.mouse(b, "mouseWheel", over.x, over.y, { deltaX: 0, deltaY });
         await sleep(150);
         return note(`scroll by ${deltaY}`);
@@ -552,15 +629,18 @@ class BrowserStore {
         try {
           let data: unknown;
           b.drag = (d) => { data = d; };
-          await this.mouse(b, "mouseMoved", from.x, from.y);
+          await this.glide(b, from.x, from.y);
+          this.showMouse(b, `${from.x}, ${from.y}, false, true`);
           await this.mouse(b, "mousePressed", from.x, from.y, { button: "left", clickCount: 1 });
-          for (let i = 1; i <= 12; i++) {
-            const [x, y] = [from.x + ((to.x - from.x) * i) / 12, from.y + ((to.y - from.y) * i) / 12];
-            if (data) await b.ask("Input.dispatchDragEvent", { type: i === 12 ? "dragEnter" : "dragOver", x, y, data });
-            else await this.mouse(b, "mouseMoved", x, y, { button: "left", buttons: 1 });
-            await sleep(16);
-          }
-          if (data) for (const type of ["dragOver", "drop"]) await b.ask("Input.dispatchDragEvent", { type, x: to.x, y: to.y, data });
+          // Unlike the mouse, these count in the page's own size.
+          const over = (type: string, x: number, y: number) => b.ask("Input.dispatchDragEvent", { type, x, y, data });
+          let entered = false;
+          await this.glide(b, to.x, to.y, async (x, y) => {
+            if (!data) return this.mouse(b, "mouseMoved", x, y, { button: "left", buttons: 1 });
+            await over(entered ? "dragOver" : "dragEnter", x, y);
+            entered = true;
+          });
+          if (data) for (const type of entered ? ["dragOver", "drop"] : ["dragEnter", "dragOver", "drop"]) await over(type, to.x, to.y);
           await this.mouse(b, "mouseReleased", to.x, to.y, { button: "left", clickCount: 1 });
         } finally {
           b.drag = null;

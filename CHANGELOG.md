@@ -27,12 +27,14 @@ in a release; it becomes the next version's heading when that release is cut.
   is red, says for how long and can stop it. OBS gets back the scene and the sound it had. A live stream or a virtual camera
   in use keeps its scene: only that scene can be recorded meanwhile.
 - Agents can test what they make in a browser of their own, a window of Edge or Chrome without your
-  accounts and tabs, one for each project. They click, type and drag as you would, and see what
+  accounts and tabs, one for each project. They move the mouse, click, type and drag as you would, and see what
   changed on the page, its errors and its failed requests. You see the window and can use it too.
   Pages of this computer open freely, and for any other site you are asked first. It is off until you
   turn it on in the Recording workspace.
 - When an agent records its browser, what it did is kept with the video. Click a step to go to
   that moment.
+- The window opens in the size and place you left it, and so do the columns. It always opened small
+  before, which made them narrower.
 
 ## 0.7.0 (2026-12-28)
 

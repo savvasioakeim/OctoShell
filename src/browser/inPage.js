@@ -6,7 +6,9 @@
   const refs = new WeakMap();
   let count = 0;
   let changed = Date.now();
-  new MutationObserver(() => { changed = Date.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  let pointer = null;
+  let ring = null;
+  new MutationObserver((all) => { if (all.some((m) => ![...m.addedNodes, ...m.removedNodes].includes(pointer))) changed = Date.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
   const refOf = (el) => {
     if (!refs.has(el)) { refs.set(el, `e${++count}`); byRef.set(`e${count}`, new WeakRef(el)); }
@@ -95,6 +97,7 @@
   const all = function* (root = document) {
     for (const el of root.querySelectorAll("*")) {
       yield el;
+      if (el === pointer) continue;
       if (el.shadowRoot) yield* all(el.shadowRoot);
       if (el.tagName === "IFRAME" && el.contentDocument) yield* all(el.contentDocument);
     }
@@ -156,12 +159,39 @@
       while (up && up !== el) up = parentOf(up);
       const label = top?.closest?.("label");
       if (!up && !el.contains(top) && !(label && label.control === el)) { why = `${top ? describe(top, kind(top) || top.tagName.toLowerCase()) : "something"} covers it`; continue; }
-      return { x, y, box: c, name: describe(el, kind(el) || "text") };
+      return { x, y, box: c, ref: refOf(el), name: describe(el, kind(el) || "text") };
     }
     throw new Error(why);
   }
 
+  /** The mouse as the user sees it, also in videos: above all, and in nobody's way. */
+  function drawMouse() {
+    pointer = document.createElement("octo-mouse");
+    pointer.setAttribute("aria-hidden", "true");
+    pointer.popover = "manual";
+    const css = { all: "initial", position: "fixed", inset: "0 auto auto 0", width: "0", height: "0", margin: "0", padding: "0", border: "0", overflow: "visible", "pointer-events": "none", "z-index": "2147483647", display: "block" };
+    for (const [k, v] of Object.entries(css)) pointer.style.setProperty(k, v, "important");
+    const svg = (name, attributes, parent) => {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v);
+      return parent.appendChild(el);
+    };
+    const root = svg("svg", { width: 60, height: 60, viewBox: "-30 -30 60 60" }, pointer.attachShadow({ mode: "closed" }));
+    Object.assign(root.style, { position: "absolute", left: "-30px", top: "-30px", pointerEvents: "none" });
+    ring = svg("circle", { r: 16, fill: "#7c5cff55", stroke: "#7c5cff", "stroke-width": 2, opacity: 0 }, root);
+    svg("path", { d: "M0 0V19L4.6 14.8L7.6 21.6L11 20.1L8.1 13.5H14.2Z", fill: "#111", stroke: "#fff", "stroke-width": 1.6, "stroke-linejoin": "round" }, root);
+  }
+
   globalThis.octo = {
+    mouse(x, y, first, pressed) {
+      if (!pointer) drawMouse();
+      if (!pointer.isConnected) document.documentElement.append(pointer);
+      // Again on top of a dialog that opened since.
+      if (first && pointer.matches(":popover-open")) pointer.hidePopover();
+      if (!pointer.matches(":popover-open")) pointer.showPopover();
+      pointer.style.setProperty("translate", `${x}px ${y}px`, "important");
+      if (pressed) ring.animate([{ opacity: 1, transform: "scale(.3)" }, { opacity: 0, transform: "scale(1)" }], 450);
+    },
     lines,
     element: find,
     target,
