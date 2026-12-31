@@ -67,7 +67,8 @@ await scenario(async () => {
   await launch();
   await call("open_tab", { cwd: sandbox("shop") });
   await call("click", button("Agent"));
-  await call("click", button("Recording: nothing now"));
+  await call("click", button("Media"));
+  await call("click", { role: "tab", name: "Agents", exact: true });
   await appears("Agents may use a browser");
   for (const s of (await call("find", { role: "switch" })).matches) await call("click", { id: s.id });
 
@@ -121,7 +122,8 @@ await scenario(async () => {
   r = await ask("br_open", { url, login: "" });
   check("it can be a visitor again", has(r.page, "Who are you?") && !r.signed_in_as, r);
 
-  await call("click", button("Recording: nothing now"));
+  await call("click", button("Media"));
+  await call("click", { role: "tab", name: "Agents", exact: true });
   await call("click", button("Remove Anna"));
   await call("click", button("Remove"));
   await sleep(2500);

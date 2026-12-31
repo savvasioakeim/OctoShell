@@ -45,7 +45,7 @@ import { MainHub } from "./hub/MainHub";
 import { HubBar } from "./hub/HubBar";
 import { useSeen } from "./hub/agentCounts";
 import { readWorkspace, type WorkspaceId } from "./hub/workspaces";
-import { RecordingWorkspace } from "./recording/RecordingWorkspace";
+import { MediaWorkspace } from "./recording/MediaWorkspace";
 import { hasModKey, isTestBuild } from "./platform/platform";
 import type { BridgeHost } from "./testbridge/testBridge";
 import {
@@ -1199,10 +1199,10 @@ export function App({ initial }: { initial: ShellController }) {
           />
         )}
         </div>
-        {workspace === "recording" && (
+        {workspace === "media" && (
           <div className="absolute inset-0 flex flex-col p-2">
             <HubBar projects={all.map((t) => t.controller)} workspace={workspace} onOpen={goTo} />
-            <RecordingWorkspace />
+            <MediaWorkspace />
           </div>
         )}
         {!workspace && <MainHub projects={all.map((t) => t.controller)} onOpen={goTo} />}

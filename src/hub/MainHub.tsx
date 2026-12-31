@@ -26,7 +26,7 @@ export function MainHub({ projects, onOpen }: { projects: ShellController[]; onO
 
   useEffect(() => startOctopus(stage.current!, () => WORKSPACES.map(({ id }) => {
     const now = latest.current.counts[id];
-    const films = id === "recording" && !!latest.current.live;
+    const films = id === "media" && !!latest.current.live;
     return { tight: hovered.current === id || films || !!now?.working, colour: SHINE[films ? "recording" : stateOf(now)] };
   })), []);
 
@@ -43,7 +43,7 @@ export function MainHub({ projects, onOpen }: { projects: ShellController[]; onO
         const place = {
           "data-side": x < 0 ? "left" : "right",
           "data-row": y < 0 ? "upper" : "lower",
-          "data-state": !ready ? "soon" : id === "recording" && live ? "recording" : stateOf(now),
+          "data-state": !ready ? "soon" : id === "media" && live ? "recording" : stateOf(now),
           style: { "--x": x, "--y": y } as CSSProperties,
           onPointerEnter: () => { hovered.current = id; },
           onPointerLeave: () => { hovered.current = null; },
@@ -55,7 +55,7 @@ export function MainHub({ projects, onOpen }: { projects: ShellController[]; onO
               <span className="hub-name font-semibold text-gray-100">{name}</span>
               <span id={`workspace-${id}`} className="hub-agents text-muted">
                 {!ready ? "Coming soon"
-                  : id === "recording" ? <span data-state={live ? "recording" : "idle"}>{live ? "Recording now" : clips.length ? `${clips.length} video${clips.length > 1 ? "s" : ""}` : "No videos yet"}</span>
+                  : id === "media" ? <span data-state={live ? "recording" : "idle"}>{live ? "Recording now" : clips.length ? `${clips.length} video${clips.length > 1 ? "s" : ""}` : "No videos yet"}</span>
                   : !projects.length ? "No projects yet"
                   : now && sayCounts(now).map((s) => <span key={s.state} data-state={s.state}>{s.text}</span>)}
               </span>

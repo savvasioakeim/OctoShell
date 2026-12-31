@@ -580,7 +580,7 @@ class BrowserStore {
     const mine = loginsOf(who.cwd, this.logins.all);
     if (wanted !== undefined) {
       const login = mine.find((l) => l.name.toLowerCase() === wanted.trim().toLowerCase());
-      if (wanted.trim() && !login) throw new Error(`there is no sign-in named ${wanted}. ${mine.length ? `There are: ${mine.map((l) => l.name).join(", ")}` : "The user can add one in OctoShell's Recording workspace"}`);
+      if (wanted.trim() && !login) throw new Error(`there is no sign-in named ${wanted}. ${mine.length ? `There are: ${mine.map((l) => l.name).join(", ")}` : "The user can add one in OctoShell's Media workspace"}`);
       if (login) this.uses.set(who.id, login.id);
       else this.uses.delete(who.id);
     }
@@ -589,7 +589,7 @@ class BrowserStore {
   }
 
   async answer(op: string, args: Args, who: Tester): Promise<Args> {
-    if (!this.on && !who.apart) return { ok: false, error: "The user does not let agents use a browser. It is a switch in OctoShell's Recording workspace." };
+    if (!this.on && !who.apart) return { ok: false, error: "The user does not let agents use a browser. It is a switch in OctoShell's Media workspace." };
     let tester: Placed;
     try {
       tester = this.place(who, op === "br_open" && typeof args.login === "string" ? args.login : undefined);

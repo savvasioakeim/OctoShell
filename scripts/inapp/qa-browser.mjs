@@ -91,8 +91,8 @@ s.listen(process.env.PORT, "127.0.0.1", () => console.log("http://127.0.0.1:" + 
   await qa.click("Close QA (verdicts are sent)");
   const fix = await until("the fix", (s) => s.tabs.flatMap((t) => t.blocks).map((b) => b.output ?? b.text ?? "").find((t) => t.includes("did NOT pass QA")));
   check("a decline tells the agent what failed, where in which video, and the errors", fix.includes("step 2 in a browser and it failed: Nothing came after Pay") && /at [\d.]+ s in the video .+\.mp4/.test(fix) && fix.includes("500 GET") && fix.includes("These steps were fine: 1."), fix);
-  await call("click", button("Recording: nothing now"));
-  check("the video is in the Recording workspace too", await appears("QA: Coupon"));
+  await call("click", button("Media"));
+  check("the video is in the Media workspace too", await appears("QA: Coupon"));
   console.log(`      ${screenshot("qa-browser")}`);
   await call("click", button("Main hub"));
   await call("click", button("Open Coding"));

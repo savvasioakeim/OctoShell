@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clapperboard,
   CircleDot,
   CircleStop,
   ClipboardCheck,
@@ -108,6 +109,7 @@ export const ImageIcon = icon(Image);
 export const KeyboardIcon = icon(Keyboard);
 export const ListIcon = icon(List);
 export const LockedIcon = icon(Lock);
+export const MediaIcon = icon(Clapperboard);
 export const MergeIcon = icon(GitMerge);
 export const MicIcon = icon(Mic);
 export const ModelIcon = icon(Cpu);

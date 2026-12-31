@@ -224,7 +224,7 @@ class RecordingStore {
       }
     }
     if (this.state.link === "missing") throw new Error("OBS is not installed. Tell the user.");
-    if (this.state.link === "off") throw new Error("OBS does not let other programs in. Tell the user to open the Recording workspace of OctoShell, which says what to switch on.");
+    if (this.state.link === "off") throw new Error("OBS does not let other programs in. Tell the user to open the Media workspace of OctoShell, which says what to switch on.");
     if (this.state.link === "refused") throw new Error("OBS did not take the password. Tell the user to restart OBS.");
     if (!this.obs) throw new Error("OBS did not open. Tell the user.");
   }
@@ -698,7 +698,7 @@ class RecordingStore {
   private findClip(path: string, owner: Owner, promo = false): Clip {
     const same = (p: string) => p.replace(/\\/g, "/") === path;
     const clip = this.state.clips.find((c) => (path ? same(c.path) || (!!c.film && (same(c.film.raw) || same(finished(c.film)))) : c.by?.project === owner.project && (!promo || !!c.film)));
-    if (!clip) throw new Error(path ? "that is not a video of OctoShell's Recording workspace" : `this project has no ${promo ? "promo" : "recording"} yet`);
+    if (!clip) throw new Error(path ? "that is not a video of OctoShell's Media workspace" : `this project has no ${promo ? "promo" : "recording"} yet`);
     return clip;
   }
 
@@ -752,7 +752,7 @@ class RecordingStore {
     /** A file, as an agent opens pictures by path. */
     const look = async () => invoke<string>("save_dropped_file", { name: "recording.jpg", data: (await this.picture(1280)).split(",")[1] });
     try {
-      if (!this.state.agents && !owner.asked) throw new Error("The user does not let agents record. It is a switch in OctoShell's Recording workspace.");
+      if (!this.state.agents && !owner.asked) throw new Error("The user does not let agents record. It is a switch in OctoShell's Media workspace.");
       if (op === "rec_stop") {
         if (!mine) throw new Error("You are not recording");
         const promo = !!this.state.live?.shots?.length;

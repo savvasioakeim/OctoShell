@@ -1,4 +1,4 @@
-// The Recording workspace, with a stand-in for OBS (obs-stub.mjs) and for the agent: it
+// The Media workspace, with a stand-in for OBS (obs-stub.mjs) and for the agent: it
 // connects, records what was chosen, and leaves OBS as it was. Needs `npm run test:build`.
 import fs from "node:fs";
 import path from "node:path";
@@ -22,7 +22,9 @@ await scenario(async () => {
   await launch();
   await call("open_tab", { cwd: sandbox("film") });
   await call("click", button("Main hub"));
-  await call("click", button("Open Recording"));
+  await call("click", button("Open Media"));
+  check("at first it says how to begin", await appears("No videos yet"));
+  await call("click", { role: "tab", name: "Record", exact: true });
   check("it says what to switch on in OBS", await appears("OBS does not let OctoShell in yet"));
   obs.settings({ server_password: "another" });
   check("and when the password is another", await appears("OBS did not take the password"));
@@ -50,15 +52,16 @@ await scenario(async () => {
   check("and OBS is as it was, scene and sound", await asItWas(obs), obs);
 
   // ---- agents ----
-  check("the tab stays when nothing is recorded", await appears(button("Recording: nothing now")));
+  check("the tab stays when nothing is recorded", await appears(button("Media")));
   await call("click", button("Agent"));
   await call("type", { text: "show me [film]", submit: true });
   let last = (await until("the refusal", (s) => !active(s).agent.busy && active(s).blocks.at(-1)?.text?.startsWith("stub: tools") && active(s))).blocks.at(-1).text;
   check("an agent has no tools to record, and is refused, until the user says so", last.includes("tools false") && last.includes("does not let agents record") && !obs.recording, last);
 
   await call("click", button("Main hub"));
-  await call("click", button("Open Recording"));
+  await call("click", button("Open Media"));
   check("the video is in the list", await appears("You · "));
+  await call("click", { role: "tab", name: "Agents", exact: true });
   await call("click", { role: "switch" });
   await call("click", button("Main hub"));
   await call("click", button("Open Coding"));
@@ -92,8 +95,9 @@ await scenario(async () => {
 
   // ---- what must not change under the user ----
   await call("click", button("Main hub"));
-  await call("click", button("Open Recording"));
+  await call("click", button("Open Media"));
   check("its videos say who made them", await appears("Claude in film"));
+  await call("click", { role: "tab", name: "Record", exact: true });
   obs.streaming = true;
   const again = (await call("find", { role: "combobox", name: "Window", exact: true })).matches[0];
   await sleep(500);
@@ -119,13 +123,13 @@ await scenario(async () => {
   await sleep(300);
   check("OBS goes on when OctoShell closes", obs.recording);
   await launch({ fresh: false });
-  check("and it is still there to stop", await appears(button("Stop")));
+  check("and it is still there to stop", await appears(button("Stop")) && await appears({ role: "img", name: "What OBS shows now" }));
   await call("click", button("Stop"));
   await soon(() => !obs.recording);
   await call("click", button("Main hub"));
   check("leaving the workspace gives OBS back", await asItWas(obs), obs);
 
-  await call("click", button("Open Recording"));
+  await call("click", button("Open Media"));
   await appears("Claude in film");
   console.log(`      ${screenshot("recording-list")}`);
   const files = () => fs.readdirSync(videos).length;

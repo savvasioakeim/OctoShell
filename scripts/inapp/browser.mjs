@@ -69,7 +69,8 @@ await scenario(async () => {
   await call("click", button("Agent"));
   let r = await ask("br_open", { url });
   check("without the user's word there is no browser", !r.ok && has(r, "does not let agents"), r);
-  await call("click", button("Recording: nothing now"));
+  await call("click", button("Media"));
+  await call("click", { role: "tab", name: "Agents", exact: true });
   await appears("Agents may use a browser");
   const switches = (await call("find", { role: "switch" })).matches;
   for (const s of switches) await call("click", { id: s.id });
@@ -189,8 +190,10 @@ await scenario(async () => {
     check("and hears of a step that is not there", !r.ok && /no step 9. There are 2/.test(r.error), r);
     await sleep(2500);
     check("after it the browser is as before", (await size()) === normal, [normal, await size()]);
-    await call("click", button("Recording: nothing now"));
-    check("the user sees it with the video", await appears("What the agent did"));
+    await call("click", button("Media"));
+    check("the user finds it in the list", await appears(button("Play The browser")));
+    await sleep(800);
+    console.log(`      ${screenshot("media-videos")}`);
     await call("click", button("Edit The browser"));
     check("the user can change it too", await appears("Highlight"));
     await sleep(1200);
@@ -203,10 +206,12 @@ await scenario(async () => {
     await call("click", button("Open Coding"));
     r = await effects({ steps: [{ step: 1, text: "Not yours" }] });
     check("what the user wrote stays", r.ok && r.kept?.length === 1 && /set by the user/.test(r.steps[0]) && !has(r, "Not yours"), r);
-    await call("click", button("Recording: nothing now"));
-    await appears("What the agent did");
-    await call("click", { text: "What the agent did" });
+    await call("click", button("Media"));
+    await call("click", button("Play The browser"));
+    check("it plays with what the agent did next to it", await appears("What the agent did"));
+    await sleep(800);
     console.log(`      ${screenshot("browser-steps")}`);
+    await call("click", button("Close the video"));
     await call("click", button("Main hub"));
     await call("click", button("Open Coding"));
   }

@@ -15,7 +15,7 @@ in a release; it becomes the next version's heading when that release is cut.
   where it clicks, and back when what came of it is elsewhere.
 - What is laid over a promo can be changed after it is filmed: how close the picture goes at each
   step, a highlight, and a few words, with the picture standing still while they are read. The agent
-  proposes them, you change them in the Recording workspace, and what you set stays. What was filmed
+  proposes them, you change them in the Media workspace, and what you set stays. What was filmed
   is kept next to the finished video.
 - "Try it in a browser" in the QA window has an agent click through the steps that no command could
   check. It is another agent than the one that wrote the code, and it can't change anything. Next to
@@ -25,9 +25,10 @@ in a release; it becomes the next version's heading when that release is cut.
   approve yourself.
 - Pictures and files you paste or drop into a chat, and the ones agents take, no longer pile up in
   the temporary folder. Copies older than 30 days are deleted when the app starts.
-- The Recording workspace is open. It records a window, a web page or the scene you have in OBS
-  Studio, shows what is recorded while it goes on, and keeps the videos in a list where they
-  play. OBS has to be installed, with its WebSocket server switched on: the page says how.
+- The Media workspace is open. It records a window, a web page or the scene you have in OBS
+  Studio, shows what is recorded while it goes on, and keeps the videos in a list. Click one and it
+  plays in large. OBS has to be installed, with its WebSocket server switched on: the page says how.
+- The workspace that was announced as Media is now called Local AI. It is still to come.
 - Agents can record what they make, if you switch it on in that workspace. Ask one to film the
   result, and the video is in the list with its project. They record a window or a page, never
   the whole screen, and never with sound. Switched off, which it is at first, they don't have
@@ -38,15 +39,15 @@ in a release; it becomes the next version's heading when that release is cut.
 - Agents can look at a recording frame by frame. They are told when the picture changed, down to
   a flicker of one frame, and get pictures of those moments with their times. That is for tests
   and bugs where a screenshot is not enough.
-- A tab next to the logo leads to the recordings from any workspace. While something is recorded it
+- A tab next to the logo leads to the videos from any workspace. While something is recorded it
   is red, says for how long and can stop it. OBS gets back the scene and the sound it had. A live stream or a virtual camera
   in use keeps its scene: only that scene can be recorded meanwhile.
 - Agents can test what they make in a browser of their own, a window of Edge or Chrome without your
   accounts and tabs, one for each project. They move the mouse, click, type and drag as you would, and see what
   changed on the page, its errors and its failed requests. You see the window and can use it too.
   Pages of this computer open freely, and for any other site you are asked first. It is off until you
-  turn it on in the Recording workspace.
-- For an app that asks who you are, keep sign-ins for tests in the Recording workspace, such as Admin
+  turn it on in the Media workspace.
+- For an app that asks who you are, keep sign-ins for tests in the Media workspace, such as Admin
   and Customer. You sign in once in the agents' browser, with a password or a code from your email,
   and they find it signed in. When it runs out, the agent asks you and waits, and nothing is
   recorded while you sign in.

@@ -1007,7 +1007,7 @@ function ChecksTab() {
       <Section title="QA" desc="Claude can write commands that prove some of the steps, like a page that answers, and an agent can click through others in a browser. Neither approves a feature.">
         <ToggleRow
           label="Check a new QA by itself"
-          desc="OctoShell starts the dev server and runs the commands without showing them to you first. If agents may use a browser, which is a switch in the Recording workspace, one tries the rest there. Each new QA uses some of your plan. Code from a fork is never checked this way. When this is off, the QA window has a button for it, and you see the commands before they run."
+          desc="OctoShell starts the dev server and runs the commands without showing them to you first. If agents may use a browser, which is a switch in the Media workspace, one tries the rest there. Each new QA uses some of your plan. Code from a fork is never checked this way. When this is off, the QA window has a button for it, and you see the commands before they run."
           checked={reviewAgent.checkQa}
           onChange={(v) => settingsStore.setReviewAgent({ checkQa: v })}
         />

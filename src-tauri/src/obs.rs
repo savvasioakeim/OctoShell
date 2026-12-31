@@ -1,4 +1,4 @@
-//! What the Recording workspace needs from this machine: where OBS is, how to reach its
+//! What the Media workspace needs from this machine: where OBS is, how to reach its
 //! remote control, and the video files. The page talks to OBS itself (src/recording/obs.ts).
 
 use std::io::{Read, Seek, SeekFrom, Write};
