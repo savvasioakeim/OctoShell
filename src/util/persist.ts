@@ -82,6 +82,8 @@ export const KEY = {
   recordingAgents: "octoshell.recording.agents",
   /** Agents get a browser to test with. */
   agentsBrowse: "octoshell.agentsBrowse",
+  /** The names and addresses of sign-ins for tests, nothing secret. */
+  browserLogins: "octoshell.browserLogins",
   /** A recording that goes on, and what to put back in OBS after it. */
   recordingLeft: "octoshell.recording.left",
   agentCommands: (id: string) => `octoshell.commands.${id}`,

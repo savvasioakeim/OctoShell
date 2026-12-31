@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import { OBS_SETTINGS, call, installStub, launch, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
-import { startObs } from "../test-bridge/obs-stub.mjs";
+import { browserWindows, startObs } from "../test-bridge/obs-stub.mjs";
 import { appears, check, scenario } from "./lib.mjs";
 
 const PAGE = `<!doctype html><title>Shop</title><style>#menu>div{display:none}#menu:hover>div{display:block}#cover{position:fixed;inset:0;display:none;background:#0008}</style>
@@ -157,8 +157,7 @@ await scenario(async () => {
   // ---- with a video ----
   if (process.platform === "win32") {
     // As OBS lists them.
-    obs.more = () => execFileSync("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Process msedge,chrome -EA 0 | % MainWindowTitle | ? { $_ }; exit 0"]).toString().split(/\r?\n/).filter(Boolean)
-      .map((t) => ({ itemName: `[msedge.exe]: ${t}`, itemValue: `${t}:Chrome_WidgetWin_1:msedge.exe`, itemEnabled: true }));
+    obs.more = browserWindows;
     // One turn: a recording ends with the turn of its agent.
     const n = active(await call("state")).blocks.length;
     await call("type", { text: `[taped ${JSON.stringify({ steps: [click("Save"), click("Broken")] })}]`, submit: true });

@@ -157,6 +157,8 @@ export interface AgentApprovalBlock extends BaseBlock {
   toolName: string;
   /** Human-readable: the command for Bash, else pretty JSON. */
   toolInput: string;
+  /** A question of OctoShell itself, in plain words. */
+  ours?: "site" | "signIn";
   status: "pending" | "approved" | "denied";
 }
 
@@ -1205,7 +1207,7 @@ export class ShellController {
     }
   }
 
-  private onApprovalRequest(p: { requestId: string; toolName: string; input: unknown }): void {
+  private onApprovalRequest(p: { requestId: string; toolName: string; input: unknown; ours?: AgentApprovalBlock["ours"] }): void {
     const inp = p.input as { command?: string } | undefined;
     const toolInput =
       p.toolName === "Bash" && typeof inp?.command === "string"
@@ -1217,28 +1219,39 @@ export class ShellController {
       requestId: p.requestId,
       toolName: p.toolName,
       toolInput,
+      ...(p.ours ? { ours: p.ours } : {}),
       status: "pending",
       startedAt: Date.now(),
     });
     this.emit();
     const where = this.displayName || "OctoShell";
+    if (p.ours === "signIn") return void notify(`${where}: sign in for the agent`, "Do it in the agent's browser, then press Continue");
     notify(`🛡 ${where}: the agent needs approval`, `${p.toolName} — waiting for your ✓`);
   }
 
   private tester() {
-    return { id: this.sessionId, cwd: this.cwd, ask: (host: string) => this.askSite(host) };
+    return { id: this.sessionId, cwd: this.cwd, ask: (host: string, kept: boolean) => this.askSite(host, kept), askSignIn: (where: string, why: string) => this.askSignIn(where, why) };
   }
 
   /** Questions of our own, not of the agent's CLI. */
   private asked = new Map<string, (yes: boolean) => void>();
 
   /** Whether the agent may open a site that is not of this computer. */
-  private askSite(host: string): Promise<boolean> {
-    const requestId = `site-${crypto.randomUUID()}`;
-    return new Promise((answer) => {
-      this.asked.set(requestId, answer);
-      this.onApprovalRequest({ requestId, toolName: `Open ${host}`, input: `${host} in the agent's browser. If you approve, it may go there until OctoShell closes.` });
+  private askSite(host: string, kept: boolean): Promise<boolean> {
+    return this.askUser("site", `Open ${host}`, `${host} in the agent's browser. If you approve, it may go there ${kept ? "with this sign-in from now on" : "until OctoShell closes"}.`).answer;
+  }
+
+  private askSignIn(where: string, why: string) {
+    return this.askUser("signIn", `Sign in: ${where}`, `Sign in in the agent's browser window, then press Continue. The agent waits and does not see what you type, and nothing is recorded meanwhile.${why ? `\n\nThe agent says: ${why}` : ""}`);
+  }
+
+  private askUser(ours: "site" | "signIn", toolName: string, input: string) {
+    const requestId = `${ours}-${crypto.randomUUID()}`;
+    const answer = new Promise<boolean>((ok) => {
+      this.asked.set(requestId, ok);
+      this.onApprovalRequest({ requestId, toolName, input, ours });
     });
+    return { answer, settle: (yes: boolean) => { if (this.asked.has(requestId)) this.respondApproval(requestId, yes); } };
   }
 
   /** Send the user's approve/deny decision back to the waiting agent. */

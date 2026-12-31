@@ -31,6 +31,10 @@ in a release; it becomes the next version's heading when that release is cut.
   changed on the page, its errors and its failed requests. You see the window and can use it too.
   Pages of this computer open freely, and for any other site you are asked first. It is off until you
   turn it on in the Recording workspace.
+- For an app that asks who you are, keep sign-ins for tests in the Recording workspace, such as Admin
+  and Customer. You sign in once in the agents' browser, with a password or a code from your email,
+  and they find it signed in. When it runs out, the agent asks you and waits, and nothing is
+  recorded while you sign in.
 - When an agent records its browser, what it did is kept with the video. Click a step to go to
   that moment.
 - The window opens in the size and place you left it, and so do the columns. It always opened small

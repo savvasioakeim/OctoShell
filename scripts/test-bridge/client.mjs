@@ -28,7 +28,7 @@ const BUILT = WIN ? path.join(TARGET, "octoshell.exe") : path.join(TARGET, `bund
 const APP = path.join(RUN, "app", WIN ? "octoshell-test.exe" : `${NAME}.app`);
 
 /** The test build's own cache dir (`scoped` in platform.rs) and its profile. */
-const CACHE = path.join(LOCAL, `OctoShell-${TEST_ID}`);
+export const CACHE = path.join(LOCAL, `OctoShell-${TEST_ID}`);
 const ENDPOINT = path.join(CACHE, "test-bridge.json");
 export const DATA_DIR = WIN ? path.join(process.env.APPDATA, TEST_ID) : path.join(HOME, "Library/Application Support", TEST_ID);
 const PROFILE = [

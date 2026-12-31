@@ -83,6 +83,7 @@ class RecordingStore {
   private turn: Promise<unknown> = Promise.resolve();
   private onStarted: (() => void) | null = null;
   private onEnded = new Set<(clip: Clip | null) => void>();
+  private pausedAt: number | null = null;
   private limit: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -456,7 +457,7 @@ class RecordingStore {
       path: String(data.outputPath),
       title: live.title,
       at: live.since,
-      seconds: Math.round((Date.now() - live.since) / 1000),
+      seconds: Math.round(((this.pausedAt ?? Date.now()) - live.since) / 1000),
       ...(live.steps?.length ? { steps: live.steps } : {}),
       by: live.owner && { name: live.owner.name, project: live.owner.project },
     };
@@ -505,6 +506,28 @@ class RecordingStore {
         } else await this.putBack().catch(() => {});
       }
     });
+  }
+
+  /** Not a frame while the user signs in. Resolves with what goes on again. */
+  async pause(id: string): Promise<() => Promise<void>> {
+    const nothing = async () => {};
+    if (!id || this.state.live?.owner?.id !== id) return nothing;
+    try {
+      await this.ask("PauseRecord");
+    } catch {
+      // Rather no video than one with that in it.
+      await this.stop().catch(() => {});
+      return nothing;
+    }
+    this.pausedAt = Date.now();
+    return async () => {
+      const away = Date.now() - (this.pausedAt ?? Date.now());
+      this.pausedAt = null;
+      if (!this.state.live) return;
+      await this.ask("ResumeRecord").catch(() => {});
+      // The video knows nothing of that time.
+      if (this.state.live) this.set({ live: { ...this.state.live, since: this.state.live.since + away } });
+    };
   }
 
   /** Something that an agent did in its browser, or that happened there. */

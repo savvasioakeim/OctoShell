@@ -1,5 +1,6 @@
 // A stand-in for OBS: the part of obs-websocket 5 that OctoShell uses, with a password. What
 // it answers follows what OBS 33.1 answered on 2026-12-30 and 31.
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -79,6 +80,8 @@ export async function startObs(at, videos) {
       setTimeout(() => state("OBS_WEBSOCKET_OUTPUT_STARTED"), 100);
       return {};
     },
+    PauseRecord: () => { obs.paused = Date.now(); return {}; },
+    ResumeRecord: () => { obs.resumed = Date.now(); return {}; },
     StopRecord: () => (obs.recording ? stop() : null),
   };
   const server = http.createServer();
@@ -121,3 +124,7 @@ export async function startObs(at, videos) {
   settings();
   return Object.assign(obs, { stop, settings, close: () => { sockets.forEach((s) => s.destroy()); server.close(); fs.rmSync(at, { force: true }); } });
 }
+
+/** The open windows of Edge and Chrome, as OBS lists them. */
+export const browserWindows = () => execFileSync("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Process msedge,chrome -EA 0 | % MainWindowTitle | ? { $_ }; exit 0"]).toString().split(/\r?\n/).filter(Boolean)
+  .map((t) => ({ itemName: `[msedge.exe]: ${t}`, itemValue: `${t}:Chrome_WidgetWin_1:msedge.exe`, itemEnabled: true }));

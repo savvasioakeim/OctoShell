@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { browserStore, useAgentsBrowse } from "../browser/browserStore";
+import { LoginList } from "../browser/LoginList";
 import { useServices } from "../services/serviceStore";
 import { ToggleRow } from "../settings/SettingsPage";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
@@ -228,6 +229,7 @@ export function RecordingWorkspace() {
               checked={browse}
               onChange={(on) => browserStore.setOn(on)}
             />
+            {browse && <LoginList />}
           </div>
         </div>
 

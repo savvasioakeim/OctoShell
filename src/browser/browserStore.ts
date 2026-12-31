@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { recordingStore } from "../recording/recordingStore";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Cdp } from "./cdp";
+import { loginsOf, profileOf, saveLogins, savedLogins, type Login } from "./logins";
 import inPage from "./inPage.js?raw";
 import { readKey } from "./keys";
 import { isLocal, readAddress } from "./sites";
@@ -14,7 +15,15 @@ import { isLocal, readAddress } from "./sites";
 export interface Tester {
   id: string;
   cwd: string;
-  ask: (host: string) => Promise<boolean>;
+  ask: (host: string, kept: boolean) => Promise<boolean>;
+  /** Ask its user to sign in. `settle` is for when that ended elsewhere. */
+  askSignIn: (where: string, why: string) => { answer: Promise<boolean>; settle: (yes: boolean) => void };
+}
+/** With the profile it uses: the project's own, or that of a sign-in. */
+type Placed = Tester & { key: string; login?: Login };
+interface Signing {
+  over: Promise<boolean>;
+  finish: (yes: boolean) => void;
 }
 
 type Args = Record<string, unknown>;
@@ -55,8 +64,10 @@ class Browser {
   /** The size that pages are told, when it is not that of the window. */
   shape: { width?: number; height?: number; phone: boolean } | null = null;
   waitingFor = new Map<string, Promise<boolean>>();
+  /** The user has the window, to sign in. */
+  signing: Signing | null = null;
   drag: ((data: unknown) => void) | null = null;
-  constructor(readonly cdp: Cdp, readonly allowed: Set<string>, public tester: Tester) {}
+  constructor(readonly cdp: Cdp, readonly allowed: Set<string>, public tester: Placed) {}
 
   get page(): Page {
     const p = this.pages[this.pages.length - 1];
@@ -65,6 +76,7 @@ class Browser {
   }
 
   say(kind: Said["kind"], text: string) {
+    if (this.signing) return;
     this.said.push({ at: Date.now(), kind, text: cut(text, 500) });
     if (this.said.length > 400) this.told = Math.max(0, this.told - this.said.splice(0, 100).length);
     if (kind !== "console") recordingStore.note(this.tester.id, `${kind}: ${cut(text, 160)}`);
@@ -121,14 +133,16 @@ class Browser {
   }
 
   async may(url: string): Promise<boolean> {
-    if (isLocal(url)) return true;
+    if (isLocal(url) || this.signing) return true;
     const { host } = new URL(url);
     if (this.allowed.has(host)) return true;
     let asked = this.waitingFor.get(host);
     if (!asked) {
       this.say("site", `the user is asked whether you may open ${host}`);
-      asked = this.tester.ask(host).catch(() => false).then((yes) => {
+      const { login } = this.tester;
+      asked = this.tester.ask(host, !!login).catch(() => false).then((yes) => {
         if (yes) this.allowed.add(host);
+        if (yes && login) browserStore.allow(login, host);
         this.waitingFor.delete(host);
         this.say("site", yes ? `the user allowed ${host}` : `the user did not allow ${host}. Do not try to reach it another way`);
         return yes;
@@ -166,15 +180,18 @@ class BrowserStore {
 
   // ---- the window ----
 
-  private async start(tester: Tester): Promise<Browser> {
-    const { cwd } = tester;
+  private async start(tester: Placed): Promise<Browser> {
+    const { key: cwd, login } = tester;
     const { port, path, fresh } = await invoke<{ port: number; path: string; fresh: boolean }>("browser_start", { project: cwd, origin: location.origin });
-    if (!this.allowed.has(cwd)) this.allowed.set(cwd, new Set());
+    if (login || !this.allowed.has(cwd)) this.allowed.set(cwd, new Set(login?.sites));
     let browser: Browser | null = null;
     const early: [string, Args, string | undefined][] = [];
     const cdp = await Cdp.connect(port, path, {
       event: (m, p, s) => (browser ? void this.event(browser, m, p, s).catch(() => {}) : void early.push([m, p, s])),
-      closed: () => { this.open.delete(cwd); },
+      closed: () => {
+        this.open.delete(cwd);
+        browser?.signing?.finish(false);
+      },
     });
     browser = new Browser(cdp, this.allowed.get(cwd)!, tester);
     const { targetInfos } = await cdp.ask("Target.getTargets");
@@ -278,16 +295,16 @@ class BrowserStore {
     }
   }
 
-  private async reach(tester: Tester, start: boolean): Promise<Browser> {
-    let opening = this.open.get(tester.cwd);
+  private async reach(tester: Placed, start: boolean): Promise<Browser> {
+    let opening = this.open.get(tester.key);
     if (!opening) {
       if (!start) throw new Error("the browser is not open. Call browser_open first");
       opening = this.start(tester);
-      this.open.set(tester.cwd, opening);
-      opening.catch(() => this.open.delete(tester.cwd));
+      this.open.set(tester.key, opening);
+      opening.catch(() => this.open.delete(tester.key));
     }
     const browser = await opening;
-    browser.tester = tester;
+    if (tester.id) browser.tester = tester;
     return browser;
   }
 
@@ -295,17 +312,149 @@ class BrowserStore {
     const opening = this.open.get(cwd);
     this.open.delete(cwd);
     clearTimeout(this.idle.get(cwd));
-    await (await opening)?.cdp.ask("Browser.close").catch(() => {});
+    const b = await opening;
+    if (b) await this.keep(b);
+    await b?.cdp.ask("Browser.close").catch(() => {});
   }
 
   private rest(cwd: string) {
     clearTimeout(this.idle.get(cwd));
-    this.idle.set(cwd, setTimeout(() => (recordingStore.getSnapshot().live ? this.rest(cwd) : void this.close(cwd)), IDLE_MS));
+    this.idle.set(cwd, setTimeout(() => void this.idled(cwd), IDLE_MS));
+  }
+
+  private async idled(key: string) {
+    const b = await this.open.get(key);
+    if (recordingStore.getSnapshot().live || b?.signing) this.rest(key);
+    else await this.close(key);
+  }
+
+  // ---- sign-ins ----
+
+  private logins = { all: savedLogins(), signing: new Set<string>() };
+  /** The sign-in that each agent uses now. */
+  private uses = new Map<string, string>();
+  getLogins = () => this.logins;
+  private setLogins(all: Login[], signing = this.logins.signing) {
+    this.logins = { all, signing };
+    saveLogins(all);
+    this.listeners.forEach((l) => l());
+  }
+
+  addLogin(name: string, cwd: string, url: string): Login {
+    if (loginsOf(cwd, this.logins.all).some((l) => l.name.toLowerCase() === name.toLowerCase())) throw new Error(`This project already has a sign-in named ${name}`);
+    const login: Login = { id: crypto.randomUUID(), name, cwd, url, sites: [new URL(url).host] };
+    this.setLogins([...this.logins.all, login]);
+    return login;
+  }
+  async removeLogin(login: Login): Promise<void> {
+    const key = profileOf(login.cwd, login);
+    await this.close(key);
+    await invoke("browser_forget", { project: key });
+    this.setLogins(this.logins.all.filter((l) => l.id !== login.id));
+  }
+  allow(login: Login, host: string) {
+    this.setLogins(this.logins.all.map((l) => (l.id === login.id && !l.sites.includes(host) ? { ...l, sites: [...l.sites, host] } : l)));
+  }
+
+  /** The user opens it to sign in. It ends with `signedIn`, or when the window is closed. */
+  async signIn(login: Login): Promise<void> {
+    const key = profileOf(login.cwd, login);
+    const fresh = !this.open.has(key);
+    const b = await this.reach({ id: "", key, cwd: login.cwd, login, ask: async () => false, askSignIn: () => ({ answer: new Promise(() => {}), settle: () => {} }) }, true);
+    this.rest(key);
+    if (b.signing) return;
+    this.handOver(b);
+    if (fresh) await b.ask("Page.navigate", { url: login.url });
+  }
+  signedIn(login: Login) {
+    void this.open.get(profileOf(login.cwd, login))?.then(async (b) => {
+      b.signing?.finish(true);
+      // Nobody else needs the window.
+      if (!b.tester.id) await this.close(b.tester.key);
+    });
+  }
+
+  /** The window is the user's until `finish`: nothing is asked, noted or filmed, and agents wait. */
+  private handOver(b: Browser): Signing {
+    const { login, id } = b.tester;
+    let finish = (_: boolean) => {};
+    const over = new Promise<boolean>((ok) => { finish = ok; });
+    const filming = recordingStore.pause(id);
+    // The user can also just close the window.
+    const keeping = setInterval(() => void this.keep(b), 3000);
+    const mark = (on: boolean) => {
+      if (!login) return;
+      const signing = new Set(this.logins.signing);
+      if (on) signing.add(login.id);
+      else signing.delete(login.id);
+      this.setLogins(this.logins.all, signing);
+    };
+    b.signing = {
+      over: over.then(async (yes) => {
+        clearInterval(keeping);
+        await this.keep(b);
+        // Signing in can end on a site that is not for the agent.
+        const { currentIndex, entries } = await b.ask("Page.getNavigationHistory").catch(() => ({ currentIndex: 0, entries: [] }));
+        const at: string | undefined = entries[currentIndex]?.url;
+        if (at && !isLocal(at) && !b.allowed.has(new URL(at).host)) await b.ask("Page.navigate", { url: login?.url ?? "about:blank" }).catch(() => {});
+        b.signing = null;
+        mark(false);
+        if (yes && login) this.setLogins(this.logins.all.map((l) => (l.id === login.id ? { ...l, at: Date.now() } : l)));
+        await filming.then((goOn) => goOn());
+        return yes;
+      }),
+      finish,
+    };
+    mark(true);
+    void this.raise(b).catch(() => {});
+    return b.signing;
+  }
+
+  /** In front of the user. */
+  private async raise(b: Browser) {
+    await b.ask("Page.bringToFront");
+    const { windowId, bounds } = await b.cdp.ask("Browser.getWindowForTarget", { targetId: b.page.target });
+    const { windowState } = bounds;
+    await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+    await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { windowState: windowState === "minimized" ? "normal" : windowState } });
+  }
+
+  /** Many apps sign a user out when the browser closes, and this one closes often. */
+  private async keep(b: Browser): Promise<void> {
+    if (!b.tester.login) return;
+    try {
+      const { cookies } = await b.cdp.ask("Storage.getCookies");
+      const short = cookies.filter((c: { session: boolean }) => c.session);
+      if (!short.length) return;
+      const expires = Date.now() / 1000 + 30 * 86400;
+      await b.cdp.ask("Storage.setCookies", {
+        cookies: short.map((c: Record<string, unknown>) => ({
+          name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite, priority: c.priority, partitionKey: c.partitionKey, expires,
+          // A cookie of one host only is given by address. With a domain it would count for those under it too.
+          ...(String(c.domain).startsWith(".") ? { domain: c.domain } : { url: `http${c.secure ? "s" : ""}://${c.domain}${c.path}` }),
+        })),
+      });
+    } catch { /* the window is closed */ }
+  }
+
+  private async signInFor(b: Browser, args: Args): Promise<Args> {
+    if (!b.signing) {
+      const signing = this.handOver(b);
+      const where = b.tester.login?.name ?? "the page in its browser";
+      const { answer, settle } = b.tester.askSignIn(where, cut(str(args.why), 300));
+      void answer.then(signing.finish);
+      void signing.over.then(settle);
+    }
+    const yes = await Promise.race([b.signing!.over, sleep(PATIENCE_MS).then(() => null)]);
+    if (yes === null) return { waiting: true, note: "The user has not finished yet. Call browser_sign_in again at once to go on waiting: the question goes away when your turn ends." };
+    if (!yes) throw new Error("the user did not sign in. Say in your report what you could not test");
+    await b.settle();
+    return { user_is_done: true, ...(await this.read(b, {})) };
   }
 
   /** Give the window a title that no other has while `look` finds it among all windows. */
-  async named<T>(tester: Tester, look: (title: string) => Promise<T>): Promise<T> {
-    const b = await this.reach(tester, false);
+  async named<T>(who: Tester, look: (title: string) => Promise<T>): Promise<T> {
+    const b = await this.reach(this.place(who), false);
     const title = `octo ${crypto.randomUUID().slice(0, 8)}`;
     const main = (expression: string) => b.ask("Runtime.evaluate", { expression, returnByValue: true });
     const before = (await main("document.title")).result.value;
@@ -324,29 +473,63 @@ class BrowserStore {
 
   // ---- what an agent asks ----
 
-  async answer(op: string, args: Args, tester: Tester): Promise<Args> {
+  /** Which window it uses. */
+  private place(who: Tester, wanted?: string): Placed {
+    const mine = loginsOf(who.cwd, this.logins.all);
+    if (wanted !== undefined) {
+      const login = mine.find((l) => l.name.toLowerCase() === wanted.trim().toLowerCase());
+      if (wanted.trim() && !login) throw new Error(`there is no sign-in named ${wanted}. ${mine.length ? `There are: ${mine.map((l) => l.name).join(", ")}` : "The user can add one in OctoShell's Recording workspace"}`);
+      if (login) this.uses.set(who.id, login.id);
+      else this.uses.delete(who.id);
+    }
+    const login = mine.find((l) => l.id === this.uses.get(who.id));
+    return { ...who, login, key: profileOf(who.cwd, login) };
+  }
+
+  async answer(op: string, args: Args, who: Tester): Promise<Args> {
     if (!this.on) return { ok: false, error: "The user does not let agents use a browser. It is a switch in OctoShell's Recording workspace." };
+    let tester: Placed;
+    try {
+      tester = this.place(who, op === "br_open" && typeof args.login === "string" ? args.login : undefined);
+    } catch (e) {
+      return { ok: false, error: words(e) };
+    }
     // Two agents of one project share the window, one after the other.
-    const before = this.turns.get(tester.cwd) ?? Promise.resolve();
+    const before = this.turns.get(tester.key) ?? Promise.resolve();
     const work = before.then(() => this.carryOut(op, args, tester));
-    this.turns.set(tester.cwd, work.catch(() => {}));
+    this.turns.set(tester.key, work.catch(() => {}));
     try {
       return { ok: true, ...(await work) };
     } catch (e) {
       return { ok: false, error: words(e) };
     } finally {
-      if (this.open.has(tester.cwd)) this.rest(tester.cwd);
+      if (this.open.has(tester.key)) this.rest(tester.key);
     }
   }
 
-  private async carryOut(op: string, args: Args, tester: Tester): Promise<Args> {
+  private async carryOut(op: string, args: Args, tester: Placed): Promise<Args> {
     if (op === "br_close") {
-      await this.close(tester.cwd);
-      if (args.forget === true) await invoke("browser_forget", { project: tester.cwd });
+      if (args.forget === true && tester.login) throw new Error("the user signed in there for you, so only the user can clear it. Close it without forget, or open it with login: \"\" to be a new visitor");
+      if ((await this.open.get(tester.key))?.signing) throw new Error("the user is signing in there now");
+      await this.close(tester.key);
+      if (args.forget === true) await invoke("browser_forget", { project: tester.key });
       return { closed: true };
     }
     const b = await this.reach(tester, op === "br_open");
-    if (op === "br_open") return this.go(b, args);
+    if (op === "br_sign_in") return this.signInFor(b, args);
+    if (b.signing) throw new Error("the user is signing in there now. Call browser_sign_in to wait for it");
+    try {
+      return await this.use(b, op, args);
+    } finally {
+      void this.keep(b);
+    }
+  }
+
+  private async use(b: Browser, op: string, args: Args): Promise<Args> {
+    if (op === "br_open") {
+      const others = b.tester.login ? [] : loginsOf(b.tester.cwd, this.logins.all).map((l) => l.name);
+      return { ...(b.tester.login ? { signed_in_as: b.tester.login.name } : {}), ...(await this.go(b, args)), ...(others.length ? { logins: others } : {}) };
+    }
     if (op === "br_read") return this.read(b, args);
     if (op === "br_act") return this.act(b, args);
     if (op === "br_picture") return this.picture(b, args);
@@ -703,4 +886,5 @@ class BrowserStore {
 }
 
 export const browserStore = new BrowserStore();
+export const useLogins = () => useSyncExternalStore(browserStore.subscribe, browserStore.getLogins);
 export const useAgentsBrowse = () => useSyncExternalStore(browserStore.subscribe, browserStore.getSnapshot);
