@@ -1522,9 +1522,10 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         const checked = steps.length ? steps.map((s, n) => `${n + 1}) ${s}`).join(" ") : item.whatToCheck;
         if (r.verdict === "decline") {
           const points = checks?.items[r.id];
+          const problems = checks?.problems?.[r.id] ?? [];
           const fine = steps.flatMap((_, n) => (ticked(r, points, n) ? [n + 1] : []));
-          const failing = (points ?? []).flatMap((p, n) => (p.state === "failed" && !ticked(r, points, n) ? [`\n\nThe check of step ${n + 1} failed. The command:\n${p.command}\nWhat it printed:\n${p.output || "(nothing)"}`] : []));
-          prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}${fine.length ? ` These steps were fine: ${fine.join(", ")}.` : ""}${failing.join("")}`;
+          const failing = (points ?? []).flatMap((p, n) => (p.state === "failed" && !ticked(r, points, n) ? [p.by === "browser" ? `\n\nAn agent tried step ${n + 1} in a browser and it failed: ${p.output}${p.at !== undefined && checks?.videos?.[r.id] ? ` It is at ${p.at} s in the video ${checks.videos[r.id]}` : ""}` : `\n\nThe check of step ${n + 1} failed. The command:\n${p.command}\nWhat it printed:\n${p.output || "(nothing)"}`] : []));
+          prompt = `The feature "${item.title}" did NOT pass QA.${notes ? ` Problem: ${notes}.` : ""}${shots} Fix it completely. What was being checked: ${checked}${fine.length ? ` These steps were fine: ${fine.join(", ")}.` : ""}${failing.join("")}${problems.length ? `\n\nThe pages also reported by themselves, which may have to do with it:\n${problems.join("\n")}` : ""}`;
         } else if (r.verdict === "approve" && (notes || r.images?.length)) {
           prompt = `The feature "${item.title}" passed QA with one note: ${notes || "see the screenshots"}.${shots} Apply that tweak and nothing else.`;
         }
@@ -1635,13 +1636,44 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
     [findWorktreeTab, resolveByBranch],
   );
 
+  const startBackend = useCallback(
+    async (item: QaItem): Promise<{ url?: string; warning?: string }> => {
+      if (!item.backend) throw new Error("This item has no backend configured.");
+      const tab = resolveBackend(item);
+      const wantBranch = item.backend.branch || item.branch;
+      if (!tab) {
+        throw new Error(
+          `No open project/worktree for backend "${item.backend.project}"` +
+            (wantBranch ? ` (branch "${wantBranch}")` : "") +
+            ". Open it in OctoShell, then retry.",
+        );
+      }
+      const cwd = tab.controller.getCwd();
+      // A user-pinned dev command wins over the orchestrator's guess.
+      const command = projectConfigStore.get(cwd).dev || item.backend.command;
+      const { url, error } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command });
+      if (error) throw new Error(`${error} The Services panel can stop it.`);
+      // LOUD fallback: a branch was expected but we resolved to a base checkout.
+      const warning =
+        wantBranch && !isWorktreeCwd(cwd)
+          ? `⚠️ Backend started from the BASE checkout (${tab.name}), not a worktree for "${wantBranch}". If that branch isn't merged into base yet, its new API is MISSING and the QA will test stale code. Open the backend worktree (or set backend.branch), then restart this server.`
+          : undefined;
+      return { url, warning };
+    },
+    [resolveBackend],
+  );
+
   qaChecks.place = (item): Place => {
     const tab = qaTab(item);
     const cwd = tab.controller.getCwd();
     // From the base checkout they would prove things about other code.
     if (item.branch && !isWorktreeCwd(cwd)) throw new Error(`The worktree of "${item.runIn ?? item.branch}" is not open, so there is nothing to check it in.`);
     const command = projectConfigStore.get(cwd).dev || item.startCommand;
-    return { cwd, remade: !!item.runIn, start: command ? () => serviceStore.start({ name: tab.name, cwd, command }) : undefined };
+    return {
+      cwd, remade: !!item.runIn,
+      start: command ? () => serviceStore.start({ name: tab.name, cwd, command }) : undefined,
+      backend: item.backend && (() => startBackend(item).then(({ warning }) => ({ error: warning }))),
+    };
   };
 
   /** Open the floating QA window for these items, wiring server-start (both the
@@ -1655,29 +1687,7 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
       const items = session?.items ?? passed;
       void openQaWindow(items, {
         onStartServer: async (item, role) => {
-          if (role === "backend") {
-            if (!item.backend) throw new Error("This item has no backend configured.");
-            const tab = resolveBackend(item);
-            const wantBranch = item.backend.branch || item.branch;
-            if (!tab) {
-              throw new Error(
-                `No open project/worktree for backend "${item.backend.project}"` +
-                  (wantBranch ? ` (branch "${wantBranch}")` : "") +
-                  ". Open it in OctoShell, then retry.",
-              );
-            }
-            const cwd = tab.controller.getCwd();
-            // A user-pinned dev command wins over the orchestrator's guess.
-            const command = projectConfigStore.get(cwd).dev || item.backend.command;
-            const { url, error } = await serviceStore.start({ name: `${tab.name} (backend)`, cwd, command });
-            if (error) throw new Error(`${error} The Services panel can stop it.`);
-            // LOUD fallback: a branch was expected but we resolved to a base checkout.
-            const warning =
-              wantBranch && !isWorktreeCwd(cwd)
-                ? `⚠️ Backend started from the BASE checkout (${tab.name}), not a worktree for "${wantBranch}". If that branch isn't merged into base yet, its new API is MISSING and the QA will test stale code. Open the backend worktree (or set backend.branch), then restart this server.`
-                : undefined;
-            return { url, warning };
-          }
+          if (role === "backend") return startBackend(item);
           const tab = qaTab(item);
           const cwd = tab.controller.getCwd();
           const command = projectConfigStore.get(cwd).dev || item.startCommand;
@@ -1701,11 +1711,18 @@ export function AiSidebar({ tabs, all, lastChat, projectsIn, onOpenChat, onNewCh
         checks: {
           get: () => qaChecks.get(sid),
           subscribe: qaChecks.subscribe,
-          act: (a) => (a === "write" ? void qaChecks.write(sid) : a === "run" ? void qaChecks.run(sid) : qaChecks.stop(sid)),
+          logins: () => qaChecks.logins(sid),
+          act: ({ act, login }) => {
+            if (act === "write") void qaChecks.write(sid);
+            else if (act === "run") void qaChecks.run(sid);
+            else if (act === "try") void qaChecks.tryIt(sid, login);
+            else if (act === "stop") qaChecks.stop(sid);
+            else qaChecks.reply(sid, act === "yes");
+          },
         },
       }, session?.results ?? undefined);
     },
-    [qaTab, resolveBackend, finishQa, chatId],
+    [qaTab, startBackend, finishQa, chatId],
   );
 
   useEffect(() => registerQaOpener((id) => startQa(qaHistory.get(id)?.items ?? [], id)), [startQa]);

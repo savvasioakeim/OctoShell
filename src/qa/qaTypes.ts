@@ -72,10 +72,10 @@ export interface QaResult {
   ticks?: (boolean | null)[];
 }
 
-/** What commands can tell about a QA (qaChecks.ts). */
+/** What commands and an agent in a browser can tell about a QA (qaChecks.ts). */
 export interface QaChecks {
   /** `ready`: written, and waiting for you to see and run them. */
-  state: "writing" | "ready" | "running" | "done" | "stopped";
+  state: "writing" | "ready" | "running" | "trying" | "done" | "stopped";
   /** Why it stopped, or what it had to do without. */
   note?: string;
   /** By item, one for each of its steps. */
@@ -84,6 +84,14 @@ export interface QaChecks {
   folders?: Record<string, string>;
   /** The dev server each item's commands ask. */
   urls?: Record<string, string>;
+  /** The item that the agent tries now. */
+  trying?: string;
+  /** What the agent waits for from you. */
+  asks?: { kind: "site" | "signIn"; what: string; why: string };
+  /** The video of each item, once it was tried. */
+  videos?: Record<string, string>;
+  /** Errors and failed requests of the pages of each item. */
+  problems?: Record<string, string[]>;
 }
 
 /** Whether a step is ticked. */
@@ -115,8 +123,15 @@ export interface QaLoadPayload {
   /** Verdicts and notes from an earlier pass, when reopening from QA history. */
   results?: QaResult[];
   checks?: QaChecks;
+  /** Sign-ins for tests that fit, by name. */
+  logins?: string[];
 }
-export type QaCheckAct = "write" | "run" | "stop";
+export type QaCheckAct = "write" | "run" | "stop" | "try" | "yes" | "no";
+/** qa → main. `login`: whom to try it as. */
+export interface QaCheckPayload {
+  act: QaCheckAct;
+  login?: string;
+}
 /** qa → main: start this item's server of the given role. */
 export interface QaStartServerPayload {
   id: string;

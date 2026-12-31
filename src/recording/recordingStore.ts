@@ -14,6 +14,8 @@ export interface Owner {
   id: string;
   name: string;
   project: string;
+  /** The user asked for this test themselves, so the switch for agents does not count. */
+  asked?: true;
 }
 
 export interface Clip {
@@ -565,8 +567,14 @@ class RecordingStore {
   /** Something that an agent did in its browser, or that happened there. */
   note(id: string, text: string): void {
     const { live } = this.state;
-    if (live?.owner?.id !== id || live.steps.length >= 300) return;
-    live.steps.push({ at: Math.round((live.pausedAt ?? Date.now()) - live.since) / 1000, text });
+    const at = this.now(id);
+    if (at === undefined || !live || live.steps.length >= 300) return;
+    live.steps.push({ at, text });
+  }
+  /** Where the video of this agent is now, in seconds. */
+  now(id: string): number | undefined {
+    const { live } = this.state;
+    return live?.owner?.id === id ? Math.round((live.pausedAt ?? Date.now()) - live.since) / 1000 : undefined;
   }
 
   // ---- the videos ----
@@ -594,7 +602,7 @@ class RecordingStore {
     /** A file, as an agent opens pictures by path. */
     const look = async () => invoke<string>("save_dropped_file", { name: "recording.jpg", data: (await this.picture(1280)).split(",")[1] });
     try {
-      if (!this.state.agents) throw new Error("The user does not let agents record. It is a switch in OctoShell's Recording workspace.");
+      if (!this.state.agents && !owner.asked) throw new Error("The user does not let agents record. It is a switch in OctoShell's Recording workspace.");
       if (op === "rec_stop") {
         if (!mine) throw new Error("You are not recording");
         const { path, seconds } = await this.stop();

@@ -10,6 +10,12 @@ in a release; it becomes the next version's heading when that release is cut.
 
 ## Unreleased
 
+- "Try it in a browser" in the QA window has an agent click through the steps that no command could
+  check. It is another agent than the one that wrote the code, and it can't change anything. Next to
+  each step you see whether it passed, failed or is for you to judge. A pass counts only when
+  OctoShell finds the proof on the page itself. With OBS open there is a video, and each step leads
+  to its moment in it. Decline, and the agent gets what failed and where to see it. You still
+  approve yourself.
 - Pictures and files you paste or drop into a chat, and the ones agents take, no longer pile up in
   the temporary folder. Copies older than 30 days are deleted when the app starts.
 - The Recording workspace is open. It records a window, a web page or the scene you have in OBS

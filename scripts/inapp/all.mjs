@@ -4,7 +4,7 @@
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-const ALL = ["smoke", "hub", "recording", "browser", "logins", "first-steps", "agent-input", "status-row", "turn-footer", "slash", "login", "terminal", "away", "smart-commit", "folders", "hooks", "markdown", "pictures", "restart", "closed", "output", "worktrees", "assistant", "chats", "tasks", "choice", "ports", "queue", "servers", "idle", "settings-search", "suggest", "shell-ended", "together", "codex", "codex-tasks", "qa"];
+const ALL = ["smoke", "hub", "recording", "browser", "logins", "first-steps", "agent-input", "status-row", "turn-footer", "slash", "login", "terminal", "away", "smart-commit", "folders", "hooks", "markdown", "pictures", "restart", "closed", "output", "worktrees", "assistant", "chats", "tasks", "choice", "ports", "queue", "servers", "idle", "settings-search", "suggest", "shell-ended", "together", "codex", "codex-tasks", "qa", "qa-browser"];
 const asked = process.argv.slice(2);
 const bad = [];
 for (const name of asked.length ? asked : ALL) {

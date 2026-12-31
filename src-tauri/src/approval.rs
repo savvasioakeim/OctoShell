@@ -104,6 +104,7 @@ function call(op, args, cb) {
 }
 const RECORDING = false;
 const BROWSER = false;
+const TESTING = false;
 const TOOLS = [
   { name: "list_dev_servers", description: "List every dev server OctoShell is managing: project, command, status (starting/running/exited), URL, port, pid, and who started it. Call this BEFORE starting one -- the server you need may already be running.", inputSchema: { type: "object", properties: {} } },
   { name: "start_dev_server", description: "Start a dev server for THIS project, managed by OctoShell (visible to the user in the Services panel, stoppable, port-tracked). Use this instead of running a dev server in Bash. If this project already has one starting or running, returns that one instead of starting a duplicate. Waits briefly and returns status, URL and the first log lines.", inputSchema: { type: "object", properties: { command: { type: "string", description: "Command to run. Omit to use the project's configured dev command (else `npm run dev`)." }, port: { type: "number", description: "Port the server uses, if you know it. If another program has that port, the server does not start and you are told who has it." }, restart: { type: "boolean", description: "Restart this project's server even if it is already running." } } } },
@@ -136,7 +137,14 @@ if (BROWSER && RECORDING) {
   start.inputSchema.properties.waits = { type: "boolean", description: "Of your browser, the time in which you think and the page rests is left out of the video. true films that too, for what moves without changing the page, such as an animation or a drawing." };
   start.inputSchema.properties.browser = { type: "boolean", description: "Record the window of browser_open, instead of a window or url. What you do there with browser_act is kept with its time in the video, and recording_frames returns it next to what changed on screen." };
 }
-const OPS = { browser_open: "br_open", browser_act: "br_act", browser_read: "br_read", browser_picture: "br_picture", browser_log: "br_log", browser_sign_in: "br_sign_in", browser_close: "br_close", recordable_windows: "rec_windows", start_recording: "rec_start", recording_picture: "rec_picture", stop_recording: "rec_stop", recording_frames: "rec_frames", recording_settings: "rec_settings", list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related" };
+if (TESTING) {
+  // Who tests for a QA has the browser and nothing else.
+  const browser = TOOLS.filter((t) => t.name.startsWith("browser_") && t.name !== "browser_close");
+  delete browser[0].inputSchema.properties.login;
+  TOOLS.length = 0;
+  TOOLS.push(...browser, { name: "qa_step", description: "Say how one step of the QA went, right after you tried it and before you go on. OctoShell checks a pass itself: `shows` must be words that the page shows now, or that appeared since the test began.", inputSchema: { type: "object", properties: { step: { type: "number", description: "The number of the step." }, result: { type: "string", enum: ["passed", "failed", "person"], description: "passed: what the step expects happened. failed: it did not. person: you can't tell, or a person has to judge it." }, shows: { type: "string", description: "For passed: a few words of the page, copied exactly from what the browser tools returned, that would not be there if the step had failed." }, why: { type: "string", description: "One short sentence for the user, in the language of the step: what you did and saw. For failed, what came instead." } }, required: ["step", "result", "why"] } });
+}
+const OPS = { qa_step: "qa_step", browser_open: "br_open", browser_act: "br_act", browser_read: "br_read", browser_picture: "br_picture", browser_log: "br_log", browser_sign_in: "br_sign_in", browser_close: "br_close", recordable_windows: "rec_windows", start_recording: "rec_start", recording_picture: "rec_picture", stop_recording: "rec_stop", recording_frames: "rec_frames", recording_settings: "rec_settings", list_dev_servers: "list", start_dev_server: "start", stop_dev_server: "stop", dev_server_logs: "logs", update_task_progress: "task", set_task_steps: "steps", declare_contract_change: "declare", list_related_work: "related" };
 function handle(m) {
   if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: (m.params && m.params.protocolVersion) || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "octo_services", version: "1.0.0" } } });
   else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: TOOLS } });
@@ -207,6 +215,8 @@ pub struct ApprovalBridge {
     services_script: Arc<Mutex<Option<String>>>,
     /// The same with the tools to record, to browse and both, for what the user lets agents do.
     more_scripts: Arc<Mutex<HashMap<(bool, bool), String>>>,
+    /// For who tests a QA.
+    tester_script: Arc<Mutex<Option<String>>>,
     may_record: Arc<AtomicBool>,
     may_browse: Arc<AtomicBool>,
     /// Dev-server requests waiting for the UI to act and answer.
@@ -313,6 +323,11 @@ impl ApprovalBridge {
         if std::fs::write(&services_path, SERVICES_JS).is_ok() {
             *self.services_script.lock().unwrap() = Some(services_path.to_string_lossy().to_string());
         }
+        let tester_path = dir.join("services-tester-mcp.cjs");
+        let tester = SERVICES_JS.replace("const BROWSER = false", "const BROWSER = true").replace("const TESTING = false", "const TESTING = true");
+        if std::fs::write(&tester_path, tester).is_ok() {
+            *self.tester_script.lock().unwrap() = Some(tester_path.to_string_lossy().to_string());
+        }
         for (record, browse, name) in [(true, false, "recording"), (false, true, "browser"), (true, true, "recording-browser")] {
             let path = dir.join(format!("services-{name}-mcp.cjs"));
             let script = SERVICES_JS
@@ -353,6 +368,9 @@ impl ApprovalBridge {
     }
     pub fn token(&self) -> String {
         self.token.lock().unwrap().clone()
+    }
+    pub fn tester_script_path(&self) -> Option<String> {
+        self.tester_script.lock().unwrap().clone()
     }
     pub fn services_script_path(&self) -> Option<String> {
         let may = (self.may_record.load(Ordering::Relaxed), self.may_browse.load(Ordering::Relaxed));

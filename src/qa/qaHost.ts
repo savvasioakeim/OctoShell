@@ -4,11 +4,12 @@
 // closes. The QA webview has no access to the main app's state, so every
 // interaction crosses via Tauri events (see QA in qaTypes).
 
+import { invoke } from "@tauri-apps/api/core";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import {
   QA,
-  type QaCheckAct,
+  type QaCheckPayload,
   type QaChecks,
   type QaItem,
   type QaResult,
@@ -24,7 +25,7 @@ export interface QaHandlers {
    *  a descriptive Error to fail loudly (surfaced as the error reason), instead of
    *  returning undefined silently. */
   onStartServer: (item: QaItem, role: ServerRole) => Promise<{ url?: string; warning?: string } | undefined>;
-  checks: { get: () => QaChecks | undefined; subscribe: (fn: () => void) => () => void; act: (a: QaCheckAct) => void };
+  checks: { get: () => QaChecks | undefined; subscribe: (fn: () => void) => () => void; act: (a: QaCheckPayload) => void; logins: () => string[] };
   /** The reviewer finished/closed — final verdicts (incl. notes-only items). */
   onClosed: (results: QaResult[]) => void;
 }
@@ -46,10 +47,30 @@ export async function openQaWindow(
   };
   active = cleanup;
 
+  const load = async () => {
+    const checks = handlers.checks.get();
+    // After a restart the videos have to be let in again, before a window can play them.
+    const paths = Object.values(checks?.videos ?? {});
+    if (paths.length) await invoke("clip_sizes", { paths }).catch(() => {});
+    await emitTo("qa", QA.load, { items, results, checks, logins: handlers.checks.logins() });
+  };
   // The window asks for its items on mount.
-  unsubs.push(await listen(QA.ready, () => void emitTo("qa", QA.load, { items, results, checks: handlers.checks.get() })));
-  unsubs.push(handlers.checks.subscribe(() => void emitTo("qa", QA.checks, { checks: handlers.checks.get() })));
-  unsubs.push(await listen<{ act: QaCheckAct }>(QA.check, (e) => handlers.checks.act(e.payload.act)));
+  unsubs.push(await listen(QA.ready, () => void load()));
+  // One at a time: two that are under way together can arrive the wrong way round.
+  let sending: Promise<void> | null = null;
+  let again = false;
+  const tell = () => {
+    again = true;
+    sending ??= (async () => {
+      while (again) {
+        again = false;
+        await emitTo("qa", QA.checks, { checks: handlers.checks.get() }).catch(() => {});
+      }
+      sending = null;
+    })();
+  };
+  unsubs.push(handlers.checks.subscribe(tell));
+  unsubs.push(await listen<QaCheckPayload>(QA.check, (e) => handlers.checks.act(e.payload)));
 
   // Relay a "start server" click to the managed-service layer, echoing status.
   unsubs.push(
@@ -94,7 +115,7 @@ export async function openQaWindow(
   const existing = await WebviewWindow.getByLabel("qa");
   if (existing) {
     await existing.setFocus();
-    void emitTo("qa", QA.load, { items, results, checks: handlers.checks.get() });
+    void load();
     return;
   }
   const w = Math.max(320, Math.round((window.screen.availWidth || 1280) / 3));

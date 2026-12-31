@@ -15,6 +15,8 @@ import { isLocal, readAddress } from "./sites";
 export interface Tester {
   id: string;
   cwd: string;
+  /** It tests for a QA that the user asked for: in a browser of its own, as a new visitor. */
+  apart?: true;
   ask: (host: string, kept: boolean) => Promise<boolean>;
   /** Ask its user to sign in. `settle` is for when that ended elsewhere. */
   askSignIn: (where: string, why: string) => { answer: Promise<boolean>; settle: (yes: boolean) => void };
@@ -67,6 +69,8 @@ class Browser {
   /** The user has the window, to sign in. */
   signing: Signing | null = null;
   drag: ((data: unknown) => void) | null = null;
+  /** What came up on the page, with its place in the video. */
+  seen: { line: string; at?: number }[] = [];
   constructor(readonly cdp: Cdp, readonly allowed: Set<string>, public tester: Placed) {}
 
   get page(): Page {
@@ -80,6 +84,12 @@ class Browser {
     this.said.push({ at: Date.now(), kind, text: cut(text, 500) });
     if (this.said.length > 400) this.told = Math.max(0, this.told - this.said.splice(0, 100).length);
     if (kind !== "console") recordingStore.note(this.tester.id, `${kind}: ${cut(text, 160)}`);
+  }
+
+  saw(lines: string[]) {
+    const at = recordingStore.now(this.tester.id);
+    this.seen.push(...lines.map((line) => ({ line, at })));
+    if (this.seen.length > 3000) this.seen.splice(0, 1000);
   }
 
   /** What was not told yet. */
@@ -510,11 +520,11 @@ class BrowserStore {
       else this.uses.delete(who.id);
     }
     const login = mine.find((l) => l.id === this.uses.get(who.id));
-    return { ...who, login, key: profileOf(who.cwd, login) };
+    return { ...who, login, key: who.apart && !login ? `${who.cwd}#qa` : profileOf(who.cwd, login) };
   }
 
   async answer(op: string, args: Args, who: Tester): Promise<Args> {
-    if (!this.on) return { ok: false, error: "The user does not let agents use a browser. It is a switch in OctoShell's Recording workspace." };
+    if (!this.on && !who.apart) return { ok: false, error: "The user does not let agents use a browser. It is a switch in OctoShell's Recording workspace." };
     let tester: Placed;
     try {
       tester = this.place(who, op === "br_open" && typeof args.login === "string" ? args.login : undefined);
@@ -568,6 +578,30 @@ class BrowserStore {
       return { log: b.said.slice(-lines).map((s) => `${new Date(s.at).toISOString().slice(11, 23)} ${s.kind}: ${s.text}`), loading: [...b.page.loading.values()].slice(0, 10) };
     }
     throw new Error(`unknown request ${op}`);
+  }
+
+  /** Whether the page shows these words, or did since the test began: with where in the video. */
+  async showed(who: Tester, said: string): Promise<{ at?: number } | null> {
+    const b = await this.reach(this.place(who), false);
+    const plain = (s: string) => s.replace(/\[e\d+ /g, "[").replace(/\s+/g, " ").trim().toLowerCase();
+    const about = plain(said);
+    if (about.length < 2) return null;
+    const now: string[] = await b.inPage("octo.lines()");
+    // Also words that go over some lines.
+    if (plain(now.join(" ")).includes(about)) return { at: recordingStore.now(who.id) };
+    return b.seen.filter((s) => plain(s.line).includes(about)).pop() ?? null;
+  }
+  /** What went wrong on its pages by itself. */
+  async problems(who: Tester): Promise<string[]> {
+    const b = await this.open.get(this.place(who).key);
+    return [...new Set(b?.said.filter((s) => s.kind === "error" || s.kind === "network").map((s) => `${s.kind}: ${s.text}`))].slice(0, 5);
+  }
+  /** The test is over. As a new visitor it leaves nothing behind. */
+  async leave(who: Tester): Promise<void> {
+    const { key, login } = this.place(who);
+    this.uses.delete(who.id);
+    await this.close(key).catch(() => {});
+    if (!login) await invoke("browser_forget", { project: key }).catch(() => {});
   }
 
   private async go(b: Browser, args: Args): Promise<Args> {
@@ -628,6 +662,7 @@ class BrowserStore {
 
   private async read(b: Browser, args: Args): Promise<Args> {
     const all: string[] = await b.inPage("octo.lines()");
+    if (b.tester.apart) b.saw(all.filter((l) => !b.seen.some((s) => s.line === l)));
     const about = str(args.find).toLowerCase();
     const lines = about ? all.filter((l) => l.toLowerCase().includes(about)) : all;
     const from = num(args.from, 0, 1e6) ?? 0;
@@ -703,6 +738,7 @@ class BrowserStore {
       return shown.length < lines.length ? [...shown, `… and ${lines.length - shown.length} more lines: browser_read has them`] : shown;
     };
     const appeared = now.filter((l) => !before.has(l));
+    b.saw(appeared);
     const gone = where.url === url ? [...before].filter((l) => !left.has(l)) : [];
     return {
       did,

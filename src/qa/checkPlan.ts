@@ -1,12 +1,19 @@
 // What Claude is asked when a QA is to be checked by commands, and what it answers.
 // Kept free of imports so its tests need nothing installed.
 
-/** One step of a QA: the command that proves it, or why a person has to look. */
+/** One step of a QA: the command that proves it, what an agent found in a browser, or why a
+ *  person has to look. */
 export interface CheckPoint {
   command?: string;
   why?: string;
   state?: "passed" | "failed";
   output?: string;
+  /** An agent tried it in a browser. `output` is what it says of it. */
+  by?: "browser";
+  /** The words on the page that prove it. OctoShell found them there itself. */
+  saw?: string;
+  /** Where in the video, in seconds. */
+  at?: number;
 }
 
 export interface PlanItem {

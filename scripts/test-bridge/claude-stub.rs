@@ -261,6 +261,23 @@ fn main() {
         .map(|(name, status, source)| format!(r#"{{"name":"{name}","status":"{status}","source":"{source}"}}"#))
         .collect::<Vec<_>>().join(",");
     println!(r#"{{"type":"system","subtype":"init","mcp_servers":[{mcp}],"apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
+    // Tries a QA in the browser: does each line of tester.txt, and keeps what it was told.
+    if prompt.starts_with("You are a TESTER") {
+        let dir = env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let mut told = format!("{}\n", args.join(" "));
+        // `real <path>`: a look at how the real CLI does it.
+        if let Some(real) = std::fs::read_to_string(dir.join("tester.txt")).unwrap().strip_prefix("real ") {
+            exit(std::process::Command::new(real.trim()).args(&args[1..]).status().unwrap().code().unwrap_or(1));
+        }
+        for line in std::fs::read_to_string(dir.join("tester.txt")).unwrap().lines() {
+            let (op, ask) = line.split_once(' ').unwrap();
+            if op == "wait" { sleep(Duration::from_millis(ask.parse().unwrap())); continue }
+            told += &format!("{op}: {}\n", octo(&args, op, ask));
+            std::fs::write(dir.join("tester-told.txt"), &told).unwrap();
+        }
+        println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
+        return;
+    }
     if prompt.starts_with("You are a REVIEW AGENT") {
         let dir = env::current_exe().unwrap().with_file_name("reviews");
         std::fs::create_dir_all(&dir).unwrap();
