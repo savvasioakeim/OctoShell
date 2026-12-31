@@ -4,25 +4,12 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
-import { WHOLE, way, type View } from "./camera";
+import { plan, toOut, toSource, type Effect, type Effects, type Shot } from "./film";
 import { lookAt } from "./frames";
+import { makeFilm, Stopped } from "./makeFilm";
 import { Obs, WrongPassword } from "./obs";
 
 export type Target = { kind: "window"; id: string; name: string; mouse?: false; /** Only the page, of this many pixels, for a promo. */ promo?: { width: number; height: number } } | { kind: "page"; url: string; width?: number; height?: number } | { kind: "obs" };
-
-/** A window of which only the page is filmed, and from where. */
-interface Camera {
-  sceneItemId: number;
-  fps: number;
-  view: View;
-  /** Of the video. */
-  width: number;
-  height: number;
-  /** From the page's pixels to those of the video. */
-  scale: number;
-  cropRight: number;
-  cropBottom: number;
-}
 
 /** The agent that records. */
 export interface Owner {
@@ -44,9 +31,27 @@ export interface Clip {
   /** What the agent did in its browser and what came of it, in seconds from the start. */
   steps?: { at: number; text: string }[];
   gaps?: Gap[];
+  /** Of a promo: what was filmed, and what is laid over it. `path` is the finished video, once it is made. */
+  film?: Film;
   /** Null when the file is gone. Not saved. */
   size?: number | null;
 }
+
+export interface Film {
+  raw: string;
+  seconds: number;
+  shots: Shot[];
+  effects: Effects;
+  /** The effects that are in the finished video. */
+  made?: string;
+  /** How far it is with the finished video, from 0 to 1. Not saved. */
+  making?: number;
+  /** Why it could not be made. Not saved. */
+  failed?: string;
+}
+
+/** Whether the finished video is as the effects are now. */
+export const isMade = (f: Film) => f.made === JSON.stringify(f.effects);
 
 interface Live {
   title: string;
@@ -60,6 +65,8 @@ interface Live {
   gaps: Gap[];
   /** Also while the agent thinks. */
   whole?: boolean;
+  /** Of a promo. */
+  shots?: Shot[];
 }
 
 /** A pause: where it is in the video, in seconds, and how long it was. */
@@ -102,6 +109,15 @@ const ENCODERS = ["x264", "nvenc", "amd", "qsv", "apple_h264"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Where the finished video of a promo is, or will be. */
+const finished = (f: Film) => f.raw.replace(/\.[^.\\/]+$/, "") + " promo.mp4";
+
+/** The steps of a promo, for an agent. */
+const listed = (f: Film) => f.shots.map((s, i) => {
+  const e = f.effects[i] ?? {};
+  return [`${i + 1}. ${s.text}`, !s.box && "(nothing to point at)", e.zoom !== undefined && `zoom ${e.zoom}`, e.light && "highlighted", e.text && `text ${JSON.stringify(e.text)}`, e.by && "(set by the user)"].filter(Boolean).join(", ");
+});
+
 class RecordingStore {
   private state: RecordingState;
   private listeners = new Set<() => void>();
@@ -140,7 +156,7 @@ class RecordingStore {
   }
   private setClips(clips: Clip[]) {
     this.set({ clips });
-    saveJSON(KEY.recordingClips, clips.map(({ size: _, ...c }) => c));
+    saveJSON(KEY.recordingClips, clips.map(({ size: _, ...c }) => (c.film ? { ...c, film: { ...c.film, making: undefined, failed: undefined } } : c)));
   }
 
   setAgents(on: boolean) {
@@ -287,36 +303,6 @@ class RecordingStore {
 
   /** Smaller when it doesn't fit, never larger: that blurs. OBS scales its sources when the size
    *  of its picture changes, so that has to be said too. */
-  // ---- the camera of a promo ----
-
-  private camera: Camera | null = null;
-  private panning: Promise<unknown> = Promise.resolve();
-  private seenFrom(c: Camera, { x, y, z }: View) {
-    const scale = c.scale * z;
-    return {
-      sceneName: SCENE,
-      sceneItemId: c.sceneItemId,
-      sceneItemTransform: {
-        boundsType: "OBS_BOUNDS_NONE", alignment: 5, cropLeft: 0, cropTop: 0, cropRight: c.cropRight, cropBottom: c.cropBottom, scaleX: scale, scaleY: scale,
-        positionX: c.width / 2 - x * c.width * z, positionY: c.height / 2 - y * c.height * z,
-      },
-    };
-  }
-  /** Where it looks, when it films a promo. */
-  get view(): View | null {
-    return this.camera?.view ?? null;
-  }
-  /** Look there, smoothly. Resolves on arrival. */
-  look(to: View, ms = 800): Promise<void> {
-    const { camera: c } = this;
-    if (!c || (c.view.x === to.x && c.view.y === to.y && c.view.z === to.z)) return Promise.resolve();
-    const path = way(c.view, to, Math.round((ms / 1000) * c.fps));
-    c.view = to;
-    const mine = this.panning.then(() => (this.camera === c ? this.obs?.frames("SetSceneItemTransform", path.map((v) => this.seenFrom(c, v))) : undefined)).then(() => {}, () => {});
-    this.panning = mine;
-    return mine;
-  }
-
   private async fit(sceneItemId: number): Promise<void> {
     const { baseWidth, baseHeight } = await this.ask("GetVideoSettings");
     await this.ask("SetSceneItemTransform", {
@@ -387,7 +373,6 @@ class RecordingStore {
   }
 
   private async front(target: Target, fps = 60): Promise<void> {
-    this.camera = null;
     if (target.kind === "obs") return this.putBack();
     for (const [ask, what] of [["GetStreamStatus", "streaming"], ["GetVirtualCamStatus", "running its virtual camera"]] as const) {
       // Without a virtual camera installed, the question is an error.
@@ -418,11 +403,15 @@ class RecordingStore {
       const promo = target.kind === "window" ? target.promo : undefined;
       if (size && promo) {
         const [w, h] = [Math.min(size.width, Math.round(promo.width)), Math.min(size.height, Math.round(promo.height))];
-        const shrink = Math.min(1, 1920 / Math.max(w, h));
-        await this.resize(w * shrink, h * shrink, fps);
+        await this.resize(w, h, fps);
         const { baseWidth, baseHeight } = await this.ask("GetVideoSettings");
-        this.camera = { sceneItemId, fps, view: WHOLE, width: baseWidth, height: baseHeight, scale: Math.max(baseWidth / w, baseHeight / h), cropRight: Math.round(size.width - w), cropBottom: Math.round(size.height - h) };
-        await this.ask("SetSceneItemTransform", this.seenFrom(this.camera, WHOLE));
+        const scale = Math.max(baseWidth / w, baseHeight / h);
+        // All of it, as large as it is on the screen: film.ts goes closer later.
+        await this.ask("SetSceneItemTransform", {
+          sceneName: SCENE,
+          sceneItemId,
+          sceneItemTransform: { boundsType: "OBS_BOUNDS_NONE", alignment: 5, cropLeft: 0, cropTop: 0, cropRight: Math.round(size.width - w), cropBottom: Math.round(size.height - h), scaleX: scale, scaleY: scale, positionX: 0, positionY: 0 },
+        });
         return;
       }
       if (size) await this.resize(size.width, size.height, fps);
@@ -483,7 +472,7 @@ class RecordingStore {
         });
         await this.ask("StartRecord");
         await started;
-        this.set({ live: { title, target, since: Date.now(), begun: Date.now(), gaps: [], owner, steps: [], whole } });
+        this.set({ live: { title, target, since: Date.now(), begun: Date.now(), gaps: [], owner, steps: [], whole, ...(target.kind === "window" && target.promo ? { shots: [] } : {}) } });
         this.saveLeft();
         if (owner) this.limit = setTimeout(() => void this.stop().catch(() => {}), AGENT_LIMIT_MS);
       } catch (e) {
@@ -524,9 +513,11 @@ class RecordingStore {
     if (data.outputState !== "OBS_WEBSOCKET_OUTPUT_STOPPED") return;
     const { live } = this.state;
     if (!live) return;
+    const path = String(data.outputPath);
     const clip: Clip = {
       id: crypto.randomUUID(),
-      path: String(data.outputPath),
+      path,
+      ...(live.shots?.length ? { film: { raw: path, seconds: ((live.pausedAt ?? Date.now()) - live.since) / 1000, shots: live.shots, effects: {} } } : {}),
       title: live.title,
       at: live.begun ?? live.since,
       seconds: Math.round(((live.pausedAt ?? Date.now()) - live.since) / 1000),
@@ -535,12 +526,11 @@ class RecordingStore {
       by: live.owner && { name: live.owner.name, project: live.owner.project },
     };
     this.holds.clear();
-    this.camera = null;
     this.set({ live: null });
     this.setClips([clip, ...this.state.clips]);
     this.saveLeft();
     this.end(clip);
-    void this.sizes();
+    void this.sizes().then(() => { if (clip.film) void this.make(clip.id); });
     if (!this.state.busy) void this.alone(() => this.putBack()).catch(() => {});
   }
 
@@ -628,6 +618,11 @@ class RecordingStore {
     if (at === undefined || !live || live.steps.length >= 300) return;
     live.steps.push({ at, text });
   }
+  /** One step of a promo. */
+  shot(id: string, shot: Shot): void {
+    const { live } = this.state;
+    if (live?.owner?.id === id) live.shots?.push(shot);
+  }
   /** Where the video of this agent is now, in seconds. */
   now(id: string): number | undefined {
     const { live } = this.state;
@@ -638,18 +633,116 @@ class RecordingStore {
 
   private async sizes(): Promise<void> {
     const { clips } = this.state;
-    const sizes = await invoke<(number | null)[]>("clip_sizes", { paths: clips.map((c) => c.path) }).catch(() => null);
+    const sizes = await invoke<(number | null)[]>("clip_sizes", { paths: [...clips.map((c) => c.path), ...clips.flatMap((c) => (c.film ? [c.film.raw] : []))] }).catch(() => null);
     if (!sizes) return;
     const size = new Map(clips.map((c, i) => [c.id, sizes[i]]));
     this.set({ clips: this.state.clips.map((c) => (size.has(c.id) ? { ...c, size: size.get(c.id) } : c)) });
   }
 
   async remove(clip: Clip): Promise<void> {
+    this.wanted.delete(clip.id);
     await invoke("clip_delete", { path: clip.path });
+    if (clip.film && clip.film.raw !== clip.path) await invoke("clip_delete", { path: clip.film.raw });
     this.setClips(this.state.clips.filter((c) => c.id !== clip.id));
   }
 
+  // ---- promos ----
+
+  /** Which effects each is to be made with. Newer ones stop the older. */
+  private wanted = new Map<string, string>();
+  private making: Promise<void> = Promise.resolve();
+  private film(id: string, patch: Partial<Film>, more: Partial<Clip> = {}) {
+    const clips = this.state.clips.map((c) => (c.id === id && c.film ? { ...c, ...more, film: { ...c.film, ...patch } } : c));
+    // How far it is changes often, and is not kept.
+    if (Object.keys(patch).length === 1 && patch.making) this.set({ clips });
+    else this.setClips(clips);
+  }
+
+  /** Write the finished video, with the effects as they are now. Resolves also when it could not. */
+  make(id: string): Promise<void> {
+    const film = this.state.clips.find((c) => c.id === id)?.film;
+    if (!film) return Promise.resolve();
+    const effects = film.effects;
+    const want = JSON.stringify(effects);
+    if (this.wanted.get(id) === want) return this.making;
+    this.wanted.set(id, want);
+    this.film(id, { making: 0.001, failed: undefined });
+    return (this.making = this.making.then(async () => {
+      const over = () => this.wanted.get(id) !== want;
+      try {
+        if (over()) return;
+        const seconds = await makeFilm(film.raw, film.shots, effects, (making) => { if (!over()) this.film(id, { making }); }, over);
+        if (over()) return;
+        this.film(id, { made: want, making: undefined }, { path: finished(film), seconds: Math.round(seconds) });
+        await this.sizes();
+      } catch (e) {
+        if (!(e instanceof Stopped) && !over()) this.film(id, { making: undefined, failed: words(e) });
+      } finally {
+        if (!over()) this.wanted.delete(id);
+      }
+    }));
+  }
+
+  /** Change what is laid over one shot. The finished video stays as it is until `make`. */
+  setEffect(id: string, shot: number, effect: Effect | null): void {
+    const film = this.state.clips.find((c) => c.id === id)?.film;
+    if (!film) return;
+    const effects = { ...film.effects };
+    if (effect) effects[shot] = effect;
+    else delete effects[shot];
+    this.film(id, { effects });
+  }
+
   // ---- agents ----
+
+  private findClip(path: string, owner: Owner, promo = false): Clip {
+    const same = (p: string) => p.replace(/\\/g, "/") === path;
+    const clip = this.state.clips.find((c) => (path ? same(c.path) || (!!c.film && (same(c.film.raw) || same(finished(c.film)))) : c.by?.project === owner.project && (!promo || !!c.film)));
+    if (!clip) throw new Error(path ? "that is not a video of OctoShell's Recording workspace" : `this project has no ${promo ? "promo" : "recording"} yet`);
+    return clip;
+  }
+
+  /** The clip, once its finished video is there. */
+  private async finish(clip: Clip): Promise<Clip> {
+    const now = () => this.state.clips.find((c) => c.id === clip.id) ?? clip;
+    for (const end = Date.now() + 30_000; now().film?.making; await sleep(200)) if (Date.now() > end) throw new Error("the finished video is still being made. Call it again");
+    if (now().film?.failed) throw new Error(`the finished video could not be made: ${now().film!.failed}. What was filmed is in ${clip.film!.raw}`);
+    return now();
+  }
+
+  /** What an agent wants to be laid over its promo. */
+  private effects(args: Record<string, unknown>, owner: Owner): Record<string, unknown> {
+    const clip = this.findClip(typeof args.path === "string" ? args.path.trim().replace(/\\/g, "/") : "", owner, true);
+    if (!clip.film) throw new Error("that video is not a promo: only what was recorded with promo: true has steps to change");
+    const { shots, effects } = clip.film;
+    const next = { ...effects };
+    const kept: string[] = [];
+    for (const s of (Array.isArray(args.steps) ? args.steps : []) as Record<string, unknown>[]) {
+      const i = Number(s?.step) - 1;
+      if (!shots[i]) throw new Error(`there is no step ${s?.step}. There are ${shots.length}`);
+      if (!shots[i].box) throw new Error(`step ${i + 1} has no place on the page that can be shown`);
+      if (next[i]?.by === "user" && args.user_asked !== true) {
+        kept.push(`step ${i + 1} is as the user set it, and stays`);
+        continue;
+      }
+      const e: Effect = { ...next[i] };
+      if (s.zoom === null) delete e.zoom;
+      else if (typeof s.zoom === "number" && isFinite(s.zoom)) e.zoom = Math.min(2.5, Math.max(1, s.zoom));
+      if (s.highlight === true) e.light = true;
+      else if (s.highlight === false) delete e.light;
+      if (typeof s.text === "string") {
+        const text = s.text.replace(/\s+/g, " ").trim();
+        if (text.length > 90) throw new Error(`the text of step ${i + 1} is too long: at most 90 letters`);
+        if (text) e.text = text;
+        else delete e.text;
+      }
+      next[i] = e;
+    }
+    this.film(clip.id, { effects: next });
+    const film = { ...clip.film, effects: next };
+    if (!isMade(film)) void this.make(clip.id);
+    return { ok: true, path: finished(film), steps: listed(film), ...(kept.length ? { kept } : {}), note: "The finished video is being made again. Look at it with recording_frames." };
+  }
 
   /** Carry out one request of an agent's recording tools. */
   async answer(op: string, args: Record<string, unknown>, owner: Owner, titled = "", promo?: { width: number; height: number }): Promise<Record<string, unknown>> {
@@ -662,24 +755,27 @@ class RecordingStore {
       if (!this.state.agents && !owner.asked) throw new Error("The user does not let agents record. It is a switch in OctoShell's Recording workspace.");
       if (op === "rec_stop") {
         if (!mine) throw new Error("You are not recording");
-        if (this.camera) {
+        const promo = !!this.state.live?.shots?.length;
+        if (promo) {
+          // Whoever watches sees how it ended.
           await this.release("thinking");
-          await this.look(WHOLE);
-          await sleep(900);
+          await sleep(1700);
         }
-        const { path, seconds } = await this.stop();
-        return { ok: true, path, seconds };
+        const { path, seconds, film } = await this.stop();
+        if (!film) return { ok: true, path, seconds };
+        return { ok: true, path: finished(film), seconds, steps: listed(film), note: "The finished video is being made from what was filmed, and recording_frames waits for it. With promo_effects you can highlight up to four of these steps and write a few words next to them, without filming again." };
       }
       if (op === "rec_frames") {
         const path = text(args.path).replace(/\\/g, "/");
-        const clip = this.state.clips.find((c) => (path ? c.path.replace(/\\/g, "/") === path : c.by?.project === owner.project));
-        if (!clip) throw new Error(path ? "that is not a video of OctoShell's Recording workspace" : "this project has no recording yet");
+        const clip = await this.finish(this.findClip(path, owner));
         await this.sizes();
         const every = number(args.every_ms, 1, 3_600_000);
         const [from, to] = [number(args.from, 0, 1e6), number(args.to, 0, 1e6)];
-        const steps = clip.steps?.filter((s) => s.at >= (from ?? 0) - 0.5 && s.at <= (to ?? Infinity));
-        return { ok: true, video: clip.path, ...(steps?.length ? { did: steps.slice(0, 100).map((s) => `${s.at} ${s.text}`) } : {}), ...(await lookAt(clip.path, (t) => clip.at + t * 1000 + (clip.gaps ?? []).reduce((sum, g) => sum + (g.at < t ? g.ms : 0), 0), { from, to, every })) };
+        const p = clip.film && clip.path !== clip.film.raw ? plan(clip.film.shots, clip.film.effects, clip.film.seconds) : { holds: [] };
+        const steps = clip.steps?.map((s) => ({ ...s, at: Math.round(toOut(p, s.at) * 1000) / 1000 })).filter((s) => s.at >= (from ?? 0) - 0.5 && s.at <= (to ?? Infinity));
+        return { ok: true, video: clip.path, ...(steps?.length ? { did: steps.slice(0, 100).map((s) => `${s.at} ${s.text}`) } : {}), ...(await lookAt(clip.path, (out) => { const t = toSource(p, out); return clip.at + t * 1000 + (clip.gaps ?? []).reduce((sum, g) => sum + (g.at < t ? g.ms : 0), 0); }, { from, to, every })) };
       }
+      if (op === "rec_effects") return this.effects(args, owner);
       if (op === "rec_picture") {
         if (!mine) throw new Error("You are not recording");
         return { ok: true, picture: await look() };

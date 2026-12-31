@@ -1,9 +1,10 @@
 //! What the Recording workspace needs from this machine: where OBS is, how to reach its
 //! remote control, and the video files. The page talks to OBS itself (src/recording/obs.ts).
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -125,6 +126,49 @@ pub fn clip_bytes(app: AppHandle, path: String, from: u64, size: u64) -> Result<
     read().map(tauri::ipc::Response::new).map_err(|e| format!("could not read the video: {e}"))
 }
 
+/// The video that is being written, next to the one it is made of.
+static FILM: Mutex<Option<(std::fs::File, PathBuf)>> = Mutex::new(None);
+
+fn film_path(raw: &str) -> PathBuf {
+    let raw = Path::new(raw);
+    raw.with_file_name(format!("{} promo.mp4", raw.file_stem().unwrap_or_default().to_string_lossy()))
+}
+
+/// Begin to write what is made of this video. One at a time.
+#[tauri::command]
+pub fn film_begin(app: AppHandle, raw: String) -> Result<(), String> {
+    if !is_video(&raw) || !app.asset_protocol_scope().is_allowed(&raw) {
+        return Err("not a video of the list".into());
+    }
+    let to = film_path(&raw);
+    let file = std::fs::File::create(to.with_extension("part")).map_err(|e| format!("could not write the video: {e}"))?;
+    *FILM.lock().unwrap() = Some((file, to));
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn film_write(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else { return Err("no data".into()) };
+    let mut film = FILM.lock().unwrap();
+    let (file, _) = film.as_mut().ok_or("nothing is being written")?;
+    file.write_all(data).map_err(|e| format!("could not write the video: {e}"))
+}
+
+/// Correct what was not known at the beginning, and give it its name.
+#[tauri::command(async)]
+pub fn film_end(app: AppHandle, at: u64, patch: Vec<u8>) -> Result<(), String> {
+    let (mut file, to) = FILM.lock().unwrap().take().ok_or("nothing is being written")?;
+    let end = || {
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(&patch)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(to.with_extension("part"), &to)
+    };
+    end().map_err(|e| format!("could not finish the video: {e}"))?;
+    app.asset_protocol_scope().allow_file(&to).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn clip_delete(path: String) -> Result<(), String> {
     if !is_video(&path) {
@@ -145,6 +189,11 @@ pub fn record_folder(path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_film_lies_next_to_what_it_is_made_of() {
+        assert_eq!(film_path("S:/records/2026-12-31 06-12.49.mp4"), Path::new("S:/records/2026-12-31 06-12.49 promo.mp4"));
+    }
 
     #[test]
     fn reads_what_obs_saved() {

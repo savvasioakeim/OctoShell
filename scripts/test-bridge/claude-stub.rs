@@ -403,7 +403,7 @@ fn main() {
         format!("stub: taped {} {started}", &frames[..frames.find("\"size\"").unwrap_or(frames.len())])
     } else if let Some((op, ask)) = last.find("[do ").and_then(|at| last[at + 4..last.rfind(']')?].split_once(' ')) {
         format!("stub: did {}", octo(&args, op, ask))
-    } else if let Some((op, ask)) = [("rec_settings", "[obs "), ("rec_frames", "[frames ")].iter().find_map(|(op, t)| Some((op, &last[last.find(t)? + t.len()..last.rfind(']')?]))) {
+    } else if let Some((op, ask)) = [("rec_settings", "[obs "), ("rec_frames", "[frames "), ("rec_effects", "[effects ")].iter().find_map(|(op, t)| Some((op, &last[last.find(t)? + t.len()..last.rfind(']')?]))) {
         format!("stub: obs {}", octo(&args, op, ask))
     } else if last.contains("[folders?]") {
         let names = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].rsplit(['/', '\\']).next().unwrap());

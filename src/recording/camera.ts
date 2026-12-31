@@ -41,12 +41,6 @@ export function toward(now: View, b: Box): View {
   return held({ x: b.x + b.width / 2, y: b.y + b.height / 2, z });
 }
 
-/** The way from one to the other, slow at both ends. */
-export function way(from: View, to: View, frames: number): View[] {
-  return Array.from({ length: frames }, (_, i) => {
-    const t = (i + 1) / frames;
-    const part = t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2;
-    const mix = (a: number, b: number) => a + (b - a) * part;
-    return held({ x: mix(from.x, to.x), y: mix(from.y, to.y), z: mix(from.z, to.z) });
-  });
-}
+/** So much closer to it, whatever is seen now. */
+export const closer = (b: Box, z: number): View => held({ x: b.x + b.width / 2, y: b.y + b.height / 2, z });
+

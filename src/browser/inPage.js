@@ -168,7 +168,15 @@
       while (up && up !== el) up = parentOf(up);
       const label = top?.closest?.("label");
       if (!up && !el.contains(top) && !(label && label.control === el)) { why = `${top ? describe(top, kind(top) || top.tagName.toLowerCase()) : "something"} covers it`; continue; }
-      return { x, y, box: c, ref: refOf(el), name: describe(el, kind(el) || "text") };
+      // Of words, only where they are: what holds them is often as wide as the page.
+      let words;
+      if (!kind(el)) {
+        const range = el.ownerDocument.createRange();
+        range.selectNodeContents(el);
+        const r = range.getBoundingClientRect();
+        if (r.width && r.height) words = { x: c.x + r.x - own.x, y: c.y + r.y - own.y, width: r.width, height: r.height };
+      }
+      return { x, y, box: c, words, ref: refOf(el), name: describe(el, kind(el) || "text") };
     }
     throw new Error(why);
   }

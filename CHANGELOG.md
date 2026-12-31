@@ -13,6 +13,10 @@ in a release; it becomes the next version's heading when that release is cut.
 - Agents can film a promo: ask one for a video to show to others. The page fills the picture without
   the browser around it, each step takes about two seconds, and the picture moves closer to
   where it clicks, and back when what came of it is elsewhere.
+- What is laid over a promo can be changed after it is filmed: how close the picture goes at each
+  step, a highlight, and a few words, with the picture standing still while they are read. The agent
+  proposes them, you change them in the Recording workspace, and what you set stays. What was filmed
+  is kept next to the finished video.
 - "Try it in a browser" in the QA window has an agent click through the steps that no command could
   check. It is another agent than the one that wrote the code, and it can't change anything. Next to
   each step you see whether it passed, failed or is for you to judge. A pass counts only when

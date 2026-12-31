@@ -37,10 +37,10 @@ export interface Answer {
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
-const bytes = async (path: string, from: number, size: number) => new Uint8Array(await invoke<ArrayBuffer>("clip_bytes", { path, from, size }));
+export const bytes = async (path: string, from: number, size: number) => new Uint8Array(await invoke<ArrayBuffer>("clip_bytes", { path, from, size }));
 
 /** From one that needs no other to the one before the next such. */
-function groups(samples: Sample[]): Sample[][] {
+export function groups(samples: Sample[]): Sample[][] {
   const all: Sample[][] = [];
   for (const s of samples) {
     if (s.key || !all.length) all.push([]);
@@ -50,8 +50,14 @@ function groups(samples: Sample[]): Sample[][] {
 }
 
 /** Show every frame of these groups, in order. It is gone when `each` returns. */
-async function play(path: string, track: Track, chosen: Sample[][], each: (frame: VideoFrame, time: number) => void, over: () => boolean = () => false): Promise<void> {
+export async function play(path: string, track: Track, chosen: Sample[][], each: (frame: VideoFrame, time: number) => void, over: () => boolean = () => false, rest?: () => Promise<void>): Promise<void> {
   let failed: unknown;
+  let wake = () => {};
+  /** Until it has shown or taken in something. */
+  const news = () => new Promise<void>((ok, no) => {
+    const stuck = setTimeout(() => no(new Error("the video decoder stopped answering")), 10_000);
+    wake = () => { clearTimeout(stuck); ok(); };
+  });
   const decoder = new VideoDecoder({
     output: (frame) => {
       try {
@@ -60,10 +66,12 @@ async function play(path: string, track: Track, chosen: Sample[][], each: (frame
         failed = e;
       } finally {
         frame.close();
+        wake();
       }
     },
-    error: (e) => { failed = e; },
+    error: (e) => { failed = e; wake(); },
   });
+  decoder.ondequeue = () => wake();
   try {
     decoder.configure({ codec: track.codec, description: track.description });
     for (const group of chosen) {
@@ -75,7 +83,8 @@ async function play(path: string, track: Track, chosen: Sample[][], each: (frame
         if (end === i) until = start + group[end++].size;
         const data = await bytes(path, start, until - start);
         for (; i < end; i++) {
-          while (decoder.decodeQueueSize > 8 && !failed) await new Promise((r) => setTimeout(r, 2));
+          // It has room for few pictures, and goes on only when `rest` is done with some.
+          for (await rest?.(); decoder.decodeQueueSize > 8 && !failed; await rest?.()) await news();
           if (failed) throw failed;
           if (over()) return;
           const { at, size, key, time } = group[i];
@@ -83,7 +92,10 @@ async function play(path: string, track: Track, chosen: Sample[][], each: (frame
         }
       }
     }
-    await decoder.flush();
+    let done = false;
+    const flushed = decoder.flush().catch((e) => { failed ??= e; }).finally(() => { done = true; wake(); });
+    for (await rest?.(); !done; await rest?.()) await news();
+    await flushed;
     if (failed) throw failed;
   } finally {
     if (decoder.state !== "closed") decoder.close();

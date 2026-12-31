@@ -5,10 +5,12 @@ import { LoginList } from "../browser/LoginList";
 import { useServices } from "../services/serviceStore";
 import { ToggleRow } from "../settings/SettingsPage";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
-import { DeleteIcon, OpenFolderIcon, OpenLinkIcon, RecordingIcon, RestartIcon, StopIcon } from "../ui/icons";
+import { DeleteIcon, EditIcon, OpenFolderIcon, OpenLinkIcon, RecordingIcon, RestartIcon, StopIcon } from "../ui/icons";
 import { fmtAgo, fmtDuration } from "../util/duration";
 import { Elapsed } from "./Elapsed";
-import { recordingStore, useRecording, type Clip, type RecordingState, type Target } from "./recordingStore";
+import { plan, toOut } from "./film";
+import { PromoEditor } from "./PromoEditor";
+import { isMade, recordingStore, useRecording, type Clip, type RecordingState, type Target } from "./recordingStore";
 
 const FIELD = "w-full min-w-0 rounded-lg border border-edge bg-well px-2.5 py-1.5 text-sm text-gray-100 outline-hidden transition-colors hover:border-accent/40 focus:border-accent";
 const KINDS = [["window", "Window"], ["page", "Web page"], ["obs", "OBS scene"]] as const;
@@ -66,7 +68,9 @@ function Picture({ link, live }: { link: RecordingState["link"]; live: boolean }
   );
 }
 
-function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
+function ClipCard({ clip, onEdit, onDelete }: { clip: Clip; onEdit: () => void; onDelete: () => void }) {
+  const { film } = clip;
+  const p = useMemo(() => (film?.made ? plan(film.shots, JSON.parse(film.made), film.seconds) : { holds: [] }), [film?.made]);
   const [unplayable, setUnplayable] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   // OBS writes S:/videos, which Windows' own Explorer does not take.
@@ -78,7 +82,7 @@ function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
       <div className="flex aspect-video items-center justify-center bg-black text-xs text-muted">
         {clip.size === null ? "The file is gone"
           : unplayable ? "This format plays only in your own player"
-          : clip.size !== undefined && <video ref={video} controls preload="metadata" src={`${convertFileSrc(clip.path)}#t=0.1`} onError={() => setUnplayable(true)} aria-label={clip.title} className="h-full w-full" />}
+          : clip.size !== undefined && <video ref={video} controls preload="metadata" key={film?.made} src={`${convertFileSrc(clip.path)}?${film?.made?.length ?? 0}-${clip.size}#t=0.1`} onError={() => setUnplayable(true)} aria-label={clip.title} className="h-full w-full" />}
       </div>
       <div className="flex items-center gap-1 px-3 py-2">
         <div className="min-w-0 flex-1">
@@ -87,7 +91,13 @@ function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
             {clip.by ? `${clip.by.name} in ${clip.by.project}` : "You"} · {fmtDuration(clip.seconds * 1000)} · {fmtAgo(clip.at)}
             {clip.size ? ` · ${Math.max(1, Math.round(clip.size / 1e6))} MB` : ""}
           </div>
+          {film && (film.making || film.failed || !isMade(film)) && (
+            <div className={`truncate text-xs ${film.failed ? "text-red-300" : "text-accent"}`} title={film.failed}>
+              {film.making ? `Making the video, ${Math.round(film.making * 100)}%` : film.failed ? `It could not be made: ${film.failed}` : "Has changes that are not in the video yet"}
+            </div>
+          )}
         </div>
+        {film && <button onClick={onEdit} title="Zoom, highlights and text" aria-label={`Edit ${clip.title}`} className={button}><EditIcon /></button>}
         {clip.size !== null && <button onClick={() => open(clip.path)} title="Open in your player" aria-label="Open in your player" className={button}><OpenLinkIcon /></button>}
         <button onClick={() => open(folder)} title="Open its folder" aria-label="Open its folder" className={button}><OpenFolderIcon /></button>
         <button onClick={onDelete} title="Delete" aria-label={`Delete ${clip.title}`} className={button}><DeleteIcon /></button>
@@ -98,8 +108,8 @@ function ClipCard({ clip, onDelete }: { clip: Clip; onDelete: () => void }) {
           <ol className="max-h-48 overflow-y-auto pb-1.5">
             {clip.steps.map((s, i) => (
               <li key={i}>
-                <button onClick={() => { if (video.current) video.current.currentTime = s.at; }} title={s.text} className="flex w-full gap-2 px-3 py-0.5 text-left transition-colors hover:bg-edge">
-                  <span className="w-10 shrink-0 tabular-nums text-muted">{s.at.toFixed(1)}s</span>
+                <button onClick={() => { if (video.current) video.current.currentTime = toOut(p, s.at); }} title={s.text} className="flex w-full gap-2 px-3 py-0.5 text-left transition-colors hover:bg-edge">
+                  <span className="w-10 shrink-0 tabular-nums text-muted">{toOut(p, s.at).toFixed(1)}s</span>
                   <span className={`min-w-0 truncate ${/^(error|network|failed):/.test(s.text) ? "text-red-300" : "text-gray-200"}`}>{s.text}</span>
                 </button>
               </li>
@@ -125,6 +135,8 @@ export function RecordingWorkspace() {
   const [error, setError] = useState("");
   const [project, setProject] = useState("");
   const [deleting, setDeleting] = useState<Clip | null>(null);
+  const [editing, setEditing] = useState("");
+  const edited = clips.find((c) => c.id === editing);
   const servers = useServices().filter((s) => s.url && s.status === "running");
 
   useEffect(() => recordingStore.watch(), []);
@@ -245,7 +257,7 @@ export function RecordingWorkspace() {
           </div>
           {shown.length ? (
             <ul className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-4">
-              {shown.map((c) => <ClipCard key={c.id} clip={c} onDelete={() => setDeleting(c)} />)}
+              {shown.map((c) => <ClipCard key={c.id} clip={c} onEdit={() => setEditing(c.id)} onDelete={() => setDeleting(c)} />)}
             </ul>
           ) : (
             <p className="rounded-lg border border-dashed border-edge px-4 py-8 text-center text-xs leading-relaxed text-muted">
@@ -254,6 +266,7 @@ export function RecordingWorkspace() {
           )}
         </section>
       </div>
+      {edited?.film && <PromoEditor clip={edited} film={edited.film} onClose={() => setEditing("")} />}
       {deleting && (
         <ConfirmRemove
           title={deleting.size === null ? "Remove it from the list?" : "Delete this video?"}

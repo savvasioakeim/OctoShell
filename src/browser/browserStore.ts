@@ -3,7 +3,7 @@
 // user opens stay the user's. Pages of this computer open freely, for others the user is asked.
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { WHOLE, partly, toward } from "../recording/camera";
+import type { Shot } from "../recording/film";
 import { recordingStore } from "../recording/recordingStore";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
 import { Cdp } from "./cdp";
@@ -31,7 +31,9 @@ interface Signing {
 
 type Args = Record<string, unknown>;
 type Said = { at: number; kind: "console" | "error" | "network" | "dialog" | "tab" | "site"; text: string };
-type Point = { x: number; y: number; ref?: string; name: string; box: { x: number; y: number; width: number; height: number } };
+type Box = { x: number; y: number; width: number; height: number };
+/** `words` is where the words of it are, when it is nothing but words. */
+type Point = { x: number; y: number; ref?: string; name: string; box: Box; words?: Box };
 
 const WORLD = "octo";
 const IDLE_MS = 20 * 60_000;
@@ -72,6 +74,8 @@ class Browser {
   drag: ((data: unknown) => void) | null = null;
   /** It is filmed for others to see: slower, on the whole screen, with a camera that goes along. */
   promo = false;
+  /** The step that is being filmed. */
+  shot: Partial<Shot> | null = null;
   /** Nothing has moved in it yet. */
   opening = false;
   /** What came up on the page, with its place in the video. */
@@ -172,6 +176,9 @@ class Browser {
     return asked;
   }
 }
+
+/** What was done, for the user, who has no use for refs. */
+const plain = (text: string) => cut(text.replace(/\[e\d+ (\S+(?: field)? ".*?")[^\]]*\]/g, "$1"), 160);
 
 class BrowserStore {
   private on = loadJSON<boolean>(KEY.agentsBrowse, false);
@@ -558,10 +565,12 @@ class BrowserStore {
     };
   }
 
-  /** What a page of this size shows of it, for the camera. */
+  /** What part of the page it is, for a promo. */
   private part(b: Browser, { x, y, width, height }: Point["box"]): Point["box"] {
     const [w, h] = [b.shape?.width ?? 1, b.shape?.height ?? 1];
-    return { x: x / w, y: y / h, width: width / w, height: height / h };
+    // A place without an element of its own.
+    const more = width && height ? 0 : 30;
+    return { x: (x - more) / w, y: (y - more) / h, width: (width + 2 * more) / w, height: (height + 2 * more) / h };
   }
 
   // ---- what an agent asks ----
@@ -775,10 +784,11 @@ class BrowserStore {
         if (Date.now() > end) throw new Error("there was no time left for this and what follows");
         const began = Date.now();
         const [since, at] = [await b.inPage("Date.now()"), b.promo ? (await b.inPage("octo.page()")).url : ""];
+        b.shot = b.promo ? { do: str(step.do), from: this.filmed(b) } : null;
         const done = await this.step(b, step, end);
         did.push(`${clock} ${done}`);
         await b.settle();
-        if (b.promo) await this.follow(b, since, at, step.do === "press" || step.do === "wait" ? 0 : began + 1800);
+        if (b.promo) await this.follow(b, done, since, at, step.do === "press" || step.do === "wait" ? 0 : began + 1800);
         if (b.waitingFor.size) {
           const hosts = [...b.waitingFor.keys()].join(", ");
           const may = await b.answered([...b.waitingFor.values()], end - Date.now());
@@ -819,12 +829,19 @@ class BrowserStore {
     await b.ask("Input.dispatchMouseEvent", { type, x: x * scale, y: y * scale, ...more });
   }
 
-  /** After a step of a promo: show what came of it, and leave time to see it. */
-  private async follow(b: Browser, since: number, url: string, until: number): Promise<void> {
-    const view = recordingStore.view;
-    if (view && view.z > 1) {
-      const box: Point["box"] | null = await b.inPage(`octo.changedSince(${since})`);
-      if ((await b.inPage("octo.page()")).url !== url || (box && !partly(view, this.part(b, box)))) await recordingStore.look(WHOLE, 500);
+  private filmed(b: Browser): number {
+    return recordingStore.now(b.tester.id) ?? 0;
+  }
+
+  /** After a step of a promo: keep what came of it, and leave time to see it. */
+  private async follow(b: Browser, said: string, since: number, url: string, until: number): Promise<void> {
+    const changed: Point["box"] | null = await b.inPage(`octo.changedSince(${since})`);
+    const moved = (await b.inPage("octo.page()")).url !== url || /^(scroll|back|forward|reload)$/.test(b.shot?.do ?? "");
+    const { shot } = b;
+    b.shot = null;
+    if (shot && !/^(wait|script)$/.test(shot.do ?? "")) {
+      const done = this.filmed(b);
+      recordingStore.shot(b.tester.id, { do: "", from: done, at: done, ...shot, text: plain(said), done, ...(changed ? { changed: this.part(b, changed) } : {}), ...(moved ? { moved: true } : {}) });
     }
     // An even pace, whatever the step was.
     await sleep(Math.max(300, until - Date.now()));
@@ -877,8 +894,9 @@ class BrowserStore {
     if (b.promo && (step.ref || step.text)) await this.bring(b, what);
     let p = await this.aim(b, step, what);
     for (let i = 0; i < 3; i++) {
-      const seen = b.promo && recordingStore.view;
-      await Promise.all([this.glide(b, p.x, p.y), seen && recordingStore.look(toward(seen, this.part(b, p.box)), 550)]);
+      if (b.shot && !i) b.shot.from = this.filmed(b);
+      await this.glide(b, p.x, p.y);
+      if (b.shot) Object.assign(b.shot, { box: this.part(b, p.words ?? p.box), at: this.filmed(b) });
       if (!p.ref) return p;
       const again = await this.aim(b, { ...step, ref: p.ref }, js({ ref: p.ref }));
       if (Math.hypot(again.x - p.x, again.y - p.y) < 3) return p;
@@ -887,10 +905,11 @@ class BrowserStore {
     return p;
   }
 
-  /** Scroll there as a person would, with the whole page in the picture. */
+  /** Scroll there as a person would. */
   private async bring(b: Browser, what: string): Promise<void> {
     if (!(await b.inPage(`octo.far(${what})`).catch(() => false))) return;
-    await Promise.all([recordingStore.look(WHOLE, 500), b.inPage(`octo.far(${what}, true)`)]);
+    if (b.shot) b.shot.far = this.filmed(b);
+    await b.inPage(`octo.far(${what}, true)`);
   }
 
   private async tap(b: Browser, { x, y }: { x: number; y: number }, button = "left", times = 1) {
@@ -913,7 +932,7 @@ class BrowserStore {
     const what = js({ ref: step.ref, text: step.do === "type" ? step.into : step.text });
     const point = (w = what): Promise<Point> => b.inPage(`octo.target(${w})`);
     // With the video it is for the user too, who has no use for refs.
-    const note = (text: string) => { recordingStore.note(b.tester.id, cut(text.replace(/\[e\d+ (\S+(?: field)? ".*?")[^\]]*\]/g, "$1"), 160)); return text; };
+    const note = (text: string) => { recordingStore.note(b.tester.id, plain(text)); return text; };
     switch (step.do) {
       case "click": case "double_click": case "right_click": case "hover": {
         const p = await this.reachFor(b, step, what);
@@ -959,7 +978,6 @@ class BrowserStore {
         return note(`select ${js(step.value)} in ${name}`);
       }
       case "scroll": {
-        if (b.promo) void recordingStore.look(WHOLE, 500);
         if (step.to === "top" || step.to === "bottom") {
           await b.inPage(`octo.scroll(${js(step.to)}, ${b.promo})`);
           return note(`scroll to the ${step.to}`);
