@@ -205,6 +205,10 @@ pub fn run() {
             // Which build this is, before anything asks for a folder, a port or a
             // Docker label: a test build must not share the installed app's.
             platform::set_app_id(&app.config().identifier);
+            // Pictures for agents would pile up unseen: a month is enough for a chat.
+            std::thread::spawn(|| {
+                platform::sweep(&platform::drops_dir(), std::time::Duration::from_secs(30 * 86_400));
+            });
             // Create the kill-on-close Job Object FIRST, before anything is
             // spawned, so every shell/agent we launch can be tied to our lifetime
             // and can't be orphaned on a crash or hot-reload.

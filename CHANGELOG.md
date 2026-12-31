@@ -10,6 +10,8 @@ in a release; it becomes the next version's heading when that release is cut.
 
 ## Unreleased
 
+- Pictures and files you paste or drop into a chat, and the ones agents take, no longer pile up in
+  the temporary folder. Copies older than 30 days are deleted when the app starts.
 - The Recording workspace is open. It records a window, a web page or the scene you have in OBS
   Studio, shows what is recorded while it goes on, and keeps the videos in a list where they
   play. OBS has to be installed, with its WebSocket server switched on: the page says how.

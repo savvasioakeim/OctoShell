@@ -137,6 +137,19 @@ pub fn drops_dir() -> PathBuf {
     std::env::temp_dir().join(scoped("octoshell-drops"))
 }
 
+/// Deletes the files directly in `dir` that nobody has written to for `age`.
+/// Leaves folders and links alone.
+pub fn sweep(dir: &std::path::Path, age: std::time::Duration) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = entry.metadata().is_ok_and(|m| {
+            m.is_file() && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age)
+        });
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Where the pictures agents' tools return are kept for a while. [`scoped`] to this build.
 pub fn pictures_dir() -> PathBuf {
     std::env::temp_dir().join(scoped("octoshell-pictures"))
@@ -764,5 +777,20 @@ mod tests {
         // A name the login shell does not define is reported as not applied,
         // rather than silently succeeding.
         assert!(adopt_env_vars(vec!["OCTOSHELL_DEFINITELY_NOT_SET_XYZ".into()]).is_empty());
+    }
+
+    #[test]
+    fn sweep_takes_only_old_files() {
+        use std::time::{Duration, SystemTime};
+        let dir = std::env::temp_dir().join(format!("octoshell-sweep-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("new.png"), "n").unwrap();
+        let old = std::fs::File::create(dir.join("old.png")).unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_secs(3 * 86_400)).unwrap();
+        drop(old);
+        sweep(&dir, Duration::from_secs(2 * 86_400));
+        assert!(!dir.join("old.png").exists());
+        assert!(dir.join("new.png").exists() && dir.join("folder").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
