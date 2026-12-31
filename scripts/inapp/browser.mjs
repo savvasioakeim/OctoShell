@@ -36,11 +36,14 @@ if(localStorage.seen)document.body.append('been here');localStorage.seen=1</scri
 const server = http.createServer((q, r) => {
   r.setHeader("content-type", "text/html");
   if (q.url === "/broken") { r.statusCode = 500; return r.end("no"); }
-  r.end(q.url === "/second" ? "<meta name=viewport content='width=device-width'><title>Second</title><h1>Second page</h1><button onclick='window.close()'>Close me</button>" : q.url === "/elsewhere" ? "<h1>Another site</h1>" : PAGE);
+  r.end(q.url === "/second" ? "<meta name=viewport content='width=device-width'><title>Second</title><i style='position:fixed;right:0;bottom:0;width:20px;height:20px;background:#0f0'></i><h1>Second page</h1><button onclick='window.close()'>Close me</button>" : q.url === "/elsewhere" ? "<h1>Another site</h1>" : PAGE);
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const url = `http://127.0.0.1:${server.address().port}/`;
 
+/** Whether the page's lower right corner, which is green, is in that of the window as it shows. */
+const corner = () => process.platform !== "win32" || execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern bool PrintWindow(IntPtr h,IntPtr d,uint f);[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out R r);public struct R{public int l,t,r,b;}}'; Add-Type -AssemblyName System.Drawing
+$h=(Get-Process msedge,chrome -EA 0 | ? MainWindowTitle -match '^Second' | select -First 1).MainWindowHandle; $r=New-Object W+R; [void][W]::GetWindowRect($h,[ref]$r); $w=$r.r-$r.l; $t=$r.b-$r.t; $b=New-Object Drawing.Bitmap $w,$t; $g=[Drawing.Graphics]::FromImage($b); $d=$g.GetHdc(); [void][W]::PrintWindow($h,$d,2); $g.ReleaseHdc($d); $p=$b.GetPixel($w-24,$t-24); "$($p.R),$($p.G),$($p.B)"; exit 0`]).toString().trim() === "0,255,0";
 const button = (name) => ({ role: "button", name, exact: true });
 const active = (s) => s.tabs.find((t) => t.active);
 const send = async (op, args = {}) => {
@@ -137,6 +140,10 @@ await scenario(async () => {
   // ---- looks ----
   r = await ask("br_open", { url: `${url}second`, phone: true });
   check("as a phone", r.size === "390x844", r);
+  check("and all of it is in the window", corner(), "the lower right corner is not where it should be");
+  r = await ask("br_open", { width: 1000, height: 500 });
+  check("also in a wide size", r.size === "1000x500" && corner(), r.size);
+  await ask("br_open", { phone: true });
   r = await ask("br_open", { url });
   r = await act(click("Card"));
   check("a page not made for phones is shrunk as on one, and clicks still hit", r.size.startsWith("980x") && has(r.appeared, "card"), r);

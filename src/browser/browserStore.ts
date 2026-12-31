@@ -310,8 +310,8 @@ class BrowserStore {
     const main = (expression: string) => b.ask("Runtime.evaluate", { expression, returnByValue: true });
     const before = (await main("document.title")).result.value;
     // A small window would be blurred by whoever watches the video on the whole screen.
-    await this.enlarge(b);
     if (b.shape) await this.reshape(b);
+    else await this.enlarge(b);
     // Only the tab in front gives the window its title.
     await b.ask("Page.bringToFront");
     await main(`document.title = ${js(title)}`);
@@ -401,11 +401,15 @@ class BrowserStore {
     await b.ask("Emulation.setTouchEmulationEnabled", { enabled: !!shape?.phone });
     page.scale = 1;
     page.at = null;
+    await this.enlarge(b);
     if (!shape) return;
-    const { w, h } = (await b.ask("Runtime.evaluate", { expression: "({ w: innerWidth, h: innerHeight })", returnByValue: true })).result.value;
+    const { w, h, dw, dh } = (await b.ask("Runtime.evaluate", { expression: "({ w: innerWidth, h: innerHeight, dw: outerWidth - innerWidth, dh: outerHeight - innerHeight })", returnByValue: true })).result.value;
     const [width, height] = [shape.width ?? w, shape.height ?? h];
     page.scale = Math.min(w / width, h / height);
-    await b.ask("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: shape.phone, scale: page.scale });
+    await b.ask("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: shape.phone, scale: page.scale, dontSetVisibleSize: true });
+    // Nothing empty beside it, also in a video.
+    const { windowId, bounds } = await b.cdp.ask("Browser.getWindowForTarget", { targetId: page.target });
+    if (bounds.windowState === "normal") await b.cdp.ask("Browser.setWindowBounds", { windowId, bounds: { width: Math.ceil(width * page.scale + dw), height: Math.ceil(height * page.scale + dh) } });
     await sleep(150);
   }
 
