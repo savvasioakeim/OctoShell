@@ -336,6 +336,7 @@ pub fn run() {
             obs::film_write,
             obs::film_end,
             obs::clip_delete,
+            obs::clip_show,
             obs::record_folder,
             approval::agents_may_record,
             approval::agents_may_browse,

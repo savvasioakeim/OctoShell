@@ -180,6 +180,38 @@ pub fn clip_delete(path: String) -> Result<(), String> {
     }
 }
 
+/// Show a video in the system's file manager, selected where that can be asked for.
+#[tauri::command]
+pub fn clip_show(path: String) -> Result<(), String> {
+    if !is_video(&path) {
+        return Err("not a video".into());
+    }
+    if !Path::new(&path).is_file() {
+        return Err("the file is gone".into());
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("explorer");
+        // Explorer reads its own line: the quotes go around the path only. OBS writes S:/videos.
+        c.raw_arg(format!("/select,\"{}\"", path.replace('/', "\\")));
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg("-R").arg(&path);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(Path::new(&path).parent().unwrap_or(Path::new("/")));
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| format!("could not open the file manager: {e}"))
+}
+
 /// OBS doesn't record into a folder that is gone, and says so only in its log.
 #[tauri::command]
 pub fn record_folder(path: String) -> Result<(), String> {

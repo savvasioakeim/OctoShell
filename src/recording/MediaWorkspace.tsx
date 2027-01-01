@@ -1,19 +1,17 @@
-import { useEffect, useState } from "react";
-import { browserStore, useAgentsBrowse } from "../browser/browserStore";
-import { LoginList } from "../browser/LoginList";
-import { ToggleRow } from "../settings/SettingsPage";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
-import { DeleteIcon, EditIcon, MediaIcon, SettingsIcon, StartIcon, StopIcon } from "../ui/icons";
+import { DeleteIcon, EditIcon, MediaIcon, OpenFolderIcon, SettingsIcon, StartIcon, StopIcon } from "../ui/icons";
 import { fmtDuration } from "../util/duration";
 import { aboutOf, ClipPlayer, srcOf } from "./ClipPlayer";
 import { Elapsed } from "./Elapsed";
-import { LookFields, LookSample } from "./LookFields";
+import { AgentSwitches } from "./MediaSettings";
 import { PromoEditor } from "./PromoEditor";
 import { RecordView } from "./RecordView";
 import { isMade, kindOf, recordingStore, useRecording, type Clip, type Kind } from "./recordingStore";
 
 const VIEWS = [["videos", "Videos"], ["record", "Record"], ["agents", "Agents"]] as const;
-type View = (typeof VIEWS)[number][0] | "settings";
+type View = (typeof VIEWS)[number][0];
 const KINDS: [Kind | "", string, string][] = [
   ["", "All", "No videos of this project."],
   ["promo", "Promos", "No promos yet. Ask an agent to film one, for a video to show to others."],
@@ -22,13 +20,60 @@ const KINDS: [Kind | "", string, string][] = [
 ];
 
 const BADGE = "pointer-events-none absolute rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-gray-100";
-const BUTTON = "rounded-md p-1.5 text-muted transition-colors hover:bg-edge hover:text-gray-100";
+const OVER = "rounded-md bg-black/70 p-1.5 text-gray-200 transition-colors hover:bg-black hover:text-white";
+const ITEM = "flex w-full items-center gap-2 px-3 py-1.5 text-left text-gray-200 outline-hidden hover:bg-edge focus:bg-edge disabled:text-muted disabled:hover:bg-transparent";
+const ONLY_PROMOS = "Zoom, highlights and text are for promos";
 
-function ClipCard({ clip, onPlay, onEdit, onDelete }: { clip: Clip; onPlay: () => void; onEdit: () => void; onDelete: () => void }) {
+const dayOf = (at: number) => {
+  const d = new Date(at);
+  return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+};
+
+/** What a right click on a video offers. */
+function ClipMenu({ clip, x, y, onShow, onEdit, onDelete, onClose }: { clip: Clip; x: number; y: number; onShow: () => void; onEdit: () => void; onDelete: () => void; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  const [pos, setPos] = useState({ left: x, top: y });
+  useLayoutEffect(() => {
+    const { offsetWidth: w, offsetHeight: h } = box.current!;
+    setPos({ left: Math.max(8, Math.min(x, innerWidth - w - 8)), top: Math.max(8, Math.min(y, innerHeight - h - 8)) });
+  }, [x, y]);
+  useEffect(() => {
+    const before = document.activeElement;
+    box.current!.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return close.current();
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const items = [...box.current!.querySelectorAll<HTMLElement>("button:enabled")];
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      items[e.key === "ArrowDown" ? (at + 1) % items.length : (at <= 0 ? items.length : at) - 1]?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (before instanceof HTMLElement) before.focus();
+    };
+  }, []);
+  const pick = (run: () => void) => () => { onClose(); run(); };
+  return (
+    <>
+      <div className="fixed inset-0 z-40" onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
+      <div ref={box} role="menu" aria-label={clip.title} tabIndex={-1} onContextMenu={(e) => e.preventDefault()} style={pos} className="fixed z-50 w-48 rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl outline-hidden">
+        <button role="menuitem" disabled={clip.size === null} onClick={pick(onShow)} className={ITEM}><OpenFolderIcon /> Open in file manager</button>
+        <button role="menuitem" disabled={!clip.film} title={clip.film ? undefined : ONLY_PROMOS} onClick={pick(onEdit)} className={ITEM}><EditIcon /> Edit</button>
+        <button role="menuitem" onClick={pick(onDelete)} className={`${ITEM} text-red-300`}><DeleteIcon /> Delete</button>
+      </div>
+    </>
+  );
+}
+
+function ClipCard({ clip, onPlay, onEdit, onDelete, onMenu }: { clip: Clip; onPlay: () => void; onEdit: () => void; onDelete: () => void; onMenu: (x: number, y: number) => void }) {
   const { film } = clip;
   const [pictured, setPictured] = useState(true);
   return (
-    <li className="group flex flex-col overflow-hidden rounded-lg border border-edge bg-card transition-colors hover:border-accent/50">
+    <li onContextMenu={(e) => { e.preventDefault(); onMenu(e.clientX, e.clientY); }} className="group relative flex flex-col overflow-hidden rounded-lg border border-edge bg-card transition-colors hover:border-accent/50">
       {clip.size === null ? (
         <div className="flex aspect-video items-center justify-center bg-black text-xs text-muted">The file is gone</div>
       ) : (
@@ -42,7 +87,7 @@ function ClipCard({ clip, onPlay, onEdit, onDelete }: { clip: Clip; onPlay: () =
           <span className={`${BADGE} bottom-2 right-2 tabular-nums`}>{fmtDuration(clip.seconds * 1000)}</span>
         </button>
       )}
-      <div className="flex items-center gap-0.5 py-2 pl-3 pr-2">
+      <div className="flex items-center gap-0.5 px-3 py-2">
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-medium text-gray-100" title={clip.title}>{clip.title}</div>
           <div className="truncate text-xs text-muted" title={aboutOf(clip)}>{aboutOf(clip)}</div>
@@ -52,58 +97,24 @@ function ClipCard({ clip, onPlay, onEdit, onDelete }: { clip: Clip; onPlay: () =
             </div>
           )}
         </div>
-        {film && <button onClick={onEdit} title="Zoom, highlights and text" aria-label={`Edit ${clip.title}`} className={BUTTON}><EditIcon /></button>}
-        <button onClick={onDelete} title="Delete" aria-label={`Delete ${clip.title}`} className={BUTTON}><DeleteIcon /></button>
+      </div>
+      <div className="absolute right-2 top-2 flex flex-col gap-1">
+        {film && <button onClick={onEdit} title="Edit" aria-label={`Edit ${clip.title}`} className={OVER}><EditIcon /></button>}
+        <button onClick={onDelete} title="Delete" aria-label={`Delete ${clip.title}`} className={OVER}><DeleteIcon /></button>
       </div>
     </li>
   );
 }
 
-function AgentsView() {
-  const { agents } = useRecording();
-  const browse = useAgentsBrowse();
-  return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-3">
-      <ToggleRow
-        label="Agents may record"
-        desc="They film a window or a page of what they make, always without sound. It counts from their next message, or their next conversation with Codex and Gemini."
-        checked={agents}
-        onChange={(on) => recordingStore.setAgents(on)}
-      />
-      <ToggleRow
-        label="Agents may use a browser"
-        desc="They test what they make in a window of Edge or Chrome that is only theirs, without your accounts and tabs. You see it and can use it too. Pages of this computer open freely, for any other site you are asked."
-        checked={browse}
-        onChange={(on) => browserStore.setOn(on)}
-      />
-      {browse && <LoginList />}
-    </div>
-  );
-}
-
-function SettingsView() {
-  const { look } = useRecording();
-  const set = (l: typeof look) => recordingStore.setLook(l);
-  return (
-    <section aria-label="Look of promos" className="mx-auto w-full max-w-5xl">
-      <h2 className="text-sm font-semibold text-gray-100">Look of promos</h2>
-      <p className="mb-4 mt-1 text-xs leading-relaxed text-muted">For the texts and highlights of new promos. Those you have stay as they are: each has its own look, under its pencil. You can drag the text in the picture.</p>
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <LookSample look={look} onChange={set} />
-        <LookFields look={look} onChange={set} />
-      </div>
-    </section>
-  );
-}
-
 /** The videos that you and your agents made, and how to make them. */
-export function MediaWorkspace() {
+export function MediaWorkspace({ onSettings }: { onSettings: () => void }) {
   const { live, busy, clips } = useRecording();
   const [view, setView] = useState<View>(live ? "record" : "videos");
   const [project, setProject] = useState("");
   const [kind, setKind] = useState<Kind | "">("");
   const [open, setOpen] = useState<{ id: string; as: "play" | "edit" } | null>(null);
   const [deleting, setDeleting] = useState<Clip | null>(null);
+  const [menu, setMenu] = useState<{ clip: Clip; x: number; y: number } | null>(null);
   const [error, setError] = useState("");
   const opened = clips.find((c) => c.id === open?.id);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
@@ -113,6 +124,11 @@ export function MediaWorkspace() {
   const projects = [...new Set(clips.flatMap((c) => c.by?.project ?? []))].sort();
   const ofProject = project ? clips.filter((c) => c.by?.project === project) : clips;
   const shown = kind ? ofProject.filter((c) => kindOf(c) === kind) : ofProject;
+  const days = new Map<string, Clip[]>();
+  for (const c of [...shown].sort((a, b) => b.at - a.at)) {
+    const day = dayOf(c.at);
+    days.set(day, [...(days.get(day) ?? []), c]);
+  }
   const quiet = "rounded-lg border border-edge px-3 py-1.5 text-sm text-gray-200 transition-colors hover:bg-edge";
 
   return (
@@ -137,16 +153,15 @@ export function MediaWorkspace() {
             <button onClick={() => void recordingStore.stop().catch(fail)} disabled={busy} title="Stop recording" aria-label="Stop recording" className="rounded-md bg-red-500/20 p-1.5 transition-colors hover:bg-red-500/30 disabled:opacity-50"><StopIcon /></button>
           </div>
         )}
-        <button onClick={() => setView("settings")} aria-pressed={view === "settings"} className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors ${view === "settings" ? "border-accent bg-accent/10 text-gray-100" : "border-edge text-muted hover:bg-edge hover:text-gray-100"}`}>
+        <button onClick={onSettings} className="flex items-center gap-1.5 rounded-lg border border-edge px-2.5 py-1 text-xs text-muted transition-colors hover:bg-edge hover:text-gray-100">
           <SettingsIcon /> Settings
         </button>
       </div>
 
-      <div role="tabpanel" aria-label={VIEWS.find(([id]) => id === view)?.[1] ?? "Settings"} className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div role="tabpanel" aria-label={VIEWS.find(([id]) => id === view)![1]} className="min-h-0 flex-1 overflow-y-auto p-5">
         {error && <p role="alert" className="mb-3 text-xs leading-relaxed text-red-300">{error}</p>}
         {view === "record" ? <RecordView onVideos={() => setView("videos")} />
-          : view === "agents" ? <AgentsView />
-          : view === "settings" ? <SettingsView />
+          : view === "agents" ? <div className="mx-auto w-full max-w-2xl"><AgentSwitches /></div>
           : clips.length ? (<>
             <div className="mb-4 flex flex-wrap items-center gap-1.5">
               <div role="radiogroup" aria-label="Which videos" className="flex flex-wrap gap-1.5">
@@ -166,9 +181,14 @@ export function MediaWorkspace() {
               )}
             </div>
             {!shown.length && <p className="py-16 text-center text-xs text-muted">{KINDS.find(([id]) => id === kind)![2]}</p>}
-            <ul className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-4">
-              {shown.map((c) => <ClipCard key={c.id} clip={c} onPlay={() => setOpen({ id: c.id, as: "play" })} onEdit={() => setOpen({ id: c.id, as: "edit" })} onDelete={() => setDeleting(c)} />)}
-            </ul></>
+            {[...days].map(([day, ofDay]) => (
+              <section key={day} aria-label={day} className="mb-6 last:mb-0">
+                <h2 className="mb-2 text-sm font-semibold tabular-nums text-gray-100">{day}</h2>
+                <ul className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-4">
+                  {ofDay.map((c) => <ClipCard key={c.id} clip={c} onPlay={() => setOpen({ id: c.id, as: "play" })} onEdit={() => setOpen({ id: c.id, as: "edit" })} onDelete={() => setDeleting(c)} onMenu={(x, y) => setMenu({ clip: c, x, y })} />)}
+                </ul>
+              </section>
+            ))}</>
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <MediaIcon className="text-3xl text-muted" />
@@ -196,6 +216,12 @@ export function MediaWorkspace() {
             setDeleting(null);
           }}
         />
+      )}
+      {menu && (
+        <ClipMenu {...menu} key={`${menu.clip.id} ${menu.x} ${menu.y}`} onClose={() => setMenu(null)}
+          onShow={() => void invoke("clip_show", { path: menu.clip.path }).catch(fail)}
+          onEdit={() => setOpen({ id: menu.clip.id, as: "edit" })}
+          onDelete={() => setDeleting(menu.clip)} />
       )}
     </main>
   );

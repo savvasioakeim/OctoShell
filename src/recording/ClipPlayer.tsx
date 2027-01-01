@@ -47,7 +47,7 @@ export function ClipPlayer({ clip, onEdit, onDelete, onClose }: { clip: Clip; on
           </div>
           {film && <button onClick={onEdit} title="Zoom, highlights and text" aria-label="Edit" className={BUTTON}><EditIcon /></button>}
           <button onClick={() => open(clip.path)} title="Open in your player" aria-label="Open in your player" className={BUTTON}><OpenLinkIcon /></button>
-          <button onClick={() => open(clip.path.replace(/[\\/][^\\/]*$/, ""))} title="Open its folder" aria-label="Open its folder" className={BUTTON}><OpenFolderIcon /></button>
+          <button onClick={() => void invoke("clip_show", { path: clip.path }).catch(() => {})} title="Open in file manager" aria-label="Open in file manager" className={BUTTON}><OpenFolderIcon /></button>
           <button onClick={onDelete} title="Delete" aria-label="Delete" className={BUTTON}><DeleteIcon /></button>
           <span className="mx-1 h-5 w-px bg-edge" />
           <button onClick={onClose} title="Close" aria-label="Close the video" className={BUTTON}><CloseIcon /></button>

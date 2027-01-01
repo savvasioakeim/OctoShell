@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { OBS_SETTINGS, call, installStub, launch, removeStub, sandbox, screenshot, sleep, until } from "../test-bridge/client.mjs";
 import { browserWindows, startObs } from "../test-bridge/obs-stub.mjs";
-import { appears, check, scenario } from "./lib.mjs";
+import { appears, check, scenario, settingsTab } from "./lib.mjs";
 
 const PAGE = `<!doctype html><title>Shop</title><style>#menu>div{display:none}#menu:hover>div{display:block}#cover{position:fixed;inset:0;display:none;background:#0008}</style>
 <h1>Orders</h1><label>Name <input id=name></label><label>Password <input id=pw type=password></label>
@@ -201,6 +201,8 @@ await scenario(async () => {
     check("the user finds it in the list", await appears(button("Play The browser")));
     await sleep(800);
     console.log(`      ${screenshot("media-videos")}`);
+    const now = new Date();
+    check("under its day", await appears(`${now.getDate()}/${now.getMonth() + 1}/${now.getFullYear()}`));
     const radio = (name) => ({ role: "radio", name, exact: true });
     await call("click", radio("Debugging"));
     check("tests are apart from promos", !(await call("find", button("Edit The browser"))).matches.length && (await call("find", button("Play Thinking"))).matches.length === 1);
@@ -216,8 +218,18 @@ await scenario(async () => {
     await sleep(300);
     await call("drag", { ...sample, dx: 100, dy: -120 });
     check("the text goes where it is dragged", await sleep(300).then(() => call("type", { id: place.id, text: "Where you put it" })).then(() => true, () => false));
-    await call("click", { role: "tab", name: "Videos", exact: true });
-    await call("click", button("Edit The browser"));
+    await settingsTab("Media", "Agents");
+    check("what agents may do is there too", await appears("What agents may do"));
+    await call("key", { name: "Search settings", exact: true, key: "Escape" });
+    await call("click", radio("All"));
+    const item = async (name) => (await call("find", { role: "menuitem", name, exact: true })).matches[0]?.flags ?? [];
+    await call("click", { ...button("Play Thinking"), button: "right" });
+    check("a right click shows the file, and edits only promos", (await appears({ role: "menuitem", name: "Open in file manager" })) && !(await item("Open in file manager")).includes("disabled") && (await item("Zoom, highlights and text are for promos")).includes("disabled"));
+    await call("key", { role: "menuitem", name: "Delete", exact: true, key: "Escape" });
+    await call("click", { ...button("Play The browser"), button: "right" });
+    await sleep(300);
+    console.log(`      ${screenshot("media-menu")}`);
+    await call("click", { role: "menuitem", name: "Edit", exact: true });
     check("the user can change it too", await appears("Highlight"));
     await sleep(1200);
     console.log(`      ${screenshot("promo-editor")}`);

@@ -1202,7 +1202,7 @@ export function App({ initial }: { initial: ShellController }) {
         {workspace === "media" && (
           <div className="absolute inset-0 flex flex-col p-2">
             <HubBar projects={all.map((t) => t.controller)} workspace={workspace} onOpen={goTo} />
-            <MediaWorkspace />
+            <MediaWorkspace onSettings={() => { setSettingsInit({ tab: "promos" }); setSettingsOpen(true); }} />
           </div>
         )}
         {!workspace && <MainHub projects={all.map((t) => t.controller)} onOpen={goTo} />}
