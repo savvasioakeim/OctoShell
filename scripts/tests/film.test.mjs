@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 registerHooks({ resolve: (to, from, next) => next(to.startsWith("./") && !/\.\w+$/.test(to) ? `${to}.ts` : to, from) });
 const { plan, sizeOf, toOut, toSource, viewAt } = await import("../../src/recording/film.ts");
 const { head, length, tail } = await import("../../src/recording/mp4Write.ts");
-const { readTrack } = await import("../../src/recording/mp4.ts");
+const { readSound, readTrack } = await import("../../src/recording/mp4.ts");
 
 const box = { x: 0.8, y: 0.2, width: 0.05, height: 0.03 };
 const shots = [
@@ -64,10 +64,26 @@ test("a video that is written can be read again", async () => {
   const samples = [{ size: 100, key: true }, { size: 40, key: false }, { size: 60, key: true }];
   const h = head();
   h.set(length(200), h.length - 16);
-  const all = Buffer.concat([h, Buffer.alloc(200), tail({ width: 1920, height: 1080, fps: 60, avcC: Uint8Array.of(1, 0x64, 0, 0x2a, 255), samples, first: h.length })]);
+  const all = Buffer.concat([h, Buffer.alloc(200), tail({ width: 1920, height: 1080, fps: 60, avcC: Uint8Array.of(1, 0x64, 0, 0x2a, 255), samples, chunks: [{ at: h.length, count: 3 }] })]);
   const t = await readTrack(async (at, size) => new Uint8Array(all.subarray(at, at + size)));
   assert.equal(t.codec, "avc1.64002a");
   assert.deepEqual([t.width, t.height], [1920, 1080]);
   assert.deepEqual(t.samples.map((s) => [s.at - h.length, s.size, s.key]), [[0, 100, true], [100, 40, false], [140, 60, true]]);
   assert.ok(Math.abs(t.samples[2].time - 2 / 60) < 1e-5);
+});
+
+test("a sound that is copied lies between the pictures", async () => {
+  const h = head();
+  const samples = [{ size: 10, key: true }, { size: 20, key: false }, { size: 30, key: false }];
+  const at = h.length;
+  // Pictures 10 and 20, sound 5 and 6, picture 30, sound 7.
+  const sound = { stsd: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0), timescale: 48000, samples: [{ size: 5, ticks: 1024 }, { size: 6, ticks: 1024 }, { size: 7, ticks: 512 }], chunks: [{ at: at + 30, count: 2 }, { at: at + 71, count: 1 }] };
+  const all = Buffer.concat([h, Buffer.alloc(78), tail({ width: 640, height: 360, fps: 60, avcC: Uint8Array.of(1, 0x64, 0, 0x2a, 255), samples, chunks: [{ at, count: 2 }, { at: at + 41, count: 1 }], sound })]);
+  all.set(length(78), h.length - 16);
+  const read = async (from, size) => new Uint8Array(all.subarray(from, from + size));
+  assert.deepEqual((await readTrack(read)).samples.map((s) => s.at - at), [0, 10, 41]);
+  const s = await readSound(read);
+  assert.deepEqual(s.samples.map((x) => [x.at - at, x.size, x.ticks]), [[30, 5, 1024], [35, 6, 1024], [71, 7, 512]]);
+  assert.equal(s.samples[2].time, 2048 / 48000);
+  assert.deepEqual([...s.stsd], [...sound.stsd]);
 });

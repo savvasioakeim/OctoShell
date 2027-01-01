@@ -3,8 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { CloseIcon, DeleteIcon, EditIcon, OpenFolderIcon, OpenLinkIcon } from "../ui/icons";
 import { fmtAgo, fmtDuration } from "../util/duration";
-import { plan, toOut } from "./film";
-import { madeWith, type Clip } from "./recordingStore";
+import { timesOf, type Clip } from "./recordingStore";
 
 /** Where its file is, new when it was made again. */
 export const srcOf = (clip: Clip) => `${convertFileSrc(clip.path)}?${clip.film?.made?.length ?? 0}-${clip.size}`;
@@ -17,8 +16,9 @@ export const aboutOf = (clip: Clip) => [
 const BUTTON = "rounded-md p-1.5 text-muted transition-colors hover:bg-edge hover:text-gray-100";
 
 export function ClipPlayer({ clip, onEdit, onDelete, onClose }: { clip: Clip; onEdit: () => void; onDelete: () => void; onClose: () => void }) {
-  const { film, steps } = clip;
-  const p = useMemo(() => (film?.made ? plan(film.shots, madeWith(film), film.seconds) : { holds: [] }), [film?.made]);
+  const { film } = clip;
+  const { out, cut } = useMemo(() => timesOf(clip), [film?.made, clip.path]);
+  const steps = clip.steps?.filter((s) => !cut || (s.at >= cut.from && s.at <= cut.to));
   const [unplayable, setUnplayable] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   // OBS writes S:/videos, which Windows' own Explorer does not take.
@@ -45,7 +45,7 @@ export function ClipPlayer({ clip, onEdit, onDelete, onClose }: { clip: Clip; on
             <h3 className="truncate text-sm font-semibold text-gray-100" title={clip.title}>{clip.title}</h3>
             <p className="truncate text-xs text-muted">{fmtDuration(clip.seconds * 1000)} · {aboutOf(clip)}</p>
           </div>
-          {film && <button onClick={onEdit} title="Zoom, highlights and text" aria-label="Edit" className={BUTTON}><EditIcon /></button>}
+          {clip.size !== null && <button onClick={onEdit} title="Edit" aria-label="Edit" className={BUTTON}><EditIcon /></button>}
           <button onClick={() => open(clip.path)} title="Open in your player" aria-label="Open in your player" className={BUTTON}><OpenLinkIcon /></button>
           <button onClick={() => void invoke("clip_show", { path: clip.path }).catch(() => {})} title="Open in file manager" aria-label="Open in file manager" className={BUTTON}><OpenFolderIcon /></button>
           <button onClick={onDelete} title="Delete" aria-label="Delete" className={BUTTON}><DeleteIcon /></button>
@@ -55,7 +55,7 @@ export function ClipPlayer({ clip, onEdit, onDelete, onClose }: { clip: Clip; on
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-4">
             {unplayable ? <p className="text-xs text-muted">This format plays only in your own player.</p>
-              : <video ref={video} controls autoPlay key={film?.made} src={srcOf(clip)} onError={() => setUnplayable(true)} aria-label={clip.title} className="h-full w-full rounded-lg bg-black" />}
+              : <video ref={video} controls autoPlay key={clip.path + film?.made} src={srcOf(clip)} onError={() => setUnplayable(true)} aria-label={clip.title} className="h-full w-full rounded-lg bg-black" />}
           </div>
           {!!steps?.length && (
             <section aria-label="What the agent did" className="flex max-h-60 shrink-0 flex-col border-t border-edge lg:max-h-none lg:w-80 lg:border-l lg:border-t-0">
@@ -63,8 +63,8 @@ export function ClipPlayer({ clip, onEdit, onDelete, onClose }: { clip: Clip; on
               <ol className="min-h-0 flex-1 overflow-y-auto p-2 pt-0">
                 {steps.map((s, i) => (
                   <li key={i}>
-                    <button onClick={() => { if (video.current) video.current.currentTime = toOut(p, s.at); }} title={s.text} className="flex w-full gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-edge">
-                      <span className="w-10 shrink-0 tabular-nums text-muted">{toOut(p, s.at).toFixed(1)}s</span>
+                    <button onClick={() => { if (video.current) video.current.currentTime = out(s.at); }} title={s.text} className="flex w-full gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-edge">
+                      <span className="w-10 shrink-0 tabular-nums text-muted">{out(s.at).toFixed(1)}s</span>
                       <span className={`min-w-0 flex-1 truncate ${/^(error|network|failed):/.test(s.text) ? "text-red-300" : "text-gray-200"}`}>{s.text}</span>
                     </button>
                   </li>

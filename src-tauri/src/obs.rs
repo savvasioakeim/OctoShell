@@ -129,18 +129,18 @@ pub fn clip_bytes(app: AppHandle, path: String, from: u64, size: u64) -> Result<
 /// The video that is being written, next to the one it is made of.
 static FILM: Mutex<Option<(std::fs::File, PathBuf)>> = Mutex::new(None);
 
-fn film_path(raw: &str) -> PathBuf {
+fn film_path(raw: &str, cut: bool) -> PathBuf {
     let raw = Path::new(raw);
-    raw.with_file_name(format!("{} promo.mp4", raw.file_stem().unwrap_or_default().to_string_lossy()))
+    raw.with_file_name(format!("{} {}.mp4", raw.file_stem().unwrap_or_default().to_string_lossy(), if cut { "cut" } else { "promo" }))
 }
 
 /// Begin to write what is made of this video. One at a time.
 #[tauri::command]
-pub fn film_begin(app: AppHandle, raw: String) -> Result<(), String> {
+pub fn film_begin(app: AppHandle, raw: String, cut: bool) -> Result<(), String> {
     if !is_video(&raw) || !app.asset_protocol_scope().is_allowed(&raw) {
         return Err("not a video of the list".into());
     }
-    let to = film_path(&raw);
+    let to = film_path(&raw, cut);
     let file = std::fs::File::create(to.with_extension("part")).map_err(|e| format!("could not write the video: {e}"))?;
     *FILM.lock().unwrap() = Some((file, to));
     Ok(())
@@ -212,6 +212,48 @@ pub fn clip_show(path: String) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not open the file manager: {e}"))
 }
 
+/// Put a video on the clipboard as a file, to be pasted in a chat or a folder.
+#[tauri::command(async)]
+pub fn clip_copy(path: String) -> Result<(), String> {
+    if !is_video(&path) {
+        return Err("not a video".into());
+    }
+    if !Path::new(&path).is_file() {
+        return Err("the file is gone".into());
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; Set-Clipboard -LiteralPath $env:OCTOSHELL_CLIP"]);
+        c.env("OCTOSHELL_CLIP", path.replace('/', "\\"));
+        // Else it looks for its modules where a newer PowerShell has its own.
+        c.env_remove("PSModulePath");
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("osascript");
+        c.args(["-e", "on run a", "-e", "set the clipboard to (POSIX file (item 1 of a))", "-e", "end run", &path]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        // Both stay to give it to whoever pastes, and close what they hold of ours.
+        let uri = tauri::Url::from_file_path(&path).map_err(|_| "not a whole path")?;
+        let mut c = Command::new("sh");
+        c.args(["-c", r#"if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-copy >/dev/null; then printf '%s\r\n' "$1" | wl-copy -t text/uri-list; elif command -v xclip >/dev/null; then printf '%s\r\n' "$1" | xclip -selection clipboard -t text/uri-list; else exit 1; fi >/dev/null"#, "sh", uri.as_str()]);
+        c
+    };
+    platform::hide_console(&mut cmd);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    cmd.stderr(std::process::Stdio::null());
+    let out = cmd.output().map_err(|e| format!("could not copy the video: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(if cfg!(target_os = "linux") { "could not copy the video: wl-copy or xclip is needed".into() } else { format!("could not copy the video: {}", String::from_utf8_lossy(&out.stderr).trim()) })
+}
+
 /// OBS doesn't record into a folder that is gone, and says so only in its log.
 #[tauri::command]
 pub fn record_folder(path: String) -> Result<(), String> {
@@ -224,7 +266,8 @@ mod tests {
 
     #[test]
     fn a_film_lies_next_to_what_it_is_made_of() {
-        assert_eq!(film_path("S:/records/2026-12-31 06-12.49.mp4"), Path::new("S:/records/2026-12-31 06-12.49 promo.mp4"));
+        assert_eq!(film_path("S:/records/2026-12-31 06-12.49.mp4", false), Path::new("S:/records/2026-12-31 06-12.49 promo.mp4"));
+        assert_eq!(film_path("S:/records/a.mp4", true), Path::new("S:/records/a cut.mp4"));
     }
 
     #[test]

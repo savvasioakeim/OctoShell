@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmRemove } from "../ui/ConfirmRemove";
-import { DeleteIcon, EditIcon, MediaIcon, OpenFolderIcon, SettingsIcon, StartIcon, StopIcon } from "../ui/icons";
+import { CopyIcon, DeleteIcon, EditIcon, MediaIcon, OpenFolderIcon, RenameIcon, SettingsIcon, StartIcon, StopIcon } from "../ui/icons";
 import { fmtDuration } from "../util/duration";
 import { aboutOf, ClipPlayer, srcOf } from "./ClipPlayer";
 import { Elapsed } from "./Elapsed";
 import { AgentSwitches } from "./MediaSettings";
 import { PromoEditor } from "./PromoEditor";
 import { RecordView } from "./RecordView";
-import { isMade, kindOf, recordingStore, useRecording, type Clip, type Kind } from "./recordingStore";
+import { isMade, isPromo, kindOf, recordingStore, useRecording, type Clip, type Kind } from "./recordingStore";
 
 const VIEWS = [["videos", "Videos"], ["record", "Record"], ["agents", "Agents"]] as const;
 type View = (typeof VIEWS)[number][0];
@@ -22,7 +22,6 @@ const KINDS: [Kind | "", string, string][] = [
 const BADGE = "pointer-events-none absolute rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-gray-100";
 const OVER = "rounded-md bg-black/70 p-1.5 text-gray-200 transition-colors hover:bg-black hover:text-white";
 const ITEM = "flex w-full items-center gap-2 px-3 py-1.5 text-left text-gray-200 outline-hidden hover:bg-edge focus:bg-edge disabled:text-muted disabled:hover:bg-transparent";
-const ONLY_PROMOS = "Zoom, highlights and text are for promos";
 
 const dayOf = (at: number) => {
   const d = new Date(at);
@@ -30,7 +29,7 @@ const dayOf = (at: number) => {
 };
 
 /** What a right click on a video offers. */
-function ClipMenu({ clip, x, y, onShow, onEdit, onDelete, onClose }: { clip: Clip; x: number; y: number; onShow: () => void; onEdit: () => void; onDelete: () => void; onClose: () => void }) {
+function ClipMenu({ clip, x, y, onShow, onCopy, onRename, onEdit, onDelete, onClose }: { clip: Clip; x: number; y: number; onShow: () => void; onCopy: () => void; onRename: () => void; onEdit: () => void; onDelete: () => void; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -53,7 +52,8 @@ function ClipMenu({ clip, x, y, onShow, onEdit, onDelete, onClose }: { clip: Cli
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      if (before instanceof HTMLElement) before.focus();
+      // Not when what was picked has taken it.
+      if (document.activeElement === document.body && before instanceof HTMLElement) before.focus();
     };
   }, []);
   const pick = (run: () => void) => () => { onClose(); run(); };
@@ -62,14 +62,16 @@ function ClipMenu({ clip, x, y, onShow, onEdit, onDelete, onClose }: { clip: Cli
       <div className="fixed inset-0 z-40" onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
       <div ref={box} role="menu" aria-label={clip.title} tabIndex={-1} onContextMenu={(e) => e.preventDefault()} style={pos} className="fixed z-50 w-48 rounded-lg border border-edge bg-panel py-1 text-xs shadow-xl outline-hidden">
         <button role="menuitem" disabled={clip.size === null} onClick={pick(onShow)} className={ITEM}><OpenFolderIcon /> Open in file manager</button>
-        <button role="menuitem" disabled={!clip.film} title={clip.film ? undefined : ONLY_PROMOS} onClick={pick(onEdit)} className={ITEM}><EditIcon /> Edit</button>
+        <button role="menuitem" disabled={clip.size === null} onClick={pick(onCopy)} className={ITEM}><CopyIcon /> Copy video</button>
+        <button role="menuitem" onClick={pick(onRename)} className={ITEM}><RenameIcon /> Rename</button>
+        <button role="menuitem" disabled={clip.size === null} onClick={pick(onEdit)} className={ITEM}><EditIcon /> Edit</button>
         <button role="menuitem" onClick={pick(onDelete)} className={`${ITEM} text-red-300`}><DeleteIcon /> Delete</button>
       </div>
     </>
   );
 }
 
-function ClipCard({ clip, onPlay, onEdit, onDelete, onMenu }: { clip: Clip; onPlay: () => void; onEdit: () => void; onDelete: () => void; onMenu: (x: number, y: number) => void }) {
+function ClipCard({ clip, naming, onNaming, onPlay, onEdit, onDelete, onMenu }: { clip: Clip; /** Its name is being changed. */ naming: boolean; onNaming: (on: boolean) => void; onPlay: () => void; onEdit: () => void; onDelete: () => void; onMenu: (x: number, y: number) => void }) {
   const { film } = clip;
   const [pictured, setPictured] = useState(true);
   return (
@@ -79,17 +81,26 @@ function ClipCard({ clip, onPlay, onEdit, onDelete, onMenu }: { clip: Clip; onPl
       ) : (
         <button onClick={onPlay} aria-label={`Play ${clip.title}`} className="relative block aspect-video w-full bg-black">
           {/* A moment inside it, as many begin with an empty page. */}
-          {clip.size !== undefined && pictured && <video muted preload="metadata" tabIndex={-1} aria-hidden key={film?.made} src={`${srcOf(clip)}#t=${(clip.seconds * 0.4).toFixed(1)}`} onError={() => setPictured(false)} className="pointer-events-none h-full w-full object-cover" />}
+          {clip.size !== undefined && pictured && <video muted preload="metadata" tabIndex={-1} aria-hidden key={clip.path + film?.made} src={`${srcOf(clip)}#t=${(clip.seconds * 0.4).toFixed(1)}`} onError={() => setPictured(false)} className="pointer-events-none h-full w-full object-cover" />}
           <span className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/30">
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-lg text-gray-100 transition-colors group-hover:bg-accentfill group-hover:text-onaccent"><StartIcon /></span>
           </span>
-          {film && <span className={`${BADGE} left-2 top-2`}>Promo</span>}
+          {isPromo(clip) && <span className={`${BADGE} left-2 top-2`}>Promo</span>}
           <span className={`${BADGE} bottom-2 right-2 tabular-nums`}>{fmtDuration(clip.seconds * 1000)}</span>
         </button>
       )}
       <div className="flex items-center gap-0.5 px-3 py-2">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-gray-100" title={clip.title}>{clip.title}</div>
+          {naming ? (
+            <input autoFocus aria-label="Name" defaultValue={clip.title} maxLength={120} spellCheck={false}
+              onFocus={(e) => e.target.select()}
+              onBlur={(e) => { recordingStore.rename(clip.id, e.target.value); onNaming(false); }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") e.currentTarget.value = clip.title;
+                if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+              }}
+              className="w-full rounded-md border border-accent bg-well px-1.5 text-sm font-medium text-gray-100 outline-hidden" />
+          ) : <div onDoubleClick={() => onNaming(true)} className="truncate text-sm font-medium text-gray-100" title={clip.title}>{clip.title}</div>}
           <div className="truncate text-xs text-muted" title={aboutOf(clip)}>{aboutOf(clip)}</div>
           {film && (film.making || film.failed || !isMade(film)) && (
             <div className={`truncate text-xs ${film.failed ? "text-red-300" : "text-accent"}`} title={film.failed}>
@@ -99,7 +110,7 @@ function ClipCard({ clip, onPlay, onEdit, onDelete, onMenu }: { clip: Clip; onPl
         </div>
       </div>
       <div className="absolute right-2 top-2 flex flex-col gap-1">
-        {film && <button onClick={onEdit} title="Edit" aria-label={`Edit ${clip.title}`} className={OVER}><EditIcon /></button>}
+        {clip.size !== null && <button onClick={onEdit} title="Edit" aria-label={`Edit ${clip.title}`} className={OVER}><EditIcon /></button>}
         <button onClick={onDelete} title="Delete" aria-label={`Delete ${clip.title}`} className={OVER}><DeleteIcon /></button>
       </div>
     </li>
@@ -115,11 +126,17 @@ export function MediaWorkspace({ onSettings }: { onSettings: () => void }) {
   const [open, setOpen] = useState<{ id: string; as: "play" | "edit" } | null>(null);
   const [deleting, setDeleting] = useState<Clip | null>(null);
   const [menu, setMenu] = useState<{ clip: Clip; x: number; y: number } | null>(null);
+  const [naming, setNaming] = useState<string | null>(null);
+  const [said, setSaid] = useState("");
   const [error, setError] = useState("");
   const opened = clips.find((c) => c.id === open?.id);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
 
   useEffect(() => recordingStore.watch(), []);
+  useEffect(() => {
+    const gone = setTimeout(() => setSaid(""), 5000);
+    return () => clearTimeout(gone);
+  }, [said]);
 
   const projects = [...new Set(clips.flatMap((c) => c.by?.project ?? []))].sort();
   const ofProject = project ? clips.filter((c) => c.by?.project === project) : clips;
@@ -142,7 +159,7 @@ export function MediaWorkspace({ onSettings }: { onSettings: () => void }) {
                           </button>
           ))}
         </div>
-        <div className="flex-1" />
+        <p role="status" className="min-w-0 flex-1 truncate text-right text-xs text-muted">{said}</p>
         {live && view !== "record" && (
           <div className="flex min-w-0 items-center gap-2 text-xs text-red-300">
             <button onClick={() => setView("record")} title={live.title} className="flex min-w-0 items-center gap-2 hover:underline">
@@ -185,7 +202,7 @@ export function MediaWorkspace({ onSettings }: { onSettings: () => void }) {
               <section key={day} aria-label={day} className="mb-6 last:mb-0">
                 <h2 className="mb-2 text-sm font-semibold tabular-nums text-gray-100">{day}</h2>
                 <ul className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-4">
-                  {ofDay.map((c) => <ClipCard key={c.id} clip={c} onPlay={() => setOpen({ id: c.id, as: "play" })} onEdit={() => setOpen({ id: c.id, as: "edit" })} onDelete={() => setDeleting(c)} onMenu={(x, y) => setMenu({ clip: c, x, y })} />)}
+                  {ofDay.map((c) => <ClipCard key={c.id} clip={c} naming={naming === c.id} onNaming={(on) => setNaming((now) => (on ? c.id : now === c.id ? null : now))} onPlay={() => setOpen({ id: c.id, as: "play" })} onEdit={() => setOpen({ id: c.id, as: "edit" })} onDelete={() => setDeleting(c)} onMenu={(x, y) => setMenu({ clip: c, x, y })} />)}
                 </ul>
               </section>
             ))}</>
@@ -203,7 +220,7 @@ export function MediaWorkspace({ onSettings }: { onSettings: () => void }) {
       </div>
 
       {opened && open?.as === "play" && <ClipPlayer clip={opened} onEdit={() => setOpen({ id: opened.id, as: "edit" })} onDelete={() => { setOpen(null); setDeleting(opened); }} onClose={() => setOpen(null)} />}
-      {opened?.film && open?.as === "edit" && <PromoEditor clip={opened} film={opened.film} onClose={() => setOpen(null)} />}
+      {opened && open?.as === "edit" && <PromoEditor key={opened.id} clip={opened} onClose={() => setOpen(null)} />}
       {deleting && (
         <ConfirmRemove
           title={deleting.size === null ? "Remove it from the list?" : "Delete this video?"}
@@ -220,6 +237,11 @@ export function MediaWorkspace({ onSettings }: { onSettings: () => void }) {
       {menu && (
         <ClipMenu {...menu} key={`${menu.clip.id} ${menu.x} ${menu.y}`} onClose={() => setMenu(null)}
           onShow={() => void invoke("clip_show", { path: menu.clip.path }).catch(fail)}
+          onCopy={() => {
+            setError("");
+            void invoke("clip_copy", { path: menu.clip.path }).then(() => setSaid(`“${menu.clip.title}” is copied. Paste it in a chat or a folder.`), fail);
+          }}
+          onRename={() => setNaming(menu.clip.id)}
           onEdit={() => setOpen({ id: menu.clip.id, as: "edit" })}
           onDelete={() => setDeleting(menu.clip)} />
       )}

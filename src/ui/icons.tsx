@@ -49,6 +49,7 @@ import {
   Mic,
   Paperclip,
   Pencil,
+  TextCursorInput,
   Pin,
   Play,
   Plus,
@@ -100,6 +101,7 @@ export const DeleteIcon = icon(Trash2);
 export const DownIcon = icon(ChevronDown);
 export const DownloadIcon = icon(Download);
 export const EditIcon = icon(Pencil);
+export const RenameIcon = icon(TextCursorInput);
 export const EditorIcon = icon(Code);
 export const EffortIcon = icon(Gauge);
 export const FixIcon = icon(Wrench);

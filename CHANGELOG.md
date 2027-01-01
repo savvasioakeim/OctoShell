@@ -20,7 +20,9 @@ in a release; it becomes the next version's heading when that release is cut.
 - You choose how the texts and highlights of promos look: font, size, colours, resolution, and where
   the text is, also by dragging it in the picture. Settings, Media is for new promos,
   and each promo has its own under its pencil. Agents change it only when you ask.
-- A right click on a video in the Media workspace shows its file in your file manager, or edits it.
+- A right click on a video in the Media workspace shows its file in your file manager, copies
+  it to paste in a chat, renames it or edits it. Edit cuts the beginning and the end of any video,
+  and keeps its sound and what was filmed.
   The videos are grouped by day.
 - "Try it in a browser" in the QA window has an agent click through the steps that no command could
   check. It is another agent than the one that wrote the code, and it can't change anything. Next to

@@ -58,6 +58,12 @@ export const PLACES = {
 };
 export const fontOf = ({ font }: Look, px: number) => `600 ${px}px "${font}", ${font === "Inter" || font === "JetBrains Mono" ? `"${font} Variable", ` : ""}"Segoe UI", system-ui, sans-serif`;
 
+/** The part that stays, in seconds of the video as it was filmed. */
+export interface Cut {
+  from: number;
+  to: number;
+}
+
 interface Move {
   at: number;
   for: number;

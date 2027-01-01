@@ -1,5 +1,5 @@
 // Puts encoded pictures (H.264) in an MP4: the counterpart of mp4.ts, for a video that
-// OctoShell drew itself. Pictures only, in the order they are shown.
+// OctoShell drew itself, in the order they are shown, and a sound that is copied.
 
 export interface Written {
   size: number;
@@ -30,24 +30,65 @@ export const head = (): Uint8Array => join([box("ftyp", text("isom"), words(0x20
 /** The last 16 bytes of `head`, once all pictures are there. */
 export const length = (pictures: number): Uint8Array => join([words(1), text("mdat"), wide(16 + pictures)]);
 
-/** What comes after them. `first` is where the first one is in the file. */
-export function tail(o: { width: number; height: number; fps: number; avcC: Uint8Array; samples: Written[]; first: number }): Uint8Array {
-  const { width, height, fps, samples } = o;
+/** Samples that lie next to each other in the file. */
+export interface Chunk {
+  at: number;
+  count: number;
+}
+export interface WrittenSound {
+  stsd: Uint8Array;
+  timescale: number;
+  samples: { size: number; ticks: number }[];
+  chunks: Chunk[];
+}
+
+/** The tables that say where samples are. */
+function places(sizes: number[], chunks: Chunk[]): Uint8Array[] {
+  const runs = chunks.flatMap((c, i) => (i && chunks[i - 1].count === c.count ? [] : [i + 1, c.count, 1]));
+  return [
+    box("stsc", words(0, runs.length / 3, ...runs)),
+    box("stsz", words(0, 0, sizes.length, ...sizes)),
+    box("co64", words(0, chunks.length), ...chunks.map((c) => wide(c.at))),
+  ];
+}
+
+/** What comes after them. */
+export function tail(o: { width: number; height: number; fps: number; avcC: Uint8Array; samples: Written[]; chunks: Chunk[]; sound?: WrittenSound }): Uint8Array {
+  const { width, height, fps, samples, sound } = o;
   const n = samples.length;
-  const seconds = Math.round((n / fps) * 1000);
+  const dinf = box("dinf", box("dref", words(0, 1), box("url ", words(1))));
+  const trak = (id: number, ms: number, timescale: number, ticks: number, kind: string, header: Uint8Array, stbl: Uint8Array[]) => box("trak",
+    box("tkhd", words(3, 0, 0, id, 0, ms, 0, 0, 0, kind === "soun" ? 0x1000000 : 0), MATRIX, kind === "soun" ? words(0, 0) : words(width * 0x10000, height * 0x10000)),
+    box("mdia", box("mdhd", words(0, 0, 0, timescale, ticks), half(0x55c4, 0)), box("hdlr", words(0, 0), text(kind), words(0, 0, 0), text(`${kind}\0`)),
+      box("minf", header, dinf, box("stbl", ...stbl))));
+
   const visual = join([new Uint8Array(6), half(1), new Uint8Array(16), half(width, height), words(0x480000, 0x480000, 0), half(1), new Uint8Array(32), half(24, 0xffff)]);
   // 1, 1, 1: the colors of HD video, in the usual range.
   const colr = box("colr", text("nclx"), half(1, 1, 1), Uint8Array.of(0));
-  const stbl = box("stbl",
+  const seconds = Math.round((n / fps) * 1000);
+  const traks = [trak(1, seconds, fps, n, "vide", box("vmhd", words(1, 0, 0)), [
     box("stsd", words(0, 1), box("avc1", visual, box("avcC", o.avcC), colr)),
     box("stts", words(0, 1, n, 1)),
     box("stss", words(0, samples.filter((s) => s.key).length, ...samples.flatMap((s, i) => (s.key ? [i + 1] : [])))),
-    box("stsc", words(0, 1, 1, n, 1)),
-    box("stsz", words(0, 0, n, ...samples.map((s) => s.size))),
-    box("co64", words(0, 1), wide(o.first)));
-  const minf = box("minf", box("vmhd", words(1, 0, 0)), box("dinf", box("dref", words(0, 1), box("url ", words(1)))), stbl);
-  const mdia = box("mdia", box("mdhd", words(0, 0, 0, fps, n), half(0x55c4, 0)), box("hdlr", words(0, 0), text("vide"), words(0, 0, 0), text("video\0")), minf);
-  const tkhd = box("tkhd", words(3, 0, 0, 1, 0, seconds, 0, 0, 0, 0), MATRIX, words(width * 0x10000, height * 0x10000));
-  const mvhd = box("mvhd", words(0, 0, 0, 1000, seconds, 0x10000, 0x1000000, 0, 0), MATRIX, words(0, 0, 0, 0, 0, 0, 2));
-  return box("moov", mvhd, box("trak", tkhd, mdia));
+    ...places(samples.map((s) => s.size), o.chunks),
+  ])];
+  let longest = seconds;
+  if (sound?.samples.length) {
+    const ticks = sound.samples.reduce((sum, s) => sum + s.ticks, 0);
+    const ms = Math.round((ticks / sound.timescale) * 1000);
+    const runs: number[][] = [];
+    for (const s of sound.samples) {
+      const run = runs[runs.length - 1];
+      if (run?.[1] === s.ticks) run[0]++;
+      else runs.push([1, s.ticks]);
+    }
+    longest = Math.max(longest, ms);
+    traks.push(trak(2, ms, sound.timescale, ticks, "soun", box("smhd", words(0, 0)), [
+      box("stsd", sound.stsd),
+      box("stts", words(0, runs.length, ...runs.flat())),
+      ...places(sound.samples.map((s) => s.size), sound.chunks),
+    ]));
+  }
+  const mvhd = box("mvhd", words(0, 0, 0, 1000, longest, 0x10000, 0x1000000, 0, 0), MATRIX, words(0, 0, 0, 0, 0, 0, traks.length + 1));
+  return box("moov", mvhd, ...traks);
 }

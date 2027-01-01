@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KEY, loadJSON, saveJSON } from "../util/persist";
-import { FONTS, LOOK, PLACES, SIZES, plan, toOut, toSource, type Effect, type Effects, type Look, type Shot } from "./film";
+import { FONTS, LOOK, PLACES, SIZES, plan, toOut, toSource, type Cut, type Effect, type Effects, type Look, type Shot } from "./film";
 import { lookAt } from "./frames";
 import { makeFilm, Stopped } from "./makeFilm";
 import { Obs, WrongPassword } from "./obs";
@@ -31,7 +31,7 @@ export interface Clip {
   /** What the agent did in its browser and what came of it, in seconds from the start. */
   steps?: { at: number; text: string }[];
   gaps?: Gap[];
-  /** Of a promo: what was filmed, and what is laid over it. `path` is the finished video, once it is made. */
+  /** Of a promo, or of one that was cut: what was filmed, and what is laid over it. `path` is the finished video, once it is made. */
   film?: Film;
   /** Null when the file is gone. Not saved. */
   size?: number | null;
@@ -44,6 +44,10 @@ export interface Film {
   effects: Effects;
   /** Without one it is as `LOOK`. */
   look?: Look;
+  /** Without one it is whole. */
+  cut?: Cut;
+  /** Not a promo, only cut. */
+  plain?: true;
   /** The effects and the look that are in the finished video, as `version` writes them. */
   made?: string;
   /** How far it is with the finished video, from 0 to 1. Not saved. */
@@ -55,16 +59,25 @@ export interface Film {
 /** Whether the finished video is as the effects are now. */
 export const isMade = (f: Film) => f.made === version(f);
 /** The first promos had effects only. */
-const version = (f: Film) => JSON.stringify(f.look ? { effects: f.effects, look: f.look } : f.effects);
+const version = (f: Film) => JSON.stringify(f.look || f.cut ? { effects: f.effects, look: f.look, cut: f.cut } : f.effects);
 /** The effects that are in the finished video. */
 export function madeWith(f: Film): Effects {
   const made = JSON.parse(f.made ?? "{}");
-  return made.look ? made.effects : made;
+  return made.effects ?? made;
+}
+export const isPromo = (c: Clip) => !!c.film && !c.film.plain;
+/** From a moment of what was filmed to the same one in the video as it is now, and back. */
+export function timesOf({ film, path }: Clip) {
+  if (!film?.made || path === film.raw) return { out: (t: number) => t, source: (t: number) => t, cut: undefined };
+  const p = plan(film.shots, madeWith(film), film.seconds);
+  const cut: Cut | undefined = JSON.parse(film.made).cut;
+  const from = toOut(p, cut?.from ?? 0);
+  return { out: (t: number) => toOut(p, t) - from, source: (t: number) => toSource(p, t + from), cut };
 }
 
 /** What a video is for. */
 export type Kind = "promo" | "debugging" | "yours";
-export const kindOf = (c: Clip): Kind => (c.film ? "promo" : c.by ? "debugging" : "yours");
+export const kindOf = (c: Clip): Kind => (isPromo(c) ? "promo" : c.by ? "debugging" : "yours");
 
 interface Live {
   title: string;
@@ -125,7 +138,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Where the finished video of a promo is, or will be. */
-const finished = (f: Film) => f.raw.replace(/\.[^.\\/]+$/, "") + " promo.mp4";
+const finished = (f: Film) => f.raw.replace(/\.[^.\\/]+$/, "") + (f.plain ? " cut.mp4" : " promo.mp4");
 
 /** The steps of a promo, for an agent. */
 const listed = (f: Film) => f.shots.map((s, i) => {
@@ -659,6 +672,11 @@ class RecordingStore {
     this.set({ clips: this.state.clips.map((c) => (size.has(c.id) ? { ...c, size: size.get(c.id) } : c)) });
   }
 
+  rename(id: string, title: string): void {
+    const name = title.replace(/\s+/g, " ").trim().slice(0, 120);
+    if (name) this.setClips(this.state.clips.map((c) => (c.id === id ? { ...c, title: name } : c)));
+  }
+
   async remove(clip: Clip): Promise<void> {
     this.wanted.delete(clip.id);
     await invoke("clip_delete", { path: clip.path });
@@ -682,8 +700,6 @@ class RecordingStore {
   make(id: string): Promise<void> {
     const film = this.state.clips.find((c) => c.id === id)?.film;
     if (!film) return Promise.resolve();
-    const effects = film.effects;
-    const look = film.look ?? LOOK;
     const want = version(film);
     if (this.wanted.get(id) === want) return this.making;
     this.wanted.set(id, want);
@@ -692,9 +708,16 @@ class RecordingStore {
       const over = () => this.wanted.get(id) !== want;
       try {
         if (over()) return;
-        const seconds = await makeFilm(film.raw, film.shots, effects, look, (making) => { if (!over()) this.film(id, { making }); }, over);
+        if (film.plain && !film.cut) {
+          // Whole again, which is what was filmed.
+          await invoke("clip_delete", { path: finished(film) });
+          this.setClips(this.state.clips.map((c) => (c.id === id ? { ...c, path: film.raw, seconds: Math.max(1, Math.round(film.seconds)), film: undefined } : c)));
+          await this.sizes();
+          return;
+        }
+        const seconds = await makeFilm(film, (making) => { if (!over()) this.film(id, { making }); }, over);
         if (over()) return;
-        this.film(id, { made: want, making: undefined }, { path: finished(film), seconds: Math.round(seconds) });
+        this.film(id, { made: want, making: undefined }, { path: finished(film), seconds: Math.max(1, Math.round(seconds)) });
         await this.sizes();
       } catch (e) {
         if (!(e instanceof Stopped) && !over()) this.film(id, { making: undefined, failed: words(e) });
@@ -718,11 +741,21 @@ class RecordingStore {
     this.film(id, { look });
   }
 
+  /** Which part of it stays, none for all of it. `seconds` is how long what was filmed is. */
+  setCut(id: string, cut: Cut | undefined, seconds: number): void {
+    const clip = this.state.clips.find((c) => c.id === id);
+    if (!clip) return;
+    if (clip.film) {
+      if (clip.film.plain && !cut && !clip.film.made && !clip.film.making) this.setClips(this.state.clips.map((c) => (c.id === id ? { ...c, film: undefined } : c)));
+      else this.film(id, { cut });
+    } else if (cut) this.setClips(this.state.clips.map((c) => (c.id === id ? { ...c, film: { raw: c.path, seconds, shots: [], effects: {}, plain: true, cut } } : c)));
+  }
+
   // ---- agents ----
 
   private findClip(path: string, owner: Owner, promo = false): Clip {
     const same = (p: string) => p.replace(/\\/g, "/") === path;
-    const clip = this.state.clips.find((c) => (path ? same(c.path) || (!!c.film && (same(c.film.raw) || same(finished(c.film)))) : c.by?.project === owner.project && (!promo || !!c.film)));
+    const clip = this.state.clips.find((c) => (path ? same(c.path) || (!!c.film && (same(c.film.raw) || same(finished(c.film)))) : c.by?.project === owner.project && (!promo || isPromo(c))));
     if (!clip) throw new Error(path ? "that is not a video of OctoShell's Media workspace" : `this project has no ${promo ? "promo" : "recording"} yet`);
     return clip;
   }
@@ -764,7 +797,7 @@ class RecordingStore {
   /** What an agent wants to be laid over its promo. */
   private effects(args: Record<string, unknown>, owner: Owner): Record<string, unknown> {
     const clip = this.findClip(typeof args.path === "string" ? args.path.trim().replace(/\\/g, "/") : "", owner, true);
-    if (!clip.film) throw new Error("that video is not a promo: only what was recorded with promo: true has steps to change");
+    if (!clip.film || clip.film.plain) throw new Error("that video is not a promo: only what was recorded with promo: true has steps to change");
     const { shots, effects } = clip.film;
     const next = { ...effects };
     const kept: string[] = [];
@@ -827,9 +860,9 @@ class RecordingStore {
         await this.sizes();
         const every = number(args.every_ms, 1, 3_600_000);
         const [from, to] = [number(args.from, 0, 1e6), number(args.to, 0, 1e6)];
-        const p = clip.film && clip.path !== clip.film.raw ? plan(clip.film.shots, clip.film.effects, clip.film.seconds) : { holds: [] };
-        const steps = clip.steps?.map((s) => ({ ...s, at: Math.round(toOut(p, s.at) * 1000) / 1000 })).filter((s) => s.at >= (from ?? 0) - 0.5 && s.at <= (to ?? Infinity));
-        return { ok: true, video: clip.path, ...(steps?.length ? { did: steps.slice(0, 100).map((s) => `${s.at} ${s.text}`) } : {}), ...(await lookAt(clip.path, (out) => { const t = toSource(p, out); return clip.at + t * 1000 + (clip.gaps ?? []).reduce((sum, g) => sum + (g.at < t ? g.ms : 0), 0); }, { from, to, every })) };
+        const { out, source, cut } = timesOf(clip);
+        const steps = clip.steps?.filter((s) => !cut || (s.at >= cut.from && s.at <= cut.to)).map((s) => ({ ...s, at: Math.round(out(s.at) * 1000) / 1000 })).filter((s) => s.at >= (from ?? 0) - 0.5 && s.at <= (to ?? Infinity));
+        return { ok: true, video: clip.path, ...(steps?.length ? { did: steps.slice(0, 100).map((s) => `${s.at} ${s.text}`) } : {}), ...(await lookAt(clip.path, (at) => { const t = source(at); return clip.at + t * 1000 + (clip.gaps ?? []).reduce((sum, g) => sum + (g.at < t ? g.ms : 0), 0); }, { from, to, every })) };
       }
       if (op === "rec_effects") return this.effects(args, owner);
       if (op === "rec_picture") {
