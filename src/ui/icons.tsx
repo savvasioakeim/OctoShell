@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clapperboard,
   CircleDot,
   CircleStop,
   ClipboardCheck,
@@ -48,6 +49,7 @@ import {
   Mic,
   Paperclip,
   Pencil,
+  TextCursorInput,
   Pin,
   Play,
   Plus,
@@ -99,6 +101,7 @@ export const DeleteIcon = icon(Trash2);
 export const DownIcon = icon(ChevronDown);
 export const DownloadIcon = icon(Download);
 export const EditIcon = icon(Pencil);
+export const RenameIcon = icon(TextCursorInput);
 export const EditorIcon = icon(Code);
 export const EffortIcon = icon(Gauge);
 export const FixIcon = icon(Wrench);
@@ -108,6 +111,7 @@ export const ImageIcon = icon(Image);
 export const KeyboardIcon = icon(Keyboard);
 export const ListIcon = icon(List);
 export const LockedIcon = icon(Lock);
+export const MediaIcon = icon(Clapperboard);
 export const MergeIcon = icon(GitMerge);
 export const MicIcon = icon(Mic);
 export const ModelIcon = icon(Cpu);

@@ -1,8 +1,12 @@
 // What a restart gives back: the project you were in, its mode, the text you had not
 // sent and the messages that waited. The agent is a stub. Needs `npm run test:build`.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import { call, installStub, launch, quit, removeStub, sandbox, screenshot, until } from "../test-bridge/client.mjs";
 import { check, scenario } from "./lib.mjs";
 
+/** Of the window, from a picture of it. */
+const size = () => ((b) => `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`)(fs.readFileSync(screenshot("restart-size")));
 const active = (s) => s.tabs.find((t) => t.active);
 const now = async () => active(await call("state"));
 const type = (text, more = {}) => call("type", { text, ...more });
@@ -33,7 +37,13 @@ await scenario(async () => {
   await type("half a thought\nand more");
   await type("for the assistant", { name: ASSISTANT });
 
+  if (process.platform === "win32") {
+    execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int t,uint f);}'; [W]::SetWindowPos((Get-Process octoshell-test).MainWindowHandle,0,30,20,1120,700,0x14)`]);
+    await typingRests();
+  }
+  const before = size();
   let t = await again();
+  check("the window opens in the size it was left in", size() === before && (process.platform !== "win32" || before === "1120x700"), [before, size()]);
   check("it opens the project it was closed on", t.cwd.endsWith("restart-two"), t.cwd);
   check("on the same mode", t.mode === "agent", t.mode);
   check("with the text that was not sent", t.input === "half a thought\nand more", t.input);

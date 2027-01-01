@@ -3,6 +3,7 @@ mod acp;
 mod agent;
 mod ai;
 mod approval;
+mod browser;
 mod badge;
 mod capture;
 mod checks;
@@ -17,6 +18,7 @@ mod macos;
 mod memory;
 mod mobile;
 mod mods;
+mod obs;
 mod ollama;
 mod pictures;
 mod platform;
@@ -42,6 +44,10 @@ use pty::{CompletionEngine, PtyManager};
 use service::ServiceManager;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+/// What the window opens with again.
+const WINDOW_KEPT: StateFlags = StateFlags::SIZE.union(StateFlags::POSITION).union(StateFlags::MAXIMIZED);
 
 /// SQLite schema for local block history (one JSON blob per session) — async +
 /// no localStorage size cap. Prefs stay in localStorage (small).
@@ -163,6 +169,14 @@ pub fn run() {
     let builder = builder.menu(macos::build_menu);
 
     builder
+        // The window opens as it was left. The columns are as wide as the window lets them.
+        .plugin(tauri_plugin_window_state::Builder::new().with_state_flags(WINDOW_KEPT).build())
+        .on_window_event(|window, event| {
+            // The plugin writes it at a normal exit only, and an update is none.
+            if let tauri::WindowEvent::Focused(false) = event {
+                let _ = window.app_handle().save_window_state(WINDOW_KEPT);
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -191,6 +205,10 @@ pub fn run() {
             // Which build this is, before anything asks for a folder, a port or a
             // Docker label: a test build must not share the installed app's.
             platform::set_app_id(&app.config().identifier);
+            // Pictures for agents would pile up unseen: a month is enough for a chat.
+            std::thread::spawn(|| {
+                platform::sweep(&platform::drops_dir(), std::time::Duration::from_secs(30 * 86_400));
+            });
             // Create the kill-on-close Job Object FIRST, before anything is
             // spawned, so every shell/agent we launch can be tied to our lifetime
             // and can't be orphaned on a crash or hot-reload.
@@ -310,6 +328,21 @@ pub fn run() {
             mods::mods_list,
             mods::mods_dir_path,
             capture::capture_pointer,
+            obs::obs_setup,
+            obs::obs_open,
+            obs::clip_sizes,
+            obs::clip_bytes,
+            obs::film_begin,
+            obs::film_write,
+            obs::film_end,
+            obs::clip_delete,
+            obs::clip_show,
+            obs::clip_copy,
+            obs::record_folder,
+            approval::agents_may_record,
+            approval::agents_may_browse,
+            browser::browser_start,
+            browser::browser_forget,
             write_text_file,
             save_dropped_file,
         ])

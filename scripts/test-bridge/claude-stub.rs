@@ -13,6 +13,11 @@
 //! `[as?]` answers its model, effort and account, and whether it takes over from another.
 //! `[folders?]` answers which extra folders it was given.
 //! `[server]` asks OctoShell for a dev server, and answers what it was told.
+//! `[film]` records a window with OBS and answers all it was told;
+//! `[film and forget]` never stops it. `[obs {..}]` asks for these settings of OBS, `[frames {..}]` for these frames, and
+//! `[do br_open {..}]` for anything by its name.
+//! `[taped {..}]` does this in its browser while it records it.
+//! `[thinks]` thinks for a while between two clicks in a recording. `[signs]` asks the user to sign in there, also while it records.
 //! `[steps?]` answers when it was told to plan its steps, and `[plan]` makes a plan of one.
 //! `[commit a.txt]` writes that file and commits it, after a wait. As the review agent it keeps its prompt in
 //! `reviews/` and passes the work, or blocks it when the task has `[block]`.
@@ -114,6 +119,17 @@ fn quoted(s: &str) -> String {
         }
     }
     out + "\""
+}
+
+/// Ask OctoShell as the octo_services tools do, with what it gave us.
+fn octo(args: &[String], op: &str, ask: &str) -> String {
+    let config = args.windows(2).find(|w| w[0] == "--mcp-config").map_or("", |w| w[1].as_str());
+    let given = |key: &str| config.split(&format!(r#""{key}":""#)).nth(1).and_then(|r| r.split('"').next()).unwrap().to_string();
+    let mut to = TcpStream::connect(format!("127.0.0.1:{}", given("OCTO_PORT"))).unwrap();
+    writeln!(to, r#"{{"token":"{}","session":"{}","op":"{op}","args":{ask}}}"#, given("OCTO_TOKEN"), given("OCTO_SESSION")).unwrap();
+    let mut told = String::new();
+    BufReader::new(to).read_line(&mut told).unwrap();
+    told.trim().to_string()
 }
 
 fn main() {
@@ -245,6 +261,23 @@ fn main() {
         .map(|(name, status, source)| format!(r#"{{"name":"{name}","status":"{status}","source":"{source}"}}"#))
         .collect::<Vec<_>>().join(",");
     println!(r#"{{"type":"system","subtype":"init","mcp_servers":[{mcp}],"apiKeySource":"none","session_id":"stub","slash_commands":["ping","compact","context","color","team:docs"],"terminal_slash_commands":["color"]}}"#);
+    // Tries a QA in the browser: does each line of tester.txt, and keeps what it was told.
+    if prompt.starts_with("You are a TESTER") {
+        let dir = env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let mut told = format!("{}\n", args.join(" "));
+        // `real <path>`: a look at how the real CLI does it.
+        if let Some(real) = std::fs::read_to_string(dir.join("tester.txt")).unwrap().strip_prefix("real ") {
+            exit(std::process::Command::new(real.trim()).args(&args[1..]).status().unwrap().code().unwrap_or(1));
+        }
+        for line in std::fs::read_to_string(dir.join("tester.txt")).unwrap().lines() {
+            let (op, ask) = line.split_once(' ').unwrap();
+            if op == "wait" { sleep(Duration::from_millis(ask.parse().unwrap())); continue }
+            told += &format!("{op}: {}\n", octo(&args, op, ask));
+            std::fs::write(dir.join("tester-told.txt"), &told).unwrap();
+        }
+        println!(r#"{{"type":"result","subtype":"success","is_error":false}}"#);
+        return;
+    }
     if prompt.starts_with("You are a REVIEW AGENT") {
         let dir = env::current_exe().unwrap().with_file_name("reviews");
         std::fs::create_dir_all(&dir).unwrap();
@@ -338,14 +371,40 @@ fn main() {
         let taking_over = if prompt.contains("You take over from an agent") { ", takes over" } else if prompt.contains("Codex, another agent, has worked") { ", hears of Codex" } else { "" };
         format!("stub: {last} model {}, effort {}, account {account}{taking_over}", given("--model"), given("--effort"))
     } else if last.contains("[server]") {
-        // As the octo_services tool does, with what OctoShell gave it.
-        let config = args.windows(2).find(|w| w[0] == "--mcp-config").map_or("", |w| w[1].as_str());
-        let given = |key: &str| config.split(&format!(r#""{key}":""#)).nth(1).and_then(|r| r.split('"').next()).unwrap().to_string();
-        let mut to = TcpStream::connect(format!("127.0.0.1:{}", given("OCTO_PORT"))).unwrap();
-        writeln!(to, r#"{{"token":"{}","session":"{}","op":"start","args":{{}}}}"#, given("OCTO_TOKEN"), given("OCTO_SESSION")).unwrap();
-        let mut told = String::new();
-        BufReader::new(to).read_line(&mut told).unwrap();
-        format!("stub: told {told}")
+        format!("stub: told {}", octo(&args, "start", "{}"))
+    } else if last.contains("[film") {
+        let has = args.iter().any(|a| a.contains("services-recording"));
+        let windows = octo(&args, "rec_windows", "{}");
+        let started = octo(&args, "rec_start", r#"{"title":"The new menu","window":"My game:Class:game.exe"}"#);
+        sleep(Duration::from_millis(3000));
+        let ended = if last.contains("[film and forget]") { String::new() } else { octo(&args, "rec_stop", "{}") };
+        format!("stub: tools {has}, windows {windows}, started {started}, ended {ended}")
+    } else if last.contains("[thinks]") {
+        let step = r#"{"steps":[{"do":"click","text":"Save"}]}"#;
+        octo(&args, "rec_start", r#"{"title":"Thinking","browser":true}"#);
+        octo(&args, "br_act", step);
+        sleep(Duration::from_millis(7000));
+        octo(&args, "br_act", step);
+        sleep(Duration::from_millis(3000));
+        octo(&args, "rec_stop", "{}");
+        format!("stub: thinks {}", octo(&args, "rec_frames", "{}"))
+    } else if last.contains("[signs]") {
+        octo(&args, "rec_start", r#"{"title":"With a sign-in","browser":true}"#);
+        let signed = octo(&args, "br_sign_in", r#"{"why":"To test the orders"}"#);
+        octo(&args, "rec_stop", "{}");
+        format!("stub: signs {signed}")
+    } else if let Some(at) = last.find("[taped ").or(last.find("[promo ")) {
+        let promo = last.contains("[promo ");
+        let started = octo(&args, "rec_start", &format!(r#"{{"title":"The browser","browser":true,"promo":{promo}}}"#));
+        octo(&args, "br_act", &last[at + 7..last.rfind(']').unwrap()]);
+        sleep(Duration::from_millis(500));
+        octo(&args, "rec_stop", "{}");
+        let frames = octo(&args, "rec_frames", "{}");
+        format!("stub: taped {} {started}", &frames[..frames.find("\"size\"").unwrap_or(frames.len())])
+    } else if let Some((op, ask)) = last.find("[do ").and_then(|at| last[at + 4..last.rfind(']')?].split_once(' ')) {
+        format!("stub: did {}", octo(&args, op, ask))
+    } else if let Some((op, ask)) = [("rec_settings", "[obs "), ("rec_frames", "[frames "), ("rec_effects", "[effects ")].iter().find_map(|(op, t)| Some((op, &last[last.find(t)? + t.len()..last.rfind(']')?]))) {
+        format!("stub: obs {}", octo(&args, op, ask))
     } else if last.contains("[folders?]") {
         let names = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].rsplit(['/', '\\']).next().unwrap());
         format!("stub: folders {}", names.collect::<Vec<_>>().join(" "))

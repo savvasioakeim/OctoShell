@@ -9,10 +9,11 @@ edition = "2021"
 # silently holds other dependencies back to older versions to honour it.
 rust-version = "1.88"
 
-# The library is what Tauri's mobile/desktop entrypoints link against.
+# The library is what main.rs links against. Tauri's template also builds a staticlib and a
+# cdylib, which only phones use: here they were gigabytes in every debug build.
 [lib]
 name = "octoshell_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 # Forces the test bridge (testbridge.rs) into a debug build, for
 # `cargo test --features test-bridge`. A test build gets it by itself: see build.rs.
@@ -25,8 +26,9 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-window-state = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 portable-pty = "0.9"
@@ -100,6 +102,10 @@ windows-sys = { version = "0.61", features = [
     # GetCursorPos: where the reviewer is pointing (capture.rs).
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Nobody steps through this in a debugger. Backtraces still name the file and the line.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.release]
 opt-level = "s"

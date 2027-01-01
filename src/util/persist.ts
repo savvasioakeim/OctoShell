@@ -78,6 +78,15 @@ export const KEY = {
   firstSteps: "octoshell.firstSteps",
   /** The workspace in front, or "hub". */
   openWorkspace: "octoshell.openWorkspace",
+  recordingClips: "octoshell.recording.clips",
+  recordingAgents: "octoshell.recording.agents",
+  recordingLook: "octoshell.recording.look",
+  /** Agents get a browser to test with. */
+  agentsBrowse: "octoshell.agentsBrowse",
+  /** The names and addresses of sign-ins for tests, nothing secret. */
+  browserLogins: "octoshell.browserLogins",
+  /** A recording that goes on, and what to put back in OBS after it. */
+  recordingLeft: "octoshell.recording.left",
   agentCommands: (id: string) => `octoshell.commands.${id}`,
   rulesOwed: (id: string) => `octoshell.rulesowed.${id}`,
   codexNote: (id: string) => `octoshell.codexnote.${id}`,

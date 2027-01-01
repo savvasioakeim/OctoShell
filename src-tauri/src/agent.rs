@@ -100,6 +100,8 @@ impl AgentManager {
         folders: Vec<String>,
         // Names of MCP servers this project goes without.
         mcp_off: Vec<String>,
+        // It tries a QA in the browser: it reads the code and has no other tools.
+        tester: bool,
     ) -> Result<(), String> {
         // One active turn per session: replace any in-flight run.
         if let Some(mut old) = self.runs.lock().unwrap().remove(&id) {
@@ -121,7 +123,7 @@ impl AgentManager {
         // host-loopback TCP bridge, neither of which exists inside — and the
         // sandbox itself is the containment story there.
         let sandbox_enabled = app.state::<crate::docker::SandboxConfig>().enabled();
-        let sandboxed = provider == "claude" && sandbox_enabled && !cwd.is_empty();
+        let sandboxed = provider == "claude" && sandbox_enabled && !cwd.is_empty() && !tester;
         let approval = approval && !sandboxed;
 
         // Per-provider argument list (the binary is chosen below). Both stream
@@ -146,7 +148,7 @@ impl AgentManager {
                 // Eagerly load the full built-in tool set (incl. TodoWrite) rather
                 // than the deferred/tool-search subset, so the agent can report its
                 // task plan via TodoWrite — which drives our trace progress bar.
-                "--tools".into(), "default".into(),
+                "--tools".into(), if tester { "Read,Grep,Glob" } else { "default" }.into(),
             ]);
             // The MCP servers this agent should see, resolved the same
             // ancestor-aware way the orchestrator resolves them (ai.rs).
@@ -162,7 +164,7 @@ impl AgentManager {
             // Sandboxed runs get nothing: these are host definitions (local stdio
             // commands, host paths), and the container can reach neither them nor
             // the approval sidecar.
-            let mut servers = if sandboxed {
+            let mut servers = if sandboxed || tester {
                 serde_json::Map::new()
             } else {
                 crate::ai::mcp_servers_map(config_dir.as_deref(), std::slice::from_ref(&cwd))
@@ -207,7 +209,17 @@ impl AgentManager {
                     serde_json::json!({ "command": "node", "args": [script], "env": octo_env.clone() }),
                 );
             }
-            if approval && approval_script.is_some() {
+            if tester {
+                // The pictures it takes are there.
+                let drops = platform::drops_dir();
+                let _ = std::fs::create_dir_all(&drops);
+                args.extend([
+                    "--strict-mcp-config".into(),
+                    "--permission-mode".into(), "default".into(),
+                    "--allowedTools".into(), "mcp__octo_services".into(),
+                    "--add-dir".into(), drops.to_string_lossy().into_owned(),
+                ]);
+            } else if approval && approval_script.is_some() {
                 let script = approval_script.unwrap();
                 servers.insert(
                     "octo".into(),
@@ -405,15 +417,17 @@ pub fn agent_send(
     keep_out: Option<bool>,
     folders: Option<Vec<String>>,
     mcp_off: Option<Vec<String>>,
+    tester: Option<bool>,
 ) -> Result<(), String> {
+    let tester = tester.unwrap_or(false);
     manager.send(
         app, id, prompt, cwd, resume, model, provider,
         approval.unwrap_or(false), bridge.port(), bridge.script_path(), bridge.token(), config_dir,
-        effort, skills_off.unwrap_or_default(), bridge.services_script_path(),
+        effort, skills_off.unwrap_or_default(), if tester { bridge.tester_script_path() } else { bridge.services_script_path() },
         // Default ON: a new client that does not send the flag still gets the
         // protection, which is the safe way round for a permission guard.
         guard_protected_folders.unwrap_or(true), keep_out.unwrap_or(false),
-        folders.unwrap_or_default(), mcp_off.unwrap_or_default(),
+        folders.unwrap_or_default(), mcp_off.unwrap_or_default(), tester,
     )
 }
 

@@ -28,7 +28,7 @@ const BUILT = WIN ? path.join(TARGET, "octoshell.exe") : path.join(TARGET, `bund
 const APP = path.join(RUN, "app", WIN ? "octoshell-test.exe" : `${NAME}.app`);
 
 /** The test build's own cache dir (`scoped` in platform.rs) and its profile. */
-const CACHE = path.join(LOCAL, `OctoShell-${TEST_ID}`);
+export const CACHE = path.join(LOCAL, `OctoShell-${TEST_ID}`);
 const ENDPOINT = path.join(CACHE, "test-bridge.json");
 export const DATA_DIR = WIN ? path.join(process.env.APPDATA, TEST_ID) : path.join(HOME, "Library/Application Support", TEST_ID);
 const PROFILE = [
@@ -129,7 +129,7 @@ function wipeProfile() {
     remove(dir);
   }
   for (const f of fs.existsSync(CACHE) ? fs.readdirSync(CACHE) : []) {
-    if (f !== "models" && f !== "bin") remove(path.join(CACHE, f));
+    if (!["models", "bin", path.basename(OBS_SETTINGS)].includes(f)) remove(path.join(CACHE, f));
   }
 }
 
@@ -187,6 +187,8 @@ export async function launch({ fresh = true, steps = false } = {}) {
   }
 }
 
+/** Where a test build looks for the settings of OBS (obs.rs). */
+export const OBS_SETTINGS = path.join(CACHE, "obs-websocket.json");
 export const STUB_DIR = path.join(CACHE, "bin");
 /** Put a stand-in `claude` where only the test build looks (claude-stub.rs).
  *  Call it before `launch`, and check the first answer: were the stub missing,

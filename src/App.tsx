@@ -45,6 +45,7 @@ import { MainHub } from "./hub/MainHub";
 import { HubBar } from "./hub/HubBar";
 import { useSeen } from "./hub/agentCounts";
 import { readWorkspace, type WorkspaceId } from "./hub/workspaces";
+import { MediaWorkspace } from "./recording/MediaWorkspace";
 import { hasModKey, isTestBuild } from "./platform/platform";
 import type { BridgeHost } from "./testbridge/testBridge";
 import {
@@ -1174,7 +1175,11 @@ export function App({ initial }: { initial: ShellController }) {
       <div className="relative flex flex-1 flex-col overflow-hidden bg-well">
         {/* Out of sight and not taken away while the hub is in front: agents and terminals
             go on, and coming back has nothing to lay out again. */}
-        <div className={`relative flex flex-1 overflow-hidden p-2 ${workspace === "coding" ? "" : "invisible"}`}>
+        <div className={`shrink-0 px-2 pt-2 ${workspace ? "" : "invisible"}`}>
+          <HubBar projects={all.map((t) => t.controller)} workspace={workspace} onOpen={goTo} />
+        </div>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className={`relative flex min-h-0 flex-1 overflow-hidden px-2 pb-2 ${workspace === "coding" ? "" : "invisible"}`}>
           {columns.map((id, i) => (
             <Fragment key={id}>
               {/* A handle sits between two columns and resizes whichever of them is
@@ -1184,9 +1189,8 @@ export function App({ initial }: { initial: ShellController }) {
               {i > 0 && <ResizeHandle onDrag={(dx) => resizeAt(i, dx)} onReset={() => resetAt(i)} />}
               {/* Every column has the same wrapper, so that a new order moves them
                   and doesn't make them again. */}
-              <div className={`grid min-h-0 ${i === 1 ? "grid-rows-[auto_minmax(0,1fr)]" : "grid-rows-[minmax(0,1fr)]"} ${id === "work" ? "min-w-0 flex-1 grid-cols-[minmax(0,1fr)]" : "shrink-0"}`}>
-                {i === 1 && <HubBar key="hub" projects={all.map((t) => t.controller)} workspace={workspace} onOpen={goTo} />}
-                <Fragment key="panel">{panels[id]}</Fragment>
+              <div className={`grid min-h-0 grid-rows-[minmax(0,1fr)] ${id === "work" ? "min-w-0 flex-1 grid-cols-[minmax(0,1fr)]" : "shrink-0"}`}>
+                {panels[id]}
               </div>
             </Fragment>
           ))}
@@ -1196,6 +1200,12 @@ export function App({ initial }: { initial: ShellController }) {
             inset={strategyInset}
             onClose={() => setStrategyOpen(false)}
           />
+        )}
+        </div>
+        {workspace === "media" && (
+          <div className="absolute inset-0 flex flex-col px-2 pb-2">
+            <MediaWorkspace onSettings={() => { setSettingsInit({ tab: "promos" }); setSettingsOpen(true); }} />
+          </div>
         )}
         </div>
         {!workspace && <MainHub projects={all.map((t) => t.controller)} onOpen={goTo} />}

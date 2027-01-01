@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { checksLine, type CheckPoint } from "./checkPlan";
 import { pointsIn, stepsOf } from "./parseQa";
 import { dragHasFiles, filesFromDrop, isImageFile, saveDroppedFile } from "../util/drop";
@@ -12,7 +13,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import {
   QA,
   ticked,
-  type QaCheckAct,
+  type QaCheckPayload,
   type QaChecks,
   type QaItem,
   type QaLoadPayload,
@@ -35,6 +36,10 @@ export function QaWindow() {
   const [results, setResults] = useState<Record<string, QaResult>>({});
   const [servers, setServers] = useState<Record<string, QaServerPayload>>({});
   const [checks, setChecks] = useState<QaChecks | undefined>();
+  const [logins, setLogins] = useState<string[]>([]);
+  /** The moment of the video that you asked for. */
+  const [seek, setSeek] = useState<{ s: number } | null>(null);
+  const play = (s: number) => setSeek({ s });
   const [pinned, setPinned] = useState(true);
   // Dropped screenshots: while dragging over the notes, any drop error, and a
   // preview per saved path. Previews are object URLs for files dropped in THIS
@@ -54,6 +59,7 @@ export function QaWindow() {
     void listen<QaLoadPayload>(QA.load, (e) => {
       setItems(e.payload.items);
       setChecks(e.payload.checks);
+      setLogins(e.payload.logins ?? []);
       setIdx(0);
       // Start from the verdicts this QA was saved with (reopened from history),
       // or from nothing. Never from whatever the previous QA left in this window.
@@ -282,7 +288,7 @@ export function QaWindow() {
         </div>
       ) : (
         <div className="flex flex-1 flex-col overflow-y-auto px-3.5 py-3">
-          <Checks items={items} checks={checks} act={(act) => void emit(QA.check, { act })} />
+          <Checks items={items} checks={checks} logins={logins} act={(act, login) => void emit(QA.check, { act, login } satisfies QaCheckPayload)} />
           <div className="text-[15px] font-semibold leading-snug text-gray-50">{item.title}</div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
             {item.branch && (
@@ -323,11 +329,18 @@ export function QaWindow() {
                         {step}
                       </span>
                     </label>
-                    {points?.[i] && <Evidence point={points[i]} />}
+                    {points?.[i] && <Evidence point={points[i]} play={checks?.videos?.[item.id] ? play : undefined} />}
                   </li>
                 );
               })}
             </ol>
+            {checks?.videos?.[item.id] && <Film key={checks.videos[item.id]} path={checks.videos[item.id]} at={seek} />}
+            {!!checks?.problems?.[item.id]?.length && (
+              <details className="mt-2 text-[11px]">
+                <summary className="cursor-pointer text-amber-300">The pages reported {checks.problems[item.id].length === 1 ? "a problem" : `${checks.problems[item.id].length} problems`} by themselves</summary>
+                <ul className="mt-1 space-y-1 text-muted">{checks.problems[item.id].map((p) => <li key={p} className="break-words">{p}</li>)}</ul>
+              </details>
+            )}
           </div>
 
           <textarea
@@ -442,12 +455,32 @@ export function QaWindow() {
   );
 }
 
-/** The checks that commands can do for the whole QA: asked for, read, run, or done. */
-function Checks({ items, checks, act }: { items: QaItem[]; checks?: QaChecks; act: (a: QaCheckAct) => void }) {
+/** What an agent did in the browser. `at` is a new object for each click on a step. */
+function Film({ path, at }: { path: string; at: { s: number } | null }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [gone, setGone] = useState(false);
+  const old = useRef(at);
+  useEffect(() => {
+    if (!at || at === old.current || !video.current) return;
+    old.current = at;
+    video.current.currentTime = Math.max(0, at.s - 1);
+    video.current.scrollIntoView({ block: "nearest" });
+    void video.current.play().catch(() => {});
+  }, [at]);
+  if (gone) return <p className="mt-2 text-[11px] text-muted">The video is not there any more, or plays only in your own player.</p>;
+  return <video ref={video} controls muted preload="metadata" src={`${convertFileSrc(path)}#t=0.1`} onError={() => setGone(true)} aria-label="What the agent did" className="mt-2 aspect-video w-full rounded-md bg-black" />;
+}
+
+/** The checks for the whole QA, by commands or by an agent in a browser: asked for, read, run, or done. */
+function Checks({ items, checks, logins, act }: { items: QaItem[]; checks?: QaChecks; logins: string[]; act: (a: QaCheckPayload["act"], login?: string) => void }) {
+  const [as, setAs] = useState<string | null>(null);
+  const login = as ?? logins[0] ?? "";
   const button = "shrink-0 rounded-md border border-edge px-2 py-1 text-[11px] text-gray-200 transition-colors hover:bg-edge";
   const all = Object.values(checks?.items ?? {}).flat();
   const commands = all.filter((p) => p.command);
-  const busy = checks?.state === "writing" || checks?.state === "running";
+  const busy = checks?.state === "writing" || checks?.state === "running" || checks?.state === "trying";
+  const tried = all.some((p) => p.by === "browser") || !!checks?.videos;
+  const asks = checks?.asks;
   if (items.every((it) => it.fork)) return null;
   if (checks?.state === "ready") {
     return (
@@ -470,12 +503,27 @@ function Checks({ items, checks, act }: { items: QaItem[]; checks?: QaChecks; ac
     );
   }
   return (
-    <div role="status" className="mb-3 flex items-center justify-between gap-2 text-[11px] text-muted">
-      <span className={`min-w-0 break-words ${checks?.state === "stopped" ? "text-amber-300" : ""}`}>
+    <div className="mb-3 text-[11px] text-muted">
+    {asks && (
+      <div role="alert" className="mb-2 rounded-lg border border-amber-400/50 bg-amber-400/10 px-3 py-2 text-xs text-gray-200">
+        <p className="font-semibold">{asks.kind === "site" ? `May the agent open ${asks.what}?` : "Your turn: sign in in the agent's browser window"}</p>
+        <p className="mt-1 break-words text-[11px] text-muted">
+          {asks.kind === "site" ? "It is not on this computer. What it does there is real." : "It waits, does not see what you type, and the video pauses."}
+          {asks.why && ` It says: ${asks.why}`}
+        </p>
+        <div className="mt-2 flex justify-end gap-2">
+          <button onClick={() => act("no")} className={button}>{asks.kind === "site" ? "Don't allow" : "Not now"}</button>
+          <button onClick={() => act("yes")} className="rounded-md bg-accent/25 px-2 py-1 text-[11px] font-semibold text-gray-100 hover:bg-accent/35">{asks.kind === "site" ? "Allow" : "Continue"}</button>
+        </div>
+      </div>
+    )}
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span role="status" className={`min-w-0 break-words ${checks?.state === "stopped" ? "text-amber-300" : ""}`}>
         {checks?.state === "writing" && "Claude reads the code and writes the checks…"}
         {checks?.state === "running" && `Checking, ${commands.filter((p) => p.state).length} of ${commands.length} done…`}
+        {checks?.state === "trying" && `An agent tries it in a browser${items.length > 1 && checks.trying ? `: ${items.find((it) => it.id === checks.trying)?.title}` : ""}…`}
         {checks?.state === "stopped" && checks.note}
-        {checks?.state === "done" && `Checked by commands: ${checksLine(all)}`}
+        {checks?.state === "done" && `${tried ? "Checked" : "Checked by commands"}: ${checksLine(all)}`}
         {checks?.state === "done" && checks.note && <span className="block text-amber-300">{checks.note}</span>}
       </span>
       <button
@@ -485,15 +533,47 @@ function Checks({ items, checks, act }: { items: QaItem[]; checks?: QaChecks; ac
       >
         {busy ? "Stop" : checks ? "Check again" : "Check what you can"}
       </button>
+      {!busy && (
+        <>
+          {logins.length > 0 && (
+            <select aria-label="Try it as" value={login} onChange={(e) => setAs(e.target.value)} className="max-w-32 rounded-md border border-edge bg-card px-1.5 py-1 text-[11px] text-gray-200">
+              {logins.map((l) => <option key={l} value={l}>as {l}</option>)}
+              <option value="">as a new visitor</option>
+            </select>
+          )}
+          <button
+            onClick={() => act("try", login || undefined)}
+            title="Another agent than the one that wrote it clicks through the steps that no command has checked. It can't change code. With OBS open, you get a video. It uses some of your plan."
+            className={button}
+          >
+            {tried ? "Try again in a browser" : "Try it in a browser"}
+          </button>
+        </>
+      )}
+    </div>
     </div>
   );
 }
 
-/** What a command found out about a step, or why it is left to you. */
-function Evidence({ point }: { point: CheckPoint }) {
-  if (point.why) return <p className="ml-5 mt-0.5 break-words text-[11px] text-muted">For you: {point.why}</p>;
+/** What a command or an agent found out about a step, or why it is left to you. */
+function Evidence({ point, play }: { point: CheckPoint; play?: (s: number) => void }) {
+  const { at } = point;
+  const moment = at !== undefined && play && (
+    <button onClick={() => play(at)} title="Show it in the video" className="ml-1.5 rounded-sm bg-edge/60 px-1 tabular-nums text-gray-200 hover:bg-edge">
+      <StartIcon /> {Math.floor(at / 60)}:{String(Math.floor(at % 60)).padStart(2, "0")}
+    </button>
+  );
+  if (point.why) return <p className="ml-5 mt-0.5 break-words text-[11px] text-muted">For you: {point.why}{moment}</p>;
   if (!point.state) return null;
   const passed = point.state === "passed";
+  if (point.by === "browser") {
+    return (
+      <div className="ml-5 mt-0.5 break-words text-[11px] text-muted">
+        <span className={passed ? "text-emerald-300" : "text-red-300"}>{passed ? "Passed in a browser" : "Failed in a browser"}</span>{moment}
+        <p>{point.output}{point.saw && <> The page showed: <q className="text-gray-300">{point.saw}</q></>}</p>
+      </div>
+    );
+  }
   return (
     <details className="ml-5 mt-0.5 text-[11px]">
       <summary className={`cursor-pointer ${passed ? "text-emerald-300" : "text-red-300"}`}>{passed ? "A command proved it" : "The check failed"}</summary>

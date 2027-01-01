@@ -43,6 +43,10 @@ Nothing in that sequence needs you to switch branches, find a free port, or expl
 
 ![The QA window over a running app, listing what to check, with a typed note and Approve and Decline buttons](docs/img/qa-review.png)
 
+**A browser for the agents.** Switch it on, and an agent can test what it made in a window of Edge or Chrome of its own, without your accounts and tabs. It clicks, types and drags, and hears what changed on the page, its errors and its failed requests. Any site that is not on this computer needs your permission first. In QA mode, another agent can go through the steps that no command could check, and you still approve.
+
+**Media.** With [OBS Studio](https://obsproject.com) installed, record a window, a page or your scene, or let agents film what they made. Ask one for a promo and the picture follows its clicks, with highlights and texts that you can change after filming. You can cut, rename and copy any video from the list.
+
 **Managed dev servers and ports.** Agents do not start servers on their own; they ask OctoShell, which starts the server, keeps its log, and lists it next to the ones you started with a note of who asked. Starting one again replaces the copy from the same folder. If something else has the port, OctoShell says what it is and asks before it stops it, and never moves your server to another port. The Ports panel shows what is listening and can kill it.
 
 **A terminal made of command blocks.** Output is a feed of self contained blocks with exact boundaries and exit codes, read from OSC 133 shell integration in Rust rather than guessed from the prompt. Works the same in PowerShell, zsh and bash.

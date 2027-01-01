@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import logoUrl from "../assets/logo.png";
 import type { ShellController } from "../shell/ShellController";
 import { sayCounts, stateOf, useAgentCounts, type AgentCounts } from "./agentCounts";
+import { Elapsed } from "../recording/Elapsed";
+import { recordingStore, useRecording } from "../recording/recordingStore";
+import { MediaIcon, StopIcon } from "../ui/icons";
 import { WORKSPACES, type WorkspaceId } from "./workspaces";
 
 const BLINK_MS = 5000;
@@ -40,20 +43,41 @@ function WorkspaceTab({ id, counts, here, line, onOpen }: { id: WorkspaceId; cou
   );
 }
 
-/** The line over the middle column. It dips to hold the logo, the way to the main hub, and has
+/** The way to the videos. While something is recorded it says for how long, and can end it. */
+function MediaTab({ here, line, onOpen }: { here: boolean; line: string; onOpen: () => void }) {
+  const { live, busy } = useRecording();
+  const say = live ? `Recording: ${live.title}` : "Media";
+  return (
+    <>
+      <button onClick={onOpen} onMouseDown={(e) => e.preventDefault()} title={say} aria-label={say} data-state={live ? "recording" : "idle"} className={`hub-tab ${live && !here ? "hub-tab-stops" : ""}`}>
+        {live && <span className={`hub-line ${line}`}><span /></span>}
+        <MediaIcon className="hub-tab-icon" />
+        {live && <span data-state="recording" className="hub-tab-count"><Elapsed since={live.since} until={live.pausedAt} /></span>}
+      </button>
+      {live && !here && (
+        <button onClick={() => void recordingStore.stop().catch(() => {})} onMouseDown={(e) => e.preventDefault()} disabled={busy} title="Stop recording" aria-label="Stop recording" className="hub-stop">
+          <StopIcon />
+        </button>
+      )}
+    </>
+  );
+}
+
+/** The line over a workspace. It dips to hold the logo, the way to the main hub, and has
  *  room for two workspaces on each side. */
 export function HubBar({ projects, workspace, onOpen }: { projects: ShellController[]; workspace: WorkspaceId | null; onOpen: (id: WorkspaceId | null) => void }) {
   const counts: Partial<Record<WorkspaceId, AgentCounts>> = { coding: useAgentCounts(projects) };
   const side = (name: "left" | "right") => {
     const two = name === "left" ? WORKSPACES.slice(0, 2) : WORKSPACES.slice(2, 4);
-    const alone = two.filter((w) => counts[w.id]).length < 2;
+    const alone = two.filter((w) => counts[w.id] || w.id === "media").length < 2;
     return (
       <div className="hub-side border-t border-edge" data-side={name} data-alone={alone || undefined}>
         {two.map(({ id }, i) => {
           const now = counts[id];
           const far = (name === "left") === (i === 0);
           return (
-            <div key={id}>
+            <div key={id} className="relative">
+              {id === "media" && <MediaTab here={workspace === id} line={alone ? "far" : "far over"} onOpen={() => onOpen(id)} />}
               {now && <WorkspaceTab id={id} counts={now} here={workspace === id} line={!far ? "near" : alone ? "far" : "far over"} onOpen={() => onOpen(id)} />}
             </div>
           );

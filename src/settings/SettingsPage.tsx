@@ -36,6 +36,7 @@ import { updateStore, useUpdate } from "../updates/updateStore";
 import { RELEASES } from "../updates/changelog";
 import { THEMES } from "../util/theme";
 import { HooksTab } from "./HooksTab";
+import { MediaAgentsTab, PromosTab } from "../recording/MediaSettings";
 import { CAPTURE_HINT } from "../qa/captureShot";
 import { matches } from "./search";
 import { BranchIcon, CheckIcon, CloseIcon, CopyIcon, DownIcon, DownloadIcon, FolderIcon, LockedIcon, PlansIcon, PlusIcon, RightIcon, TipIcon, WarningIcon } from "../ui/icons";
@@ -52,6 +53,7 @@ const SECTIONS = [
     workspace: true,
     tabs: [["agents", "Agents"], ["orchestrator", "Orchestrator"], ["checks", "Checks & QA"], ["worktrees", "Worktrees"], ["terminal", "Terminal"], ["projects", "Project scripts"], ["layout", "Layout"], ["roles", "Strategy roles"]],
   },
+  { id: "media", label: "Media", workspace: true, tabs: [["promos", "Promos"], ["media-agents", "Agents"]] },
 ] as const;
 export type TabId = (typeof SECTIONS)[number]["tabs"][number][0];
 const TABS = SECTIONS.flatMap((s) => s.tabs.map(([id, label]) => ({ id: id as TabId, label, section: s.label })));
@@ -266,6 +268,8 @@ export function SettingsPage({
       {t === "projects" && <ProjectScriptsTab projects={projects} focusCwd={focusProjectCwd} />}
       {t === "layout" && <LayoutTab />}
       {t === "roles" && <StrategyRolesTab />}
+      {t === "promos" && <PromosTab />}
+      {t === "media-agents" && <MediaAgentsTab />}
     </>
   );
 
@@ -300,11 +304,11 @@ export function SettingsPage({
             placeholder={`Search (${modKeyLabel()}+F)`}
             className="mb-1 w-full rounded-lg border border-edge bg-well px-2.5 py-1.5 text-sm text-gray-100 outline-hidden transition-colors placeholder:text-muted hover:border-accent/40 focus:border-accent"
           />
-          {SECTIONS.map((s) => {
+          {SECTIONS.map((s, i) => {
             const active = !query && s === section;
             return (
               <Fragment key={s.id}>
-                {"workspace" in s && <p className="mt-3 px-3 pb-1 text-xs text-muted">Workspaces</p>}
+                {"workspace" in s && !("workspace" in SECTIONS[i - 1]) && <p className="mt-3 px-3 pb-1 text-xs text-muted">Workspaces</p>}
                 <button
                   onClick={() => go(s.tabs[0][0])}
                   aria-current={active || undefined}
@@ -339,7 +343,7 @@ export function SettingsPage({
           )}
           {/* A key per category, so that each opens at its top. */}
           <div key={query ? "search" : tab} className="min-h-0 flex-1 overflow-y-auto p-4">
-          <div className="mx-auto max-w-2xl space-y-3">
+          <div className={`mx-auto space-y-3 ${!query && tab === "promos" ? "max-w-5xl" : "max-w-2xl"}`}>
             {!query && body(tab)}
             {query && (
               // Every card hides itself unless its words match, and a tab shows only if a card of it did.
@@ -1004,10 +1008,10 @@ function ChecksTab() {
         )}
       </Section>
 
-      <Section title="QA" desc="Claude can write commands that prove some of the steps, like a page that answers. It never approves a feature.">
+      <Section title="QA" desc="Claude can write commands that prove some of the steps, like a page that answers, and an agent can click through others in a browser. Neither approves a feature.">
         <ToggleRow
           label="Check a new QA by itself"
-          desc="OctoShell starts the dev server and runs the commands without showing them to you first. Each new QA uses some of your plan. Code from a fork is never checked this way. When this is off, the QA window has a button for it, and you see the commands before they run."
+          desc="OctoShell starts the dev server and runs the commands without showing them to you first. If agents may use a browser, which is a switch in the Media workspace, one tries the rest there. Each new QA uses some of your plan. Code from a fork is never checked this way. When this is off, the QA window has a button for it, and you see the commands before they run."
           checked={reviewAgent.checkQa}
           onChange={(v) => settingsStore.setReviewAgent({ checkQa: v })}
         />
@@ -3143,7 +3147,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
 }
 
 /** A labelled toggle row with a description. */
-function ToggleRow({
+export function ToggleRow({
   label,
   desc,
   checked,
