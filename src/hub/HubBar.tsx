@@ -63,7 +63,7 @@ function MediaTab({ here, line, onOpen }: { here: boolean; line: string; onOpen:
   );
 }
 
-/** The line over the middle column. It dips to hold the logo, the way to the main hub, and has
+/** The line over a workspace. It dips to hold the logo, the way to the main hub, and has
  *  room for two workspaces on each side. */
 export function HubBar({ projects, workspace, onOpen }: { projects: ShellController[]; workspace: WorkspaceId | null; onOpen: (id: WorkspaceId | null) => void }) {
   const counts: Partial<Record<WorkspaceId, AgentCounts>> = { coding: useAgentCounts(projects) };

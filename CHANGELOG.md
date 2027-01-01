@@ -60,6 +60,8 @@ in a release; it becomes the next version's heading when that release is cut.
   recorded while you sign in.
 - When an agent records its browser, what it did is kept with the video. Click a step to go to
   that moment. The time in which the agent only thinks is left out.
+- The bar with the logo goes across the whole window in the coding workspace too, and stays in its
+  place when you change workspace.
 - The window opens in the size and place you left it, and so do the columns. It always opened small
   before, which made them narrower.
 

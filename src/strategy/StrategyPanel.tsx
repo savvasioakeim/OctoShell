@@ -82,7 +82,7 @@ export function StrategyPanel({ projects, inset, onClose }: Props) {
   return (
     <div
       className="absolute z-30 flex flex-col overflow-hidden rounded-xl border border-accent/40 bg-panel shadow-2xl"
-      style={{ left: inset.left, top: 8, bottom: 8, right: inset.right }}
+      style={{ left: inset.left, top: 0, bottom: 8, right: inset.right }}
     >
       {/* Header — makes it obvious this is the planning phase, not implementation. */}
       <div className="flex shrink-0 items-center gap-3 border-b border-edge bg-linear-to-r from-accent/15 to-transparent px-4 py-2.5">
