@@ -74,6 +74,10 @@ function ClipMenu({ clip, x, y, onShow, onCopy, onRename, onEdit, onDelete, onCl
 function ClipCard({ clip, naming, onNaming, onPlay, onEdit, onDelete, onMenu }: { clip: Clip; /** Its name is being changed. */ naming: boolean; onNaming: (on: boolean) => void; onPlay: () => void; onEdit: () => void; onDelete: () => void; onMenu: (x: number, y: number) => void }) {
   const { film } = clip;
   const [pictured, setPictured] = useState(true);
+  const keep = (name: string) => {
+    recordingStore.rename(clip.id, name);
+    onNaming(false);
+  };
   return (
     <li onContextMenu={(e) => { e.preventDefault(); onMenu(e.clientX, e.clientY); }} className="group relative flex flex-col overflow-hidden rounded-lg border border-edge bg-card transition-colors hover:border-accent/50">
       {clip.size === null ? (
@@ -94,10 +98,11 @@ function ClipCard({ clip, naming, onNaming, onPlay, onEdit, onDelete, onMenu }: 
           {naming ? (
             <input autoFocus aria-label="Name" defaultValue={clip.title} maxLength={120} spellCheck={false}
               onFocus={(e) => e.target.select()}
-              onBlur={(e) => { recordingStore.rename(clip.id, e.target.value); onNaming(false); }}
+              // Another window in front takes the focus too, but not the name away.
+              onBlur={(e) => { if (document.activeElement !== e.target) keep(e.target.value); }}
               onKeyDown={(e) => {
-                if (e.key === "Escape") e.currentTarget.value = clip.title;
-                if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+                if (e.key === "Enter") keep(e.currentTarget.value);
+                else if (e.key === "Escape") onNaming(false);
               }}
               className="w-full rounded-md border border-accent bg-well px-1.5 text-sm font-medium text-gray-100 outline-hidden" />
           ) : <div onDoubleClick={() => onNaming(true)} className="truncate text-sm font-medium text-gray-100" title={clip.title}>{clip.title}</div>}

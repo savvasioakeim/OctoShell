@@ -229,6 +229,11 @@ await scenario(async () => {
     await call("type", { role: "textbox", name: "Name", exact: true, text: "Thoughts" });
     await call("key", { role: "textbox", name: "Name", exact: true, key: "Enter" });
     check("a video gets another name", await appears(button("Play Thoughts")));
+    await call("click", { ...button("Play Thoughts"), button: "right" });
+    await call("click", { role: "menuitem", name: "Rename", exact: true });
+    await call("type", { role: "textbox", name: "Name", exact: true, text: "Nothing" });
+    await call("key", { role: "textbox", name: "Name", exact: true, key: "Escape" });
+    check("and keeps it on Escape", await appears(button("Play Thoughts")));
     await call("click", button("Edit Thoughts"));
     await appears({ role: "slider", name: "Start", exact: true });
     await sleep(1500);
