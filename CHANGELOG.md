@@ -8,7 +8,7 @@ each starting with `- `. Write what a person would notice, not what the commit
 did. An `Unreleased` heading holds the changes that are in the code but not yet
 in a release; it becomes the next version's heading when that release is cut.
 
-## Unreleased
+## 0.8.0 (2027-01-02)
 
 - Agents can film a promo: ask one for a video to show to others. The page fills the picture without
   the browser around it, each step takes about two seconds, and the picture moves closer to
